@@ -394,6 +394,100 @@ static void gamesir_first_report(void)
     }
 }
 
+/* The feature report of a Sony controller with the calibration of its sensors */
+static Uint8 calibration[41];
+static int num_empty_calibrations;
+
+static int ReadCalibration(Uint8 *data, int size)
+{
+    if (data[0] != calibration[0] || size < (int)sizeof(calibration)) {
+        return -1;
+    }
+    SDL_memset(&data[1], 0, size - 1);
+    if (num_empty_calibrations > 0) {
+        --num_empty_calibrations;
+    } else {
+        SDL_memcpy(data, calibration, sizeof(calibration));
+    }
+    return sizeof(calibration);
+}
+
+/* Sets the values that the gyroscope reports when it turns with 540 degrees per second in both directions,
+ * and says that 1 g is 8192 for the accelerometer. */
+static void SetCalibration(Uint8 report_id, Sint16 speed, Sint16 pitch, Sint16 yaw, Sint16 roll)
+{
+    Sint16 values[17] = { 0 };
+    int i;
+
+    values[3] = pitch;
+    values[4] = -pitch;
+    values[5] = yaw;
+    values[6] = -yaw;
+    values[7] = roll;
+    values[8] = -roll;
+    values[9] = speed;
+    values[10] = speed;
+    for (i = 11; i < 17; i += 2) {
+        values[i] = 8192;
+        values[i + 1] = -8192;
+    }
+
+    calibration[0] = report_id;
+    for (i = 0; i < (int)SDL_arraysize(values); ++i) {
+        calibration[1 + i * 2] = (Uint8)(values[i] & 0xff);
+        calibration[2 + i * 2] = (Uint8)((values[i] >> 8) & 0xff);
+    }
+}
+
+/* Turns the sensors on, which loads the calibration, and returns the pitch in degrees per second */
+static float ReadGyro(SDL_Gamepad *gamepad, const Uint8 *report, int size)
+{
+    float data[3] = { 0.0f, 0.0f, 0.0f };
+
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+    SendReport(report, size);
+    CHECK(SDL_GetGamepadSensorData(gamepad, SDL_SENSOR_GYRO, data, 3));
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, false));
+    return data[0] * 180.0f / SDL_PI_F;
+}
+
+static bool IsAbout(float value, float expected)
+{
+    const bool result = (SDL_fabsf(value - expected) < 0.1f);
+
+    if (!result) {
+        printf("%f instead of %f\n", value, expected);
+    }
+    return result;
+}
+
+static void ps4_empty_calibration(void)
+{
+    /* The sticks in the middle, the D-pad released, and 7000 for the pitch */
+    static const Uint8 report[64] = { 0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0, 0, 0, 0, 0x58, 0x1b };
+    SDL_Gamepad *gamepad;
+
+    SetCalibration(0x02, 540, 7000, 7000, 7000);
+    FakeHid_Plug(0x054c, 0x09cc, 0, 0, 0);
+    FakeHid_SetFeatureReader(ReadCalibration);
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(FindJoystick());
+    REQUIRE(gamepad != NULL);
+
+    /* After it has connected, the controller may need a moment until it has the calibration */
+    num_empty_calibrations = 2;
+    CHECK(IsAbout(ReadGyro(gamepad, report, sizeof(report)), 540.0f));
+
+    /* Without it, 16 is one degree per second */
+    num_empty_calibrations = 1000;
+    CHECK(IsAbout(ReadGyro(gamepad, report, sizeof(report)), 437.5f));
+
+    num_empty_calibrations = 0;
+    CHECK(IsAbout(ReadGyro(gamepad, report, sizeof(report)), 540.0f));
+
+    SDL_CloseGamepad(gamepad);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -402,6 +496,7 @@ static const RegressionCase cases[] = {
     { "lg4ff_first_report_after_open", lg4ff_first_report_after_open },
     { "lg4ff_driving_force_ex_axis", lg4ff_driving_force_ex_axis },
     { "gamesir_first_report", gamesir_first_report },
+    { "ps4_empty_calibration", ps4_empty_calibration },
     { NULL, NULL }
 };
 

@@ -14,4 +14,5 @@ add_sdl_regression_test(hid_drivers
         lg4ff_first_report_after_open
         lg4ff_driving_force_ex_axis
         gamesir_first_report
+        ps4_empty_calibration
 )

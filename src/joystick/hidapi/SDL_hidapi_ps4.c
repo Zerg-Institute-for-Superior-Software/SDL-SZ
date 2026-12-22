@@ -509,7 +509,8 @@ static bool HIDAPI_DriverPS4_LoadOfficialCalibrationData(SDL_HIDAPI_Device *devi
         }
 
         // In some cases this report returns all zeros. Usually immediately after connection with the PS4 Dongle
-        for (i = 0; i < size; ++i) {
+        // The first byte is the report ID.
+        for (i = 1; i < size; ++i) {
             if (data[i]) {
                 have_data = true;
                 break;
@@ -619,6 +620,7 @@ static bool HIDAPI_DriverPS4_LoadOfficialCalibrationData(SDL_HIDAPI_Device *devi
 #ifdef DEBUG_PS4_CALIBRATION
         SDL_Log("Calibration data not available");
 #endif
+        return false;
     }
     return ctx->hardware_calibration;
 }
