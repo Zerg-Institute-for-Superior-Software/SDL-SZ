@@ -4631,6 +4631,74 @@ static int SDLCALL render_testSoftwareSetOutputWithTarget(void *arg)
 }
 
 /**
+ * Tests that rotated and flipped textures with SDL_BLENDMODE_NONE keep their color and alpha
+ */
+static int SDLCALL render_testRotatedBlendModeNone(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_RGBA8888, SDL_PIXELFORMAT_BGRA8888, SDL_PIXELFORMAT_XRGB8888
+    };
+    static const struct
+    {
+        const char *name;
+        double angle;
+        SDL_FlipMode flip;
+    } copies[] = {
+        { "not rotated", 0.0, SDL_FLIP_NONE },
+        { "rotated by 90 degrees", 90.0, SDL_FLIP_NONE },
+        { "rotated by 180 degrees", 180.0, SDL_FLIP_NONE },
+        { "rotated by 45 degrees", 45.0, SDL_FLIP_NONE },
+        { "flipped horizontally", 0.0, SDL_FLIP_HORIZONTAL },
+        { "flipped vertically", 0.0, SDL_FLIP_VERTICAL }
+    };
+    const SDL_FRect dst = { 8.0f, 8.0f, 16.0f, 16.0f };
+    int i, j;
+
+    /* The textures have the size of the destination in the first half of the passes, and are scaled in the second half */
+    for (i = 0; i < 2 * SDL_arraysize(formats); ++i) {
+        const SDL_PixelFormat format = formats[i % SDL_arraysize(formats)];
+        const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(format);
+        const int size = (i < SDL_arraysize(formats)) ? 16 : 4;
+        SDL_Surface *surface, *image;
+        SDL_Renderer *software = createFormatRenderer(format, 32, 32, &surface);
+        SDL_Texture *texture;
+
+        if (!software) {
+            return TEST_ABORTED;
+        }
+        image = SDL_CreateSurface(size, size, format);
+        SDLTest_AssertCheck(image != NULL, "Verify SDL_CreateSurface() result");
+        CHECK_FUNC(SDL_FillSurfaceRect, (image, NULL, SDL_MapSurfaceRGBA(image, 0xC0, 0x80, 0x20, 0x40)))
+        texture = SDL_CreateTextureFromSurface(software, image);
+        SDLTest_AssertCheck(texture && texture->format == format, "Validate the format of the texture, expected: %s, got: %s",
+                            SDL_GetPixelFormatName(format), SDL_GetPixelFormatName(texture ? texture->format : SDL_PIXELFORMAT_UNKNOWN));
+        SDL_DestroySurface(image);
+        CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_NONE))
+        CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_NEAREST))
+
+        for (j = 0; j < SDL_arraysize(copies); ++j) {
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0x10, 0x60, 0xF0, 0xFF))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &dst, copies[j].angle, NULL, copies[j].flip))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            checkPixel(surface, 16, 16, 0xC0, 0x80, 0x20, has_alpha ? 0x40 : 0xFF, 1, copies[j].name);
+            /* These are outside of the texture */
+            checkPixel(surface, 2, 2, 0x10, 0x60, 0xF0, 0xFF, 0, "the background");
+            if (copies[j].angle == 45.0) {
+                checkPixel(surface, 9, 9, 0x10, 0x60, 0xF0, 0xFF, 0, "the background at the top left corner of a texture that is rotated by 45 degrees");
+                checkPixel(surface, 22, 22, 0x10, 0x60, 0xF0, 0xFF, 0, "the background at the bottom right corner of a texture that is rotated by 45 degrees");
+            }
+        }
+
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4871,6 +4939,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareSetOutputWithTarget = {
     render_testSoftwareSetOutputWithTarget, "render_testSoftwareSetOutputWithTarget", "Tests setting the output of the software renderer with a render target", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestRotatedBlendModeNone = {
+    render_testRotatedBlendModeNone, "render_testRotatedBlendModeNone", "Tests rotated and flipped textures without blending", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4923,6 +4995,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareResizeWithTarget,
     &renderTestSoftwareLostWindowSurface,
     &renderTestSoftwareSetOutputWithTarget,
+    &renderTestRotatedBlendModeNone,
     &renderTestSoftware,
     NULL
 };

@@ -561,7 +561,9 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                          * mode modulates the colors with the alpha channel, a surface without an alpha mask needs
                          * to be created. This makes all source pixels opaque and the colors get copied correctly.
                          */
-                        SDL_Surface *src_rotated_rgb = SDL_CreateSurfaceFrom(src_rotated->w, src_rotated->h, src_rotated->format, src_rotated->pixels, src_rotated->pitch);
+                        const SDL_PixelFormatDetails *fmt = src_rotated->fmt;
+                        const SDL_PixelFormat format = SDL_GetPixelFormatForMasks(fmt->bits_per_pixel, fmt->Rmask, fmt->Gmask, fmt->Bmask, 0);
+                        SDL_Surface *src_rotated_rgb = SDL_CreateSurfaceFrom(src_rotated->w, src_rotated->h, format, src_rotated->pixels, src_rotated->pitch);
                         if (!src_rotated_rgb) {
                             result = false;
                         } else {
