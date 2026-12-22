@@ -1,0 +1,5 @@
+add_sdl_regression_test(gpu_webgpu
+    SOURCES regress_gpu_webgpu.c
+    CASES
+        index_buffer_offset
+)
