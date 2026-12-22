@@ -1566,7 +1566,8 @@ static void HIDAPI_DriverXboxOne_HandleSerialIDPacket(SDL_DriverXboxOne_Context 
     }
 
     for (i = 0; i < 14; ++i) {
-        SDL_uitoa(data[2 + i], &serial[i * 2], 16);
+        serial[i * 2] = '0';
+        SDL_uitoa(data[2 + i], &serial[i * 2 + (data[2 + i] < 0x10)], 16);
     }
     serial[i * 2] = '\0';
 

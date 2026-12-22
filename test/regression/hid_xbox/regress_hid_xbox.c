@@ -1171,6 +1171,21 @@ static void xboxone_early_chunk_end(void)
     }
 }
 
+static void xboxone_serial_with_zeros(void)
+{
+    static const Uint8 serial[16] = {
+        GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK,
+        0x30, 0x39, 0x07, 0x31, 0x00, 0x33, 0x33, 0x32, 0x33, 0x35, 0x34, 0x30, 0x33, 0x01
+    };
+    SDL_Joystick *joystick = OpenXboxOneController(0x02ea);
+
+    SendGIP(GIP_CMD_EXTENDED, SYSTEM, serial, sizeof(serial));
+    CHECK(SDL_GetJoystickSerial(joystick) != NULL);
+    if (SDL_GetJoystickSerial(joystick)) {
+        CHECK(SDL_strcmp(SDL_GetJoystickSerial(joystick), "3039073100333332333534303301") == 0);
+    }
+}
+
 /* Opens the first of the four buzzers of an Xbox 360 Big Button receiver */
 static SDL_Joystick *OpenBigButtonController(void)
 {
@@ -1324,6 +1339,7 @@ static const RegressionCase cases[] = {
     { "gip_padded_packets", gip_padded_packets },
     { "gip_long_type_name", gip_long_type_name },
     { "xboxone_early_chunk_end", xboxone_early_chunk_end },
+    { "xboxone_serial_with_zeros", xboxone_serial_with_zeros },
     { NULL, NULL }
 };
 
