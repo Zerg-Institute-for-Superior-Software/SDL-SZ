@@ -918,11 +918,18 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
 }
 
+typedef struct FindAudioDeviceByIndexData
+{
+    uint32_t device_index;
+    bool recording;
+} FindAudioDeviceByIndexData;
+
 static bool FindAudioDeviceByIndex(void *userdata, SDL_AudioDevice *device)
 {
-    const uint32_t idx = (uint32_t) (uintptr_t) userdata;
+    // PulseAudio numbers sinks and sources separately, so a sink and a source can have the same index.
+    const FindAudioDeviceByIndexData *data = (const FindAudioDeviceByIndexData *) userdata;
     const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
-    return (handle->device_index == idx);
+    return (device->recording == data->recording) && (handle->device_index == data->device_index);
 }
 
 static bool FindAudioDeviceByPath(void *userdata, SDL_AudioDevice *device)
@@ -956,7 +963,8 @@ static void HotplugCallback(pa_context *c, pa_subscription_event_type_t t, uint3
             PULSEAUDIO_pa_operation_unref(PULSEAUDIO_pa_context_get_source_info_by_index(pulseaudio_context, idx, SourceInfoCallback, NULL));
         } else if (removed && (sink || source)) {
             // removes we can handle just with the device index.
-            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, (void *)(uintptr_t)idx));
+            FindAudioDeviceByIndexData find_data = { idx, source };
+            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, &find_data));
         }
     }
     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);

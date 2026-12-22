@@ -1,0 +1,123 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Tests of the PulseAudio driver with the audio subsystem on top, against the server in fakepulse.c.
+   SDL_audio.c is included to get it into the list of drivers, whatever the library was built with. */
+
+#include "SDL_internal.h"
+
+#undef SDL_AUDIO_DRIVER_PULSEAUDIO
+#undef SDL_AUDIO_DRIVER_PULSEAUDIO_DYNAMIC
+#define SDL_AUDIO_DRIVER_PULSEAUDIO 1
+
+#include "audio/SDL_audio.c"
+#include "audio/pulseaudio/SDL_pulseaudio.c"
+
+#include "fakepulse.h"
+#include "regression.h"
+
+/* Waits for something that other threads do. Usually this takes a few milliseconds. */
+#define WAIT_FOR(cond)                                          \
+    do {                                                        \
+        int wait_i;                                             \
+        for (wait_i = 0; wait_i < 1000 && !(cond); wait_i++) {  \
+            SDL_PumpEvents();                                   \
+            SDL_Delay(5);                                       \
+        }                                                       \
+    } while (0)
+
+static void AddFakeDevice(FakePulseDevice *devices, const char *name, const char *description, uint32_t index)
+{
+    int i;
+
+    for (i = 0; devices[i].name; i++) {
+        REQUIRE(i < FAKEPULSE_MAX_DEVICES - 1);
+    }
+    devices[i].name = name;
+    devices[i].description = description;
+    devices[i].index = index;
+}
+
+/* A server with a sink and a source that are the defaults */
+static void SetupServer(void)
+{
+    AddFakeDevice(fakepulse.sinks, "sink.builtin", "Speakers", 0);
+    AddFakeDevice(fakepulse.sources, "source.builtin", "Microphone", 0);
+    fakepulse.default_sink = "sink.builtin";
+    fakepulse.default_source = "source.builtin";
+}
+
+static void InitAudio(void)
+{
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "pulseaudio", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS));
+}
+
+static SDL_AudioDeviceID FindDevice(bool recording, const char *description)
+{
+    SDL_AudioDeviceID result = 0;
+    SDL_AudioDeviceID *devices = recording ? SDL_GetAudioRecordingDevices(NULL) : SDL_GetAudioPlaybackDevices(NULL);
+    int i;
+
+    for (i = 0; devices && devices[i]; i++) {
+        const char *name = SDL_GetAudioDeviceName(devices[i]);
+        if (name && SDL_strcmp(name, description) == 0) {
+            result = devices[i];
+        }
+    }
+    SDL_free(devices);
+    return result;
+}
+
+static void remove_source_with_index_of_sink(void)
+{
+    static const char *sink_names[] = { "sink.1", "sink.2", "sink.3" };
+    static const char *source_names[] = { "source.1", "source.2", "source.3" };
+    int i;
+
+    SetupServer();
+    for (i = 0; i < SDL_arraysize(sink_names); i++) {
+        AddFakeDevice(fakepulse.sinks, sink_names[i], sink_names[i], i + 1);
+        AddFakeDevice(fakepulse.sources, source_names[i], source_names[i], i + 1);
+    }
+    InitAudio();
+
+    for (i = 0; i < SDL_arraysize(sink_names); i++) {
+        REQUIRE(FindDevice(false, sink_names[i]) != 0);
+        REQUIRE(FindDevice(true, source_names[i]) != 0);
+
+        FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SOURCE | PA_SUBSCRIPTION_EVENT_REMOVE, i + 1);
+        WAIT_FOR(!FindDevice(true, source_names[i]) || !FindDevice(false, sink_names[i]));
+        CHECK(FindDevice(true, source_names[i]) == 0);
+        CHECK(FindDevice(false, sink_names[i]) != 0);
+    }
+
+    for (i = 0; i < SDL_arraysize(sink_names); i++) {
+        FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_REMOVE, i + 1);
+        WAIT_FOR(!FindDevice(false, sink_names[i]));
+        CHECK(FindDevice(false, sink_names[i]) == 0);
+    }
+
+    CHECK(FindDevice(false, "Speakers") != 0);
+    CHECK(FindDevice(true, "Microphone") != 0);
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "remove_source_with_index_of_sink", remove_source_with_index_of_sink },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

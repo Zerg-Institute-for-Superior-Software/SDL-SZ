@@ -1,0 +1,48 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* A PulseAudio server and client library in one, controlled by the tests. */
+
+#ifndef fakepulse_h_
+#define fakepulse_h_
+
+#include <SDL3/SDL.h>
+#include <pulse/pulseaudio.h>
+
+/* A sink or a source. The two have separate index spaces, as on a real server. */
+typedef struct FakePulseDevice
+{
+    const char *name; /* NULL if this entry is unused */
+    const char *description;
+    uint32_t index;
+} FakePulseDevice;
+
+#define FAKEPULSE_MAX_DEVICES 8
+
+typedef struct FakePulseServer
+{
+    FakePulseDevice sinks[FAKEPULSE_MAX_DEVICES];
+    FakePulseDevice sources[FAKEPULSE_MAX_DEVICES];
+    const char *default_sink;
+    const char *default_source;
+} FakePulseServer;
+
+/* Hold the lock to change this once SDL is initialized. */
+extern FakePulseServer fakepulse;
+
+extern void FakePulse_Lock(void);
+extern void FakePulse_Unlock(void);
+
+/* Tells the clients about a change, for example PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW */
+extern void FakePulse_SendEvent(pa_subscription_event_type_t type, uint32_t index);
+
+#endif /* fakepulse_h_ */
