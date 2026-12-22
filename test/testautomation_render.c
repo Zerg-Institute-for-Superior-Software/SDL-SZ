@@ -6598,6 +6598,68 @@ static int SDLCALL render_testFlushInvalidRenderer(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a new color scale is used for everything that is drawn after it was set
+ *
+ * \sa SDL_SetRenderColorScale
+ */
+static int SDLCALL render_testColorScaleChange(void *arg)
+{
+    static const char *names[] = { "the point", "the line", "the rectangle", "the texture" };
+    static const struct
+    {
+        float scale;
+        int expected;
+    } rows[] = { { 1.0f, 50 }, { 3.0f, 150 }, { 0.5f, 25 }, { 0.5f, 25 }, { 1.0f, 50 } };
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(16, 4 * SDL_arraysize(rows), &surface);
+    SDL_Texture *texture;
+    int i, j;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = createPixelTexture(software, RENDER_COMPARE_FORMAT, 50, 50, 50, 255);
+
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+
+    /* Only the scale changes between the draw calls of a column, and everything is drawn at once at the end */
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 50, 50, 50, 255))
+    for (j = 0; j < SDL_arraysize(names); ++j) {
+        for (i = 0; i < SDL_arraysize(rows); ++i) {
+            const SDL_FRect rect = { j * 4.0f, i * 4.0f, 4.0f, 4.0f };
+
+            CHECK_FUNC(SDL_SetRenderColorScale, (software, rows[i].scale))
+            if (j == 0) {
+                CHECK_FUNC(SDL_RenderPoint, (software, rect.x, rect.y))
+            } else if (j == 1) {
+                CHECK_FUNC(SDL_RenderLine, (software, rect.x, rect.y, rect.x + 3.0f, rect.y))
+            } else if (j == 2) {
+                CHECK_FUNC(SDL_RenderFillRect, (software, &rect))
+            } else {
+                CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &rect))
+            }
+        }
+    }
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+
+    for (i = 0; i < SDL_arraysize(rows); ++i) {
+        for (j = 0; j < SDL_arraysize(names); ++j) {
+            char what[64];
+            /* The color modulation of a texture has 8 bits, so a scale above 1 can't make it brighter */
+            const int expected = (j == 3 && rows[i].scale > 1.0f) ? 50 : rows[i].expected;
+            SDL_snprintf(what, sizeof(what), "%s with color scale %g", names[j], rows[i].scale);
+            checkPixel(surface, j * 4, i * 4, expected, expected, expected, 255, 1, what);
+        }
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -6869,6 +6931,10 @@ static const SDLTest_TestCaseReference renderTestFlushInvalidRenderer = {
     render_testFlushInvalidRenderer, "render_testFlushInvalidRenderer", "Tests SDL_FlushRenderer with renderers that can't be used", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestColorScaleChange = {
+    render_testColorScaleChange, "render_testColorScaleChange", "Tests changing the color scale between draw calls", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -6950,6 +7016,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareRotatedFlip,
     &renderTestReadPixelsOutsideOutput,
     &renderTestFlushInvalidRenderer,
+    &renderTestColorScaleChange,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

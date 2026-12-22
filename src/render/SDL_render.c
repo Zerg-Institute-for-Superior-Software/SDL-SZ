@@ -539,7 +539,8 @@ static bool QueueCmdSetDrawColor(SDL_Renderer *renderer, SDL_FColor *color)
         color->r != renderer->last_queued_color.r ||
         color->g != renderer->last_queued_color.g ||
         color->b != renderer->last_queued_color.b ||
-        color->a != renderer->last_queued_color.a) {
+        color->a != renderer->last_queued_color.a ||
+        renderer->color_scale != renderer->last_queued_color_scale) {
         SDL_RenderCommand *cmd = AllocateRenderCommand(renderer);
         result = false;
 
@@ -553,6 +554,7 @@ static bool QueueCmdSetDrawColor(SDL_Renderer *renderer, SDL_FColor *color)
                 cmd->command = SDL_RENDERCMD_NO_OP;
             } else {
                 renderer->last_queued_color = *color;
+                renderer->last_queued_color_scale = renderer->color_scale;
                 renderer->color_queued = true;
             }
         }
