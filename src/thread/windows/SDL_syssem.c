@@ -100,16 +100,17 @@ static bool SDL_WaitSemaphoreTimeoutNS_atom(SDL_Semaphore *_sem, Sint64 timeoutN
     }
 
     if (timeoutNS == 0) {
-        count = sem->count;
-        if (count == 0) {
-            return false;
-        }
+        for (;;) {
+            count = sem->count;
+            if (count == 0) {
+                return false;
+            }
 
-        if (InterlockedCompareExchange(&sem->count, count - 1, count) == count) {
-            return true;
+            // If this fails, another thread has changed the count, and it may still be positive
+            if (InterlockedCompareExchange(&sem->count, count - 1, count) == count) {
+                return true;
+            }
         }
-
-        return false;
     }
 
     if (timeoutNS < 0) {

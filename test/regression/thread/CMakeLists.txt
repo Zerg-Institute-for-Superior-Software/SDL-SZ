@@ -19,3 +19,11 @@ if(SDL_THREAD_PTHREAD)
             no_memory_for_error_text
     )
 endif()
+
+if(WIN32)
+    add_sdl_regression_test(thread/windows
+        SOURCES regress_thread_windows.c
+        CASES
+            try_wait_during_change
+    )
+endif()
