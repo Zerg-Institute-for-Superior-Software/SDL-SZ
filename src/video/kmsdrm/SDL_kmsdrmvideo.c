@@ -1620,6 +1620,9 @@ static void KMSDRM_DestroySurfaces(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_DisplayData *dispdata = SDL_GetDisplayDriverDataForWindow(window);
     int ret;
 
+    // The display belongs to another window, or still to the TTY, if this one hasn't shown anything
+    const bool restore_display = (windata->bo || windata->next_bo);
+
     if (!windata->gs) {
         // They couldn't be created, or we've switched away to another VT
         return;
@@ -1630,7 +1633,7 @@ static void KMSDRM_DestroySurfaces(SDL_VideoDevice *_this, SDL_Window *window)
     /**********************************************/
     // KMSDRM_WaitPageflip(_this, windata);
 
-    if (viddata->is_atomic) {
+    if (viddata->is_atomic && restore_display) {
 
     /* TODO : Continue investigating why this doesn't work. We should do this instead
        of making the display plane point to the TTY console, which isn't there
@@ -1702,19 +1705,21 @@ static void KMSDRM_DestroySurfaces(SDL_VideoDevice *_this, SDL_Window *window)
     // original video mode and make it point to the original TTY buffer.
     /************************************************************************/
 
-    ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd, dispdata->crtc.crtc->crtc_id,
-                                dispdata->crtc.crtc->buffer_id, 0, 0, &dispdata->connector.connector->connector_id, 1,
-                                &dispdata->original_mode);
-
-    // If we failed to set the original mode, try to set the connector preferred mode.
-    if (ret && (dispdata->crtc.crtc->mode_valid == 0)) {
+    if (restore_display) {
         ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd, dispdata->crtc.crtc->crtc_id,
                                     dispdata->crtc.crtc->buffer_id, 0, 0, &dispdata->connector.connector->connector_id, 1,
                                     &dispdata->original_mode);
-    }
 
-    if (ret) {
-        SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO, "Could not restore CRTC");
+        // If we failed to set the original mode, try to set the connector preferred mode.
+        if (ret && (dispdata->crtc.crtc->mode_valid == 0)) {
+            ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd, dispdata->crtc.crtc->crtc_id,
+                                        dispdata->crtc.crtc->buffer_id, 0, 0, &dispdata->connector.connector->connector_id, 1,
+                                        &dispdata->original_mode);
+        }
+
+        if (ret) {
+            SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO, "Could not restore CRTC");
+        }
     }
 
     /***************************/

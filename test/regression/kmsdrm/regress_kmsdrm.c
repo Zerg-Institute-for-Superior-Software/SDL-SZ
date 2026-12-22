@@ -573,6 +573,36 @@ static void cursor_with_two_windows(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* Some apps have a second OpenGL window just for another context and never show a frame in it. */
+static void unshown_window(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window, *second;
+        SDL_GLContext context;
+
+        Init((SwapMethod)method);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].w, 640);
+
+        second = CreateWindow(SDL_WINDOW_OPENGL);
+        SDL_DestroyWindow(second);
+        CHECK_INT(fakekms.screens[0].frame, fakekms.num_frames);
+        CHECK_INT(fakekms.screens[0].w, 640);
+
+        /* The first window has shown just one frame, but the text console returns after it. */
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        CHECK_INT(fakekms.screens[0].frame, 0);
+        CHECK_INT(fakekms.screens[0].w, FAKEKMS_CONSOLE_W);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -583,6 +613,7 @@ int main(int argc, char *argv[])
         { "vt_switch_with_plain_window", vt_switch_with_plain_window },
         { "failed_window_creation", failed_window_creation },
         { "cursor_with_two_windows", cursor_with_two_windows },
+        { "unshown_window", unshown_window },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
