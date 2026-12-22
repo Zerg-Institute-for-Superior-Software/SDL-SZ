@@ -167,8 +167,23 @@ static int jackBufferSizeCallback(jack_nframes_t nframes, void *arg)
     //SDL_Log("JACK Buffer Size Callback! %d", (int) nframes);
     SDL_AudioDevice *device = (SDL_AudioDevice *) arg;
     SDL_AudioSpec newspec;
+
+    SDL_LockMutex(device->lock);  // don't let the device play until iobuffer has the new size, too.
+
     SDL_copyp(&newspec, &device->spec);
-    if (!SDL_AudioDeviceFormatChanged(device, &newspec, (int) nframes)) {
+    bool okay = SDL_AudioDeviceFormatChangedAlreadyLocked(device, &newspec, (int) nframes);
+
+    if (!device->recording) {
+        SDL_free(device->hidden->iobuffer);
+        device->hidden->iobuffer = (float *)SDL_calloc(1, device->buffer_size);
+        if (!device->hidden->iobuffer) {
+            okay = false;
+        }
+    }
+
+    SDL_UnlockMutex(device->lock);
+
+    if (!okay) {
         SDL_AudioDeviceDisconnected(device);
     }
     return 0;
