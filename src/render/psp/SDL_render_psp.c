@@ -612,14 +612,39 @@ static void TextureActivate(SDL_Texture *texture)
 static bool PSP_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                            const SDL_Rect *rect, void **pixels, int *pitch);
 
+static void UpdateSwizzledTexture(PSP_TextureData *psp_texture, const SDL_Rect *rect, const Uint8 *src, int pitch)
+{
+    const int bpp = psp_texture->bits >> 3;
+    const int left = rect->x * bpp;
+    const int right = left + rect->w * bpp;
+    int x, y, length;
+
+    for (y = rect->y; y < rect->y + rect->h; ++y) {
+        // Start of the row in the first block
+        Uint8 *dst = (Uint8 *)psp_texture->data + (y / 8) * psp_texture->pitch * 8 + (y % 8) * 16;
+
+        for (x = left; x < right; x += length) {
+            length = SDL_min(16 - (x % 16), right - x);
+            SDL_memcpy(dst + (x / 16) * 128 + (x % 16), src + (x - left), length);
+        }
+        src += pitch;
+    }
+}
+
 static bool PSP_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                              const SDL_Rect *rect, const void *pixels, int pitch)
 {
-    /*  PSP_TextureData *psp_texture = (PSP_TextureData *) texture->internal; */
+    PSP_TextureData *psp_texture = (PSP_TextureData *)texture->internal;
     const Uint8 *src;
     Uint8 *dst;
     int row, length, dpitch;
     src = pixels;
+
+    if (psp_texture->swizzled) {
+        UpdateSwizzledTexture(psp_texture, rect, src, pitch);
+        sceKernelDcacheWritebackAll();
+        return true;
+    }
 
     PSP_LockTexture(renderer, texture, rect, (void **)&dst, &dpitch);
     length = rect->w * SDL_BYTESPERPIXEL(texture->format);

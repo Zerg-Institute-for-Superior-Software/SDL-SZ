@@ -15,6 +15,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
         CASES
             small_textures
             small_render_targets
+            update_drawn_texture
     )
     # size_t is an int on the PSP
     target_compile_options(regress_psp_render PRIVATE -Wno-format)

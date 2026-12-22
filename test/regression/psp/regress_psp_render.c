@@ -288,9 +288,66 @@ static void small_render_targets(void)
     DestroyRenderer();
 }
 
+static void CheckUpdates(SDL_Texture *texture, const char *name)
+{
+    const int w = texture->w;
+    const int h = texture->h;
+    const SDL_Rect rects[] = {
+        { 0, 0, w, h },
+        { 3, 5, w / 2, h / 2 },
+        { 0, h / 2 - 1, w, 2 },
+        { w / 3, 0, 1, h },
+        { w - 1, h - 1, 1, 1 },
+    };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(rects); ++i) {
+        UpdateTexture(texture, rects[i].x, rects[i].y, rects[i].w, rects[i].h, i + 2);
+        DrawTexture(texture);
+        CheckTexture(name, texture->format, w, h);
+    }
+}
+
+/* The renderer changes the layout of the pixels when it draws a texture for the first time */
+static void update_drawn_texture(void)
+{
+    static const SDL_Point sizes[] = { { 64, 64 }, { 40, 24 }, { 8, 16 }, { 300, 200 } };
+    int i, j;
+
+    CreateRenderer();
+    for (i = 0; i < (int)SDL_arraysize(formats); ++i) {
+        for (j = 0; j < (int)SDL_arraysize(sizes); ++j) {
+            const int w = sizes[j].x;
+            const int h = sizes[j].y;
+            SDL_Texture *texture;
+            SDL_Texture *big[2];
+
+            texture = CreateTexture(formats[i], SDL_TEXTUREACCESS_STATIC, w, h);
+            UpdateTexture(texture, 0, 0, w, h, 1);
+            FillScreen(0, 0, 0);
+            DrawTexture(texture);
+            CheckTexture("static texture", formats[i], w, h);
+            CheckUpdates(texture, "static texture");
+            SDL_DestroyTexture(texture);
+
+            texture = CreateTexture(formats[i], SDL_TEXTUREACCESS_TARGET, w, h);
+            UpdateTexture(texture, 0, 0, w, h, 1);
+            SpillTargets(big);
+            CHECK(!IsInVram(texture));
+            FillScreen(0, 0, 0);
+            CheckUpdates(texture, "render target in system memory");
+            SDL_DestroyTexture(big[0]);
+            SDL_DestroyTexture(big[1]);
+            SDL_DestroyTexture(texture);
+        }
+    }
+    DestroyRenderer();
+}
+
 static const RegressionCase cases[] = {
     { "small_textures", small_textures },
     { "small_render_targets", small_render_targets },
+    { "update_drawn_texture", update_drawn_texture },
     { NULL, NULL }
 };
 
