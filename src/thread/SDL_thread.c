@@ -123,17 +123,37 @@ bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback dest
 
 void SDL_CleanupTLS(void)
 {
-    SDL_TLSData *storage;
+    SDL_TLSData *storage = SDL_SYS_GetTLSData();
+    bool found = true;
 
-    // Cleanup the storage for the current thread
-    storage = SDL_SYS_GetTLSData();
-    if (storage) {
-        int i;
-        for (i = 0; i < storage->limit; ++i) {
-            if (storage->array[i].destructor) {
-                storage->array[i].destructor(storage->array[i].data);
+    /* A destructor may call any SDL function, which can set new values and move the storage.
+     * Repeat this until all values are gone, but give up if a destructor always sets another one.
+     */
+    for (int pass = 0; found && pass < TLS_MAX_CLEANUP_PASSES; ++pass) {
+        found = false;
+        for (int i = 0; storage && i < storage->limit; ++i) {
+            void *data = storage->array[i].data;
+            SDL_TLSDestructorCallback destructor = storage->array[i].destructor;
+
+            // Setting a value to NULL is no reason to call its destructor again
+            if (!destructor || (pass > 0 && !data)) {
+                continue;
+            }
+            found = true;
+
+            // The destructor can still get its own value, but it's gone for the ones that follow
+            storage->array[i].destructor = NULL;
+            destructor(data);
+
+            storage = SDL_SYS_GetTLSData();
+            if (storage && i < storage->limit && !storage->array[i].destructor && storage->array[i].data == data) {
+                storage->array[i].data = NULL;
             }
         }
+    }
+
+    // Cleanup the storage for the current thread
+    if (storage) {
         SDL_SYS_SetTLSData(NULL);
         SDL_free(storage);
         (void)SDL_AtomicDecRef(&SDL_tls_allocated);

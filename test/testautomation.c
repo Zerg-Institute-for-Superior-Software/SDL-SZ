@@ -46,6 +46,7 @@ static SDLTest_TestSuiteReference *testSuites[] = {
     &stdlibTestSuite,
     &storageTestSuite,
     &surfaceTestSuite,
+    &threadTestSuite,
     &timeTestSuite,
     &timerTestSuite,
     &videoTestSuite,
