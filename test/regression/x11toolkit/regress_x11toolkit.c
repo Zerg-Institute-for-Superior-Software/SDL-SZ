@@ -21,6 +21,10 @@
 
 #include "regression.h"
 
+/* 40 times U+1F3AE, 4 bytes each */
+#define EMOJI_5  "\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE"
+#define EMOJI_40 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5
+
 typedef void (*UserStep)(SDL_ToolkitWindowX11 *window);
 
 /* What the user does with the box, one step whenever it has handled all events. NULL ends the list. */
@@ -181,8 +185,136 @@ static void tab_without_default_button(void)
     CHECK(user_closed_box);
 }
 
+#ifdef HAVE_FRIBIDI_H
+
+/* An allocator that notices writes behind the blocks from SDL_calloc() */
+#define GUARD_SIZE 1024
+
+static struct
+{
+    unsigned char *mem;
+    size_t size;
+} guarded[64];
+
+static int damaged_blocks;
+
+/* Looks behind one block, or behind all that are in use if mem is NULL. Returns the damage found so far. */
+static int CheckGuards(const void *mem)
+{
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(guarded); ++i) {
+        if (guarded[i].mem && (!mem || guarded[i].mem == mem)) {
+            for (j = 0; j < GUARD_SIZE && guarded[i].mem[guarded[i].size + j] == 0xC5; ++j) {
+            }
+            if (j < GUARD_SIZE) {
+                ++damaged_blocks;
+            }
+            if (mem) {
+                guarded[i].mem = NULL;
+            }
+        }
+    }
+    return damaged_blocks;
+}
+
+static void *SDLCALL GuardedCalloc(size_t nmemb, size_t size)
+{
+    int i;
+    unsigned char *mem = (unsigned char *)calloc(1, nmemb * size + GUARD_SIZE);
+
+    if (mem) {
+        memset(mem + nmemb * size, 0xC5, GUARD_SIZE);
+        for (i = 0; i < SDL_arraysize(guarded); ++i) {
+            if (!guarded[i].mem) {
+                guarded[i].mem = mem;
+                guarded[i].size = nmemb * size;
+                break;
+            }
+        }
+    }
+    return mem;
+}
+
+static void SDLCALL GuardedFree(void *mem)
+{
+    if (mem) {
+        CheckGuards(mem);
+        free(mem);
+    }
+}
+
+/* Left to right text keeps its order, and every other part of SDL replaces invalid UTF-8 with U+FFFD. */
+static void CheckLeftToRightText(SDL_FriBidi *fribidi, const char *text, size_t length)
+{
+    char expected[1024];
+    char *copy = SDL_strdup(text);
+    char *end = expected;
+    char *result;
+    const char *src = text;
+    size_t remaining = length;
+    Uint32 cp;
+
+    while ((cp = SDL_StepUTF8(&src, &remaining)) != 0) {
+        end = SDL_UCS4ToUTF8(cp, end);
+    }
+    *end = '\0';
+
+    result = SDL_FriBidi_Process(fribidi, copy, (ssize_t)length, true, NULL);
+    REQUIRE(result != NULL);
+    CHECK_INT(strlen(result), strlen(expected));
+    CHECK(strcmp(result, expected) == 0);
+    SDL_free(result);
+    SDL_free(copy);
+}
+
+static void fribidi_invalid_utf8(void)
+{
+    static const char emoji[] = EMOJI_40;
+    static const char cut_line[] = "name \xF0\x9F\nnext line";
+    char hebrew[] = "\xD7\x90\xD7\x91\xD7\x92";
+    SDL_FriBidi *fribidi;
+    char *result;
+
+    REQUIRE(SDL_SetMemoryFunctions(malloc, GuardedCalloc, realloc, GuardedFree));
+
+    fribidi = SDL_FriBidi_Create();
+    if (!fribidi) {
+        SKIP("libfribidi is missing");
+    }
+
+    /* Valid text */
+    CheckLeftToRightText(fribidi, emoji, strlen(emoji));
+    CheckLeftToRightText(fribidi, "", 0);
+    result = SDL_FriBidi_Process(fribidi, hebrew, -1, true, NULL);
+    CHECK(result && strcmp(result, "\xD7\x92\xD7\x91\xD7\x90") == 0);
+    SDL_free(result);
+    CHECK_INT(CheckGuards(NULL), 0);
+
+    /* The end of a longer text, cut in the middle of its first character */
+    CheckLeftToRightText(fribidi, emoji + 1, strlen(emoji + 1));
+    CheckLeftToRightText(fribidi, emoji + 2, strlen(emoji + 2));
+    CheckLeftToRightText(fribidi, emoji + 3, strlen(emoji + 3));
+
+    /* A line that ends in the middle of a character */
+    CheckLeftToRightText(fribidi, cut_line, 7);
+    CHECK_INT(CheckGuards(NULL), 0);
+
+    SDL_FriBidi_Destroy(fribidi);
+}
+
+#else
+
+static void fribidi_invalid_utf8(void)
+{
+    SKIP("SDL was built without FriBidi");
+}
+
+#endif /* HAVE_FRIBIDI_H */
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
+    { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
     { NULL, NULL }
 };
 

@@ -6,4 +6,5 @@ add_sdl_regression_test(x11toolkit
     SOURCES regress_x11toolkit.c
     CASES
         tab_without_default_button
+        fribidi_invalid_utf8
 )

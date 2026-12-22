@@ -29,7 +29,6 @@
 #include <fribidi.h>
 
 typedef FriBidiStrIndex (*SDL_FriBidiUnicodeToCharset)(FriBidiCharSet, const FriBidiChar *, FriBidiStrIndex, char *);
-typedef FriBidiStrIndex (*SDL_FriBidiCharsetToUnicode)(FriBidiCharSet, const char *, FriBidiStrIndex, FriBidiChar *);
 typedef void (*SDL_FriBidiGetBidiTypes)(const FriBidiChar *, const FriBidiStrIndex, FriBidiCharType *);
 typedef FriBidiParType (*SDL_FriBidiGetParDirection)(const FriBidiCharType *, const FriBidiStrIndex);
 typedef FriBidiLevel (*SDL_FriBidiGetParEmbeddingLevels)(const FriBidiCharType *, const FriBidiStrIndex, FriBidiParType *, FriBidiLevel *);
@@ -41,7 +40,6 @@ typedef FriBidiLevel (*SDL_FriBidiReorderLine)(FriBidiFlags flags, const FriBidi
 typedef struct SDL_FriBidi {
     SDL_SharedObject *lib;
     SDL_FriBidiUnicodeToCharset unicode_to_charset;
-    SDL_FriBidiCharsetToUnicode charset_to_unicode;
     SDL_FriBidiGetBidiTypes get_bidi_types;
     SDL_FriBidiGetParDirection get_par_direction;
     SDL_FriBidiGetParEmbeddingLevels get_par_embedding_levels;
