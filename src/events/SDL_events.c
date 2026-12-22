@@ -1331,7 +1331,7 @@ bool SDL_HasEvents(Uint32 minType, Uint32 maxType)
         if (SDL_EventQ.active) {
             for (SDL_EventEntry *entry = SDL_EventQ.head; entry; entry = entry->next) {
                 const Uint32 type = entry->event.type;
-                if (minType <= type && type <= maxType) {
+                if (minType <= type && type <= maxType && type != SDL_EVENT_POLL_SENTINEL) {
                     found = true;
                     break;
                 }

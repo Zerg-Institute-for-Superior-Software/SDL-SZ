@@ -496,6 +496,49 @@ static int SDLCALL events_readdEventWatchInWatch(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Checks that the end of a poll cycle does not count as an event
+ *
+ * \sa SDL_HasEvent
+ * \sa SDL_HasEvents
+ *
+ */
+static int SDLCALL events_hasEventsAfterWait(void *arg)
+{
+    SDL_Event event;
+    int count;
+    bool result;
+
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    SDL_zero(event);
+    event.type = SDL_EVENT_USER;
+    SDL_PushEvent(&event);
+    result = SDL_WaitEvent(&event);
+    SDLTest_AssertCheck(result && event.type == SDL_EVENT_USER, "Check that SDL_WaitEvent() returns the user event");
+
+    /* SDL_WaitEvent() may have got other events, but leave what SDL uses internally in the queue */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_POLL_SENTINEL - 1);
+    SDL_FlushEvents(SDL_EVENT_POLL_SENTINEL + 1, SDL_EVENT_LAST);
+
+    count = SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDLTest_AssertCheck(count == 0, "Check number of events in the queue, expected: 0, got: %d", count);
+    result = SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDLTest_AssertCheck(!result, "Check SDL_HasEvents() for an empty queue, expected: false, got: %s", result ? "true" : "false");
+
+    event.type = SDL_EVENT_USER;
+    SDL_PushEvent(&event);
+    result = SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDLTest_AssertCheck(result, "Check SDL_HasEvents() for a queue with a user event, expected: true, got: %s", result ? "true" : "false");
+    result = SDL_HasEvent(SDL_EVENT_USER);
+    SDLTest_AssertCheck(result, "Check SDL_HasEvent(SDL_EVENT_USER), expected: true, got: %s", result ? "true" : "false");
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Events test cases */
@@ -523,6 +566,10 @@ static const SDLTest_TestCaseReference eventsTest_readdEventWatchInWatch = {
     events_readdEventWatchInWatch, "events_readdEventWatchInWatch", "Removes an event watch in another one after it was removed and added again", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference eventsTest_hasEventsAfterWait = {
+    events_hasEventsAfterWait, "events_hasEventsAfterWait", "Checks that the end of a poll cycle does not count as an event", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference eventsTest_mainThreadCallbacks = {
     events_mainThreadCallbacks, "events_mainThreadCallbacks", "Run callbacks on the main thread", TEST_ENABLED
 };
@@ -535,6 +582,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_removeEventWatchNested,
     &eventsTest_removeEventWatchInFilter,
     &eventsTest_readdEventWatchInWatch,
+    &eventsTest_hasEventsAfterWait,
     &eventsTest_mainThreadCallbacks,
     NULL
 };
