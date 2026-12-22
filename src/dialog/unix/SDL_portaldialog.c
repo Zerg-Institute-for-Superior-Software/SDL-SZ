@@ -51,6 +51,15 @@ typedef struct {
     char *match_rule;
 } SignalCallback;
 
+static void DBus_FreeSignalCallback(void *data)
+{
+    SignalCallback *signal_data = (SignalCallback *)data;
+
+    SDL_free(signal_data->match_rule);
+    SDL_free((void *)signal_data->path);
+    SDL_free(signal_data);
+}
+
 static bool IsValidUTF8(const char *str)
 {
     size_t length = SDL_strlen(str);
@@ -309,8 +318,8 @@ invalid_response:
         signal_data->callback(signal_data->userdata, NULL, -1);
 
 done:
-        dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data);
         dbus->bus_remove_match(conn, signal_data->match_rule, NULL);
+        dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data); // This frees signal_data
 
         if (path) {
             for (size_t i = 0; i < current; ++i) {
@@ -318,9 +327,6 @@ done:
             }
             SDL_free(path);
         }
-        SDL_free(signal_data->match_rule);
-        SDL_free((void *)signal_data->path);
-        SDL_free(signal_data);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -579,7 +585,7 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
              the message if it is sent before we register the filter.
     */
     dbus->connection_add_filter(dbus->session_conn,
-                                &DBus_MessageFilter, data, NULL);
+                                &DBus_MessageFilter, data, DBus_FreeSignalCallback);
     dbus->connection_flush(dbus->session_conn);
 
 cleanup:

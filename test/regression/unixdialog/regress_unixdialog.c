@@ -551,6 +551,67 @@ static void portal_bus_ends(void)
     SDL_Quit();
 }
 
+/* The number of memory blocks that SDL uses */
+static SDL_AtomicInt num_blocks;
+
+static void *count_block(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_blocks, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    return count_block(malloc(size));
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    return count_block(calloc(count, size));
+}
+
+static void *SDLCALL counting_realloc(void *mem, size_t size)
+{
+    return mem ? realloc(mem, size) : counting_malloc(size);
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_blocks, -1);
+    }
+    free(mem);
+}
+
+/* The application quits while the user looks at a dialog */
+static void portal_quit_with_open_dialog(void)
+{
+    int blocks = 0;
+    int dialogs;
+
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+    /* The first time shows what SDL keeps until the process ends */
+    for (dialogs = -1; dialogs < 3; ++dialogs) {
+        int i;
+
+        start();
+        open_and_choose("file:///tmp/1", NULL);
+        SDL_zero(result);
+        for (i = 0; i < dialogs; ++i) {
+            SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, NULL, false);
+        }
+        stop();
+        match_rule_count = 0;
+        CHECK_INT(result.count, 0);
+        if (dialogs < 0) {
+            blocks = SDL_GetAtomicInt(&num_blocks);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_blocks), blocks);
+    }
+}
+
 static void check_driver_unsupported(void)
 {
     const int dialogs = portal_dialogs;
@@ -697,6 +758,7 @@ static const RegressionCase cases[] = {
     { "portal_match_rules", portal_match_rules },
     { "portal_save_name", portal_save_name },
     { "portal_bus_ends", portal_bus_ends },
+    { "portal_quit_with_open_dialog", portal_quit_with_open_dialog },
     { "driver_hint", driver_hint },
     { "zenity_ignored_filter_count", zenity_ignored_filter_count },
     { "zenity_all_files", zenity_all_files },
