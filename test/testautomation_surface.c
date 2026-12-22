@@ -8170,6 +8170,45 @@ static int SDLCALL surface_testScaleColorkey(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests scaling surfaces without pixels, they keep the format and get the new size
+ */
+static int SDLCALL surface_testScaleNULLPixels(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_ARGB4444, SDL_PIXELFORMAT_RGBA64,
+        SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8
+    };
+    const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const SDL_Point sizes[] = { { 7, 5 }, { 40, 30 }, { 2, 1 }, { 16, 16 } };
+    SDL_Surface *surface, *scaled;
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        surface = SDL_CreateSurfaceFrom(16, 16, formats[i], NULL, 0);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(%s)", SDL_GetPixelFormatName(formats[i]));
+        if (!surface) {
+            continue;
+        }
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            for (k = 0; k < SDL_arraysize(sizes); ++k) {
+                scaled = SDL_ScaleSurface(surface, sizes[k].x, sizes[k].y, modes[j]);
+                SDLTest_AssertCheck(scaled != NULL, "SDL_ScaleSurface(%s, %d, %d, %d)", SDL_GetPixelFormatName(formats[i]), sizes[k].x, sizes[k].y, (int)modes[j]);
+                if (scaled) {
+                    SDLTest_AssertCheck(scaled->w == sizes[k].x && scaled->h == sizes[k].y && scaled->format == formats[i] && scaled->pixels == NULL,
+                                        "Expected: %dx%d %s without pixels, got: %dx%d %s %s pixels",
+                                        sizes[k].x, sizes[k].y, SDL_GetPixelFormatName(formats[i]),
+                                        scaled->w, scaled->h, SDL_GetPixelFormatName(scaled->format), scaled->pixels ? "with" : "without");
+                    SDL_DestroySurface(scaled);
+                }
+            }
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -8663,6 +8702,10 @@ static const SDLTest_TestCaseReference surfaceTestScaleColorkey = {
     surface_testScaleColorkey, "surface_testScaleColorkey", "Test scaling surfaces with a colorkey.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestScaleNULLPixels = {
+    surface_testScaleNULLPixels, "surface_testScaleNULLPixels", "Test scaling surfaces without pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -8769,6 +8812,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestPremultiplyAlpha,
     &surfaceTestScale,
     &surfaceTestScaleColorkey,
+    &surfaceTestScaleNULLPixels,
     &surfaceTest16BitTo32Bit,
     NULL
 };

@@ -2605,6 +2605,7 @@ SDL_Surface *SDL_ScaleSurface(SDL_Surface *surface, int width, int height, SDL_S
 
     SDL_Surface *scaled;
     if (scaleMode != SDL_SCALEMODE_LINEAR ||
+        (!surface->pixels && !SDL_MUSTLOCK(surface)) ||
         !SDL_ISPIXELFORMAT_ALPHA(surface->format) ||
         (surface->map.info.flags & (SDL_COPY_BLEND_PREMULTIPLIED | SDL_COPY_ADD_PREMULTIPLIED))) {
         scaled = SDL_ScaleSurfaceInternal(surface, width, height, scaleMode);
