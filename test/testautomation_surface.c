@@ -8209,6 +8209,44 @@ static int SDLCALL surface_testScaleNULLPixels(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests linear scaling with sizes where twice the size isn't a valid int
+ */
+static int SDLCALL surface_testScaleHugeSize(void *arg)
+{
+    const struct
+    {
+        int src_w, src_h, w, h;
+    } sizes[] = {
+        { 4, 4, 0x40000000, 1 },
+        { 4, 4, 1, 0x40000001 },
+        { 4, 4, 0x20000000, 1 },
+        { SDL_MAX_SINT32, 1, 1, 1 },
+        { 1, SDL_MAX_SINT32, 1, 1 },
+        { SDL_MAX_SINT32, 1, SDL_MAX_SINT32, 1 }
+    };
+    SDL_Surface *surface, *scaled;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        /* These surfaces have no pixels, so they don't need any memory */
+        surface = SDL_CreateSurfaceFrom(sizes[i].src_w, sizes[i].src_h, SDL_PIXELFORMAT_RGB332, NULL, 0);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(%d, %d)", sizes[i].src_w, sizes[i].src_h);
+        if (!surface) {
+            continue;
+        }
+        scaled = SDL_ScaleSurface(surface, sizes[i].w, sizes[i].h, SDL_SCALEMODE_LINEAR);
+        SDLTest_AssertCheck(scaled != NULL, "SDL_ScaleSurface(%d, %d)", sizes[i].w, sizes[i].h);
+        if (scaled) {
+            SDLTest_AssertCheck(scaled->w == sizes[i].w && scaled->h == sizes[i].h, "Size, expected: %dx%d, got: %dx%d", sizes[i].w, sizes[i].h, scaled->w, scaled->h);
+            SDL_DestroySurface(scaled);
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -8706,6 +8744,10 @@ static const SDLTest_TestCaseReference surfaceTestScaleNULLPixels = {
     surface_testScaleNULLPixels, "surface_testScaleNULLPixels", "Test scaling surfaces without pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestScaleHugeSize = {
+    surface_testScaleHugeSize, "surface_testScaleHugeSize", "Test linear scaling with huge sizes.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -8813,6 +8855,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestScale,
     &surfaceTestScaleColorkey,
     &surfaceTestScaleNULLPixels,
+    &surfaceTestScaleHugeSize,
     &surfaceTest16BitTo32Bit,
     NULL
 };

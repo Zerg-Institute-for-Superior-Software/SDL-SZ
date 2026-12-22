@@ -2485,10 +2485,10 @@ static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, in
     }
 
     if (scaleMode == SDL_SCALEMODE_LINEAR &&
-        (surface->w > (width * 2) || surface->h > (height * 2)) && width > 0 && height > 0) {
+        (surface->w > ((Sint64)width * 2) || surface->h > ((Sint64)height * 2)) && width > 0 && height > 0) {
         // Reduce width and height in steps to preserve image quality
-        int step_width = SDL_max(width, (surface->w + 1) / 2);
-        int step_height = SDL_max(height, (surface->h + 1) / 2);
+        int step_width = SDL_max(width, surface->w - surface->w / 2);
+        int step_height = SDL_max(height, surface->h - surface->h / 2);
         SDL_Surface *scaled = SDL_ScaleSurfaceInternal(surface, step_width, step_height, scaleMode);
         if (!scaled) {
             return NULL;
