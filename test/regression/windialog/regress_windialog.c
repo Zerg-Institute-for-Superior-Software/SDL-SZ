@@ -1,0 +1,168 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The dialog object is a fake that remembers its settings and acts as if the user cancelled, so no dialog is shown. */
+#include "SDL_internal.h"
+
+#include "core/windows/SDL_windows.h"
+#include <objbase.h>
+
+static HRESULT WINAPI FakeCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, void **object);
+#define CoCreateInstance FakeCoCreateInstance
+#include "../../../src/dialog/windows/SDL_windowsdialog.c"
+#undef CoCreateInstance
+
+#include "regression.h"
+
+static WCHAR dialog_folder[1024];
+static WCHAR dialog_file[1024];
+
+static HRESULT STDMETHODCALLTYPE Fake_QueryInterface(IFileDialog2 *This, REFIID iid, void **object)
+{
+    (void)iid;
+    *object = This;
+    return S_OK;
+}
+
+static ULONG STDMETHODCALLTYPE Fake_Release(IFileDialog2 *This)
+{
+    (void)This;
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE Fake_Show(IFileDialog2 *This, HWND owner)
+{
+    (void)This;
+    (void)owner;
+    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+}
+
+static HRESULT STDMETHODCALLTYPE Fake_SetOptions(IFileDialog2 *This, FILEOPENDIALOGOPTIONS options)
+{
+    (void)This;
+    (void)options;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Fake_GetOptions(IFileDialog2 *This, FILEOPENDIALOGOPTIONS *options)
+{
+    (void)This;
+    *options = 0;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Fake_SetFolder(IFileDialog2 *This, IShellItem *item)
+{
+    LPWSTR path = NULL;
+
+    (void)This;
+    REQUIRE(SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &path)));
+    SDL_wcslcpy(dialog_folder, path, SDL_arraysize(dialog_folder));
+    CoTaskMemFree(path);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Fake_SetFileName(IFileDialog2 *This, LPCWSTR name)
+{
+    (void)This;
+    SDL_wcslcpy(dialog_file, name, SDL_arraysize(dialog_file));
+    return S_OK;
+}
+
+static IFileDialog2Vtbl fake_vtbl;
+static IFileDialog2 fake_dialog;
+
+static HRESULT WINAPI FakeCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, void **object)
+{
+    (void)clsid;
+    (void)outer;
+    (void)context;
+    (void)iid;
+    fake_vtbl.QueryInterface = Fake_QueryInterface;
+    fake_vtbl.Release = Fake_Release;
+    fake_vtbl.Show = Fake_Show;
+    fake_vtbl.SetOptions = Fake_SetOptions;
+    fake_vtbl.GetOptions = Fake_GetOptions;
+    fake_vtbl.SetFolder = Fake_SetFolder;
+    fake_vtbl.SetFileName = Fake_SetFileName;
+    fake_dialog.lpVtbl = &fake_vtbl;
+    *object = &fake_dialog;
+    return S_OK;
+}
+
+static void SDLCALL dialog_callback(void *userdata, const char * const *files, int filter)
+{
+    (void)filter;
+    CHECK(files && !files[0]);
+    ++*(int *)userdata;
+}
+
+/* Opens a dialog at a folder with something appended, and checks which folder and file name it starts with */
+static void check_location(SDL_FileDialogType type, const WCHAR *folder, const char *suffix, bool forward_slashes, const WCHAR *expected_file)
+{
+    char *location = NULL;
+    char *folder_utf8 = WIN_StringToUTF8W(folder);
+    int calls = 0;
+
+    SDL_asprintf(&location, "%s%s", folder_utf8, suffix);
+    REQUIRE(location != NULL);
+    for (char *c = location; forward_slashes && *c; ++c) {
+        if (*c == '\\') {
+            *c = '/';
+        }
+    }
+
+    dialog_folder[0] = L'\0';
+    dialog_file[0] = L'\0';
+    CHECK(windows_ShowModernFileFolderDialog(type, location, NULL, false, dialog_callback, &calls, NULL, NULL, NULL, NULL, 0));
+    CHECK_INT(calls, 1);
+    CHECK(SDL_wcscasecmp(dialog_folder, folder) == 0);
+    CHECK(SDL_wcscmp(dialog_file, expected_file) == 0);
+    if (SDL_wcscasecmp(dialog_folder, folder) != 0 || SDL_wcscmp(dialog_file, expected_file) != 0) {
+        printf("location '%s': folder '%ls', file '%ls'\n", location, dialog_folder, dialog_file);
+    }
+    SDL_free(location);
+    SDL_free(folder_utf8);
+}
+
+static void forward_slashes(void)
+{
+    WCHAR folder[MAX_PATH];
+    int i;
+
+    /* Any folder that exists and that isn't the root of a drive */
+    REQUIRE(GetSystemDirectoryW(folder, SDL_arraysize(folder)) > 3);
+
+    for (i = 0; i < 2; ++i) {
+        const bool forward = (i == 1);
+        check_location(SDL_FILEDIALOG_OPENFILE, folder, "\\", forward, L"");
+        check_location(SDL_FILEDIALOG_OPENFILE, folder, "\\file.txt", forward, L"file.txt");
+        check_location(SDL_FILEDIALOG_SAVEFILE, folder, "\\", forward, L"");
+        check_location(SDL_FILEDIALOG_SAVEFILE, folder, "\\file.txt", forward, L"file.txt");
+        check_location(SDL_FILEDIALOG_OPENFOLDER, folder, "", forward, L"");
+        check_location(SDL_FILEDIALOG_OPENFOLDER, folder, "\\", forward, L"");
+    }
+
+    /* Both kinds in one path */
+    check_location(SDL_FILEDIALOG_OPENFILE, folder, "/file.txt", false, L"file.txt");
+    check_location(SDL_FILEDIALOG_OPENFOLDER, folder, "/", false, L"");
+}
+
+static const RegressionCase cases[] = {
+    { "forward_slashes", forward_slashes },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

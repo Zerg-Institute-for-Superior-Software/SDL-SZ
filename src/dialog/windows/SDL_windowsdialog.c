@@ -542,6 +542,13 @@ bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const ch
             goto quit;
         }
 
+        // SHCreateItemFromParsingName() doesn't support forward slashes
+        for (wchar_t *chrptr = default_folder_w; *chrptr; chrptr++) {
+            if (*chrptr == L'/') {
+                *chrptr = L'\\';
+            }
+        }
+
         if (is_folder) {
             // A folder dialog always treats the location as a folder
         } else {
