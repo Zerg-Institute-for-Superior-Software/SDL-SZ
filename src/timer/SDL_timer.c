@@ -300,6 +300,7 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
     SDL_TimerData *data = &SDL_timer_data;
     SDL_Timer *timer;
     SDL_TimerMap *entry;
+    SDL_TimerID timerID;
 
     CHECK_PARAM(!callback_ms && !callback_ns) {
         SDL_InvalidParamError("callback");
@@ -325,7 +326,8 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
             return 0;
         }
     }
-    timer->timerID = SDL_GetNextObjectID();
+    timerID = SDL_GetNextObjectID();
+    timer->timerID = timerID;
     timer->callback_ms = callback_ms;
     timer->callback_ns = callback_ns;
     timer->userdata = userdata;
@@ -339,7 +341,7 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
         return 0;
     }
     entry->timer = timer;
-    entry->timerID = timer->timerID;
+    entry->timerID = timerID;
 
     SDL_LockMutex(data->timermap_lock);
     entry->next = data->timermap;
@@ -355,7 +357,8 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
     // Wake up the timer thread if necessary
     SDL_SignalSemaphore(data->sem);
 
-    return entry->timerID;
+    // The timer may have finished already, so the entry and the timer can't be used here
+    return timerID;
 }
 
 SDL_TimerID SDL_AddTimer(Uint32 interval, SDL_TimerCallback callback, void *userdata)
