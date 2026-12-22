@@ -334,6 +334,276 @@ static void unaligned_upload(void)
     DestroyDevice(device);
 }
 
+/* A copy between a transfer buffer and a part of a texture */
+typedef struct TexelCopy
+{
+    SDL_GPUTextureFormat format;
+    SDL_GPUTextureType type;
+    Uint32 size[3]; /* of the texture, the last one is the depth or the number of layers */
+    Uint32 num_levels;
+
+    Uint32 mip_level;
+    Uint32 layer;
+    Uint32 pos[3];
+    Uint32 region[3];
+
+    Uint32 offset;
+    Uint32 pixels_per_row;
+    Uint32 rows_per_layer;
+} TexelCopy;
+
+/* Never 0 */
+static Uint8 GetPattern(size_t i)
+{
+    return (Uint8)(1 + (i * 7 + i / 256 * 3) % 255);
+}
+
+/* Checks that a texture (data is NULL) or a buffer has the copied bytes in the right place, and nothing else has changed */
+static void CheckTexels(const TexelCopy *copy, WGPUTexture texture, const Uint8 *data, size_t size, const FakeFormat *format)
+{
+    const Uint32 row_size = (copy->region[0] + format->block_width - 1) / format->block_width * format->bytes;
+    const Uint32 num_rows = (copy->region[1] + format->block_height - 1) / format->block_height;
+    const size_t row_pitch = copy->pixels_per_row ? copy->pixels_per_row / format->block_width * format->bytes : row_size;
+    const size_t layer_pitch = row_pitch * (copy->rows_per_layer ? copy->rows_per_layer / format->block_height : num_rows);
+    const Uint8 *region = FakeTexel(texture, copy->mip_level, copy->pos[0] / format->block_width, copy->pos[1] / format->block_height, copy->pos[2] + copy->layer);
+    const WGPUExtent3D blocks = FakeMipBlocks(texture, copy->mip_level);
+    const size_t texture_row_pitch = (size_t)blocks.width * format->bytes;
+    int num_wrong = 0;
+    size_t num_changed = 0;
+    size_t i, x, y, z;
+    Uint32 mip;
+
+    for (z = 0; z < copy->region[2]; ++z) {
+        for (y = 0; y < num_rows; ++y) {
+            for (x = 0; x < row_size; ++x) {
+                const size_t pos = copy->offset + z * layer_pitch + y * row_pitch + x;
+                const Uint8 *texel = region + (z * blocks.height + y) * texture_row_pitch + x;
+                const Uint8 expected = data ? *texel : GetPattern(pos);
+                const Uint8 value = data ? data[pos] : *texel;
+                if (value != expected && ++num_wrong == 1) {
+                    printf("byte %d of row %d in layer %d is 0x%02x, expected 0x%02x\n", (int)x, (int)y, (int)z, value, expected);
+                }
+            }
+        }
+    }
+    CHECK_INT(num_wrong, 0);
+
+    if (data) {
+        for (i = 0; i < size; ++i) {
+            num_changed += (data[i] != 0);
+        }
+    } else {
+        for (mip = 0; mip < texture->desc.mipLevelCount; ++mip) {
+            const WGPUExtent3D mip_blocks = FakeMipBlocks(texture, mip);
+            size = (size_t)mip_blocks.width * mip_blocks.height * mip_blocks.depthOrArrayLayers * format->bytes;
+            for (i = 0; i < size; ++i) {
+                num_changed += (texture->data[mip][i] != 0);
+            }
+        }
+    }
+    CHECK_INT(num_changed, row_size * num_rows * copy->region[2]);
+}
+
+/* Uploads to a texture, and downloads from it. The buffers are as small as possible. */
+static void TestTexelCopy(const TexelCopy *copy, Uint32 pseudo_map_threshold)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const FakeFormat format = FakeGetFormat(SDLToWebGPU_TextureFormat[copy->format]);
+    const Uint32 row_size = (copy->region[0] + format.block_width - 1) / format.block_width * format.bytes;
+    const Uint32 num_rows = (copy->region[1] + format.block_height - 1) / format.block_height;
+    const Uint32 row_pitch = copy->pixels_per_row ? copy->pixels_per_row / format.block_width * format.bytes : row_size;
+    const Uint32 layer_pitch = row_pitch * (copy->rows_per_layer ? copy->rows_per_layer / format.block_height : num_rows);
+    const Uint32 size = copy->offset + (copy->region[2] - 1) * layer_pitch + (num_rows - 1) * row_pitch + row_size;
+    SDL_GPUTextureCreateInfo texture_info;
+    SDL_GPUTexture *texture;
+    SDL_GPUTransferBuffer *upload_buffer, *download_buffer;
+    SDL_GPUTextureTransferInfo info;
+    SDL_GPUTextureRegion region;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUCopyPass *pass;
+    WGPUTexture wgpu_texture;
+    WGPUBuffer wgpu_buffer;
+    Uint8 *data;
+    Uint32 i;
+
+    ((WebGPURenderer *)device->driverData)->pseudoMapBufferSizeThreshold = pseudo_map_threshold;
+    SDL_zero(texture_info);
+    texture_info.type = copy->type;
+    texture_info.format = copy->format;
+    texture_info.usage = format.depth ? SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET : SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    texture_info.width = copy->size[0];
+    texture_info.height = copy->size[1];
+    texture_info.layer_count_or_depth = copy->size[2];
+    texture_info.num_levels = copy->num_levels;
+    texture = SDL_CreateGPUTexture(device, &texture_info);
+    REQUIRE(texture != NULL);
+    wgpu_texture = ((WebGPUTextureContainer *)texture)->activeTexture->texture;
+
+    upload_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
+    data = (Uint8 *)SDL_MapGPUTransferBuffer(device, upload_buffer, false);
+    REQUIRE(data != NULL);
+    for (i = 0; i < size; ++i) {
+        data[i] = GetPattern(i);
+    }
+    SDL_UnmapGPUTransferBuffer(device, upload_buffer);
+
+    SDL_zero(info);
+    info.transfer_buffer = upload_buffer;
+    info.offset = copy->offset;
+    info.pixels_per_row = copy->pixels_per_row;
+    info.rows_per_layer = copy->rows_per_layer;
+    SDL_zero(region);
+    region.texture = texture;
+    region.mip_level = copy->mip_level;
+    region.layer = copy->layer;
+    region.x = copy->pos[0];
+    region.y = copy->pos[1];
+    region.z = copy->pos[2];
+    region.w = copy->region[0];
+    region.h = copy->region[1];
+    region.d = copy->region[2];
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_UploadToGPUTexture(pass, &info, &region, false);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTexels(copy, wgpu_texture, NULL, 0, &format);
+
+    download_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, size);
+    wgpu_buffer = ((WebGPUBufferContainer *)download_buffer)->activeBuffer->buffer;
+    info.transfer_buffer = download_buffer;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_DownloadFromGPUTexture(pass, &region, &info);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTexels(copy, wgpu_texture, wgpu_buffer->data, (size_t)wgpu_buffer->size, &format);
+
+    if (fake.num_errors) {
+        printf("^ format %d, region %ux%ux%u, %u pixels per row, %u rows per layer, offset %u\n", (int)copy->format,
+               (unsigned int)copy->region[0], (unsigned int)copy->region[1], (unsigned int)copy->region[2],
+               (unsigned int)copy->pixels_per_row, (unsigned int)copy->rows_per_layer, (unsigned int)copy->offset);
+    }
+
+    SDL_ReleaseGPUTransferBuffer(device, upload_buffer);
+    SDL_ReleaseGPUTransferBuffer(device, download_buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+static void TestTexelCopies(const TexelCopy *copies, int num_copies)
+{
+    int i;
+
+    for (i = 0; i < num_copies; ++i) {
+        TestTexelCopy(&copies[i], 1024 * 1024);
+        TestTexelCopy(&copies[i], 0);
+    }
+}
+
+/* Tightly packed rows, whole and in the middle of a mip level and layer */
+static void texture_copy(void)
+{
+    static const TexelCopy copies[] = {
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 4, 1 }, 1, 0, 0, { 0, 0, 0 }, { 64, 4, 1 }, 0, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 1, 1, 1 }, 1, 0, 0, { 0, 0, 0 }, { 1, 1, 1 }, 0, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D_ARRAY, { 64, 32, 3 }, 3, 1, 2, { 5, 3, 0 }, { 17, 9, 1 }, 12, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 4, 1 }, 1, 0, 0, { 0, 0, 0 }, { 64, 4, 1 }, 8, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D, { 128, 4, 1 }, 1, 0, 0, { 0, 0, 0 }, { 128, 4, 1 }, 0, 0, 0 },
+    };
+
+    TestTexelCopies(copies, SDL_arraysize(copies));
+}
+
+/* The rows are further apart than they are long */
+static void texture_copy_pitch(void)
+{
+    static const TexelCopy copies[] = {
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 8, 1 }, 1, 0, 0, { 0, 0, 0 }, { 64, 8, 1 }, 0, 128, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 8, 1 }, 1, 0, 0, { 8, 2, 0 }, { 30, 5, 1 }, 20, 40, 7 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 8, 1 }, 1, 0, 0, { 0, 0, 0 }, { 64, 1, 1 }, 0, 100, 0 },
+        { SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 4, 1 }, 1, 0, 0, { 0, 0, 0 }, { 64, 4, 1 }, 4, 70, 0 },
+    };
+
+    TestTexelCopies(copies, SDL_arraysize(copies));
+}
+
+/* More than one layer at a time */
+static void texture_copy_3d(void)
+{
+    static const TexelCopy copies[] = {
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_3D, { 64, 4, 3 }, 1, 0, 0, { 0, 0, 0 }, { 64, 4, 3 }, 0, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_3D, { 64, 4, 3 }, 1, 0, 0, { 0, 0, 0 }, { 64, 4, 3 }, 256, 0, 6 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_3D, { 16, 16, 16 }, 2, 1, 0, { 2, 1, 3 }, { 5, 3, 4 }, 4, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_3D, { 16, 16, 16 }, 2, 1, 0, { 0, 0, 1 }, { 8, 3, 4 }, 0, 12, 5 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_3D, { 64, 1, 4 }, 1, 0, 0, { 0, 0, 0 }, { 64, 1, 4 }, 0, 0, 0 },
+    };
+
+    TestTexelCopies(copies, SDL_arraysize(copies));
+}
+
+/* The rows of compressed textures consist of blocks */
+static void texture_copy_blocks(void)
+{
+    static const TexelCopy copies[] = {
+        { SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D, { 32, 32, 1 }, 5, 0, 0, { 0, 0, 0 }, { 32, 32, 1 }, 0, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D, { 32, 32, 1 }, 5, 4, 0, { 0, 0, 0 }, { 2, 2, 1 }, 8, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 32, 1 }, 1, 0, 0, { 0, 0, 0 }, { 64, 32, 1 }, 0, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D, { 64, 32, 1 }, 1, 0, 0, { 8, 4, 0 }, { 24, 12, 1 }, 16, 40, 16 },
+        { SDL_GPU_TEXTUREFORMAT_ASTC_8x5_UNORM, SDL_GPU_TEXTURETYPE_2D, { 40, 40, 1 }, 1, 0, 0, { 8, 5, 0 }, { 24, 20, 1 }, 16, 0, 0 },
+    };
+
+    TestTexelCopies(copies, SDL_arraysize(copies));
+}
+
+/* The length of the rows is not a multiple of 4 bytes */
+static void texture_copy_small_texels(void)
+{
+    static const TexelCopy copies[] = {
+        { SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 5, 5, 1 }, 1, 0, 0, { 0, 0, 0 }, { 5, 5, 1 }, 0, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 32, 8, 1 }, 1, 0, 0, { 3, 1, 0 }, { 7, 3, 1 }, 3, 9, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 1, 1, 1 }, 1, 0, 0, { 0, 0, 0 }, { 1, 1, 1 }, 1, 0, 0 },
+        { SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, SDL_GPU_TEXTURETYPE_2D, { 8, 8, 1 }, 1, 0, 0, { 1, 1, 0 }, { 3, 3, 1 }, 2, 0, 0 },
+    };
+
+    TestTexelCopies(copies, SDL_arraysize(copies));
+}
+
+/* A buffer that is in use is replaced if the copy asks for it */
+static void texture_to_buffer_cycle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 64, 1);
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 256);
+    const WebGPUBuffer *first = ((WebGPUBufferContainer *)buffer)->activeBuffer;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureCopyInfo info;
+    SDL_GPUTextureRegion region;
+
+    memset(((WebGPUTextureContainer *)texture)->activeTexture->texture->data[0], 0x11, 256);
+    SDL_zero(info);
+    info.buffer = buffer;
+    SDL_zero(region);
+    region.texture = texture;
+    region.w = 64;
+    region.h = 1;
+    region.d = 1;
+    SDL_CopyGPUTextureToBuffer(pass, &region, &info, true);
+    CHECK(((WebGPUBufferContainer *)buffer)->activeBuffer == first);
+    SDL_CopyGPUTextureToBuffer(pass, &region, &info, false);
+    CHECK(((WebGPUBufferContainer *)buffer)->activeBuffer == first);
+    SDL_CopyGPUTextureToBuffer(pass, &region, &info, true);
+    CHECK(((WebGPUBufferContainer *)buffer)->activeBuffer != first);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(GetBufferData(buffer)[255], 0x11);
+
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    DestroyDevice(device);
+}
+
 typedef struct UsedResources
 {
     SDL_GPUTransferBuffer *transfer_buffer;
@@ -443,6 +713,12 @@ static const RegressionCase cases[] = {
     { "upload_order", upload_order },
     { "cancelled_upload", cancelled_upload },
     { "unaligned_upload", unaligned_upload },
+    { "texture_copy", texture_copy },
+    { "texture_copy_pitch", texture_copy_pitch },
+    { "texture_copy_3d", texture_copy_3d },
+    { "texture_copy_blocks", texture_copy_blocks },
+    { "texture_copy_small_texels", texture_copy_small_texels },
+    { "texture_to_buffer_cycle", texture_to_buffer_cycle },
     { NULL, NULL }
 };
 
