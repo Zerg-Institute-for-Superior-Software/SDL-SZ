@@ -30,6 +30,7 @@ SOURCE_DIR = THIS_DIR.parents[2]
 SOURCES = {
     "src/SDL.c": [],
     "src/audio/emscripten/SDL_emscriptenaudio.c": ["-DSDL_AUDIO_DRIVER_EMSCRIPTEN=1"],
+    "src/dialog/emscripten/SDL_emscriptendialog.c": [],
     "src/video/emscripten/SDL_emscriptenevents.c": ["-DSDL_VIDEO_DRIVER_EMSCRIPTEN=1"],
 }
 

@@ -40,9 +40,30 @@ class Heap {
     allocations = new Set();
     top = 1024;
 
+    constructor(platform) {
+        this.pointerSize = platform === 'wasm64' ? 8 : 4;
+        // The memory before this address is missing here. So the addresses don't fit into 32 bits on wasm64,
+        // and not into a signed integer on wasm32.
+        this.base = platform === 'wasm64' ? 0x120000000 : 0x90000000;
+        this.HEAP32 = new Proxy(new Int32Array(this.memory), {
+            get: (words, i) => words[i - this.base / 4],
+            set: (words, i, value) => { words[i - this.base / 4] = value; return true; },
+        });
+    }
+
+    readPointer(address) {
+        const view = new DataView(this.memory, address - this.base);
+        return this.pointerSize === 8 ? Number(view.getBigUint64(0, true)) : view.getUint32(0, true);
+    }
+
+    writePointer(address, value) {
+        const view = new DataView(this.memory, address - this.base);
+        this.pointerSize === 8 ? view.setBigUint64(0, BigInt(value), true) : view.setUint32(0, value, true);
+    }
+
     malloc(size) {
-        const address = this.top;
-        this.top += (size + 15) & ~15;
+        const address = this.base + this.top;
+        this.top += (size + 16) & ~15;
         this.allocations.add(address);
         return address;
     }
@@ -56,12 +77,13 @@ class Heap {
     newString(text) {
         const encoded = new TextEncoder().encode(`${text}\0`);
         const address = this.malloc(encoded.length);
-        this.bytes.set(encoded, address);
+        this.bytes.set(encoded, address - this.base);
         return address;
     }
 
     readString(address) {
-        return new TextDecoder().decode(this.bytes.slice(address, this.bytes.indexOf(0, address)));
+        const start = address - this.base;
+        return new TextDecoder().decode(this.bytes.slice(start, this.bytes.indexOf(0, start)));
     }
 }
 
@@ -69,34 +91,34 @@ class Heap {
 class Page {
     constructor(platform, globals) {
         this.platform = platform;
-        this.heap = new Heap();
+        this.heap = new Heap(platform);
         this.globals = {
             Module: {},
-            HEAP32: new Int32Array(this.heap.memory),
+            HEAP32: this.heap.HEAP32,
             UTF8ToString: (address) => this.heap.readString(address),
             stringToNewUTF8: (text) => this.heap.newString(text),
             _Emscripten_force_free: this.compiled('p', (address) => this.heap.free(address)),
             _SDL_free: this.compiled('p', (address) => this.heap.free(address)),
-            _SDL_malloc: this.compiled('i', (size) => this.pointer(this.heap.malloc(size))),
+            _SDL_malloc: this.compiled('p', (size) => this.pointer(this.heap.malloc(size))),
             ...globals,
         };
         this.run('SDL_InitSubSystem', {});
         this.SDL3 = this.globals.Module.SDL3;
     }
 
-    // A pointer the way that compiled C functions take and return it
+    // A pointer or a size_t the way that compiled C functions take and return it
     pointer(address) {
-        return this.platform === 'wasm64' ? BigInt(address) : address;
+        return this.platform === 'wasm64' ? BigInt(address) : address | 0;
     }
 
-    // A compiled C function. "types" has a letter for each parameter: p for pointers, i for integers.
+    // A compiled C function. "types" has a letter for each parameter: p for pointers and size_t, i for int.
     compiled(types, callback) {
         return (...args) => callback(...args.map((arg, i) => {
             const expected = types[i] === 'p' ? typeof this.pointer(0) : 'number';
             if (typeof arg !== expected) {
                 throw new TypeError(`Parameter ${i} is a ${typeof arg}, but it has to be a ${expected}`);
             }
-            return Number(arg);
+            return types[i] === 'p' && this.platform === 'wasm32' ? arg >>> 0 : Number(arg);
         }));
     }
 
@@ -110,6 +132,7 @@ class Page {
     }
 
     // Runs a block of JavaScript. "values" has the values of the C expressions that are passed to it.
+    // Emscripten passes pointers as numbers, but a size_t is a BigInt on wasm64.
     runBlock(block, values) {
         const args = {};
         block.arguments.forEach((expression, i) => {
@@ -397,7 +420,7 @@ class DropPage extends Page {
                 readAsArrayBuffer(file) { page.readers.push({ reader: this, file }); }
             },
             _Emscripten_SendDragCompleteEvent: send('p', () => 'complete'),
-            _Emscripten_SendDragEvent: send('pp', (event) => `position ${new Int32Array(this.heap.memory, event, 2).join(' ')}`),
+            _Emscripten_SendDragEvent: send('pp', (event) => `position ${this.heap.HEAP32[event / 4]} ${this.heap.HEAP32[event / 4 + 1]}`),
             _Emscripten_SendDragFileEvent: send('pp', (name) => `file ${this.heap.readString(name)}`),
             _Emscripten_SendDragTextEvent: send('pp', (text) => `text ${this.heap.readString(text)}`),
         });
@@ -409,7 +432,7 @@ class DropPage extends Page {
         this.run('Emscripten_set_drag_event_callbacks', {
             'data': this.window,
             'data->canvas_id': this.canvasId,
-            'sizeof (Emscripten_DropEvent)': 8,
+            'sizeof (Emscripten_DropEvent)': this.pointer(8),
         });
     }
 
@@ -562,18 +585,112 @@ async function dropWasm64() {
     }
 }
 
+//
+// File dialogs
+//
+
+class DialogPage extends Page {
+    results = [];
+
+    constructor(platform) {
+        super(platform, { FS: new FakeFS() });
+        const result = (types, describe) => this.compiled(types, (callback, userdata, ...args) => {
+            check('callback and userdata', [callback, userdata], [100, this.userdata]);
+            this.results.push(describe(...args));
+        });
+        Object.assign(this.globals, {
+            document: { createElement: () => (this.input = { click() {} }) },
+            _malloc: (size) => (this.outOfMemory ? 0 : this.heap.malloc(size)),
+            _SDL_Emscripten_OnFileDialogCancel: result('ppi', () => 'cancel'),
+            _SDL_Emscripten_OnFileDialogComplete: result('pppi', (list) => this.readList(list)),
+            _SDL_Emscripten_OnFileDialogError: result('ppi', () => 'error'),
+        });
+        this.userdata = this.heap.malloc(4);
+    }
+
+    readList(list) {
+        const names = [];
+        for (let address = list; this.heap.readPointer(address) !== 0; address += this.heap.pointerSize) {
+            const name = this.heap.readPointer(address);
+            if (!this.heap.allocations.has(name)) {
+                return `the list has the wild pointer ${name} after ${names}`;
+            }
+            names.push(this.heap.readString(name));
+        }
+        return names;
+    }
+
+    // Each filter has a name and a pattern
+    open(filters) {
+        const size = this.heap.pointerSize;
+        const array = this.heap.malloc(filters.length * 2 * size);
+        filters.flat().forEach((text, i) => {
+            this.heap.writePointer(array + i * size, text === null ? 0 : this.heap.newString(text));
+        });
+        this.run('SDL_SYS_ShowFileDialogWithProperties', {
+            'callback': 100,
+            'userdata': this.userdata,
+            'filters': array,
+            'nfilters': filters.length,
+            'allow_many': 1,
+            'sizeof (void *)': this.pointer(size),
+            '(int)sizeof (void *)': size,
+        });
+    }
+
+    async choose(...names) {
+        this.input.files = names.map((name) => ({ name, arrayBuffer: async () => new ArrayBuffer(5) }));
+        this.input.onchange();
+        await runPromises();
+        return this.results.splice(0);
+    }
+}
+
+async function dialogWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const page = new DialogPage(platform);
+
+        page.open([['Images', 'png;jpg'], ['Texts', 'txt'], [null, '*']]);
+        check(`${platform}: accepted files`, page.input.accept, '.png, .jpg, .txt');
+        let allocations = page.heap.allocations.size;
+        check(`${platform}: one file`, await page.choose('a.png'), [['/tmp/filedialog/0/a.png']]);
+        check(`${platform}: allocations after one file`, page.heap.allocations.size, allocations);
+
+        page.open([]);
+        check(`${platform}: accepted files without a filter`, page.input.accept, '');
+        allocations = page.heap.allocations.size;
+        check(`${platform}: three files`, await page.choose('b', 'c', 'd'),
+            [['/tmp/filedialog/1/b', '/tmp/filedialog/2/c', '/tmp/filedialog/3/d']]);
+        check(`${platform}: allocations after three files`, page.heap.allocations.size, allocations);
+
+        page.open([]);
+        check(`${platform}: no file`, await page.choose(), ['cancel']);
+        page.open([]);
+        page.input.oncancel();
+        check(`${platform}: dialog canceled`, page.results.splice(0), ['cancel']);
+        page.open([]);
+        page.outOfMemory = true;
+        check(`${platform}: out of memory`, await page.choose('e'), ['error']);
+    }
+}
+
 const CASES = {
     close_audio_context: closeAudioContext,
     close_microphone: closeMicrophone,
     destroy_window_after_file_drop: destroyWindowAfterFileDrop,
     destroy_window_during_file_drop: destroyWindowDuringFileDrop,
+    dialog_wasm64: dialogWasm64,
     drop_complete_after_files: dropCompleteAfterFiles,
     drop_wasm64: dropWasm64,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
 };
 
 async function runCase(name) {
-    await CASES[name]();
+    try {
+        await CASES[name]();
+    } catch (e) {
+        fail(`the test ends with ${e.stack}`);
+    }
     console.log(`${name}: ${failures ? 'FAILED' : 'passed'}`);
     process.exitCode = failures ? 1 : 0;
 }
