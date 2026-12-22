@@ -58,6 +58,29 @@ static HRESULT CheckFeatureSupport(ID3D12Device *device, D3D12_FEATURE feature, 
 #undef ID3D12Device_CheckFeatureSupport
 #define ID3D12Device_CheckFeatureSupport(device, feature, data, size) CheckFeatureSupport(device, feature, data, size)
 
+/* Returned instead of resizing a swapchain */
+static HRESULT resize_buffers_error = S_OK;
+
+static HRESULT ResizeBuffers(IDXGISwapChain3 *swapchain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
+{
+    return FAILED(resize_buffers_error) ? resize_buffers_error : IDXGISwapChain_ResizeBuffers(swapchain, count, width, height, format, flags);
+}
+
+#undef IDXGISwapChain_ResizeBuffers
+#define IDXGISwapChain_ResizeBuffers(swapchain, count, width, height, format, flags) \
+    ResizeBuffers(swapchain, count, width, height, format, flags)
+
+/* Returned instead of the second texture of a swapchain */
+static HRESULT second_buffer_error = S_OK;
+
+static HRESULT GetBuffer(IDXGISwapChain3 *swapchain, UINT index, REFIID riid, void **buffer)
+{
+    return (index == 1 && FAILED(second_buffer_error)) ? second_buffer_error : IDXGISwapChain_GetBuffer(swapchain, index, riid, buffer);
+}
+
+#undef IDXGISwapChain_GetBuffer
+#define IDXGISwapChain_GetBuffer(swapchain, index, riid, buffer) GetBuffer(swapchain, index, riid, buffer)
+
 #include "gpu/d3d12/SDL_gpu_d3d12.c"
 
 #include "regression.h"
@@ -82,6 +105,69 @@ static void CopyDescriptorsSimple(ID3D12Device *device, UINT count, D3D12_CPU_DE
         }
     }
     ++invalid_descriptor_copies;
+}
+
+typedef struct MemoryBlock
+{
+    size_t size;
+    size_t used;
+} MemoryBlock;
+
+static SDL_malloc_func original_malloc;
+static int double_frees;
+
+static void *SDLCALL CheckedMalloc(size_t size)
+{
+    MemoryBlock *block = (MemoryBlock *)original_malloc(sizeof(*block) + size);
+
+    if (!block) {
+        return NULL;
+    }
+    block->size = size;
+    block->used = 1;
+    return block + 1;
+}
+
+static void *SDLCALL CheckedCalloc(size_t count, size_t size)
+{
+    void *memory = CheckedMalloc(count * size);
+
+    if (memory) {
+        SDL_memset(memory, 0, count * size);
+    }
+    return memory;
+}
+
+static void SDLCALL CheckedFree(void *memory)
+{
+    if (memory) {
+        MemoryBlock *block = (MemoryBlock *)memory - 1;
+
+        if (block->used) {
+            block->used = 0;
+            SDL_memset(memory, 0xDD, block->size);
+        } else {
+            ++double_frees;
+        }
+    }
+}
+
+static void *SDLCALL CheckedRealloc(void *memory, size_t size)
+{
+    void *new_memory = CheckedMalloc(size);
+
+    if (memory && new_memory) {
+        SDL_memcpy(new_memory, memory, SDL_min(size, ((MemoryBlock *)memory - 1)->size));
+        CheckedFree(memory);
+    }
+    return new_memory;
+}
+
+/* From now on, freed memory is never used again, but overwritten. So SDL crashes if it still has a pointer in it. */
+static void CheckFreedMemory(void)
+{
+    SDL_GetOriginalMemoryFunctions(&original_malloc, NULL, NULL, NULL);
+    REQUIRE(SDL_SetMemoryFunctions(CheckedMalloc, CheckedCalloc, CheckedRealloc, CheckedFree));
 }
 
 static SDL_GPUDevice *CreateDevice(void)
@@ -1013,6 +1099,115 @@ static void formats_for_simultaneous_read_write(void)
     DestroyDevice(device);
 }
 
+/* D3D12 needs a native window, but the tests use the dummy video driver. So this gives it one that is never shown. */
+static SDL_Window *CreateClaimedWindow(SDL_GPUDevice *device, int width, int height)
+{
+    HWND native_window = CreateWindow(TEXT("STATIC"), TEXT("SDL regression test"), WS_POPUP, 0, 0, width, height, NULL, NULL, GetModuleHandle(NULL), NULL);
+    SDL_Window *window = SDL_CreateWindow("SDL regression test", width, height, SDL_WINDOW_HIDDEN);
+
+    REQUIRE(native_window != NULL && window != NULL);
+    REQUIRE(SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, native_window));
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+        SKIP(SDL_GetError());
+    }
+    return window;
+}
+
+static void DestroyClaimedWindow(SDL_GPUDevice *device, SDL_Window *window)
+{
+    HWND native_window = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyWindow(window);
+    DestroyWindow(native_window);
+}
+
+/* The frame is presented when the command buffer is submitted. */
+static SDL_GPUCommandBuffer *DrawFrame(SDL_GPUDevice *device, SDL_Window *window, Uint32 expected_width, Uint32 expected_height)
+{
+    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+    SDL_GPUColorTargetInfo target_info;
+    Uint32 width, height;
+
+    SDL_zero(target_info);
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &target_info.texture, &width, &height));
+    REQUIRE(target_info.texture != NULL);
+    CHECK_INT(width, expected_width);
+    CHECK_INT(height, expected_height);
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target_info, 1, NULL));
+    return commands;
+}
+
+static void CheckFailedFrame(SDL_GPUDevice *device, SDL_Window *window)
+{
+    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+    SDL_GPUTexture *texture = NULL;
+
+    SDL_ClearError();
+    CHECK(!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &texture, NULL, NULL));
+    CHECK(texture == NULL);
+    CHECK(*SDL_GetError() != '\0');
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+}
+
+/* DXGI can't resize a swapchain while one of its textures is used. */
+static void resize_window_with_unfinished_frame(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *unfinished;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+
+    unfinished = DrawFrame(device, window, 64, 48);
+    REQUIRE(SDL_SetWindowSize(window, 80, 60));
+    CheckFailedFrame(device, window);
+    CheckFailedFrame(device, window);
+    CHECK(SDL_SubmitGPUCommandBuffer(unfinished));
+
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 80, 60)));
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 80, 60)));
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
+static void resize_window_with_swapchain_error(void)
+{
+    static HRESULT *const errors[] = { &resize_buffers_error, &second_buffer_error };
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    for (i = 0; i < SDL_arraysize(errors); ++i) {
+        window = CreateClaimedWindow(device, 64, 48);
+        CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+
+        *errors[i] = E_OUTOFMEMORY;
+        REQUIRE(SDL_SetWindowSize(window, 80, 60));
+        CheckFailedFrame(device, window);
+        CheckFailedFrame(device, window);
+        *errors[i] = S_OK;
+        CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 80, 60)));
+
+        /* The window can also be released after an error. */
+        *errors[i] = E_OUTOFMEMORY;
+        REQUIRE(SDL_SetWindowSize(window, 64, 48));
+        CheckFailedFrame(device, window);
+        *errors[i] = S_OK;
+        DestroyClaimedWindow(device, window);
+    }
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1027,6 +1222,8 @@ static const RegressionCase cases[] = {
     { "vertex_buffers_with_empty_slots", vertex_buffers_with_empty_slots },
     { "copy_compressed_mips_to_buffer", copy_compressed_mips_to_buffer },
     { "formats_for_simultaneous_read_write", formats_for_simultaneous_read_write },
+    { "resize_window_with_unfinished_frame", resize_window_with_unfinished_frame },
+    { "resize_window_with_swapchain_error", resize_window_with_swapchain_error },
     { NULL, NULL }
 };
 

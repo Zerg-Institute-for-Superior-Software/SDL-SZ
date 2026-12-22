@@ -8064,6 +8064,31 @@ static bool D3D12_INTERNAL_InitializeSwapchainTexture(
     return true;
 }
 
+static void D3D12_INTERNAL_ReleaseSwapchainTextures(
+    D3D12WindowData *windowData)
+{
+    for (Uint32 i = 0; i < MAX_FRAMES_IN_FLIGHT; i += 1) {
+        D3D12TextureContainer *container = &windowData->textureContainers[i];
+        D3D12Texture *texture = container->activeTexture;
+
+        if (texture == NULL) {
+            continue;
+        }
+
+        D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
+            &texture->srvHandle);
+        D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
+            &texture->subresources[0].rtvHandles[0]);
+
+        SDL_free(texture->subresources[0].rtvHandles);
+        SDL_free(texture->subresources);
+        SDL_free(texture);
+        SDL_free(container->textures);
+        container->textures = NULL;
+        container->activeTexture = NULL;
+    }
+}
+
 static bool D3D12_INTERNAL_ResizeSwapchain(
     D3D12Renderer *renderer,
     D3D12WindowData *windowData)
@@ -8071,20 +8096,8 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
     // Wait so we don't release in-flight views
     D3D12_Wait((SDL_GPURenderer *)renderer);
 
-    // Release views and clean up
-    for (Uint32 i = 0; i < windowData->swapchainTextureCount; i += 1) {
-        D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
-            &windowData->textureContainers[i].activeTexture->srvHandle);
-        D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
-            &windowData->textureContainers[i].activeTexture->subresources[0].rtvHandles[0]);
-
-        SDL_free(windowData->textureContainers[i].activeTexture->subresources[0].rtvHandles);
-        SDL_free(windowData->textureContainers[i].activeTexture->subresources);
-        SDL_free(windowData->textureContainers[i].activeTexture);
-        SDL_free(windowData->textureContainers[i].textures);
-    }
-
-    // Resize the swapchain
+    // Resize the swapchain. This fails if a command buffer that wasn't submitted
+    // yet uses one of its textures, so they have to stay valid until it's done.
     int width, height;
     SDL_GetWindowSizeInPixels(windowData->window, &width, &height);
     HRESULT res = IDXGISwapChain_ResizeBuffers(
@@ -8095,6 +8108,9 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
         DXGI_FORMAT_UNKNOWN, // Keep the old format
         renderer->supportsTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     CHECK_D3D12_ERROR_AND_RETURN("Could not resize swapchain buffers", false);
+
+    // Release views and clean up
+    D3D12_INTERNAL_ReleaseSwapchainTextures(windowData);
 
     // Create texture object for the swapchain
     for (Uint32 i = 0; i < windowData->swapchainTextureCount; i += 1) {
@@ -8123,17 +8139,7 @@ static void D3D12_INTERNAL_DestroySwapchain(
     D3D12WindowData *windowData)
 {
     // Release views and clean up
-    for (Uint32 i = 0; i < windowData->swapchainTextureCount; i += 1) {
-        D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
-            &windowData->textureContainers[i].activeTexture->srvHandle);
-        D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
-            &windowData->textureContainers[i].activeTexture->subresources[0].rtvHandles[0]);
-
-        SDL_free(windowData->textureContainers[i].activeTexture->subresources[0].rtvHandles);
-        SDL_free(windowData->textureContainers[i].activeTexture->subresources);
-        SDL_free(windowData->textureContainers[i].activeTexture);
-        SDL_free(windowData->textureContainers[i].textures);
-    }
+    D3D12_INTERNAL_ReleaseSwapchainTextures(windowData);
 
     IDXGISwapChain_Release(windowData->swapchain);
     windowData->swapchain = NULL;

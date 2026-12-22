@@ -18,4 +18,6 @@ add_sdl_regression_test(gpu_d3d12_commands
         vertex_buffers_with_empty_slots
         copy_compressed_mips_to_buffer
         formats_for_simultaneous_read_write
+        resize_window_with_unfinished_frame
+        resize_window_with_swapchain_error
 )
