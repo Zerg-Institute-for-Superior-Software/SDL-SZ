@@ -4334,6 +4334,35 @@ static int SDLCALL surface_testConvertMJPGToPacked(void *arg)
 }
 
 /**
+ * Tests converting MJPG images with a width that isn't a multiple of the block size
+ */
+static int SDLCALL surface_testConvertMJPGWidth(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YUY2
+    };
+    static const JPEGLayout layouts[] = {
+        { 432, 240, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+        { 424, 240, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+        { 424, 240, 3, { 2, 1, 1 }, { 1, 1, 1 } },
+        { 34, 30, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+        { 34, 30, 3, { 2, 1, 1 }, { 1, 1, 1 } },
+        { 34, 30, 3, { 1, 1, 1 }, { 1, 1, 1 } },
+        { 34, 30, 1, { 1 }, { 1 } },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(layouts); ++i) {
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            CheckMJPGConversion(&layouts[i], formats[j], 0);
+            CheckMJPGConversion(&layouts[i], formats[j], 8);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7148,6 +7177,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertMJPGToPacked = {
     surface_testConvertMJPGToPacked, "surface_testConvertMJPGToPacked", "Tests converting MJPG images to packed YUV formats.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertMJPGWidth = {
+    surface_testConvertMJPGWidth, "surface_testConvertMJPGWidth", "Tests converting MJPG images with a width that isn't a multiple of the block size.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7445,6 +7478,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSaveBMPHuge,
     &surfaceTestLoadBMPTruncated,
     &surfaceTestConvertMJPGToPacked,
+    &surfaceTestConvertMJPGWidth,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

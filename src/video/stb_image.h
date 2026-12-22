@@ -4188,13 +4188,9 @@ static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
 {
    unsigned int i,j;
 
-   // Copy the Y plane
-   if (nv12->pitch == (int)z->s->img_x) {
-      memcpy(nv12->y, z->img_comp[0].data, z->s->img_y * z->s->img_x);
-   } else {
-      for (i=0; i < z->s->img_y; ++i) {
-         memcpy(nv12->y + i * nv12->pitch, z->img_comp[0].data + i * z->s->img_x, z->s->img_x);
-      }
+   // Copy the Y plane, the rows of the decoded planes are padded to w2 samples
+   for (i=0; i < z->s->img_y; ++i) {
+      memcpy(nv12->y + i * nv12->pitch, z->img_comp[0].data + i * z->img_comp[0].w2, z->s->img_x);
    }
 
    if (z->s->img_n == 3) {
@@ -4206,8 +4202,8 @@ static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
       const int v_hs = (z->img_h_max / z->img_comp[2].h);
       const int v_vs = (z->img_v_max / z->img_comp[2].v);
       for (i=0; i < (z->s->img_y + 1) / 2; ++i) {
-         stbi_uc *src_u = z->img_comp[1].data + i * (1 + (nv12_vs - u_vs)) * z->img_comp[1].x;
-         stbi_uc *src_v = z->img_comp[2].data + i * (1 + (nv12_vs - v_vs)) * z->img_comp[2].x;
+         stbi_uc *src_u = z->img_comp[1].data + i * (1 + (nv12_vs - u_vs)) * z->img_comp[1].w2;
+         stbi_uc *src_v = z->img_comp[2].data + i * (1 + (nv12_vs - v_vs)) * z->img_comp[2].w2;
          stbi_uc *dst = nv12->uv + i * nv12->pitch;
          for (j=0; j < (z->s->img_x + 1) / 2; ++j) {
             *dst++ = *src_u;
