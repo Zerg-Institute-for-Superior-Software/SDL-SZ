@@ -7,4 +7,6 @@ add_sdl_regression_test(win_filesystem
     CASES
         create_missing_parents
         enumerate_root
+        path_info_symlink
+        path_info_junction
 )

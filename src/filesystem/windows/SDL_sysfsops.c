@@ -202,6 +202,29 @@ bool SDL_SYS_CreateDirectory(const char *path)
     return true;
 }
 
+// GetFileAttributesExW() reports a symlink or junction itself, but opening one leads to what it points to.
+static BOOL FollowLink(const WCHAR *wpath, WIN32_FILE_ATTRIBUTE_DATA *winstat)
+{
+    HANDLE file = CreateFileW(wpath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        // Reparse points that aren't links, like the aliases of store apps, can fail with this error. They only have their own information.
+        return (GetLastError() == ERROR_CANT_ACCESS_FILE);
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileinfo;
+    const BOOL rc = GetFileInformationByHandle(file, &fileinfo);
+    if (rc) {
+        winstat->dwFileAttributes = fileinfo.dwFileAttributes;
+        winstat->ftCreationTime = fileinfo.ftCreationTime;
+        winstat->ftLastAccessTime = fileinfo.ftLastAccessTime;
+        winstat->ftLastWriteTime = fileinfo.ftLastWriteTime;
+        winstat->nFileSizeHigh = fileinfo.nFileSizeHigh;
+        winstat->nFileSizeLow = fileinfo.nFileSizeLow;
+    }
+    CloseHandle(file);
+    return rc;
+}
+
 bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
 {
     WCHAR *wpath = WIN_UTF8ToStringW(path);
@@ -210,7 +233,10 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     }
 
     WIN32_FILE_ATTRIBUTE_DATA winstat;
-    const BOOL rc = GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat);
+    BOOL rc = GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat);
+    if (rc && (winstat.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        rc = FollowLink(wpath, &winstat);
+    }
     SDL_free(wpath);
     if (!rc) {
         return WIN_SetError("Can't stat");

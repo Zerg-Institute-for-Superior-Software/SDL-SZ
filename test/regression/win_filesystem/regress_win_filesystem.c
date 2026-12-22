@@ -184,9 +184,74 @@ static void enumerate_root(void)
     }
 }
 
+#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
+#endif
+
+static void path_info_symlink(void)
+{
+    SDL_PathInfo file, link;
+
+    REQUIRE(SDL_SaveFile("regress_link_target", "0123456789", 10));
+    SDL_RemovePath("regress_link");
+    SDL_RemovePath("regress_loop");
+    if (!CreateSymbolicLinkW(L"regress_link", L"regress_link_target", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        SDL_RemovePath("regress_link_target");
+        SKIP("not allowed to create symbolic links");
+    }
+
+    CHECK(SDL_GetPathInfo("regress_link_target", &file));
+    CHECK(SDL_GetPathInfo("regress_link", &link));
+    CHECK_INT(link.type, SDL_PATHTYPE_FILE);
+    CHECK_INT(link.size, 10);
+    CHECK_INT(link.create_time, file.create_time);
+    CHECK_INT(link.modify_time, file.modify_time);
+
+    /* A link to nothing, and one that never gets anywhere */
+    CHECK(SDL_RemovePath("regress_link_target"));
+    CHECK(!SDL_GetPathInfo("regress_link", &link));
+    CHECK(CreateSymbolicLinkW(L"regress_loop", L"regress_loop", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE));
+    CHECK(!SDL_GetPathInfo("regress_loop", &link));
+
+    CHECK(SDL_RemovePath("regress_link"));
+    CHECK(SDL_RemovePath("regress_loop"));
+}
+
+/* Unlike symbolic links, these can be created by everyone */
+static void path_info_junction(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+    SDL_PathInfo info;
+    int exit_code = -1;
+
+    SDL_RemovePath("regress_junction");
+    REQUIRE(SDL_CreateDirectory("regress_junction_target"));
+    SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_CMDLINE_STRING, "cmd.exe /d /c mklink /j regress_junction regress_junction_target");
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+    REQUIRE(SDL_WaitProcess(process, true, &exit_code));
+    SDL_DestroyProcess(process);
+    if (exit_code != 0) {
+        SDL_RemovePath("regress_junction_target");
+        SKIP("can't create a junction here");
+    }
+
+    CHECK(SDL_GetPathInfo("regress_junction", &info));
+    CHECK_INT(info.type, SDL_PATHTYPE_DIRECTORY);
+
+    CHECK(SDL_RemovePath("regress_junction_target"));
+    CHECK(!SDL_GetPathInfo("regress_junction", &info));
+
+    CHECK(SDL_RemovePath("regress_junction"));
+}
+
 static const RegressionCase cases[] = {
     { "create_missing_parents", create_missing_parents },
     { "enumerate_root", enumerate_root },
+    { "path_info_symlink", path_info_symlink },
+    { "path_info_junction", path_info_junction },
     { NULL, NULL }
 };
 
