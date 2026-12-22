@@ -203,6 +203,7 @@ static void StartPeer(void)
     /* Nothing from the environment may change how SDL behaves */
     SDL_setenv_unsafe("SDL_IM_MODULE", "xim", 1);
     SDL_unsetenv_unsafe("XMODIFIERS");
+    SDL_unsetenv_unsafe("GDK_SCALE");
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11", SDL_HINT_OVERRIDE);
 
     if (!SDL_X11_LoadSymbols()) {
@@ -1182,6 +1183,73 @@ static void move_window_with_child_windows(void)
     SDL_Quit();
 }
 
+typedef struct
+{
+    const char *name;
+    Sint32 value;
+} XSetting;
+
+/* Makes the peer the XSETTINGS manager, like the settings daemon of a desktop */
+static void PublishSettings(const XSetting *settings, int count)
+{
+    Uint8 data[256];
+    const Uint32 header[] = { 0, (Uint32)count };   /* the serial number and the number of settings */
+    const Uint32 last_change = 0;
+    size_t size = 4;
+    int i;
+
+    SDL_zeroa(data);
+    data[0] = (SDL_BYTEORDER == SDL_LIL_ENDIAN) ? LSBFirst : MSBFirst;
+    SDL_memcpy(&data[size], header, sizeof(header));
+    size += sizeof(header);
+    for (i = 0; i < count; ++i) {
+        const Uint16 length = (Uint16)SDL_strlen(settings[i].name);
+
+        REQUIRE(size + 4 + length + 3 + 8 <= sizeof(data));
+        size += 2;      /* type 0 is an integer */
+        SDL_memcpy(&data[size], &length, 2);
+        size += 2;
+        SDL_memcpy(&data[size], settings[i].name, length);
+        size += (length + 3) & ~3;
+        SDL_memcpy(&data[size], &last_change, 4);
+        size += 4;
+        SDL_memcpy(&data[size], &settings[i].value, 4);
+        size += 4;
+    }
+    X11_XChangeProperty(peer, peer_window, PeerAtom("_XSETTINGS_SETTINGS"), PeerAtom("_XSETTINGS_SETTINGS"), 8, PropModeReplace, data, (int)size);
+    if (X11_XGetSelectionOwner(peer, PeerAtom("_XSETTINGS_S0")) != peer_window) {
+        PeerOwnSelection(PeerAtom("_XSETTINGS_S0"));
+    }
+    X11_XSync(peer, False);
+}
+
+/* The unit of this setting is 1/1024 dots per inch, and 96 dots per inch are a scale of 100 percent. */
+#define XFT_DPI(percent) { "Xft/DPI", 96 * 1024 * (percent) / 100 }
+
+static int GetScalePercent(void)
+{
+    return (int)SDL_roundf(SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay()) * 100.0f);
+}
+
+static void content_scale_from_xsettings(void)
+{
+    const XSetting at_startup[] = { { "Net/DoubleClickTime", 400 }, XFT_DPI(200) };
+    const XSetting later[] = { { "Net/DoubleClickTime", 400 }, XFT_DPI(300) };
+
+    StartPeer();
+    PublishSettings(at_startup, SDL_arraysize(at_startup));
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CHECK_INT(GetScalePercent(), 200);
+    SDL_PumpEvents();
+    CHECK(!SDL_HasEvent(SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED));
+
+    PublishSettings(later, SDL_arraysize(later));
+    SDL_PumpEvents();
+    CHECK_INT(GetScalePercent(), 300);
+    CHECK(SDL_HasEvent(SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED));
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -1210,6 +1278,7 @@ static const RegressionCase cases[] = {
     { "last_keycode_with_xkb", last_keycode_with_xkb },
     { "keymap_out_of_memory", keymap_out_of_memory },
     { "move_window_with_child_windows", move_window_with_child_windows },
+    { "content_scale_from_xsettings", content_scale_from_xsettings },
     { NULL, NULL }
 };
 

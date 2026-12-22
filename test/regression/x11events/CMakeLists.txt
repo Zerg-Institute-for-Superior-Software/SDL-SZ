@@ -32,6 +32,7 @@ add_sdl_regression_test(x11events
         last_keycode_with_xkb
         keymap_out_of_memory
         move_window_with_child_windows
+        content_scale_from_xsettings
 )
 
 # The cases change the clipboard, the keyboard layout and the settings of the X server, so they can't run at the same time

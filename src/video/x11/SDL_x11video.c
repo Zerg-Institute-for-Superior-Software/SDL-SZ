@@ -454,6 +454,9 @@ static bool X11_VideoInit(SDL_VideoDevice *_this)
     // Detect the window manager
     X11_CheckWindowManager(_this);
 
+    // The content scale of the displays can come from the settings
+    X11_InitXsettings(_this);
+
     if (!X11_InitModes(_this)) {
         return false;
     }
@@ -467,8 +470,6 @@ static bool X11_VideoInit(SDL_VideoDevice *_this)
 #ifdef SDL_VIDEO_DRIVER_X11_XFIXES
     X11_InitXfixes(_this);
 #endif
-
-    X11_InitXsettings(_this);
 
 #ifdef SDL_VIDEO_DRIVER_X11_XSYNC
     X11_InitXsync(_this);
