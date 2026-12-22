@@ -53,6 +53,13 @@ typedef struct SDL_semaphore_impl_t
 // Implementation will be chosen at runtime based on available Kernel features
 static SDL_sem_impl_t SDL_sem_impl_active = { 0 };
 
+// Rounds up, so that a wait for less than a millisecond doesn't return immediately
+static DWORD SDL_GetTimeoutMS(Uint64 timeoutNS)
+{
+    const Uint64 timeoutMS = (timeoutNS + SDL_NS_PER_MS - 1) / SDL_NS_PER_MS;
+    return (DWORD)SDL_min(timeoutMS, INFINITE - 1);
+}
+
 /**
  * Atomic + WaitOnAddress implementation
  */
@@ -142,11 +149,11 @@ static bool SDL_WaitSemaphoreTimeoutNS_atom(SDL_Semaphore *_sem, Sint64 timeoutN
         while (count == 0) {
             now = SDL_GetTicksNS();
             if (deadline > now) {
-                timeout_eff = (DWORD)SDL_NS_TO_MS(deadline - now);
+                timeout_eff = SDL_GetTimeoutMS(deadline - now);
             } else {
                 return false;
             }
-            if (!pWaitOnAddress(&sem->count, &count, sizeof(count), timeout_eff)) {
+            if (!pWaitOnAddress(&sem->count, &count, sizeof(count), timeout_eff) && GetLastError() != ERROR_TIMEOUT) {
                 return false;
             }
             count = sem->count;
@@ -246,7 +253,7 @@ static bool SDL_WaitSemaphoreTimeoutNS_kern(SDL_Semaphore *_sem, Sint64 timeoutN
     if (timeoutNS < 0) {
         dwMilliseconds = INFINITE;
     } else {
-        dwMilliseconds = (DWORD)SDL_NS_TO_MS(timeoutNS);
+        dwMilliseconds = SDL_GetTimeoutMS(timeoutNS);
     }
     switch (WaitForSingleObjectEx(sem->id, dwMilliseconds, FALSE)) {
     case WAIT_OBJECT_0:

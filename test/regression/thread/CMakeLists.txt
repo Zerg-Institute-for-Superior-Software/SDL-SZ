@@ -25,5 +25,8 @@ if(WIN32)
         SOURCES regress_thread_windows.c
         CASES
             try_wait_during_change
+            semaphore_timeout
+            kernel_semaphore_timeout
+            condition_timeout
     )
 endif()
