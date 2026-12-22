@@ -418,12 +418,69 @@ static void find_mouse_with_lost_device(void)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
 }
 
+static void InitConstant(SDL_HapticEffect *effect, SDL_HapticDirectionType type, Sint32 direction)
+{
+    SDL_zerop(effect);
+    effect->constant.type = SDL_HAPTIC_CONSTANT;
+    effect->constant.direction.type = type;
+    effect->constant.direction.dir[0] = direction;
+    effect->constant.length = 1000;
+    effect->constant.level = 0x4000;
+}
+
+static void spherical_direction(void)
+{
+    /* The angle from the east and the direction for the kernel, which begins in the north */
+    static const struct
+    {
+        Sint32 angle;
+        Uint16 direction;
+    } directions[] = {
+        { 0, 0x4000 },
+        { 9000, 0x8000 },
+        { 18000, 0xC000 },
+        { 27000, 0 },
+        { 36000, 0x4000 },
+        { -4500, 0x2000 },
+        { -9000, 0 },
+        { -13500, 0xE000 },
+        { -18000, 0xC000 },
+        { -27000, 0x8000 },
+        { -36000, 0x4000 },
+        { -3600000 - 18000, 0xC000 },
+        { 2147472000, 0x4000 },
+        { -2147472000, 0x4000 },
+    };
+    SDL_Haptic *haptic;
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int i;
+
+    PlugWheel(0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 1);
+    haptic = SDL_OpenHaptic(haptics[0]);
+    REQUIRE(haptic != NULL);
+
+    InitConstant(&effect, SDL_HAPTIC_SPHERICAL, 0);
+    id = SDL_CreateHapticEffect(haptic, &effect);
+    REQUIRE(id >= 0);
+    for (i = 0; i < SDL_arraysize(directions); ++i) {
+        InitConstant(&effect, SDL_HAPTIC_SPHERICAL, directions[i].angle);
+        CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+        CHECK_INT(devices[0].effect.direction, directions[i].direction);
+    }
+
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
     { "open_mouse", open_mouse },
     { "find_mouse", find_mouse },
     { "find_mouse_with_lost_device", find_mouse_with_lost_device },
+    { "spherical_direction", spherical_direction },
     { NULL, NULL }
 };
 

@@ -677,10 +677,10 @@ static bool SDL_SYS_ToDirection(Uint16 *dest, const SDL_HapticDirection *src)
             The first value of a spherical direction is practically the same as a
             Polar direction, except that we have to add 90 degrees. It is the angle
             from EAST {1,0} towards SOUTH {0,1}.
-            --> add 9000
+            --> add 9000, and 36000 more because the angle can be negative
             --> finally convert to [0,0xFFFF] as in case SDL_HAPTIC_POLAR.
         */
-        tmp = ((src->dir[0]) + 9000) % 36000; // Convert to polars
+        tmp = ((src->dir[0] % 36000) + 45000) % 36000; // Convert to polars
         tmp = (tmp * 0x8000) / 18000;         // convert to range [0,0xFFFF]
         *dest = (Uint16)tmp;
         break;

@@ -12,6 +12,7 @@ if(SDL_HAPTIC_LINUX)
             open_mouse
             find_mouse
             find_mouse_with_lost_device
+            spherical_direction
     )
 endif()
 
@@ -30,5 +31,6 @@ if(SDL_HIDAPI_JOYSTICK)
             phase_shift
             negative_magnitude
             infinite_iterations
+            spherical_direction
     )
 endif()

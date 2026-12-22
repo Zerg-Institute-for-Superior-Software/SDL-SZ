@@ -642,6 +642,19 @@ static void infinite_iterations(void)
     CloseWheel();
 }
 
+static void spherical_direction(void)
+{
+    OpenWheel();
+    CheckDirection(SDL_HAPTIC_SPHERICAL, 0, 0, 100);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, 18000, 0, -100);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, -18000, 0, -100);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, -12000, 0, -50);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, -6000, 0, 50);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, -36000, 0, 100);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, -3618000, 0, -100);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -653,6 +666,7 @@ static const RegressionCase cases[] = {
     { "phase_shift", phase_shift },
     { "negative_magnitude", negative_magnitude },
     { "infinite_iterations", infinite_iterations },
+    { "spherical_direction", spherical_direction },
     { NULL, NULL }
 };
 
