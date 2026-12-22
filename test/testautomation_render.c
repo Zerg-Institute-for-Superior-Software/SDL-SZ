@@ -4699,6 +4699,122 @@ static int SDLCALL render_testRotatedBlendModeNone(void *arg)
 }
 
 /**
+ * Helper: Draw something with all blend modes on 16-bit formats, and check the color and alpha of the pixel at 16,16
+ */
+static int checkBlendingOn16BitFormats(bool (SDLCALL *draw)(SDL_Renderer *target), const char *what)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XRGB4444,
+        SDL_PIXELFORMAT_ARGB1555, SDL_PIXELFORMAT_ABGR1555, SDL_PIXELFORMAT_RGBA5551, SDL_PIXELFORMAT_BGRA5551,
+        SDL_PIXELFORMAT_ARGB4444, SDL_PIXELFORMAT_ABGR4444, SDL_PIXELFORMAT_RGBA4444, SDL_PIXELFORMAT_BGRA4444
+    };
+    static const SDL_BlendMode modes[] = {
+        SDL_BLENDMODE_BLEND, SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_ADD, SDL_BLENDMODE_ADD_PREMULTIPLIED, SDL_BLENDMODE_MOD, SDL_BLENDMODE_MUL
+    };
+    static const int src[4] = { 160, 80, 240, 192 };
+    int i, j, k, c;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(formats[i]);
+        SDL_Surface *surface;
+        SDL_Renderer *software = createFormatRenderer(formats[i], 32, 32, &surface);
+        /* The channels can be rounded down to the next value that the format has */
+        const int step = 255 / ((1 << details->Rbits) - 1) + 1;
+
+        if (!software) {
+            return TEST_ABORTED;
+        }
+
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            for (k = 0; k < 2; ++k) {
+                const int background_alpha = (k == 0) ? 255 : 0;
+                Uint8 dst[4], actual[4];
+                int expected[4];
+                bool ok = true;
+
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 64, 128, 192, (Uint8)background_alpha))
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 16, 16, &dst[0], &dst[1], &dst[2], &dst[3]))
+                for (c = 0; c < 3; ++c) {
+                    const int s = src[c];
+                    const int d = dst[c];
+                    switch (modes[j]) {
+                    case SDL_BLENDMODE_BLEND:
+                        expected[c] = (s * src[3] + d * (255 - src[3])) / 255;
+                        break;
+                    case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+                        expected[c] = s + d * (255 - src[3]) / 255;
+                        break;
+                    case SDL_BLENDMODE_ADD:
+                        expected[c] = s * src[3] / 255 + d;
+                        break;
+                    case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+                        expected[c] = s + d;
+                        break;
+                    case SDL_BLENDMODE_MOD:
+                        expected[c] = s * d / 255;
+                        break;
+                    default:
+                        expected[c] = (s * d + d * (255 - src[3])) / 255;
+                        break;
+                    }
+                    expected[c] = SDL_min(expected[c], 255);
+                }
+                expected[3] = dst[3];
+                if (modes[j] == SDL_BLENDMODE_BLEND || modes[j] == SDL_BLENDMODE_BLEND_PREMULTIPLIED) {
+                    expected[3] = src[3] + dst[3] * (255 - src[3]) / 255;
+                    if (details->Abits == 1) {
+                        expected[3] = (expected[3] >= 128) ? 255 : 0;
+                    }
+                }
+
+                CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, modes[j]))
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, (Uint8)src[0], (Uint8)src[1], (Uint8)src[2], (Uint8)src[3]))
+                CHECK_FUNC(draw, (software))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 16, 16, &actual[0], &actual[1], &actual[2], &actual[3]))
+                for (c = 0; c < 4; ++c) {
+                    if (SDL_abs(actual[c] - expected[c]) > step) {
+                        ok = false;
+                    }
+                }
+                SDLTest_AssertCheck(ok, "Validate %s on %s with blend mode %" SDL_PRIu32 " and a background alpha of %d, expected: %d,%d,%d,%d, got: %d,%d,%d,%d",
+                                    what, SDL_GetPixelFormatName(formats[i]), modes[j], background_alpha,
+                                    expected[0], expected[1], expected[2], expected[3], actual[0], actual[1], actual[2], actual[3]);
+            }
+        }
+
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+    return TEST_COMPLETED;
+}
+
+static bool SDLCALL drawBlendedRect(SDL_Renderer *target)
+{
+    const SDL_FRect rect = { 8.0f, 8.0f, 16.0f, 16.0f };
+    return SDL_RenderFillRect(target, &rect);
+}
+
+static bool SDLCALL drawBlendedPoint(SDL_Renderer *target)
+{
+    return SDL_RenderPoint(target, 16.0f, 16.0f);
+}
+
+/**
+ * Tests rectangles and points with blend modes on 16-bit formats
+ */
+static int SDLCALL render_testBlend16BitFormats(void *arg)
+{
+    int result = checkBlendingOn16BitFormats(drawBlendedRect, "a rectangle");
+    if (result == TEST_COMPLETED) {
+        result = checkBlendingOn16BitFormats(drawBlendedPoint, "a point");
+    }
+    return result;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4943,6 +5059,10 @@ static const SDLTest_TestCaseReference renderTestRotatedBlendModeNone = {
     render_testRotatedBlendModeNone, "render_testRotatedBlendModeNone", "Tests rotated and flipped textures without blending", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestBlend16BitFormats = {
+    render_testBlend16BitFormats, "render_testBlend16BitFormats", "Tests rectangles and points with blend modes on 16-bit formats", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4996,6 +5116,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareLostWindowSurface,
     &renderTestSoftwareSetOutputWithTarget,
     &renderTestRotatedBlendModeNone,
+    &renderTestBlend16BitFormats,
     &renderTestSoftware,
     NULL
 };

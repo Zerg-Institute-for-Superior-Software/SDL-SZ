@@ -206,6 +206,29 @@ static bool SDL_BlendFillRect_RGBA(SDL_Surface *dst, const SDL_Rect *rect,
     unsigned inva = 0xff - a;
 
     switch (fmt->bytes_per_pixel) {
+    case 2:
+        switch (blendMode) {
+        case SDL_BLENDMODE_BLEND:
+            FILLRECT(Uint16, DRAW_SETPIXEL_BLEND_RGBA);
+            break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            FILLRECT(Uint16, DRAW_SETPIXEL_BLEND_CLAMPED_RGBA);
+            break;
+        case SDL_BLENDMODE_ADD:
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            FILLRECT(Uint16, DRAW_SETPIXEL_ADD_RGBA);
+            break;
+        case SDL_BLENDMODE_MOD:
+            FILLRECT(Uint16, DRAW_SETPIXEL_MOD_RGBA);
+            break;
+        case SDL_BLENDMODE_MUL:
+            FILLRECT(Uint16, DRAW_SETPIXEL_MUL_RGBA);
+            break;
+        default:
+            FILLRECT(Uint16, DRAW_SETPIXEL_RGBA);
+            break;
+        }
+        return true;
     case 4:
         switch (blendMode) {
         case SDL_BLENDMODE_BLEND:
@@ -274,7 +297,10 @@ bool SDL_BlendFillRect(SDL_Surface *dst, const SDL_Rect *rect, SDL_BlendMode ble
     case 16:
         switch (dst->fmt->Rmask) {
         case 0xF800:
-            return SDL_BlendFillRect_RGB565(dst, rect, blendMode, r, g, b, a);
+            if (!dst->fmt->Amask) {
+                return SDL_BlendFillRect_RGB565(dst, rect, blendMode, r, g, b, a);
+            }
+            break;
         }
         break;
     case 32:
@@ -332,7 +358,10 @@ bool SDL_BlendFillRects(SDL_Surface *dst, const SDL_Rect *rects, int count, SDL_
     case 16:
         switch (dst->fmt->Rmask) {
         case 0xF800:
-            func = SDL_BlendFillRect_RGB565;
+            if (!dst->fmt->Amask) {
+                func = SDL_BlendFillRect_RGB565;
+            }
+            break;
         }
         break;
     case 32:
