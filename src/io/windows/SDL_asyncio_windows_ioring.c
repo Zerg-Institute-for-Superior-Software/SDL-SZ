@@ -249,6 +249,11 @@ static SDL_AsyncIOTask *ioring_asyncioqueue_get_results(void *userdata)
         return NULL;  // nothing available at the moment.
     }
 
+    // the event only signals when the IoRing moves from empty to non-empty, so if there are more results, another waiting thread has to be woken from here.
+    if (SDL_GetAtomicInt(&queuedata->num_waiting) > 0) {
+        SetEvent(queuedata->event);
+    }
+
     return ProcessCQE(queuedata, &cqe);
 }
 
@@ -260,11 +265,17 @@ static SDL_AsyncIOTask *ioring_asyncioqueue_wait_results(void *userdata, Sint32 
     SDL_AsyncIOTask *task = ioring_asyncioqueue_get_results(userdata);
     if (!task) {
         SDL_AddAtomicInt(&queuedata->num_waiting, 1);
-        WaitForSingleObject(queuedata->event, (timeoutMS < 0) ? INFINITE : (DWORD) timeoutMS);
+        // try again, because a thread that took one of several results before we changed num_waiting didn't signal the event for us.
+        task = ioring_asyncioqueue_get_results(userdata);
+        if (!task) {
+            WaitForSingleObject(queuedata->event, (timeoutMS < 0) ? INFINITE : (DWORD) timeoutMS);
+        }
         SDL_AddAtomicInt(&queuedata->num_waiting, -1);
 
-        // (we don't care if the wait failed for any reason, as the upcoming get_results will report valid information. We just wanted the wait operation to block.)
-        task = ioring_asyncioqueue_get_results(userdata);
+        if (!task) {
+            // (we don't care if the wait failed for any reason, as the upcoming get_results will report valid information. We just wanted the wait operation to block.)
+            task = ioring_asyncioqueue_get_results(userdata);
+        }
     }
 
     return task;
