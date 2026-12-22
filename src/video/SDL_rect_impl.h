@@ -224,8 +224,10 @@ bool SDL_ENCLOSEPOINTS(const POINTTYPE *points, int count, const RECTTYPE *clip,
         bool added = false;
         const SCALARTYPE clip_minx = clip->x;
         const SCALARTYPE clip_miny = clip->y;
-        const SCALARTYPE clip_maxx = clip->x + clip->w - ENCLOSEPOINTS_EPSILON;
-        const SCALARTYPE clip_maxy = clip->y + clip->h - ENCLOSEPOINTS_EPSILON;
+        const BIGSCALARTYPE clip_right = (BIGSCALARTYPE)clip->x + clip->w - ENCLOSEPOINTS_EPSILON;
+        const BIGSCALARTYPE clip_bottom = (BIGSCALARTYPE)clip->y + clip->h - ENCLOSEPOINTS_EPSILON;
+        const SCALARTYPE clip_maxx = (SCALARTYPE)SDL_min(clip_right, SCALARTYPE_MAX);
+        const SCALARTYPE clip_maxy = (SCALARTYPE)SDL_min(clip_bottom, SCALARTYPE_MAX);
 
         // Special case for empty rectangle
         if (SDL_RECTEMPTY(clip)) {

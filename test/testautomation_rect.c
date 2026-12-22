@@ -1480,6 +1480,53 @@ static int SDLCALL rect_testEnclosePointsWithClipping(void *arg)
 }
 
 /**
+ * Tests SDL_GetRectEnclosingPoints() with a clipping rectangle that ends after the largest int
+ *
+ * \sa SDL_GetRectEnclosingPoints
+ */
+static int SDLCALL rect_testEnclosePointsWithLargeClipping(void *arg)
+{
+    const int max = SDL_MAX_SINT32;
+    const SDL_Point points[] = { { 20, 25 }, { 30, 45 }, { 9, 9 }, { max, max }, { -5, 50 } };
+    const struct
+    {
+        SDL_Rect clip;
+        int count;
+        bool enclosed;
+        SDL_Rect result;
+    } tests[] = {
+        { { 10, 10, max, max }, 3, true, { 20, 25, 11, 21 } },
+        { { 10, 10, max, 30 }, 3, true, { 20, 25, 1, 1 } },
+        { { 10, 10, 15, max }, 3, true, { 20, 25, 1, 1 } },
+        { { 10, 10, max, max }, 4, true, { 20, 25, max - 19, max - 24 } },
+        /* The last pixel is max - 1, and max */
+        { { 25, 30, max - 25, max - 30 }, 4, true, { 30, 45, 1, 1 } },
+        { { 25, 30, max - 24, max - 29 }, 4, true, { 30, 45, max - 29, max - 44 } },
+        { { max, max, max, max }, 5, true, { max, max, 1, 1 } },
+        { { max, max, max, max }, 3, false, { 0, 0, 0, 0 } },
+        { { 31, 10, max, max }, 3, false, { 0, 0, 0, 0 } },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_Rect *clip = &tests[i].clip;
+        SDL_Rect result = { 0, 0, 0, 0 };
+        bool enclosed;
+
+        enclosed = SDL_GetRectEnclosingPoints(points, tests[i].count, clip, &result);
+        SDLTest_AssertCheck(enclosed == tests[i].enclosed, "Enclose %d points with clip (%d,%d,%d,%d), expected: %s, got: %s",
+                            tests[i].count, clip->x, clip->y, clip->w, clip->h, tests[i].enclosed ? "true" : "false", enclosed ? "true" : "false");
+        SDLTest_AssertCheck(SDL_RectsEqual(&result, &tests[i].result), "Check the result, expected: (%d,%d,%d,%d), got: (%d,%d,%d,%d)",
+                            tests[i].result.x, tests[i].result.y, tests[i].result.w, tests[i].result.h, result.x, result.y, result.w, result.h);
+
+        enclosed = SDL_GetRectEnclosingPoints(points, tests[i].count, clip, NULL);
+        SDLTest_AssertCheck(enclosed == tests[i].enclosed, "Without a result, expected: %s, got: %s", tests[i].enclosed ? "true" : "false", enclosed ? "true" : "false");
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Negative tests against SDL_GetRectEnclosingPoints() with invalid parameters
  *
  * \sa SDL_GetRectEnclosingPoints
@@ -2343,6 +2390,10 @@ static const SDLTest_TestCaseReference rectTestEnclosePointsRepeatedInput = {
     rect_testEnclosePointsRepeatedInput, "rect_testEnclosePointsRepeatedInput", "Tests SDL_GetRectEnclosingPoints with repeated input", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference rectTestEnclosePointsWithLargeClipping = {
+    rect_testEnclosePointsWithLargeClipping, "rect_testEnclosePointsWithLargeClipping", "Tests SDL_GetRectEnclosingPoints with a clipping rectangle that ends after the largest int", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference rectTestEnclosePointsParam = {
     rect_testEnclosePointsParam, "rect_testEnclosePointsParam", "Negative tests against SDL_GetRectEnclosingPoints with invalid parameters", TEST_ENABLED
 };
@@ -2446,6 +2497,7 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestEnclosePointsFloat,
     &rectTestEnclosePoints,
     &rectTestEnclosePointsWithClipping,
+    &rectTestEnclosePointsWithLargeClipping,
     &rectTestEnclosePointsRepeatedInput,
     &rectTestEnclosePointsParam,
     &rectTestUnionRectInside,
