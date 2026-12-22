@@ -26,6 +26,7 @@ if(HAVE_MAKECONTEXT)
         CASES
             tls_keeps_values
             tls_in_all_threads
+            thread_id
     )
     target_sources(regress_dos_thread PRIVATE
         "${SDL3_SOURCE_DIR}/src/thread/generic/SDL_syscond.c"

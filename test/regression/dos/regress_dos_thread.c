@@ -128,9 +128,37 @@ static void tls_in_all_threads(void)
     SDL_Quit();
 }
 
+static int SDLCALL store_thread_id(void *data)
+{
+    *(SDL_ThreadID *)data = SDL_GetCurrentThreadID();
+    return 0;
+}
+
+static void thread_id(void)
+{
+    SDL_ThreadID ids[2] = { 0, 0 };
+    SDL_Thread *first = SDL_CreateThread(store_thread_id, "first", &ids[0]);
+    SDL_Thread *second = SDL_CreateThread(store_thread_id, "second", &ids[1]);
+
+    REQUIRE(first != NULL && second != NULL);
+    DOS_Yield();
+    CHECK(ids[0] != 0 && ids[1] != 0);
+    CHECK_INT(SDL_GetThreadID(first), ids[0]);
+    CHECK_INT(SDL_GetThreadID(second), ids[1]);
+    CHECK(ids[0] != ids[1]);
+    CHECK(SDL_GetThreadID(first) != SDL_GetCurrentThreadID());
+    CHECK(SDL_GetThreadID(second) != SDL_GetCurrentThreadID());
+    CHECK_INT(SDL_GetThreadID(NULL), SDL_GetCurrentThreadID());
+
+    SDL_WaitThread(first, NULL);
+    SDL_WaitThread(second, NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "tls_keeps_values", tls_keeps_values },
     { "tls_in_all_threads", tls_in_all_threads },
+    { "thread_id", thread_id },
     { NULL, NULL }
 };
 
