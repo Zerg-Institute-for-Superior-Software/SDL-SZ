@@ -839,8 +839,14 @@ struct D3D12Texture
     D3D12TextureContainer *container;
     Uint32 containerIndex;
 
+    // The container can be released in the middle of a pass, so keep what the end of the pass needs
+    SDL_GPUTextureUsageFlags usage;
+    SDL_GPUTextureFormat format;
+    Uint32 levelCount;
+    Uint32 layerCount;
+
     D3D12TextureSubresource *subresources;
-    Uint32 subresourceCount; /* layerCount * num_levels */
+    Uint32 subresourceCount; /* layerCount * levelCount */
 
     ID3D12Resource *resource;
     D3D12StagingDescriptor srvHandle;
@@ -1148,14 +1154,14 @@ struct D3D12CommandBuffer
 
     // Queries
     ID3D12QueryHeap *occlusionQueryHeap;
-    SDL_GPUBuffer *occlusionBuffer; // optionally set by BeginRenderPass
+    D3D12Buffer *occlusionBuffer; // optionally set by BeginRenderPass
     Uint32 occlusionQueryOffsets[MAX_OCCLUSION_QUERIES_PER_PASS];
     D3D12_QUERY_TYPE occlusionQueryTypes[MAX_OCCLUSION_QUERIES_PER_PASS];
     Uint32 occlusionQueryIndices[MAX_OCCLUSION_QUERIES_PER_PASS];
     Uint32 occlusionQueryCount;
 
     ID3D12QueryHeap *timestampQueryHeap;
-    SDL_GPUBuffer *timestampBuffer; // optionally set by BeginRenderPass
+    D3D12Buffer *timestampBuffer; // optionally set by BeginRenderPass
     Uint32 passStartTimestampOffset;
     Uint32 passEndTimestampOffset;
 };
@@ -1261,6 +1267,10 @@ struct D3D12Buffer
 {
     D3D12BufferContainer *container;
     Uint32 containerIndex;
+
+    // The container can be released in the middle of a pass, so keep what the rest of the pass needs
+    SDL_GPUBufferUsageFlags usage;
+    Uint32 size;
 
     ID3D12Resource *handle;
     D3D12StagingDescriptor uavDescriptor;
@@ -1935,10 +1945,10 @@ static void D3D12_INTERNAL_TextureSubresourceBarrier(
     D3D12TextureSubresource *textureSubresource)
 {
     bool needsUAVBarrier =
-        (textureSubresource->parent->container->header.info.usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE) ||
-        (textureSubresource->parent->container->header.info.usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE) ||
-        (textureSubresource->parent->container->header.info.usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) ||
-        (textureSubresource->parent->container->header.info.usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE);
+        (textureSubresource->parent->usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE) ||
+        (textureSubresource->parent->usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE) ||
+        (textureSubresource->parent->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) ||
+        (textureSubresource->parent->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE);
 
     D3D12_INTERNAL_ResourceBarrier(
         commandBuffer,
@@ -1951,13 +1961,13 @@ static void D3D12_INTERNAL_TextureSubresourceBarrier(
     // D3D12 stores planar values on a separate subresource.
     // Since depth-stencil is our only supported planar format,
     // just force an extra transition if we're using a stencil format.
-    if (IsStencilFormat(textureSubresource->parent->container->header.info.format)) {
+    if (IsStencilFormat(textureSubresource->parent->format)) {
         Uint32 planeSubresourceIndex = D3D12_INTERNAL_CalcSubresourceWithPlane(
             textureSubresource->level,
             textureSubresource->layer,
             1,
-            textureSubresource->parent->container->header.info.num_levels,
-            textureSubresource->parent->container->header.info.layer_count_or_depth
+            textureSubresource->parent->levelCount,
+            textureSubresource->parent->layerCount
         );
 
         D3D12_INTERNAL_ResourceBarrier(
@@ -2006,7 +2016,7 @@ static void D3D12_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
 {
     D3D12_INTERNAL_TextureSubresourceBarrier(
         commandBuffer,
-        D3D12_INTERNAL_DefaultTextureResourceState(textureSubresource->parent->container->header.info.usage),
+        D3D12_INTERNAL_DefaultTextureResourceState(textureSubresource->parent->usage),
         destinationUsageMode,
         textureSubresource);
 }
@@ -2032,7 +2042,7 @@ static void D3D12_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
     D3D12_INTERNAL_TextureSubresourceBarrier(
         commandBuffer,
         sourceUsageMode,
-        D3D12_INTERNAL_DefaultTextureResourceState(textureSubresource->parent->container->header.info.usage),
+        D3D12_INTERNAL_DefaultTextureResourceState(textureSubresource->parent->usage),
         textureSubresource);
 }
 
@@ -2054,31 +2064,31 @@ static D3D12_RESOURCE_STATES D3D12_INTERNAL_DefaultBufferResourceState(
 {
     D3D12_RESOURCE_STATES states = D3D12_RESOURCE_STATE_COMMON;
 
-    if (buffer->container->usage & SDL_GPU_BUFFERUSAGE_VERTEX) {
+    if (buffer->usage & SDL_GPU_BUFFERUSAGE_VERTEX) {
         states |= D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
     }
-    if (buffer->container->usage & SDL_GPU_BUFFERUSAGE_INDEX) {
+    if (buffer->usage & SDL_GPU_BUFFERUSAGE_INDEX) {
         states |= D3D12_RESOURCE_STATE_INDEX_BUFFER;
     }
-    if (buffer->container->usage & SDL_GPU_BUFFERUSAGE_INDIRECT) {
+    if (buffer->usage & SDL_GPU_BUFFERUSAGE_INDIRECT) {
         states |= D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
     }
-    if (buffer->container->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ) {
+    if (buffer->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ) {
         states |= D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     }
-    if (buffer->container->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ) {
+    if (buffer->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ) {
         states |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     }
-    if (buffer->container->usage & SDL_GPU_BUFFERUSAGE_QUERY) {
+    if (buffer->usage & SDL_GPU_BUFFERUSAGE_QUERY) {
         states |= D3D12_RESOURCE_STATE_COPY_SOURCE;
     }
 
     // If no read flags are set, read-write can be the default.
-    if (!states && buffer->container->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE) {
+    if (!states && buffer->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE) {
         states |= D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
 
-    if (!states && buffer->container->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) {
+    if (!states && buffer->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) {
         states |= D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
 
@@ -2102,8 +2112,8 @@ static void D3D12_INTERNAL_BufferBarrier(
         destinationState,
         buffer->handle,
         0,
-        (buffer->container->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) ||
-        (buffer->container->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE));
+        (buffer->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) ||
+        (buffer->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE));
 
     buffer->transitioned = true;
 }
@@ -3695,6 +3705,11 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
 
     SDL_SetAtomicInt(&texture->referenceCount, 0);
 
+    texture->usage = createinfo->usage;
+    texture->format = createinfo->format;
+    texture->levelCount = createinfo->num_levels;
+    texture->layerCount = layerCount;
+
     texture->subresourceCount = createinfo->num_levels * layerCount;
     texture->subresources = (D3D12TextureSubresource *)SDL_calloc(
         texture->subresourceCount, sizeof(D3D12TextureSubresource));
@@ -3991,6 +4006,8 @@ static D3D12Buffer *D3D12_INTERNAL_CreateBuffer(
     }
 
     buffer->handle = handle;
+    buffer->usage = usageFlags;
+    buffer->size = size;
     SDL_SetAtomicInt(&buffer->referenceCount, 0);
 
     buffer->uavDescriptor.heap = NULL;
@@ -4494,6 +4511,22 @@ static D3D12Buffer *D3D12_INTERNAL_PrepareBufferForWrite(
     return container->activeBuffer;
 }
 
+// The results are written at the end of the pass, but the buffer can be released before that.
+static D3D12Buffer *D3D12_INTERNAL_TrackQueryBuffer(
+    D3D12CommandBuffer *commandBuffer,
+    SDL_GPUBuffer *buffer)
+{
+    D3D12Buffer *activeBuffer;
+
+    if (buffer == NULL) {
+        return NULL;
+    }
+
+    activeBuffer = ((D3D12BufferContainer *)buffer)->activeBuffer;
+    D3D12_INTERNAL_TrackBuffer(commandBuffer, activeBuffer);
+    return activeBuffer;
+}
+
 static void D3D12_BeginRenderPass(
     SDL_GPUCommandBuffer *commandBuffer,
     const SDL_GPURenderPassInfo *renderPassInfo)
@@ -4634,20 +4667,6 @@ static void D3D12_BeginRenderPass(
         false,
         (depthStencilTargetInfo == NULL) ? NULL : &dsv);
 
-    // Queries
-
-    if (d3d12CommandBuffer->occlusionQueryHeap) {
-        d3d12CommandBuffer->occlusionBuffer = renderPassInfo->occlusion_buffer;
-    }
-
-    if (renderPassInfo->timestamp_info != NULL) {
-        if (d3d12CommandBuffer->timestampQueryHeap) {
-            d3d12CommandBuffer->timestampBuffer = renderPassInfo->timestamp_info->timestamp_buffer;
-            d3d12CommandBuffer->passStartTimestampOffset = renderPassInfo->timestamp_info->pass_start_timestamp_offset;
-            d3d12CommandBuffer->passEndTimestampOffset = renderPassInfo->timestamp_info->pass_end_timestamp_offset;
-        }
-    }
-
     // Read-write storage resources.
 
     for (Uint32 i = 0; i < renderPassInfo->num_readwrite_vertex_storage_texture_bindings; i += 1) {
@@ -4721,6 +4740,24 @@ static void D3D12_BeginRenderPass(
             buffer);
     }
     d3d12CommandBuffer->fragmentReadWriteStorageBufferCount = renderPassInfo->num_readwrite_fragment_storage_buffer_bindings;
+
+    // Queries, after the read-write resources because these can cycle the same buffer
+
+    if (d3d12CommandBuffer->occlusionQueryHeap) {
+        d3d12CommandBuffer->occlusionBuffer = D3D12_INTERNAL_TrackQueryBuffer(
+            d3d12CommandBuffer,
+            renderPassInfo->occlusion_buffer);
+    }
+
+    if (renderPassInfo->timestamp_info != NULL) {
+        if (d3d12CommandBuffer->timestampQueryHeap) {
+            d3d12CommandBuffer->timestampBuffer = D3D12_INTERNAL_TrackQueryBuffer(
+                d3d12CommandBuffer,
+                renderPassInfo->timestamp_info->timestamp_buffer);
+            d3d12CommandBuffer->passStartTimestampOffset = renderPassInfo->timestamp_info->pass_start_timestamp_offset;
+            d3d12CommandBuffer->passEndTimestampOffset = renderPassInfo->timestamp_info->pass_end_timestamp_offset;
+        }
+    }
 
     // Set sensible default states
     SDL_GPUViewport defaultViewport;
@@ -5361,7 +5398,7 @@ static void D3D12_INTERNAL_BindGraphicsResources(
     if (commandBuffer->needVertexBufferBind) {
         for (Uint32 i = 0; i < commandBuffer->vertexBufferCount; i += 1) {
             vertexBufferViews[i].BufferLocation = commandBuffer->vertexBuffers[i]->virtualAddress + commandBuffer->vertexBufferOffsets[i];
-            vertexBufferViews[i].SizeInBytes = commandBuffer->vertexBuffers[i]->container->size - commandBuffer->vertexBufferOffsets[i];
+            vertexBufferViews[i].SizeInBytes = commandBuffer->vertexBuffers[i]->size - commandBuffer->vertexBufferOffsets[i];
             vertexBufferViews[i].StrideInBytes = graphicsPipeline->vertexStrides[i];
         }
 
@@ -5710,7 +5747,7 @@ static void D3D12_EndRenderPass(
                     d3d12CommandBuffer->colorResolveSubresources[i]->index,
                     d3d12CommandBuffer->colorTargetSubresources[i]->parent->resource,
                     d3d12CommandBuffer->colorTargetSubresources[i]->index,
-                    SDLToD3D12_TextureFormat[d3d12CommandBuffer->colorTargetSubresources[i]->parent->container->header.info.format]);
+                    SDLToD3D12_TextureFormat[d3d12CommandBuffer->colorTargetSubresources[i]->parent->format]);
 
                 D3D12_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
                     d3d12CommandBuffer,
@@ -5785,11 +5822,12 @@ static void D3D12_EndRenderPass(
     // Resolve occlusion queries
 
     if (d3d12CommandBuffer->occlusionBuffer != NULL) {
-        D3D12Buffer *occlusionBuffer = D3D12_INTERNAL_PrepareBufferForWrite(
+        D3D12Buffer *occlusionBuffer = d3d12CommandBuffer->occlusionBuffer;
+
+        D3D12_INTERNAL_BufferTransitionFromDefaultUsage(
             d3d12CommandBuffer,
-            (D3D12BufferContainer*)d3d12CommandBuffer->occlusionBuffer,
-            false,
-            D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            occlusionBuffer);
 
         for (i = 0; i < d3d12CommandBuffer->occlusionQueryCount; i += 1) {
             Uint32 index = d3d12CommandBuffer->occlusionQueryIndices[i];
@@ -5809,10 +5847,6 @@ static void D3D12_EndRenderPass(
             D3D12_RESOURCE_STATE_COPY_DEST,
             occlusionBuffer);
 
-        D3D12_INTERNAL_TrackBuffer(
-            d3d12CommandBuffer,
-            occlusionBuffer);
-
         d3d12CommandBuffer->occlusionBuffer = NULL;
         d3d12CommandBuffer->occlusionQueryCount = 0;
     }
@@ -5820,11 +5854,12 @@ static void D3D12_EndRenderPass(
     // Resolve timestamp query
 
     if (d3d12CommandBuffer->timestampBuffer != NULL) {
-        D3D12Buffer *timestampBuffer = D3D12_INTERNAL_PrepareBufferForWrite(
+        D3D12Buffer *timestampBuffer = d3d12CommandBuffer->timestampBuffer;
+
+        D3D12_INTERNAL_BufferTransitionFromDefaultUsage(
             d3d12CommandBuffer,
-            (D3D12BufferContainer*)d3d12CommandBuffer->timestampBuffer,
-            false,
-            D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            timestampBuffer);
 
         ID3D12GraphicsCommandList_ResolveQueryData(
             d3d12CommandBuffer->graphicsCommandList,
@@ -5847,10 +5882,6 @@ static void D3D12_EndRenderPass(
         D3D12_INTERNAL_BufferTransitionToDefaultUsage(
             d3d12CommandBuffer,
             D3D12_RESOURCE_STATE_COPY_DEST,
-            timestampBuffer);
-
-        D3D12_INTERNAL_TrackBuffer(
-            d3d12CommandBuffer,
             timestampBuffer);
 
         d3d12CommandBuffer->timestampBuffer = NULL;
@@ -5942,7 +5973,9 @@ static void D3D12_BeginComputePass(
 
     if (computePassInfo->timestamp_info != NULL) {
         if (d3d12CommandBuffer->timestampQueryHeap) {
-            d3d12CommandBuffer->timestampBuffer = computePassInfo->timestamp_info->timestamp_buffer;
+            d3d12CommandBuffer->timestampBuffer = D3D12_INTERNAL_TrackQueryBuffer(
+                d3d12CommandBuffer,
+                computePassInfo->timestamp_info->timestamp_buffer);
             d3d12CommandBuffer->passStartTimestampOffset = computePassInfo->timestamp_info->pass_start_timestamp_offset;
             d3d12CommandBuffer->passEndTimestampOffset = computePassInfo->timestamp_info->pass_end_timestamp_offset;
 
@@ -6363,11 +6396,12 @@ static void D3D12_EndComputePass(
     // Resolve timestamp query
 
     if (d3d12CommandBuffer->timestampBuffer != NULL) {
-        D3D12Buffer *timestampBuffer = D3D12_INTERNAL_PrepareBufferForWrite(
+        D3D12Buffer *timestampBuffer = d3d12CommandBuffer->timestampBuffer;
+
+        D3D12_INTERNAL_BufferTransitionFromDefaultUsage(
             d3d12CommandBuffer,
-            (D3D12BufferContainer*)d3d12CommandBuffer->timestampBuffer,
-            false,
-            D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            timestampBuffer);
 
         ID3D12GraphicsCommandList_ResolveQueryData(
             d3d12CommandBuffer->graphicsCommandList,
@@ -6390,10 +6424,6 @@ static void D3D12_EndComputePass(
         D3D12_INTERNAL_BufferTransitionToDefaultUsage(
             d3d12CommandBuffer,
             D3D12_RESOURCE_STATE_COPY_DEST,
-            timestampBuffer);
-
-        D3D12_INTERNAL_TrackBuffer(
-            d3d12CommandBuffer,
             timestampBuffer);
 
         d3d12CommandBuffer->timestampBuffer = NULL;
@@ -6467,7 +6497,9 @@ static void D3D12_BeginCopyPass(
 
     if (copyPassInfo->timestamp_info != NULL) {
         if (d3d12CommandBuffer->timestampQueryHeap) {
-            d3d12CommandBuffer->timestampBuffer = copyPassInfo->timestamp_info->timestamp_buffer;
+            d3d12CommandBuffer->timestampBuffer = D3D12_INTERNAL_TrackQueryBuffer(
+                d3d12CommandBuffer,
+                copyPassInfo->timestamp_info->timestamp_buffer);
             d3d12CommandBuffer->passStartTimestampOffset = copyPassInfo->timestamp_info->pass_start_timestamp_offset;
             d3d12CommandBuffer->passEndTimestampOffset = copyPassInfo->timestamp_info->pass_end_timestamp_offset;
 
@@ -7447,11 +7479,12 @@ static void D3D12_EndCopyPass(
             D3D12_QUERY_TYPE_TIMESTAMP,
             1);
 
-        D3D12Buffer *timestampBuffer = D3D12_INTERNAL_PrepareBufferForWrite(
+        D3D12Buffer *timestampBuffer = d3d12CommandBuffer->timestampBuffer;
+
+        D3D12_INTERNAL_BufferTransitionFromDefaultUsage(
             d3d12CommandBuffer,
-            (D3D12BufferContainer*)d3d12CommandBuffer->timestampBuffer,
-            false,
-            D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            timestampBuffer);
 
         ID3D12GraphicsCommandList_ResolveQueryData(
             d3d12CommandBuffer->graphicsCommandList,
@@ -7474,10 +7507,6 @@ static void D3D12_EndCopyPass(
         D3D12_INTERNAL_BufferTransitionToDefaultUsage(
             d3d12CommandBuffer,
             D3D12_RESOURCE_STATE_COPY_DEST,
-            timestampBuffer);
-
-        D3D12_INTERNAL_TrackBuffer(
-            d3d12CommandBuffer,
             timestampBuffer);
 
         d3d12CommandBuffer->timestampBuffer = NULL;
@@ -7856,6 +7885,10 @@ static bool D3D12_INTERNAL_InitializeSwapchainTexture(
     }
     pTexture->resource = NULL; // This will be set in AcquireSwapchainTexture
     SDL_SetAtomicInt(&pTexture->referenceCount, 0);
+    pTexture->usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    pTexture->format = SwapchainCompositionToSDLTextureFormat[composition];
+    pTexture->levelCount = 1;
+    pTexture->layerCount = 1;
     pTexture->subresourceCount = 1;
     pTexture->subresources = (D3D12TextureSubresource *)SDL_calloc(1, sizeof(D3D12TextureSubresource));
     if (!pTexture->subresources) {
@@ -10369,6 +10402,11 @@ static XrResult D3D12_CreateXRSwapchain(
         texture->resource = d3d12Texture;
         texture->externallyManaged = true;
         SDL_SetAtomicInt(&texture->referenceCount, 0);
+
+        texture->usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        texture->format = format;
+        texture->levelCount = createInfo.mipCount;
+        texture->layerCount = createInfo.arraySize;
 
         texture->subresourceCount = createInfo.arraySize * createInfo.mipCount;
         texture->subresources = (D3D12TextureSubresource *)SDL_calloc(

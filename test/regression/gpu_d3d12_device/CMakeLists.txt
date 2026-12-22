@@ -11,4 +11,7 @@ add_sdl_regression_test(gpu_d3d12_device
         render_to_3d_texture_with_mips
         compute_to_3d_texture_with_mips
         generate_mipmaps_for_slices_and_layers
+        release_during_render_pass
+        release_during_compute_pass
+        release_during_copy_pass
 )

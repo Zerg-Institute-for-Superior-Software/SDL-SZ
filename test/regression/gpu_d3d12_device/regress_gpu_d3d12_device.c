@@ -760,6 +760,389 @@ static void generate_mipmaps_for_slices_and_layers(void)
     DestroyDevice(device);
 }
 
+/*
+  Memory that is allocated between GuardAllocations(true) and GuardAllocations(false) can't be
+  accessed anymore after it was freed. Using it crashes the test, no matter how SDL was built.
+*/
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    bool active;
+    SDL_ThreadID thread;
+    void *blocks[256];
+    int num_blocks;
+} guarded_memory;
+
+static bool IsGuarded(const void *mem)
+{
+    int i;
+
+    for (i = 0; i < guarded_memory.num_blocks; ++i) {
+        if (guarded_memory.blocks[i] == mem) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void *SDLCALL GuardedCalloc(size_t nmemb, size_t size)
+{
+    void *mem;
+
+    if (!guarded_memory.active || SDL_GetCurrentThreadID() != guarded_memory.thread) {
+        return guarded_memory.calloc_func(nmemb, size);
+    }
+    REQUIRE(guarded_memory.num_blocks < (int)SDL_arraysize(guarded_memory.blocks));
+    mem = VirtualAlloc(NULL, nmemb * size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    REQUIRE(mem != NULL);
+    guarded_memory.blocks[guarded_memory.num_blocks++] = mem;
+    return mem;
+}
+
+static void *SDLCALL GuardedMalloc(size_t size)
+{
+    return guarded_memory.active ? GuardedCalloc(1, size) : guarded_memory.malloc_func(size);
+}
+
+static void SDLCALL GuardedFree(void *mem)
+{
+    if (IsGuarded(mem)) {
+        /* This keeps the addresses, so that nothing else can get them. */
+        VirtualFree(mem, 0, MEM_DECOMMIT);
+    } else {
+        guarded_memory.free_func(mem);
+    }
+}
+
+static void *SDLCALL GuardedRealloc(void *mem, size_t size)
+{
+    MEMORY_BASIC_INFORMATION info;
+    void *new_mem;
+
+    if (!mem) {
+        return GuardedMalloc(size);
+    }
+    if (!IsGuarded(mem)) {
+        return guarded_memory.realloc_func(mem, size);
+    }
+    REQUIRE(VirtualQuery(mem, &info, sizeof(info)) == sizeof(info));
+    new_mem = guarded_memory.malloc_func(size);
+    if (new_mem) {
+        SDL_memcpy(new_mem, mem, SDL_min(size, info.RegionSize));
+        GuardedFree(mem);
+    }
+    return new_mem;
+}
+
+static void GuardAllocations(bool active)
+{
+    if (!guarded_memory.malloc_func) {
+        SDL_GetMemoryFunctions(&guarded_memory.malloc_func, &guarded_memory.calloc_func, &guarded_memory.realloc_func, &guarded_memory.free_func);
+        REQUIRE(SDL_SetMemoryFunctions(GuardedMalloc, GuardedCalloc, GuardedRealloc, GuardedFree));
+        guarded_memory.thread = SDL_GetCurrentThreadID();
+    }
+    guarded_memory.active = active;
+}
+
+static SDL_GPUTexture *CreateMultisampleTexture(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage)
+{
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = format;
+    info.usage = usage;
+    info.width = 1;
+    info.height = 1;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_4;
+    texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(texture != NULL);
+    return texture;
+}
+
+/* Everything that a render pass uses can be released before the pass has ended, and is freed when the GPU is done. */
+static void release_during_render_pass(void)
+{
+    static const char vertex_source[] =
+        "float4 main(float2 position : TEXCOORD0) : SV_Position\n"
+        "{\n"
+        "    return float4(position, 0.5, 1.0);\n"
+        "}\n";
+    static const char fragment_source[] =
+        "RWTexture2D<unorm float4> write_texture : register(u0, space2);\n"
+        "RWByteAddressBuffer write_buffer : register(u1, space2);\n"
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    write_texture[uint2(0, 0)] = 1.0;\n"
+        "    write_buffer.Store(0, 1);\n"
+        "    return float4(0.0, 1.0, 0.0, 1.0);\n"
+        "}\n";
+    static const float vertices[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+    static const Uint64 no_queries[2] = { 0, 0 };
+    const ShaderResources no_resources = { 0, 0, 0, 0, 0, 0 };
+    const ShaderResources write_resources = { 0, 0, 0, 1, 1, 0 };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUVertexBufferDescription vertex_buffer_description;
+    SDL_GPUVertexAttribute vertex_attribute;
+    SDL_GPUColorTargetDescription target_description;
+    SDL_GPUGraphicsPipelineCreateInfo pipeline_info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUTexture *color_target;
+    SDL_GPUTexture *depth_target;
+    SDL_GPUTexture *resolve_target = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 1, 1, 1);
+    SDL_GPUTexture *write_texture;
+    SDL_GPUBuffer *write_buffer;
+    SDL_GPUBuffer *vertex_buffer;
+    SDL_GPUBuffer *occlusion_buffer;
+    SDL_GPUBuffer *timestamp_buffer;
+    SDL_GPUColorTargetInfo color_info;
+    SDL_GPUDepthStencilTargetInfo2 depth_info;
+    SDL_GPUStorageTextureReadWriteBinding write_texture_binding;
+    SDL_GPUStorageBufferReadWriteBinding write_buffer_binding;
+    SDL_GPUTimestampInfo timestamp_info;
+    SDL_GPURenderPassInfo pass_info;
+    SDL_GPUBufferBinding vertex_binding;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+
+    SDL_zero(vertex_buffer_description);
+    vertex_buffer_description.pitch = 2 * sizeof(float);
+    SDL_zero(vertex_attribute);
+    vertex_attribute.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    SDL_zero(target_description);
+    target_description.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(pipeline_info);
+    pipeline_info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source, no_resources);
+    pipeline_info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source, write_resources);
+    pipeline_info.vertex_input_state.vertex_buffer_descriptions = &vertex_buffer_description;
+    pipeline_info.vertex_input_state.num_vertex_buffers = 1;
+    pipeline_info.vertex_input_state.vertex_attributes = &vertex_attribute;
+    pipeline_info.vertex_input_state.num_vertex_attributes = 1;
+    pipeline_info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_4;
+    pipeline_info.target_info.color_target_descriptions = &target_description;
+    pipeline_info.target_info.num_color_targets = 1;
+    pipeline_info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
+    pipeline_info.target_info.has_depth_stencil_target = true;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &pipeline_info);
+    REQUIRE(pipeline != NULL);
+    SDL_ReleaseGPUShader(device, pipeline_info.vertex_shader);
+    SDL_ReleaseGPUShader(device, pipeline_info.fragment_shader);
+
+    GuardAllocations(true);
+    color_target = CreateMultisampleTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    depth_target = CreateMultisampleTexture(device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+    write_texture = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE, 1, 1, 1);
+    write_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, sizeof(Uint32));
+    vertex_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, sizeof(vertices));
+    occlusion_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, sizeof(no_queries));
+    timestamp_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, sizeof(no_queries));
+    GuardAllocations(false);
+    UploadToBuffer(device, vertex_buffer, vertices, sizeof(vertices));
+
+    SDL_zero(color_info);
+    color_info.texture = color_target;
+    color_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    color_info.store_op = SDL_GPU_STOREOP_RESOLVE;
+    color_info.resolve_texture = resolve_target;
+    SDL_zero(depth_info);
+    depth_info.texture = depth_target;
+    depth_info.clear_depth = 1.0f;
+    depth_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    depth_info.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+    SDL_zero(write_texture_binding);
+    write_texture_binding.texture = write_texture;
+    SDL_zero(write_buffer_binding);
+    write_buffer_binding.buffer = write_buffer;
+    SDL_zero(timestamp_info);
+    timestamp_info.timestamp_buffer = timestamp_buffer;
+    timestamp_info.pass_end_timestamp_offset = sizeof(Uint64);
+    SDL_zero(pass_info);
+    pass_info.color_target_infos = &color_info;
+    pass_info.num_color_targets = 1;
+    pass_info.depth_stencil_target_info = &depth_info;
+    pass_info.readwrite_fragment_storage_texture_bindings = &write_texture_binding;
+    pass_info.num_readwrite_fragment_storage_texture_bindings = 1;
+    pass_info.readwrite_fragment_storage_buffer_bindings = &write_buffer_binding;
+    pass_info.num_readwrite_fragment_storage_buffer_bindings = 1;
+    pass_info.occlusion_buffer = occlusion_buffer;
+    pass_info.timestamp_info = &timestamp_info;
+
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    pass = SDL_BeginGPURenderPass2(commands, &pass_info);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    vertex_binding.buffer = vertex_buffer;
+    vertex_binding.offset = 0;
+    SDL_BindGPUVertexBuffers(pass, 0, &vertex_binding, 1);
+
+    SDL_ReleaseGPUTexture(device, color_target);
+    SDL_ReleaseGPUTexture(device, depth_target);
+    SDL_ReleaseGPUTexture(device, write_texture);
+    SDL_ReleaseGPUBuffer(device, write_buffer);
+    SDL_ReleaseGPUBuffer(device, vertex_buffer);
+    SDL_ReleaseGPUBuffer(device, occlusion_buffer);
+    SDL_ReleaseGPUBuffer(device, timestamp_buffer);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    /* This destroys everything that no command buffer uses. */
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK_INT(ReadTexture(device, resolve_target, 0, 0), 0xFF00FF00);
+
+    /* A buffer that isn't released gets the timestamps, also if the same pass cycles it for its shaders. */
+    timestamp_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY | SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, sizeof(no_queries));
+    timestamp_info.timestamp_buffer = timestamp_buffer;
+    write_buffer_binding.buffer = timestamp_buffer;
+    write_buffer_binding.cycle = true;
+    SDL_zero(color_info);
+    color_info.texture = resolve_target;
+    SDL_zero(pass_info);
+    pass_info.color_target_infos = &color_info;
+    pass_info.num_color_targets = 1;
+    pass_info.readwrite_fragment_storage_buffer_bindings = &write_buffer_binding;
+    pass_info.num_readwrite_fragment_storage_buffer_bindings = 1;
+    pass_info.timestamp_info = &timestamp_info;
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    pass = SDL_BeginGPURenderPass2(commands, &pass_info);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(ReadBuffer(device, timestamp_buffer) != 0);
+
+    SDL_ReleaseGPUBuffer(device, timestamp_buffer);
+    SDL_ReleaseGPUTexture(device, resolve_target);
+    DestroyDevice(device);
+}
+
+static void release_during_compute_pass(void)
+{
+    static const char source[] =
+        "Texture2D<float4> read_texture : register(t0, space0);\n"
+        "ByteAddressBuffer read_buffer : register(t1, space0);\n"
+        "RWTexture2D<unorm float4> write_texture : register(u0, space1);\n"
+        "RWByteAddressBuffer write_buffer : register(u1, space1);\n"
+        "RWByteAddressBuffer result : register(u2, space1);\n"
+        "[numthreads(1, 1, 1)]\n"
+        "void main()\n"
+        "{\n"
+        "    write_texture[uint2(0, 0)] = 1.0;\n"
+        "    write_buffer.Store(0, 1);\n"
+        "    result.Store(0, (uint)round(read_texture.Load(int3(0, 0, 0)).r * 255.0) + read_buffer.Load(0));\n"
+        "}\n";
+    const ShaderResources resources = { 0, 1, 1, 1, 2, 0 };
+    const Uint32 read_value = 100;
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device, source, resources);
+    SDL_GPUBuffer *result = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(Uint32));
+    SDL_GPUTexture *read_texture;
+    SDL_GPUBuffer *read_buffer;
+    SDL_GPUTexture *write_texture;
+    SDL_GPUBuffer *write_buffer;
+    SDL_GPUBuffer *timestamp_buffer;
+    SDL_GPUStorageTextureReadWriteBinding write_texture_binding;
+    SDL_GPUStorageBufferReadWriteBinding write_buffer_bindings[2];
+    SDL_GPUTimestampInfo timestamp_info;
+    SDL_GPUComputePassInfo pass_info;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUComputePass *pass;
+
+    GuardAllocations(true);
+    read_texture = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ, 1, 1, 1);
+    read_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, sizeof(Uint32));
+    write_texture = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 1, 1, 1);
+    write_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(Uint32));
+    timestamp_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, 2 * sizeof(Uint64));
+    GuardAllocations(false);
+    FillTexture(device, read_texture, 0, 0, 1, 23);
+    UploadToBuffer(device, read_buffer, &read_value, sizeof(read_value));
+
+    SDL_zero(write_texture_binding);
+    write_texture_binding.texture = write_texture;
+    SDL_zeroa(write_buffer_bindings);
+    write_buffer_bindings[0].buffer = write_buffer;
+    write_buffer_bindings[1].buffer = result;
+    SDL_zero(timestamp_info);
+    timestamp_info.timestamp_buffer = timestamp_buffer;
+    timestamp_info.pass_end_timestamp_offset = sizeof(Uint64);
+    SDL_zero(pass_info);
+    pass_info.readwrite_storage_texture_bindings = &write_texture_binding;
+    pass_info.num_readwrite_storage_texture_bindings = 1;
+    pass_info.readwrite_storage_buffer_bindings = write_buffer_bindings;
+    pass_info.num_readwrite_storage_buffer_bindings = 2;
+    pass_info.timestamp_info = &timestamp_info;
+
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    pass = SDL_BeginGPUComputePass2(commands, &pass_info);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_BindGPUComputeStorageTextures(pass, 0, &read_texture, 1);
+    SDL_BindGPUComputeStorageBuffers(pass, 0, &read_buffer, 1);
+
+    SDL_ReleaseGPUTexture(device, read_texture);
+    SDL_ReleaseGPUBuffer(device, read_buffer);
+    SDL_ReleaseGPUTexture(device, write_texture);
+    SDL_ReleaseGPUBuffer(device, write_buffer);
+    SDL_ReleaseGPUBuffer(device, timestamp_buffer);
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    /* This destroys everything that no command buffer uses. */
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK_INT(ReadBuffer(device, result), 123);
+
+    SDL_ReleaseGPUBuffer(device, result);
+    DestroyDevice(device);
+}
+
+/* The timestamps of a copy pass must get to the right buffer, also if it is released early. The last pass has none. */
+static void release_during_copy_pass(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *timestamp_buffers[3] = { NULL, NULL, NULL };
+    SDL_GPUTimestampInfo timestamp_info;
+    SDL_GPUCopyPassInfo pass_info;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUCopyPass *pass;
+    int i;
+
+    GuardAllocations(true);
+    for (i = 0; i < 2; ++i) {
+        timestamp_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, 2 * sizeof(Uint64));
+    }
+    GuardAllocations(false);
+
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    for (i = 0; i < 3; ++i) {
+        SDL_zero(timestamp_info);
+        timestamp_info.timestamp_buffer = timestamp_buffers[i];
+        timestamp_info.pass_end_timestamp_offset = sizeof(Uint64);
+        SDL_zero(pass_info);
+        pass_info.timestamp_info = &timestamp_info;
+        pass = SDL_BeginGPUCopyPass2(commands, &pass_info);
+        if (i == 1) {
+            SDL_ReleaseGPUBuffer(device, timestamp_buffers[i]);
+            CHECK(SDL_WaitForGPUIdle(device));
+        }
+        SDL_EndGPUCopyPass(pass);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(ReadBuffer(device, timestamp_buffers[0]) != 0);
+
+    SDL_ReleaseGPUBuffer(device, timestamp_buffers[0]);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -767,6 +1150,9 @@ static const RegressionCase cases[] = {
     { "render_to_3d_texture_with_mips", render_to_3d_texture_with_mips },
     { "compute_to_3d_texture_with_mips", compute_to_3d_texture_with_mips },
     { "generate_mipmaps_for_slices_and_layers", generate_mipmaps_for_slices_and_layers },
+    { "release_during_render_pass", release_during_render_pass },
+    { "release_during_compute_pass", release_during_compute_pass },
+    { "release_during_copy_pass", release_during_copy_pass },
     { NULL, NULL }
 };
 
