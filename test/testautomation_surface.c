@@ -4979,6 +4979,70 @@ static int SDLCALL surface_testSavePNGColorkey(void *arg)
 }
 
 /**
+ * Tests saving surfaces as PNG that have been RLE encoded by a blit
+ */
+static int SDLCALL surface_testSavePNGRLE(void *arg)
+{
+    /* These formats are saved directly, without a converted copy of the surface */
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_INDEX8
+    };
+    int i, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        /* Surfaces with alpha are only encoded for some formats, and the ones with a palette only for the same format */
+        SDL_Surface *surface = SDL_CreateSurface(16, 4, formats[i]);
+        SDL_Surface *dst = SDL_CreateSurface(16, 4, SDL_ISPIXELFORMAT_INDEXED(formats[i]) ? formats[i] : SDL_PIXELFORMAT_XRGB8888);
+        SDL_Surface *original;
+        SDL_Surface *loaded;
+        bool blitted;
+        int ret;
+
+        SDLTest_AssertCheck(surface != NULL && dst != NULL, "Verify %s surfaces are not NULL", name);
+        if (surface == NULL || dst == NULL) {
+            return TEST_ABORTED;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            CHECK_FUNC(SDL_SetSurfacePalette, (dst, SDL_CreateSurfacePalette(surface)));
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 0));
+        }
+        for (y = 0; y < surface->h; ++y) {
+            for (x = 0; x < surface->w; ++x) {
+                const bool transparent = (x / 3 + y) % 2 == 0;
+                if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+                    SetIndexedPixel(surface, x, y, transparent ? 0 : (x + y * 16));
+                } else {
+                    CHECK_FUNC(SDL_WriteSurfacePixel, (surface, x, y, (Uint8)(x * 16), (Uint8)(y * 60), 200, transparent ? 0 : 255));
+                }
+            }
+        }
+        original = SaveAndLoadPNG(surface);
+
+        CHECK_FUNC(SDL_SetSurfaceRLE, (surface, true));
+        CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+        SDLTest_AssertCheck(surface->pixels == NULL, "Verify that the %s surface was encoded by the blit", name);
+
+        loaded = SaveAndLoadPNG(surface);
+        if (original != NULL && loaded != NULL) {
+            ret = SDLTest_CompareSurfaces(loaded, original, 0);
+            SDLTest_AssertCheck(ret == 0, "Validate result from SDLTest_CompareSurfaces for the %s surface saved before and after the blit, expected: 0, got: %i", name, ret);
+        }
+
+        /* The surface isn't left locked */
+        blitted = SDL_BlitSurface(surface, NULL, dst, NULL);
+        SDLTest_AssertCheck(blitted == true, "Verify result from SDL_BlitSurface after saving the surface, expected: true, got: %i, %s", blitted, SDL_GetError());
+
+        SDL_DestroySurface(original);
+        SDL_DestroySurface(loaded);
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7829,6 +7893,10 @@ static const SDLTest_TestCaseReference surfaceTestSavePNGColorkey = {
     surface_testSavePNGColorkey, "surface_testSavePNGColorkey", "Tests that surfaces with a colorkey are saved as PNG with transparent pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSavePNGRLE = {
+    surface_testSavePNGRLE, "surface_testSavePNGRLE", "Tests saving surfaces as PNG that have been RLE encoded by a blit.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -8135,6 +8203,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadPNGStreamPosition,
     &surfaceTestSavePNGIndexedColors,
     &surfaceTestSavePNGColorkey,
+    &surfaceTestSavePNGRLE,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
