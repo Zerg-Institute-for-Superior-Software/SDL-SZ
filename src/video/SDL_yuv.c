@@ -2677,16 +2677,12 @@ static bool SDL_ConvertPixels_Packed4_to_Planar2x2(int width, int height,
         // Last column
         if (x == (width - 1)) {
             // Row 1
-            *dstY1 = *srcY1;
-            srcY1 += 2;
             *dstY1++ = *srcY1;
-            srcY1 += 2;
+            srcY1 += 4;
 
             // Row 2
-            *dstY2 = *srcY2;
-            srcY2 += 2;
             *dstY2++ = *srcY2;
-            srcY2 += 2;
+            srcY2 += 4;
 
             *dstU = (Uint8)(((Uint32)*srcU1 + *srcU2) / 2);
             *dstV = (Uint8)(((Uint32)*srcV1 + *srcV2) / 2);

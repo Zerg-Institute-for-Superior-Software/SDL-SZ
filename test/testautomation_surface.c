@@ -3017,6 +3017,76 @@ static int SDLCALL surface_testConvertYUVOddPitch(void *arg)
 }
 
 /**
+ * Tests that converting packed YUV formats with an odd width doesn't use the luma sample behind the last column
+ */
+static int SDLCALL surface_testConvertPackedYUVOddWidth(void *arg)
+{
+    const struct {
+        SDL_PixelFormat format;
+        int y, u, v; /* The offsets of the first samples */
+    } src_formats[] = {
+        { SDL_PIXELFORMAT_YUY2, 0, 1, 3 },
+        { SDL_PIXELFORMAT_UYVY, 1, 0, 2 },
+        { SDL_PIXELFORMAT_YVYU, 0, 3, 1 },
+    };
+    const struct {
+        SDL_PixelFormat format;
+        int u, v, step; /* The offsets of the first samples in the chroma planes with 3x2 samples, and the distance between two samples */
+    } dst_formats[] = {
+        { SDL_PIXELFORMAT_IYUV, 0, 6, 1 },
+        { SDL_PIXELFORMAT_YV12, 6, 0, 1 },
+        { SDL_PIXELFORMAT_NV12, 0, 1, 2 },
+        { SDL_PIXELFORMAT_NV21, 1, 0, 2 },
+    };
+    enum { WIDTH = 5, HEIGHT = 3, SRC_PITCH = 12 };
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(src_formats); ++i) {
+        Uint8 src[SRC_PITCH * HEIGHT];
+
+        /* The luma samples behind the last column have the value 0xFF */
+        SDL_memset(src, 0xFF, sizeof(src));
+        for (y = 0; y < HEIGHT; ++y) {
+            for (x = 0; x < WIDTH; ++x) {
+                src[y * SRC_PITCH + 2 * x + src_formats[i].y] = (Uint8)(10 * y + x);
+                if ((x & 1) == 0) {
+                    src[y * SRC_PITCH + 2 * x + src_formats[i].u] = (Uint8)(100 + 2 * y + 10 * (x / 2));
+                    src[y * SRC_PITCH + 2 * x + src_formats[i].v] = (Uint8)(200 + 2 * y + 10 * (x / 2));
+                }
+            }
+        }
+
+        for (j = 0; j < SDL_arraysize(dst_formats); ++j) {
+            Uint8 dst[WIDTH * HEIGHT + 2 * 3 * 2 + 1];
+            const Uint8 *chroma = &dst[WIDTH * HEIGHT];
+            int wrong_luma = 0, wrong_chroma = 0;
+
+            SDL_memset(dst, 0x5A, sizeof(dst));
+            CHECK_FUNC(SDL_ConvertPixels, (WIDTH, HEIGHT, src_formats[i].format, src, SRC_PITCH, dst_formats[j].format, dst, WIDTH))
+            for (y = 0; y < HEIGHT; ++y) {
+                for (x = 0; x < WIDTH; ++x) {
+                    wrong_luma += (dst[y * WIDTH + x] != 10 * y + x);
+                }
+            }
+            for (y = 0; y < (HEIGHT + 1) / 2; ++y) {
+                for (x = 0; x < (WIDTH + 1) / 2; ++x) {
+                    /* The average of two rows, or the last row */
+                    const int expected = 4 * y + 10 * x + (y == 0 ? 1 : 0);
+                    const int position = (y * 3 + x) * dst_formats[j].step;
+                    wrong_chroma += (chroma[dst_formats[j].u + position] != 100 + expected);
+                    wrong_chroma += (chroma[dst_formats[j].v + position] != 200 + expected);
+                }
+            }
+            SDLTest_AssertCheck(wrong_luma == 0 && wrong_chroma == 0, "Convert %dx%d pixels from %s to %s, expected: 0 wrong samples, got: %d wrong luma samples and %d wrong chroma samples",
+                                WIDTH, HEIGHT, SDL_GetPixelFormatName(src_formats[i].format), SDL_GetPixelFormatName(dst_formats[j].format), wrong_luma, wrong_chroma);
+            SDLTest_AssertCheck(dst[sizeof(dst) - 1] == 0x5A, "Byte after the pixels, expected: 0x5a, got: 0x%.2x", dst[sizeof(dst) - 1]);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -6745,6 +6815,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertYUVOddPitch = {
     surface_testConvertYUVOddPitch, "surface_testConvertYUVOddPitch", "Tests converting parts of YUV images with an odd pitch.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertPackedYUVOddWidth = {
+    surface_testConvertPackedYUVOddWidth, "surface_testConvertPackedYUVOddWidth", "Tests converting packed YUV pixels with an odd width to planar formats.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -6958,6 +7032,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertYUVClampWide,
     &surfaceTestConvertYUVEmpty,
     &surfaceTestConvertYUVOddPitch,
+    &surfaceTestConvertPackedYUVOddWidth,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
