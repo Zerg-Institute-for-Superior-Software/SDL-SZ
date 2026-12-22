@@ -767,6 +767,7 @@ static HRESULT D3D12_CreateVertexBuffer(D3D12_RenderData *data, size_t vbidx, si
     HRESULT result;
 
     D3D_SAFE_RELEASE(data->vertexBuffers[vbidx].resource);
+    data->vertexBuffers[vbidx].size = 0;
 
     SDL_zero(vbufferHeapProps);
     vbufferHeapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -2635,7 +2636,11 @@ static bool D3D12_UpdateVertexBuffer(SDL_Renderer *renderer,
 
     // If the existing vertex buffer isn't big enough, we need to recreate a big enough one
     if (dataSizeInBytes > rendererData->vertexBuffers[vbidx].size) {
-        D3D12_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes);
+        result = D3D12_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes);
+        if (FAILED(result)) {
+            // D3D12_CreateVertexBuffer has set the SDL error
+            return false;
+        }
     }
 
     vertexBuffer = rendererData->vertexBuffers[vbidx].resource;

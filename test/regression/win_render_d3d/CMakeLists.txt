@@ -15,4 +15,5 @@ add_sdl_regression_test(win_render_d3d
         d3d12_device_lost_after_update
         d3d11_set_target_after_device_lost
         d3d12_set_target_after_device_lost
+        d3d12_device_lost_before_big_frame
 )

@@ -702,6 +702,23 @@ static void d3d12_set_target_after_device_lost(void)
     CloseRenderer();
 }
 
+/* A lost device can't create the vertex buffer that a big frame needs */
+static void d3d12_device_lost_before_big_frame(void)
+{
+    static SDL_FPoint points[20000];
+
+    OpenRenderer("direct3d12");
+    Clear(0, 0, 0);
+    SDL_RenderPresent(renderer);
+    LoseD3D12Device();
+    Clear(0, 0, 0);
+    CHECK(SDL_RenderPoints(renderer, points, SDL_arraysize(points)));
+    CheckRecovery();
+    CHECK(SDL_RenderPoints(renderer, points, SDL_arraysize(points)));
+    CHECK(SDL_FlushRenderer(renderer));
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -715,6 +732,7 @@ int main(int argc, char *argv[])
         { "d3d12_device_lost_after_update", d3d12_device_lost_after_update },
         { "d3d11_set_target_after_device_lost", d3d11_set_target_after_device_lost },
         { "d3d12_set_target_after_device_lost", d3d12_set_target_after_device_lost },
+        { "d3d12_device_lost_before_big_frame", d3d12_device_lost_before_big_frame },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
