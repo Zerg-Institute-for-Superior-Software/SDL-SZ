@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 /* Helper functions */
 
@@ -307,6 +308,57 @@ static int SDLCALL thread_firstErrorOutOfMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    void *received;
+    char name[32];
+} CreateThreadResults;
+
+static CreateThreadResults create_thread_results;
+
+static int SDLCALL StoreArguments(void *data)
+{
+    const char *name = SDL_GetCurrentThreadName();
+    create_thread_results.received = data;
+    SDL_strlcpy(create_thread_results.name, name ? name : "NULL", sizeof(create_thread_results.name));
+    return 42;
+}
+
+/**
+ * SDL_CreateThread() must either fail or start the thread with its arguments
+ */
+static int SDLCALL thread_createThreadOutOfMemory(void *arg)
+{
+    SDL_Thread *thread;
+    bool failed = true;
+    int data = 0;
+    int i, status;
+
+    if (!RunInThread(StoreArguments, NULL)) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; failed && i < 1000; ++i) {
+        SDL_zero(create_thread_results);
+        status = 0;
+
+        FailAllocation(i);
+        thread = SDL_CreateThread(StoreArguments, "test name", &data);
+        failed = RestoreAllocations();
+        SDL_WaitThread(thread, &status);
+
+        if (!thread) {
+            SDLTest_AssertCheck(failed, "Check that SDL_CreateThread() only fails if allocation %d fails", i);
+        } else {
+            SDLTest_AssertCheck(status == 42, "Check status of the thread if allocation %d fails, expected: 42, got: %d", i, status);
+            SDLTest_AssertCheck(create_thread_results.received == &data, "Check data of the thread if allocation %d fails, expected: %p, got: %p", i, (void *)&data, create_thread_results.received);
+            SDLTest_AssertCheck(SDL_strcmp(create_thread_results.name, "test name") == 0, "Check name of the thread if allocation %d fails, expected: 'test name', got: '%s'", i, create_thread_results.name);
+        }
+    }
+    SDLTest_AssertCheck(!failed, "Check that SDL_CreateThread() was tested until no allocation failed");
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Thread test cases */
@@ -330,6 +382,10 @@ static const SDLTest_TestCaseReference threadTestFirstErrorOutOfMemory = {
     thread_firstErrorOutOfMemory, "thread_firstErrorOutOfMemory", "Run out of memory in a thread without thread-local storage", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference threadTestCreateThreadOutOfMemory = {
+    thread_createThreadOutOfMemory, "thread_createThreadOutOfMemory", "Call to SDL_CreateThread without enough memory", TEST_ENABLED
+};
+
 /* Sequence of Thread test cases */
 static const SDLTest_TestCaseReference *threadTests[] = {
     &threadTestTLSDestroyedValue,
@@ -337,6 +393,7 @@ static const SDLTest_TestCaseReference *threadTests[] = {
     &threadTestTLSDestructorSetsManyValues,
     &threadTestTLSDestructorUsesSDL,
     &threadTestFirstErrorOutOfMemory,
+    &threadTestCreateThreadOutOfMemory,
     NULL
 };
 

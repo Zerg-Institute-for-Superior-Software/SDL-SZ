@@ -485,15 +485,33 @@ SDL_Thread *SDL_CreateThreadWithPropertiesRuntime(SDL_PropertiesID props,
     return thread;
 }
 
+static SDL_PropertiesID SDL_CreateThreadProperties(SDL_ThreadFunction fn, const char *name, size_t stacksize, void *userdata)
+{
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props) {
+        return 0;
+    }
+
+    // A property that is missing can't be told from a default value later
+    if (!SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *) fn) ||
+        !SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, name) ||
+        !SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, userdata) ||
+        !SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, (Sint64) stacksize)) {
+        SDL_DestroyProperties(props);
+        return 0;
+    }
+    return props;
+}
+
 SDL_Thread *SDL_CreateThreadRuntime(SDL_ThreadFunction fn,
                  const char *name, void *userdata,
                  SDL_FunctionPointer pfnBeginThread,
                  SDL_FunctionPointer pfnEndThread)
 {
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *) fn);
-    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, name);
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, userdata);
+    const SDL_PropertiesID props = SDL_CreateThreadProperties(fn, name, 0, userdata);
+    if (!props) {
+        return NULL;
+    }
     SDL_Thread *thread = SDL_CreateThreadWithPropertiesRuntime(props, pfnBeginThread, pfnEndThread);
     SDL_DestroyProperties(props);
     return thread;
@@ -502,11 +520,10 @@ SDL_Thread *SDL_CreateThreadRuntime(SDL_ThreadFunction fn,
 // internal helper function, not in the public API.
 SDL_Thread *SDL_CreateThreadWithStackSize(SDL_ThreadFunction fn, const char *name, size_t stacksize, void *userdata)
 {
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *) fn);
-    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, name);
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, userdata);
-    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, (Sint64) stacksize);
+    const SDL_PropertiesID props = SDL_CreateThreadProperties(fn, name, stacksize, userdata);
+    if (!props) {
+        return NULL;
+    }
     SDL_Thread *thread = SDL_CreateThreadWithProperties(props);
     SDL_DestroyProperties(props);
     return thread;
