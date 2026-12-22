@@ -5595,6 +5595,136 @@ static int SDLCALL surface_testBlitBlendMul(void *arg)
     return TEST_COMPLETED;
 }
 
+static const SDL_Color small_palette_colors[] = {
+    { 255, 0, 255, 255 },
+    { 0, 0, 0, 255 },
+    { 255, 255, 255, 255 },
+    { 255, 0, 0, 255 },
+    { 128, 0, 0, 255 },
+    { 0, 0, 255, 255 },
+    { 128, 0, 127, 255 },
+    { 0, 0, 128, 255 }
+};
+
+/**
+ * Helper that blits a row of pixels to an INDEX8 surface with the small palette and checks the indices
+ *
+ * Pixels that have the RGB values of the color key get it, if there is one.
+ */
+static void CheckBlitToSmallPalette(SDL_PixelFormat format, SDL_BlendMode mode, Uint8 alpha_mod, const SDL_Color *key,
+                                    const SDL_Color *colors, int num_colors, Uint8 background, const Uint8 *expected)
+{
+    SDL_Surface *src = SDL_CreateSurface(num_colors, 1, format);
+    SDL_Surface *dst = SDL_CreateSurface(num_colors, 1, SDL_PIXELFORMAT_INDEX8);
+    SDL_Palette *palette = SDL_CreatePalette(SDL_arraysize(small_palette_colors));
+    int i;
+
+    SDLTest_AssertCheck(src != NULL && dst != NULL && palette != NULL, "Verify that the surfaces and the palette were created");
+    if (src != NULL && dst != NULL && palette != NULL) {
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, small_palette_colors, 0, SDL_arraysize(small_palette_colors)));
+        CHECK_FUNC(SDL_SetSurfacePalette, (dst, palette));
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+        for (i = 0; i < num_colors; ++i) {
+            CHECK_FUNC(SDL_WriteSurfacePixel, (src, i, 0, colors[i].r, colors[i].g, colors[i].b, colors[i].a));
+        }
+        CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, mode));
+        CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, alpha_mod));
+        if (key) {
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, SDL_MapSurfaceRGB(src, key->r, key->g, key->b)));
+        }
+        CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+        for (i = 0; i < num_colors; ++i) {
+            const Uint8 actual = ((const Uint8 *)dst->pixels)[i];
+            SDLTest_AssertCheck(actual == expected[i], "%s, blend mode 0x%x, alpha mod %d, %s: blit %d,%d,%d,%d over index %d, expected: index %d, got: %d",
+                                SDL_GetPixelFormatName(format), (unsigned int)mode, alpha_mod, key ? "color key" : "no color key",
+                                colors[i].r, colors[i].g, colors[i].b, colors[i].a, background, expected[i], actual);
+        }
+    }
+    SDL_DestroyPalette(palette);
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(dst);
+}
+
+/**
+ * Tests that blending to a surface with a palette gives the nearest colors of that palette
+ */
+static int SDLCALL surface_testBlitBlendToPalette(void *arg)
+{
+    static const SDL_PixelFormat alpha_formats[] = {
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_RGBA8888,
+        SDL_PIXELFORMAT_ABGR8888,
+        SDL_PIXELFORMAT_BGRA8888,
+        SDL_PIXELFORMAT_ARGB4444
+    };
+    static const SDL_PixelFormat opaque_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_XBGR8888,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_BGR24,
+        SDL_PIXELFORMAT_RGB565
+    };
+    static const SDL_Color colors[] = {
+        { 255, 0, 0, 255 },
+        { 255, 0, 0, 128 },
+        { 0, 0, 255, 128 },
+        { 255, 0, 0, 0 },
+        { 255, 255, 255, 255 },
+        { 0, 0, 0, 128 }
+    };
+    static const Uint8 over_black[] = { 3, 4, 7, 1, 2, 1 };
+    static const Uint8 over_blue[] = { 3, 6, 5, 5, 2, 7 };
+    static const SDL_Color opaque_colors[] = {
+        { 255, 0, 0, 255 },
+        { 0, 0, 255, 255 },
+        { 0, 0, 0, 255 }
+    };
+    static const Uint8 half_over_black[] = { 4, 7, 1 };
+    static const Uint8 half_over_blue[] = { 6, 5, 7 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(alpha_formats); ++i) {
+        CheckBlitToSmallPalette(alpha_formats[i], SDL_BLENDMODE_BLEND, 255, NULL, colors, SDL_arraysize(colors), 1, over_black);
+        CheckBlitToSmallPalette(alpha_formats[i], SDL_BLENDMODE_BLEND, 255, NULL, colors, SDL_arraysize(colors), 5, over_blue);
+    }
+    for (i = 0; i < SDL_arraysize(opaque_formats); ++i) {
+        CheckBlitToSmallPalette(opaque_formats[i], SDL_BLENDMODE_BLEND, 128, NULL, opaque_colors, SDL_arraysize(opaque_colors), 1, half_over_black);
+        CheckBlitToSmallPalette(opaque_formats[i], SDL_BLENDMODE_BLEND, 128, NULL, opaque_colors, SDL_arraysize(opaque_colors), 5, half_over_blue);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that blending to a surface with a palette leaves out the pixels with the color key
+ */
+static int SDLCALL surface_testBlitBlendColorkeyToPalette(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_XBGR8888,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_BGR24,
+        SDL_PIXELFORMAT_RGB565
+    };
+    static const SDL_Color colors[] = {
+        { 255, 0, 0, 255 },
+        { 0, 0, 255, 255 },
+        { 0, 0, 0, 255 },
+        { 255, 0, 0, 255 }
+    };
+    static const Uint8 half_over_black[] = { 1, 7, 1, 1 };
+    static const Uint8 half_over_blue[] = { 5, 5, 7, 5 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        CheckBlitToSmallPalette(formats[i], SDL_BLENDMODE_BLEND, 128, &colors[0], colors, SDL_arraysize(colors), 1, half_over_black);
+        CheckBlitToSmallPalette(formats[i], SDL_BLENDMODE_BLEND, 128, &colors[0], colors, SDL_arraysize(colors), 5, half_over_blue);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests blitting bitmaps
  */
@@ -9804,6 +9934,14 @@ static const SDLTest_TestCaseReference surfaceTestBlitBlendMul = {
     surface_testBlitBlendMul, "surface_testBlitBlendMul", "Tests blitting routines with mul blending mode.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitBlendToPalette = {
+    surface_testBlitBlendToPalette, "surface_testBlitBlendToPalette", "Tests blending to a surface with a palette.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference surfaceTestBlitBlendColorkeyToPalette = {
+    surface_testBlitBlendColorkeyToPalette, "surface_testBlitBlendColorkeyToPalette", "Tests blending with a color key to a surface with a palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitBitmap = {
     surface_testBlitBitmap, "surface_testBlitBitmap", "Tests blitting routines with bitmap surfaces.", TEST_ENABLED
 };
@@ -10080,6 +10218,8 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendAddPremultiplied,
     &surfaceTestBlitBlendMod,
     &surfaceTestBlitBlendMul,
+    &surfaceTestBlitBlendToPalette,
+    &surfaceTestBlitBlendColorkeyToPalette,
     &surfaceTestBlitBitmap,
     &surfaceTestBlitBitmapRows,
     &surfaceTestBlitBitmapDeepColor,
