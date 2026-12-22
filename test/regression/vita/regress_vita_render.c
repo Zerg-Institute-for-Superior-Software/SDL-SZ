@@ -596,6 +596,38 @@ static void clip_rect_in_two_targets(void)
     quit();
 }
 
+static void clear_with_viewport(void)
+{
+    static const SDL_Rect viewport = { 100, 50, 80, 60 };
+    static const SDL_Color green = { 0, 255, 0, 255 };
+    static const SDL_Color blue = { 0, 0, 255, 255 };
+    SDL_Renderer *renderer = create_renderer();
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        CHECK(SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderViewport(renderer, &viewport));
+        fill_everything(renderer, green);
+        if (i == 0) {
+            CHECK(SDL_SetRenderViewport(renderer, NULL));
+        }
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 255, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_FlushRenderer(renderer));
+        check_rect(0, 0, SCREEN_W, SCREEN_H, blue, blue);
+    }
+
+    /* The viewport is still used for what comes next */
+    fill_everything(renderer, green);
+    CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 255, 255));
+    CHECK(SDL_RenderClear(renderer));
+    fill_everything(renderer, green);
+    CHECK(SDL_FlushRenderer(renderer));
+    check_rect(viewport.x, viewport.y, viewport.w, viewport.h, green, blue);
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
@@ -608,6 +640,7 @@ static const RegressionCase cases[] = {
     { "clip_rect_larger_than_viewport", clip_rect_larger_than_viewport },
     { "no_clip_rect_in_viewport", no_clip_rect_in_viewport },
     { "clip_rect_in_two_targets", clip_rect_in_two_targets },
+    { "clear_with_viewport", clear_with_viewport },
     { NULL, NULL }
 };
 

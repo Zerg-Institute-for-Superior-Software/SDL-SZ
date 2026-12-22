@@ -802,7 +802,14 @@ static bool VITA_GXM_RenderClear(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
     SDL_FColor color;
 
     VITA_GXM_RenderData *data = (VITA_GXM_RenderData *)renderer->internal;
+    const float half_w = data->drawstate.drawablew / 2.0f;
+    const float half_h = data->drawstate.drawableh / 2.0f;
+
     unset_clip_rectangle(data);
+
+    // all of the target is cleared, not only the viewport
+    sceGxmSetViewport(data->gxm_context, half_w, half_w, half_h, -half_h, 0.5f, 0.5f);
+    data->drawstate.viewport_dirty = true;
 
     // set clear shaders
     data->drawstate.fragment_program = data->clearFragmentProgram;
