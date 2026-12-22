@@ -2178,6 +2178,110 @@ static int SDLCALL render_testUVClampingSingleAxis(void *arg)
 }
 
 /**
+ * Compare the pixels of two surfaces of the same size and format
+ */
+static bool samePixels(const SDL_Surface *a, const SDL_Surface *b)
+{
+    const size_t length = (size_t)a->w * SDL_BYTESPERPIXEL(a->format);
+    int y;
+
+    for (y = 0; y < a->h; ++y) {
+        if (SDL_memcmp((const Uint8 *)a->pixels + y * a->pitch, (const Uint8 *)b->pixels + y * b->pitch, length) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Tests that two triangles in one call are drawn like the same triangles in two calls, in every order of their vertices
+ */
+static int SDLCALL render_testGeometryAdjacentTriangles(void *arg)
+{
+    static const int orders[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+    static const struct
+    {
+        const char *name;
+        SDL_FPoint xy[4];
+        int triangles[2][3];
+        SDL_Point inside;  /* a pixel in one of the triangles */
+        SDL_Point outside; /* a pixel in none of them, but in the rectangle around one */
+    } shapes[] = {
+        { "arrow", { { 8.0f, 0.0f }, { 8.0f, 8.0f }, { 0.0f, 8.0f }, { 16.0f, 8.0f } }, { { 0, 1, 2 }, { 0, 1, 3 } }, { 6, 6 }, { 14, 1 } },
+        { "parallelogram", { { 8.0f, 8.0f }, { 0.0f, 0.0f }, { 8.0f, 0.0f }, { 16.0f, 8.0f } }, { { 0, 1, 2 }, { 0, 2, 3 } }, { 6, 2 }, { 14, 2 } },
+        { "overlapping triangles", { { 0.0f, 0.0f }, { 8.0f, 8.0f }, { 8.0f, 0.0f }, { 0.0f, 8.0f } }, { { 0, 1, 2 }, { 3, 1, 2 } }, { 6, 2 }, { 1, 4 } },
+        { "coincident triangles", { { 0.0f, 0.0f }, { 8.0f, 8.0f }, { 8.0f, 0.0f }, { 8.0f, 0.0f } }, { { 0, 1, 2 }, { 0, 1, 3 } }, { 6, 2 }, { 2, 6 } },
+        { "rectangle", { { 0.0f, 0.0f }, { 8.0f, 8.0f }, { 8.0f, 0.0f }, { 0.0f, 8.0f } }, { { 0, 1, 2 }, { 0, 1, 3 } }, { 2, 6 }, { 9, 2 } }
+    };
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    int i, j;
+
+    software = createSurfaceRenderer(18, 10, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(shapes); ++i) {
+        int different = 0;
+        int wrong = 0;
+
+        SDL_zeroa(vertices);
+        for (j = 0; j < 4; ++j) {
+            vertices[j].position = shapes[i].xy[j];
+            vertices[j].color.r = 1.0f;
+            vertices[j].color.a = 1.0f;
+        }
+
+        for (j = 0; j < 72; ++j) {
+            const int *first = shapes[i].triangles[j / 36];
+            const int *second = shapes[i].triangles[1 - j / 36];
+            const int *order1 = orders[(j / 6) % 6];
+            const int *order2 = orders[j % 6];
+            SDL_Surface *together;
+            int indices[6];
+            int k;
+
+            for (k = 0; k < 3; ++k) {
+                indices[k] = first[order1[k]];
+                indices[3 + k] = second[order2[k]];
+            }
+
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderGeometry, (software, NULL, vertices, 4, indices, 6))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            together = SDL_DuplicateSurface(surface);
+            if (!together) {
+                SDLTest_AssertCheck(together != NULL, "Verify SDL_DuplicateSurface() result");
+                break;
+            }
+
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderGeometry, (software, NULL, vertices, 4, &indices[0], 3))
+            CHECK_FUNC(SDL_RenderGeometry, (software, NULL, vertices, 4, &indices[3], 3))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+
+            if (!samePixels(together, surface)) {
+                ++different;
+            }
+            if (countPixels(together, shapes[i].inside.x, shapes[i].inside.y, 1, 1, 0xFF0000) != 1 ||
+                countPixels(together, shapes[i].outside.x, shapes[i].outside.y, 1, 1, 0x000000) != 1) {
+                ++wrong;
+            }
+            SDL_DestroySurface(together);
+        }
+        SDLTest_AssertCheck(different == 0, "Validate %s in one call against two calls, expected: 0 of 72 orders are different, got: %d", shapes[i].name, different);
+        SDLTest_AssertCheck(wrong == 0, "Validate a pixel inside and one outside of %s, expected: 0 of 72 orders are wrong, got: %d", shapes[i].name, wrong);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -2626,6 +2730,10 @@ static const SDLTest_TestCaseReference renderTestUVClampingSingleAxis = {
     render_testUVClampingSingleAxis, "render_testUVClampingSingleAxis", "Tests geometry UV clamping in only one direction", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryAdjacentTriangles = {
+    render_testGeometryAdjacentTriangles, "render_testGeometryAdjacentTriangles", "Tests geometry with two adjacent triangles", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -2668,6 +2776,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUVWrapping,
     &renderTestGeometryRawStrides,
     &renderTestUVClampingSingleAxis,
+    &renderTestGeometryAdjacentTriangles,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,

@@ -5386,6 +5386,19 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
                 is_rectangle = 0;
 #endif
             }
+
+            // Check if the triangles share the diagonal A B, and C and C2 are on opposite sides of it
+            xy2_ = (const float *)((const char *)xy + C * xy_stride);
+            if ((A == prev[0] || A == prev[1] || A == prev[2]) &&
+                (B == prev[0] || B == prev[1] || B == prev[2]) &&
+                (xy2_[0] != x2 || xy2_[1] != y2)) {
+                // ok
+            } else {
+                is_quad = 0;
+#if DEBUG_SW_RENDER_GEOMETRY
+                is_rectangle = 0;
+#endif
+            }
         }
 
         // Check if uniformly colored
