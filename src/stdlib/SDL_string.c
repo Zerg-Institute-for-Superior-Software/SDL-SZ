@@ -223,7 +223,7 @@ static Uint32 StepUTF8(const char **_str, const size_t slen)
         }
     } else if (((octet & 0xF0) == 0xE0) && (slen >= 3)) {  // 1110xxxx 10xxxxxx 10xxxxxx: three byte codepoint.
         const Uint8 str1 = str[1];
-        const Uint8 str2 = str[2];
+        const Uint8 str2 = ((str1 & 0xC0) == 0x80) ? str[2] : 0;  // str1 might be the null terminator, don't read past it.
         if (((str1 & 0xC0) == 0x80) && ((str2 & 0xC0) == 0x80)) {  // If trailing bytes aren't 10xxxxxx, sequence is bogus.
             const Uint32 octet2 = ((Uint32) (str1 & 0x3F)) << 6;
             const Uint32 octet3 = ((Uint32) (str2 & 0x3F));
@@ -237,8 +237,8 @@ static Uint32 StepUTF8(const char **_str, const size_t slen)
         }
     } else if (((octet & 0xF8) == 0xF0) && (slen >= 4)) {  // 11110xxxx 10xxxxxx 10xxxxxx 10xxxxxx: four byte codepoint.
         const Uint8 str1 = str[1];
-        const Uint8 str2 = str[2];
-        const Uint8 str3 = str[3];
+        const Uint8 str2 = ((str1 & 0xC0) == 0x80) ? str[2] : 0;  // str1 might be the null terminator, don't read past it.
+        const Uint8 str3 = ((str2 & 0xC0) == 0x80) ? str[3] : 0;
         if (((str1 & 0xC0) == 0x80) && ((str2 & 0xC0) == 0x80) && ((str3 & 0xC0) == 0x80)) {  // If trailing bytes aren't 10xxxxxx, sequence is bogus.
             const Uint32 octet2 = ((Uint32) (str1 & 0x3F)) << 12;
             const Uint32 octet3 = ((Uint32) (str2 & 0x3F)) << 6;
