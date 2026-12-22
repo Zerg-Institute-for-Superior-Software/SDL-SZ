@@ -473,20 +473,21 @@ static Sint32 lg4ff_calculate_ramp(struct lg4ff_effect_state *state)
     SDL_HapticRamp *ramp = (SDL_HapticRamp *)&state->effect;
     Sint32 level_sign;
     Sint32 level;
-    Sint32 d, t;
+    Sint32 d;
+    Sint64 t;
 
     if (state->time_playing < ramp->attack_length) {
         level = ramp->start;
         level_sign =  level < 0 ? -1 : 1;
-        t = (Sint32) (ramp->attack_length - state->time_playing);
+        t = (Sint64)state->time_playing;
         d = level - level_sign * ramp->attack_level;
-        level = level_sign * ramp->attack_level + d * t / ramp->attack_length;
-    } else if (ramp->length && state->time_playing >= ramp->length - ramp->fade_length && ramp->fade_length) {
+        level = (Sint32) (level_sign * ramp->attack_level + d * t / ramp->attack_length);
+    } else if (ramp->length && state->time_playing + ramp->fade_length >= ramp->length && ramp->fade_length) {
         level = ramp->end;
         level_sign = level < 0 ? -1 : 1;
-        t = (Sint32) (state->time_playing - ramp->length + ramp->fade_length);
+        t = (Sint64)state->time_playing - ramp->length + ramp->fade_length;
         d = level_sign * ramp->fade_level - level;
-        level = level - d * t / ramp->fade_length;
+        level = (Sint32) (level + d * t / ramp->fade_length);
     } else {
         level = ramp->start + (Sint32) ((Sint64)(state->time_playing - ramp->attack_length) * state->slope / 0x10000);
     }

@@ -479,6 +479,48 @@ static void ramp(void)
     CloseWheel();
 }
 
+/* The ramp stays at one level, only the envelope changes it */
+static void CheckRampEnvelope(int level, int envelope_level)
+{
+    const int outer_level = (level < 0) ? -envelope_level : envelope_level;
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+
+    InitRamp(&effect, (Sint16)level, (Sint16)level, 4000);
+    effect.ramp.attack_length = effect.ramp.fade_length = 1000;
+    effect.ramp.attack_level = effect.ramp.fade_level = (Uint16)envelope_level;
+    id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(0, outer_level);
+    CHECK_FORCE_AT(250, (outer_level * 3 + level) / 4);
+    CHECK_FORCE_AT(500, (outer_level + level) / 2);
+    CHECK_FORCE_AT(999, level);
+    CHECK_FORCE_AT(2000, level);
+    CHECK_FORCE_AT(3001, level);
+    CHECK_FORCE_AT(3500, (outer_level + level) / 2);
+    CHECK_FORCE_AT(3750, (outer_level * 3 + level) / 4);
+    CHECK_FORCE_AT(3999, outer_level);
+    StopEffect(id);
+
+    /* The effect is so short that it has only half of the fade */
+    effect.ramp.attack_length = 0;
+    effect.ramp.length = 500;
+    id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(0, (outer_level + level) / 2);
+    CHECK_FORCE_AT(250, (outer_level * 3 + level) / 4);
+    CHECK_FORCE_AT(499, outer_level);
+    StopEffect(id);
+}
+
+static void ramp_envelope(void)
+{
+    OpenWheel();
+    CheckRampEnvelope(0x4000, 0);
+    CheckRampEnvelope(-0x4000, 0);
+    CheckRampEnvelope(0x1000, 0x7000);
+    CheckRampEnvelope(-0x1000, 0x7000);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -486,6 +528,7 @@ static const RegressionCase cases[] = {
     { "attack_envelope", attack_envelope },
     { "fade_envelope", fade_envelope },
     { "ramp", ramp },
+    { "ramp_envelope", ramp_envelope },
     { NULL, NULL }
 };
 

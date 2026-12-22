@@ -14,5 +14,6 @@ if(SDL_HIDAPI_JOYSTICK)
             attack_envelope
             fade_envelope
             ramp
+            ramp_envelope
     )
 endif()
