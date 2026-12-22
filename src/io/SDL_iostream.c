@@ -1118,7 +1118,7 @@ SDL_IOStream *SDL_IOFromFile(const char *file, const char *mode)
             if (fp) {
                 if (IsStdioFileADirectory(fp)) {
                     fclose(fp);
-                    SDL_SetError("%s is a directory", path);
+                    SDL_SetError("%s is a directory", file);
                     return NULL;
                 }
                 return SDL_IOFromFP(fp, true);

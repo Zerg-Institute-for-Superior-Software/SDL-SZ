@@ -21,6 +21,12 @@ if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
     )
 endif()
 
+add_android_regression_test(iostream
+    SOURCES regress_android_iostream.c
+    CASES
+        open_directory
+)
+
 if(SDL_SENSOR_DUMMY)
     add_android_regression_test(sensor
         SOURCES regress_android_sensor.c
