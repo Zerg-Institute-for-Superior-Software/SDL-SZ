@@ -24,24 +24,22 @@
  * Implementation based on Slim Reader/Writer (SRW) Locks for Win 7 and newer.
  */
 
-// This header makes sure SRWLOCK is actually declared, even on ancient WinSDKs.
+// This header makes sure SRWLOCK and CONDITION_VARIABLE are actually declared, even on ancient WinSDKs.
 #include "SDL_sysmutex_c.h"
 
 typedef VOID (WINAPI *pfnInitializeSRWLock)(PSRWLOCK);
-typedef VOID (WINAPI *pfnReleaseSRWLockShared)(PSRWLOCK);
-typedef VOID (WINAPI *pfnAcquireSRWLockShared)(PSRWLOCK);
-typedef BOOLEAN (WINAPI *pfnTryAcquireSRWLockShared)(PSRWLOCK);
 typedef VOID (WINAPI *pfnReleaseSRWLockExclusive)(PSRWLOCK);
 typedef VOID (WINAPI *pfnAcquireSRWLockExclusive)(PSRWLOCK);
-typedef BOOLEAN (WINAPI *pfnTryAcquireSRWLockExclusive)(PSRWLOCK);
+typedef VOID (WINAPI *pfnInitializeConditionVariable)(PCONDITION_VARIABLE);
+typedef VOID (WINAPI *pfnWakeAllConditionVariable)(PCONDITION_VARIABLE);
+typedef BOOL (WINAPI *pfnSleepConditionVariableSRW)(PCONDITION_VARIABLE, PSRWLOCK, DWORD, ULONG);
 
 static pfnInitializeSRWLock pInitializeSRWLock = NULL;
-static pfnReleaseSRWLockShared pReleaseSRWLockShared = NULL;
-static pfnAcquireSRWLockShared pAcquireSRWLockShared = NULL;
-static pfnTryAcquireSRWLockShared  pTryAcquireSRWLockShared = NULL;
 static pfnReleaseSRWLockExclusive pReleaseSRWLockExclusive = NULL;
 static pfnAcquireSRWLockExclusive pAcquireSRWLockExclusive = NULL;
-static pfnTryAcquireSRWLockExclusive pTryAcquireSRWLockExclusive = NULL;
+static pfnInitializeConditionVariable pInitializeConditionVariable = NULL;
+static pfnWakeAllConditionVariable pWakeAllConditionVariable = NULL;
+static pfnSleepConditionVariableSRW pSleepConditionVariableSRW = NULL;
 
 typedef SDL_RWLock *(*pfnSDL_CreateRWLock)(void);
 typedef void (*pfnSDL_DestroyRWLock)(SDL_RWLock *);
@@ -67,9 +65,13 @@ static SDL_rwlock_impl_t SDL_rwlock_impl_active = { 0 };
 
 // rwlock implementation using Win7+ slim read/write locks (SRWLOCK)
 
+/* The SRWLOCK is only held for a moment, to protect the other fields. It can't be used as the rwlock itself, because a
+   thread that has an SRWLOCK in shared mode can't get it once more while another thread waits for exclusive access. */
 typedef struct SDL_rwlock_srw
 {
     SRWLOCK srw;
+    CONDITION_VARIABLE unlocked;
+    int num_readers;
     SDL_ThreadID write_owner;
 } SDL_rwlock_srw;
 
@@ -78,6 +80,7 @@ static SDL_RWLock *SDL_CreateRWLock_srw(void)
     SDL_rwlock_srw *rwlock = (SDL_rwlock_srw *)SDL_calloc(1, sizeof(*rwlock));
     if (rwlock) {
         pInitializeSRWLock(&rwlock->srw);
+        pInitializeConditionVariable(&rwlock->unlocked);
     }
     return (SDL_RWLock *)rwlock;
 }
@@ -92,42 +95,65 @@ static void SDL_DestroyRWLock_srw(SDL_RWLock *_rwlock)
 static void SDL_LockRWLockForReading_srw(SDL_RWLock *_rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
 {
     SDL_rwlock_srw *rwlock = (SDL_rwlock_srw *) _rwlock;
-    pAcquireSRWLockShared(&rwlock->srw);
+    pAcquireSRWLockExclusive(&rwlock->srw);
+    while (rwlock->write_owner) {
+        pSleepConditionVariableSRW(&rwlock->unlocked, &rwlock->srw, INFINITE, 0);
+    }
+    rwlock->num_readers++;
+    pReleaseSRWLockExclusive(&rwlock->srw);
 }
 
 static void SDL_LockRWLockForWriting_srw(SDL_RWLock *_rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
 {
     SDL_rwlock_srw *rwlock = (SDL_rwlock_srw *) _rwlock;
     pAcquireSRWLockExclusive(&rwlock->srw);
+    while (rwlock->write_owner || rwlock->num_readers > 0) {
+        pSleepConditionVariableSRW(&rwlock->unlocked, &rwlock->srw, INFINITE, 0);
+    }
     rwlock->write_owner = SDL_GetCurrentThreadID();
+    pReleaseSRWLockExclusive(&rwlock->srw);
 }
 
 static bool SDL_TryLockRWLockForReading_srw(SDL_RWLock *_rwlock)
 {
     SDL_rwlock_srw *rwlock = (SDL_rwlock_srw *) _rwlock;
-    return pTryAcquireSRWLockShared(&rwlock->srw);
+    bool result = false;
+    pAcquireSRWLockExclusive(&rwlock->srw);
+    if (!rwlock->write_owner) {
+        rwlock->num_readers++;
+        result = true;
+    }
+    pReleaseSRWLockExclusive(&rwlock->srw);
+    return result;
 }
 
 static bool SDL_TryLockRWLockForWriting_srw(SDL_RWLock *_rwlock)
 {
     SDL_rwlock_srw *rwlock = (SDL_rwlock_srw *) _rwlock;
-    if (pTryAcquireSRWLockExclusive(&rwlock->srw)) {
+    bool result = false;
+    pAcquireSRWLockExclusive(&rwlock->srw);
+    if (!rwlock->write_owner && rwlock->num_readers == 0) {
         rwlock->write_owner = SDL_GetCurrentThreadID();
-        return true;
-    } else {
-        return false;
+        result = true;
     }
+    pReleaseSRWLockExclusive(&rwlock->srw);
+    return result;
 }
 
 static void SDL_UnlockRWLock_srw(SDL_RWLock *_rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
 {
     SDL_rwlock_srw *rwlock = (SDL_rwlock_srw *) _rwlock;
+    pAcquireSRWLockExclusive(&rwlock->srw);
     if (rwlock->write_owner == SDL_GetCurrentThreadID()) {
         rwlock->write_owner = 0;
-        pReleaseSRWLockExclusive(&rwlock->srw);
     } else {
-        pReleaseSRWLockShared(&rwlock->srw);
+        rwlock->num_readers--;
     }
+    if (rwlock->num_readers == 0) {
+        // Do this before releasing the SRWLOCK, the next owner may destroy the rwlock.
+        pWakeAllConditionVariable(&rwlock->unlocked);
+    }
+    pReleaseSRWLockExclusive(&rwlock->srw);
 }
 
 static const SDL_rwlock_impl_t SDL_rwlock_impl_srw = {
@@ -165,12 +191,11 @@ SDL_RWLock *SDL_CreateRWLock(void)
                 bool okay = true;
                 #define LOOKUP_SRW_SYM(sym) if (okay) { if ((p##sym = (pfn##sym)GetProcAddress(kernel32, #sym)) == NULL) { okay = false; } }
                 LOOKUP_SRW_SYM(InitializeSRWLock);
-                LOOKUP_SRW_SYM(ReleaseSRWLockShared);
-                LOOKUP_SRW_SYM(AcquireSRWLockShared);
-                LOOKUP_SRW_SYM(TryAcquireSRWLockShared);
                 LOOKUP_SRW_SYM(ReleaseSRWLockExclusive);
                 LOOKUP_SRW_SYM(AcquireSRWLockExclusive);
-                LOOKUP_SRW_SYM(TryAcquireSRWLockExclusive);
+                LOOKUP_SRW_SYM(InitializeConditionVariable);
+                LOOKUP_SRW_SYM(WakeAllConditionVariable);
+                LOOKUP_SRW_SYM(SleepConditionVariableSRW);
                 #undef LOOKUP_SRW_SYM
                 if (okay) {
                     impl = &SDL_rwlock_impl_srw;  // Use the Windows provided API instead of generic fallback

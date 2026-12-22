@@ -359,6 +359,108 @@ static int SDLCALL thread_createThreadOutOfMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    SDL_RWLock *rwlock;
+    SDL_AtomicInt reader_ready;
+    SDL_AtomicInt writer_ready;
+    SDL_AtomicInt writer_has_lock;
+    SDL_AtomicInt num_finished;
+    bool try_lock_succeeded;
+    bool shared_with_writer;
+} RecursiveReadData;
+
+static int SDLCALL ReadLockTwice(void *arg)
+{
+    RecursiveReadData *data = (RecursiveReadData *)arg;
+
+    SDL_LockRWLockForReading(data->rwlock);
+    SDL_SetAtomicInt(&data->reader_ready, 1);
+
+    /* Give the other thread some time to wait for the lock after it said that it's about to do that */
+    while (!SDL_GetAtomicInt(&data->writer_ready)) {
+        SDL_Delay(1);
+    }
+    SDL_Delay(200);
+
+    SDL_LockRWLockForReading(data->rwlock);
+    if (SDL_TryLockRWLockForReading(data->rwlock)) {
+        data->try_lock_succeeded = true;
+        SDL_UnlockRWLock(data->rwlock);
+    }
+    SDL_UnlockRWLock(data->rwlock);
+
+    /* It's still locked once */
+    SDL_Delay(20);
+    if (SDL_GetAtomicInt(&data->writer_has_lock)) {
+        data->shared_with_writer = true;
+    }
+    SDL_UnlockRWLock(data->rwlock);
+
+    SDL_AddAtomicInt(&data->num_finished, 1);
+    return 0;
+}
+
+static int SDLCALL WriteLockOnce(void *arg)
+{
+    RecursiveReadData *data = (RecursiveReadData *)arg;
+
+    while (!SDL_GetAtomicInt(&data->reader_ready)) {
+        SDL_Delay(1);
+    }
+    SDL_SetAtomicInt(&data->writer_ready, 1);
+    SDL_LockRWLockForWriting(data->rwlock);
+    SDL_SetAtomicInt(&data->writer_has_lock, 1);
+    SDL_UnlockRWLock(data->rwlock);
+
+    SDL_AddAtomicInt(&data->num_finished, 1);
+    return 0;
+}
+
+/**
+ * A thread can lock a rwlock for reading again, even if another thread waits to lock it for writing
+ */
+static int SDLCALL thread_rwlockRecursiveRead(void *arg)
+{
+    RecursiveReadData *data = (RecursiveReadData *)SDL_calloc(1, sizeof(*data));
+    SDL_Thread *reader, *writer;
+    Uint64 end;
+    int num_finished;
+
+    if (!RunInThread(StoreArguments, NULL)) {
+        SDL_free(data);
+        return TEST_SKIPPED;
+    }
+
+    data->rwlock = SDL_CreateRWLock();
+    SDLTest_AssertCheck(data->rwlock != NULL, "Check result of SDL_CreateRWLock(), expected: not NULL, got: %p", (void *)data->rwlock);
+
+    reader = SDL_CreateThread(ReadLockTwice, "reader", data);
+    writer = SDL_CreateThread(WriteLockOnce, "writer", data);
+    SDLTest_AssertCheck(reader != NULL && writer != NULL, "Check that both threads were created");
+
+    end = SDL_GetTicks() + 10000;
+    while ((num_finished = SDL_GetAtomicInt(&data->num_finished)) < 2 && SDL_GetTicks() < end) {
+        SDL_Delay(1);
+    }
+    SDLTest_AssertCheck(num_finished == 2, "Check number of finished threads, expected: 2, got: %d", num_finished);
+    if (num_finished < 2) {
+        /* They wait for each other, and still use the data */
+        SDL_DetachThread(reader);
+        SDL_DetachThread(writer);
+        return TEST_ABORTED;
+    }
+
+    SDL_WaitThread(reader, NULL);
+    SDL_WaitThread(writer, NULL);
+    SDLTest_AssertCheck(data->try_lock_succeeded, "Check that SDL_TryLockRWLockForReading() succeeded in the thread that has the lock");
+    SDLTest_AssertCheck(!data->shared_with_writer, "Check that the writer waited until the lock was unlocked as often as it was locked");
+
+    SDL_DestroyRWLock(data->rwlock);
+    SDL_free(data);
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Thread test cases */
@@ -386,6 +488,10 @@ static const SDLTest_TestCaseReference threadTestCreateThreadOutOfMemory = {
     thread_createThreadOutOfMemory, "thread_createThreadOutOfMemory", "Call to SDL_CreateThread without enough memory", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference threadTestRWLockRecursiveRead = {
+    thread_rwlockRecursiveRead, "thread_rwlockRecursiveRead", "Lock a rwlock for reading twice while a writer waits", TEST_ENABLED
+};
+
 /* Sequence of Thread test cases */
 static const SDLTest_TestCaseReference *threadTests[] = {
     &threadTestTLSDestroyedValue,
@@ -394,6 +500,7 @@ static const SDLTest_TestCaseReference *threadTests[] = {
     &threadTestTLSDestructorUsesSDL,
     &threadTestFirstErrorOutOfMemory,
     &threadTestCreateThreadOutOfMemory,
+    &threadTestRWLockRecursiveRead,
     NULL
 };
 

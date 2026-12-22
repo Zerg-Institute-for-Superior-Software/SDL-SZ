@@ -45,17 +45,6 @@ static SDL_cond_impl_t SDL_cond_impl_active = { 0 };
  * Native Windows Condition Variable (SRW Locks)
  */
 
-#ifndef CONDITION_VARIABLE_INIT
-#define CONDITION_VARIABLE_INIT \
-    {                           \
-        0                       \
-    }
-typedef struct CONDITION_VARIABLE
-{
-    PVOID Ptr;
-} CONDITION_VARIABLE, *PCONDITION_VARIABLE;
-#endif
-
 typedef VOID (WINAPI *pfnWakeConditionVariable)(PCONDITION_VARIABLE);
 typedef VOID (WINAPI *pfnWakeAllConditionVariable)(PCONDITION_VARIABLE);
 typedef BOOL (WINAPI *pfnSleepConditionVariableSRW)(PCONDITION_VARIABLE, PSRWLOCK, DWORD, ULONG);
