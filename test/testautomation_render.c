@@ -4159,6 +4159,74 @@ static int SDLCALL render_testScaledPaletteTextureAtEdge(void *arg)
 }
 
 /**
+ * Tests textured triangles that are large or have a large texture
+ */
+static int SDLCALL render_testGeometryLargeTriangles(void *arg)
+{
+    static const SDL_BlendMode modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    static const Uint32 colors[4] = { 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF };
+    static const int sizes[] = { 2, 256, 1024, 4096 };
+    static const int extents[] = { 640, 20000, 1000000 };
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    int i, j, k;
+
+    software = createSurfaceRenderer(1280, 720, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        /* The quarters of the texture have different colors */
+        const int half = sizes[i] / 2;
+        SDL_Texture *texture;
+        SDL_Surface *image = SDL_CreateSurface(sizes[i], sizes[i], RENDER_COMPARE_FORMAT);
+        SDLTest_AssertCheck(image != NULL, "Verify SDL_CreateSurface() result");
+        for (j = 0; j < 4; ++j) {
+            const SDL_Rect quarter = { (j % 2) * half, (j / 2) * half, half, half };
+            CHECK_FUNC(SDL_FillSurfaceRect, (image, &quarter, 0xFF000000 | colors[j]))
+        }
+        texture = SDL_CreateTextureFromSurface(software, image);
+        SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureFromSurface() result");
+        SDL_DestroySurface(image);
+
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, modes[j]))
+
+            for (k = 0; k < SDL_arraysize(extents); ++k) {
+                /* A rectangle with its center in the center of the surface, which is not aligned with the axes */
+                const float extent = (float)extents[k];
+                int count = 0;
+                int q;
+
+                setRectangle(vertices, 640.0f - extent, 360.0f - extent, 2.0f * extent, 2.0f * extent, 0.0f, 0.0f, 1.0f, 1.0f);
+                vertices[0].position.x += 16.0f;
+                vertices[1].position.y += 16.0f;
+                vertices[2].position.x -= 16.0f;
+                vertices[3].position.y -= 16.0f;
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+
+                /* Check 8x8 pixels in each quarter */
+                for (q = 0; q < 4; ++q) {
+                    count += countPixels(surface, (q % 2) ? 900 : 400, (q / 2) ? 500 : 200, 8, 8, colors[q]);
+                }
+                SDLTest_AssertCheck(count == 4 * 64, "Validate pixels of a %dx%d texture with blend mode %" SDL_PRIu32 " in triangles of %d pixels, expected: %d, got: %d",
+                                    sizes[i], sizes[i], modes[j], 2 * extents[k], 4 * 64, count);
+            }
+        }
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4375,6 +4443,10 @@ static const SDLTest_TestCaseReference renderTestScaledPaletteTextureAtEdge = {
     render_testScaledPaletteTextureAtEdge, "render_testScaledPaletteTextureAtEdge", "Tests scaled textures with palettes at the edges of the target", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryLargeTriangles = {
+    render_testGeometryLargeTriangles, "render_testGeometryLargeTriangles", "Tests large triangles with textures", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4421,6 +4493,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestLockTextureColorspace,
     &renderTestBlend10BitFormats,
     &renderTestScaledPaletteTextureAtEdge,
+    &renderTestGeometryLargeTriangles,
     &renderTestSoftware,
     NULL
 };
