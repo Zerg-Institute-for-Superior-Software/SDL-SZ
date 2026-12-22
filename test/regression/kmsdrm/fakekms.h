@@ -57,6 +57,7 @@ typedef struct FakeKMS
     int cursor_size;        /* the width and height of the hardware cursor */
     int panel_orientation;  /* an enum drm_panel_orientation */
     bool cannot_drop_master; /* a kernel before 5.8 */
+    bool shared_planes;     /* the primary planes work with all CRTCs, but only with one at a time */
 
     /* Set by the tests at any time, makes calls fail */
     int failing_commits;      /* the number of atomic commits and page flips that fail from now on */

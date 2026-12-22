@@ -818,6 +818,9 @@ static uint32_t GetPossibleCRTCs(uint32_t plane_id)
     if (fakekms.no_plane) {
         return 0;
     }
+    if (fakekms.shared_planes && plane_id < CURSOR_PLANE_ID) {
+        return (1u << fakekms.num_displays) - 1;
+    }
     return 1u << (plane_id - ((plane_id >= CURSOR_PLANE_ID) ? CURSOR_PLANE_ID : PRIMARY_PLANE_ID));
 }
 
@@ -831,6 +834,9 @@ drmModePlanePtr drmModeGetPlane(int fd, uint32_t plane_id)
     plane = (drmModePlanePtr)AllocObject(sizeof(*plane));
     plane->plane_id = plane_id;
     plane->possible_crtcs = GetPossibleCRTCs(plane_id);
+    if (plane_id < CURSOR_PLANE_ID) {
+        plane->crtc_id = CRTC_ID + (plane_id - PRIMARY_PLANE_ID);
+    }
     plane->count_formats = 2;
     plane->formats = (uint32_t *)AllocArray(plane->count_formats, sizeof(uint32_t));
     plane->formats[0] = GBM_FORMAT_XRGB8888;
@@ -1085,6 +1091,9 @@ int drmModeAtomicCommit(int fd, const drmModeAtomicReqPtr req, uint32_t flags, v
 
         if (GetObjectType(crtc_id) != DRM_MODE_OBJECT_CRTC || !fb || !(GetPossibleCRTCs(plane_id) & (1u << display))) {
             return -EINVAL;
+        }
+        if (plane_id != PRIMARY_PLANE_ID + display) {
+            return -EINVAL; /* a plane can't switch directly from one CRTC to another */
         }
         if (src_w > ((uint64_t)fb->width << 16) || src_h > ((uint64_t)fb->height << 16)) {
             return -ENOSPC;

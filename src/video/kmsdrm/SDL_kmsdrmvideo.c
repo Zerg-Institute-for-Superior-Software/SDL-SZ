@@ -355,6 +355,7 @@ static uint32_t get_plane_id(SDL_VideoDevice *_this, unsigned int crtc_id, uint3
     uint32_t i, j;
     unsigned int crtc_index = 0;
     uint32_t result = 0;
+    int result_rank = 0;
 
     SDL_VideoData *viddata = ((SDL_VideoData *)_this->internal);
 
@@ -376,30 +377,40 @@ static uint32_t get_plane_id(SDL_VideoDevice *_this, unsigned int crtc_id, uint3
     }
 
     /* Iterate on all the available planes. */
-    for (i = 0; (i < plane_resources->count_planes) && !result; i++) {
+    for (i = 0; i < plane_resources->count_planes; i++) {
 
         uint32_t plane_id = plane_resources->planes[i];
+        int rank;
 
         drmModePlanePtr plane = KMSDRM_drmModeGetPlane(viddata->drm_fd, plane_id);
         if (!plane) {
             continue;
         }
 
+        /* A plane can support several CRTCs, but the kernel doesn't let us move it away from
+           the one that uses it. So prefer the plane of this CRTC, and then an unused one. */
+        if (plane->crtc_id == crtc_id) {
+            rank = 3;
+        } else {
+            rank = plane->crtc_id ? 1 : 2;
+        }
+
         /* See if the current CRTC is available for this plane. */
-        if (plane->possible_crtcs & (1 << crtc_index)) {
+        if (rank > result_rank && (plane->possible_crtcs & (1 << crtc_index))) {
 
             drmModeObjectPropertiesPtr props = KMSDRM_drmModeObjectGetProperties(
                 viddata->drm_fd, plane_id, DRM_MODE_OBJECT_PLANE);
 
             /* Iterate on the plane props to find the type of the plane,
                to see if it's of the type we want. */
-            for (j = 0; j < props->count_props && !result; j++) {
+            for (j = 0; j < props->count_props && rank > result_rank; j++) {
 
                 drmModePropertyPtr p = KMSDRM_drmModeGetProperty(viddata->drm_fd, props->props[j]);
 
                 if ((SDL_strcmp(p->name, "type") == 0) && (props->prop_values[j] == plane_type)) {
                     /* found our plane, use that: */
                     result = plane_id;
+                    result_rank = rank;
                 }
 
                 KMSDRM_drmModeFreeProperty(p);

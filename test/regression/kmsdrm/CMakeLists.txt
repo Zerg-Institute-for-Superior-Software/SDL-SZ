@@ -31,6 +31,7 @@ add_sdl_regression_test(kmsdrm
         cursor_hot_spot
         cursor_after_vt_switch
         reconfigured_window_properties
+        shared_planes
 )
 
 # Don't show warnings about the headers of the libraries.

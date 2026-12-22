@@ -1248,6 +1248,38 @@ static void reconfigured_window_properties(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* With some graphics chips, each plane works with all displays, but not with several at once. */
+static void shared_planes(void)
+{
+    int method;
+
+    fakekms.num_displays = 2;
+    fakekms.shared_planes = true;
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *windows[2];
+        SDL_GLContext context;
+
+        Init((SwapMethod)method);
+        windows[0] = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, 0);
+        windows[1] = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, 1);
+        context = CreateContext(windows[1]);
+        CHECK(ShowFrame(windows[1], 1));
+        CHECK(ShowFrame(windows[1], 1));
+        CHECK_INT(fakekms.screens[0].frame, 0);
+        CHECK(SDL_GL_MakeCurrent(windows[0], context));
+        CHECK(ShowFrame(windows[0], 0));
+        CHECK(ShowFrame(windows[0], 0));
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(windows[1]);
+        SDL_DestroyWindow(windows[0]);
+        CHECK_INT(fakekms.screens[0].frame, 0);
+        CHECK_INT(fakekms.screens[1].frame, 0);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1274,6 +1306,7 @@ int main(int argc, char *argv[])
         { "cursor_hot_spot", cursor_hot_spot },
         { "cursor_after_vt_switch", cursor_after_vt_switch },
         { "reconfigured_window_properties", reconfigured_window_properties },
+        { "shared_planes", shared_planes },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
