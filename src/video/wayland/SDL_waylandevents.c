@@ -3298,6 +3298,16 @@ void Wayland_ReleaseSeat(Wayland_Seat *seat, bool shutting_down)
         zwp_text_input_v3_destroy(seat->text_input.zwp_text_input);
     }
 
+    if (seat->display->last_implicit_grab_seat == seat) {
+        seat->display->last_implicit_grab_seat = NULL;
+    }
+    if (seat->display->current_data_offer_seat == seat) {
+        seat->display->current_data_offer_seat = NULL;
+    }
+    if (seat->display->current_primary_selection_seat == seat) {
+        seat->display->current_primary_selection_seat = NULL;
+    }
+
     if (wl_seat_get_version(seat->wl_seat) >= WL_SEAT_RELEASE_SINCE_VERSION) {
         wl_seat_release(seat->wl_seat);
     } else {

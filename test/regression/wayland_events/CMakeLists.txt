@@ -19,4 +19,7 @@ add_sdl_regression_test(wayland_events
         destroy_window_before_frame
         remove_seat_with_data_device
         remove_seat_with_text_input
+        remove_last_clicked_seat
+        remove_clipboard_seat
+        remove_primary_selection_seat
 )

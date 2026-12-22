@@ -22,6 +22,8 @@
 /* Optional protocols, compiled into SDL */
 extern const struct wl_interface wl_data_device_manager_interface;
 extern const struct wl_interface wp_viewporter_interface;
+extern const struct wl_interface xdg_activation_v1_interface;
+extern const struct wl_interface zwp_primary_selection_device_manager_v1_interface;
 extern const struct wl_interface zwp_text_input_manager_v3_interface;
 extern const struct wl_interface zwp_pointer_gestures_v1_interface;
 
@@ -484,12 +486,94 @@ static void remove_seat_with_text_input(void)
     remove_focused_seat(true);
 }
 
+static CompositorGlobal *second_seat;
+
+/* Creates a window and clicks into it with the second of two seats, which makes that seat the current one. */
+static SDL_Window *start_with_second_seat(void)
+{
+    SDL_Window *window;
+    struct wl_resource *pointer;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddGlobal(&zwp_primary_selection_device_manager_v1_interface, 1);
+    AddGlobal(&xdg_activation_v1_interface, 1);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    second_seat = AddSeat("remote", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    LockCompositor();
+    pointer = FindObject("wl_pointer", 1);
+    pointer_enter(pointer, get_surface(window), 10.0, 10.0);
+    SendEvent(pointer, "button", NextSerial(), CompositorTime(), 0x110u, 1u);
+    SendEvent(pointer, "frame");
+    SendEvent(pointer, "button", NextSerial(), CompositorTime(), 0x110u, 0u);
+    SendEvent(pointer, "frame");
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_MOUSE_BUTTON_UP), 1);
+    return window;
+}
+
+static void remove_second_seat(void)
+{
+    LockCompositor();
+    RemoveGlobal(second_seat);
+    UnlockCompositor();
+    settle();
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_seat"), 1);
+    UnlockCompositor();
+}
+
+static void remove_last_clicked_seat(void)
+{
+    SDL_Window *window = start_with_second_seat();
+
+    remove_second_seat();
+    CHECK(SDL_RaiseWindow(window));
+    CHECK(SDL_SetClipboardText("text"));
+    CHECK(SDL_HasClipboardText());
+    CHECK(SDL_SetPrimarySelectionText("text"));
+    CHECK(SDL_HasPrimarySelectionText());
+    stop_video();
+}
+
+static void remove_clipboard_seat(void)
+{
+    start_with_second_seat();
+    CHECK(SDL_SetClipboardText("text"));
+    CHECK(SDL_HasClipboardText());
+
+    remove_second_seat();
+    CHECK(!SDL_HasClipboardText());
+    CHECK(SDL_SetClipboardText("text"));
+    CHECK(SDL_HasClipboardText());
+    stop_video();
+}
+
+static void remove_primary_selection_seat(void)
+{
+    start_with_second_seat();
+    CHECK(SDL_SetPrimarySelectionText("text"));
+    CHECK(SDL_HasPrimarySelectionText());
+
+    remove_second_seat();
+    CHECK(!SDL_HasPrimarySelectionText());
+    CHECK(SDL_SetPrimarySelectionText("text"));
+    CHECK(SDL_HasPrimarySelectionText());
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
     { "destroy_window_before_frame", destroy_window_before_frame },
     { "remove_seat_with_data_device", remove_seat_with_data_device },
     { "remove_seat_with_text_input", remove_seat_with_text_input },
+    { "remove_last_clicked_seat", remove_last_clicked_seat },
+    { "remove_clipboard_seat", remove_clipboard_seat },
+    { "remove_primary_selection_seat", remove_primary_selection_seat },
     { NULL, NULL }
 };
 
