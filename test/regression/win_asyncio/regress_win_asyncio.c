@@ -219,11 +219,246 @@ static void wait_after_result_is_taken(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+/* SDL_WaitAsyncIOResult() may return early without a result */
+static bool WaitForResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome)
+{
+    const Uint64 deadline = SDL_GetTicks() + 5000;
+
+    do {
+        if (SDL_WaitAsyncIOResult(queue, outcome, 1000)) {
+            return true;
+        }
+    } while (SDL_GetTicks() < deadline);
+    return false;
+}
+
+#define MANY_TASKS 1000
+
+static void many_reads(void)
+{
+    static Uint8 buffers[MANY_TASKS + 1][16];
+    static bool started[MANY_TASKS + 1];
+    static int results[MANY_TASKS + 1];
+    SDL_AsyncIOQueue *queue;
+    SDL_AsyncIO *file;
+    SDL_AsyncIOOutcome outcome;
+    int num_started = 0;
+    int num_results = 0;
+    int i;
+
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    queue = SDL_CreateAsyncIOQueue();
+    file = SDL_AsyncIOFromFile(TEST_FILE, "r");
+    REQUIRE(queue && file);
+
+    /* Don't take any result before all of these have been started */
+    SDL_memset(buffers, 0xEE, sizeof(buffers));
+    for (i = 0; i < MANY_TASKS; ++i) {
+        started[i] = SDL_ReadAsyncIO(file, buffers[i], 0, 10, queue, &results[i]);
+        num_started += started[i];
+    }
+    CHECK_INT(num_started, MANY_TASKS);
+
+    while (num_results < num_started && WaitForResult(queue, &outcome)) {
+        CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+        CHECK_INT(outcome.bytes_transferred, 10);
+        ++*(int *)outcome.userdata;
+        ++num_results;
+    }
+    CHECK_INT(num_results, num_started);
+
+    /* The queue still works */
+    started[i] = SDL_ReadAsyncIO(file, buffers[i], 0, 10, queue, &results[i]);
+    CHECK(started[i]);
+    while (started[i] && results[i] == 0 && WaitForResult(queue, &outcome)) {
+        ++*(int *)outcome.userdata;
+    }
+
+    /* A buffer is only used if the function said so */
+    for (i = 0; i < SDL_arraysize(buffers); ++i) {
+        if (results[i] != (started[i] ? 1 : 0) || SDL_memcmp(buffers[i], started[i] ? "0123456789\xEE" : "\xEE\xEE", started[i] ? 11 : 2) != 0) {
+            printf("read %d was %s, has %d results and the first byte is 0x%.2x\n", i, started[i] ? "started" : "refused", results[i], buffers[i][0]);
+            CHECK(!"the read is as promised");
+            break;
+        }
+    }
+
+    REQUIRE(SDL_CloseAsyncIO(file, false, queue, NULL));
+    SDL_DestroyAsyncIOQueue(queue);
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
+static void many_files(void)
+{
+    SDL_AsyncIOQueue *queue;
+    SDL_AsyncIOOutcome outcome;
+    DWORD handles_before = 0;
+    DWORD handles_after = 0;
+    int num_started = 0;
+    int num_results = 0;
+    int i;
+
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    queue = SDL_CreateAsyncIOQueue();
+    REQUIRE(queue != NULL);
+    GetProcessHandleCount(GetCurrentProcess(), &handles_before);
+
+    for (i = 0; i < MANY_TASKS + 1; ++i) {
+        Uint64 end;
+
+        if (SDL_LoadFileAsync(TEST_FILE, queue, NULL)) {
+            ++num_started;
+        }
+        if (i < MANY_TASKS - 1) {
+            continue; /* only the last one is started when the results of the others have been taken */
+        }
+
+        /* The task that closes a file doesn't have a result, so this can return false early */
+        end = SDL_GetTicks() + 10000;
+        while (num_results < num_started && SDL_GetTicks() < end) {
+            if (SDL_WaitAsyncIOResult(queue, &outcome, 100)) {
+                CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+                CHECK_INT(outcome.bytes_transferred, 10);
+                CHECK(SDL_strcmp((const char *)outcome.buffer, "0123456789") == 0);
+                SDL_free(outcome.buffer);
+                ++num_results;
+            }
+        }
+        CHECK_INT(num_started, i + 1);
+        CHECK_INT(num_results, num_started);
+    }
+
+    if (regression_failures == 0) { /* or this may block */
+        SDL_DestroyAsyncIOQueue(queue);
+    }
+    GetProcessHandleCount(GetCurrentProcess(), &handles_after);
+    CHECK(handles_after < handles_before + 100); /* all files are closed */
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
+static SDL_fntype_SubmitIoRing real_submit;
+static int submit_failures;
+
+static HRESULT WINAPI SubmitWithFailures(HIORING ring, UINT32 wait_operations, UINT32 milliseconds, UINT32 *submitted)
+{
+    if (submit_failures > 0) {
+        --submit_failures;
+        return E_OUTOFMEMORY; /* documented to leave all entries in the submission queue */
+    }
+    return real_submit(ring, wait_operations, milliseconds, submitted);
+}
+
+static void wait_after_submit_failure(void)
+{
+    static Uint8 buffer[16];
+    WinIoRingAsyncIOQueueData *queuedata;
+    SDL_AsyncIOQueue *queue;
+    SDL_AsyncIO *file;
+    SDL_Thread *thread;
+
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    result_taken = SDL_CreateSemaphore(0);
+    queue = SDL_CreateAsyncIOQueue();
+    file = SDL_AsyncIOFromFile(TEST_FILE, "r");
+    REQUIRE(result_taken && queue && file);
+    queuedata = (WinIoRingAsyncIOQueueData *)queue->userdata;
+    real_submit = ioring.SubmitIoRing;
+    ioring.SubmitIoRing = SubmitWithFailures;
+
+    thread = SDL_CreateThread(TakeOneResult, NULL, queue);
+    REQUIRE(thread != NULL);
+    while (SDL_GetAtomicInt(&queuedata->num_waiting) < 1) {
+        SDL_Delay(1);
+    }
+    SDL_Delay(20);
+
+    /* The thread has to get the result although it was asleep already */
+    submit_failures = 1;
+    CHECK(SDL_ReadAsyncIO(file, buffer, 0, 10, queue, NULL));
+    CHECK(SDL_WaitSemaphoreTimeout(result_taken, 3000));
+    CHECK_INT(submit_failures, 0);
+
+    SDL_SetAtomicInt(&stop_waiting, 1);
+    SDL_SignalAsyncIOQueue(queue);
+    SDL_WaitThread(thread, NULL);
+    ioring.SubmitIoRing = real_submit;
+    REQUIRE(SDL_CloseAsyncIO(file, false, queue, NULL));
+    SDL_DestroyAsyncIOQueue(queue);
+    SDL_DestroySemaphore(result_taken);
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
+static void submit_failure(void)
+{
+    static Uint8 buffers[2][16];
+    int results[2] = { 0, 0 };
+    bool started[2];
+    SDL_AsyncIOQueue *queue;
+    SDL_AsyncIO *file;
+    SDL_AsyncIOOutcome outcome;
+    int only_one;
+
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    real_submit = ioring.SubmitIoRing;
+    ioring.SubmitIoRing = SubmitWithFailures;
+
+    for (only_one = 0; only_one < 2; ++only_one) {
+        int i;
+
+        queue = SDL_CreateAsyncIOQueue();
+        file = SDL_AsyncIOFromFile(TEST_FILE, "r");
+        REQUIRE(queue && file);
+        SDL_memset(buffers, 0xEE, sizeof(buffers));
+        SDL_zeroa(results);
+
+        /* If a read is refused, it must not happen. If it's started, there is a result. */
+        submit_failures = 1;
+        started[0] = SDL_ReadAsyncIO(file, buffers[0], 0, 10, queue, &results[0]);
+        started[1] = !only_one && SDL_ReadAsyncIO(file, buffers[1], 0, 10, queue, &results[1]);
+        CHECK(started[1] || only_one);
+        while (results[0] + results[1] < started[0] + started[1] && WaitForResult(queue, &outcome)) {
+            CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+            ++*(int *)outcome.userdata;
+        }
+        SDL_Delay(20);
+        for (i = 0; i < 2; ++i) {
+            CHECK_INT(results[i], started[i] ? 1 : 0);
+            CHECK_INT(buffers[i][0], started[i] ? '0' : 0xEE);
+        }
+
+        REQUIRE(SDL_CloseAsyncIO(file, false, queue, NULL));
+        SDL_DestroyAsyncIOQueue(queue);
+    }
+
+    ioring.SubmitIoRing = real_submit;
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static const RegressionCase cases[] = {
     { "restart", restart },
     { "restart_without_ioring", restart_without_ioring },
+    { "many_reads", many_reads },
+    { "many_files", many_files },
+    { "submit_failure", submit_failure },
     { "wait_in_several_threads", wait_in_several_threads },
     { "wait_after_result_is_taken", wait_after_result_is_taken },
+    { "wait_after_submit_failure", wait_after_submit_failure },
     { NULL, NULL }
 };
 

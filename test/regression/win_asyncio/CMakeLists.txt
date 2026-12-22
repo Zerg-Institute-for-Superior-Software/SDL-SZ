@@ -25,7 +25,11 @@ if(SDL_REGRESSION_HAVE_IORING)
         CASES
             restart
             restart_without_ioring
+            many_reads
+            many_files
+            submit_failure
             wait_in_several_threads
             wait_after_result_is_taken
+            wait_after_submit_failure
     )
 endif()
