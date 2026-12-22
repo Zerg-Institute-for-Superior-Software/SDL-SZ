@@ -205,7 +205,7 @@ static bool HasDesktopFile(const char *app_id)
         }
     }
 
-    SDL_snprintf(path, SDL_arraysize(path), "/usr/share/local/applications/%s.desktop", app_id);
+    SDL_snprintf(path, SDL_arraysize(path), "/usr/local/share/applications/%s.desktop", app_id);
     if (stat(path, &st) == 0) {
         return true;
     }

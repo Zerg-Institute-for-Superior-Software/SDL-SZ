@@ -13,7 +13,25 @@
 /* Notifications of the public API, with a notification server or desktop portal that belongs to the test. */
 #include "testbus.h"
 
+#include <errno.h>
+#include <sys/stat.h>
+
+/* The only file that exists for SDL */
+static const char *desktop_file;
+
+static int test_stat(const char *path, struct stat *st)
+{
+    if (!desktop_file || SDL_strcmp(path, desktop_file) != 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    SDL_zerop(st);
+    return 0;
+}
+
+#define stat(path, st) test_stat(path, st)
 #include "../../../src/notification/unix/SDL_dbusnotification.c"
+#undef stat
 
 #include "regression.h"
 
@@ -39,6 +57,7 @@ typedef struct Request
     bool has_body;
     char body[64];
     char target[64]; /* the portal has to send this back */
+    char desktop_entry[64];
 } Request;
 
 static Request request;
@@ -64,7 +83,7 @@ static bool handle_core_call(DBusConnection *service, DBusMessage *call)
 {
     static const char *name = "test";
     static dbus_uint32_t last_id = 0;
-    DBusMessageIter iter;
+    DBusMessageIter iter, value;
     DBusMessage *reply;
 
     if (dbus_message_is_method_call(call, NOTIFICATION_CORE_INTERFACE, "GetServerInformation")) {
@@ -84,6 +103,12 @@ static bool handle_core_call(DBusConnection *service, DBusMessage *call)
         dbus_message_iter_next(&iter);
         request.has_body = true;
         copy_string(&iter, request.body, sizeof(request.body));
+        dbus_message_iter_next(&iter); /* the actions */
+        dbus_message_iter_next(&iter);
+        request.desktop_entry[0] = '\0';
+        if (FindDictValue(&iter, "desktop-entry", &value)) {
+            copy_string(&value, request.desktop_entry, sizeof(request.desktop_entry));
+        }
 
         reply = new_reply(call);
         if (reply_type == REPLY_WITH_STRING) {
@@ -344,6 +369,26 @@ static void core_many_updates(void)
     stop();
 }
 
+/* The server gets the name of the .desktop file if there is one in the default data directories */
+static void core_desktop_file(void)
+{
+    start(NOTIFICATION_CORE_NODE, handle_core_call);
+    REQUIRE(SDL_SetAppMetadata("Test", "1.0", "org.example.Test"));
+
+    CHECK(SDL_ShowNotification("Title", "Message", NULL, NULL, 0) != 0);
+    CHECK(SDL_strcmp(request.desktop_entry, "") == 0);
+
+    desktop_file = "/usr/share/applications/org.example.Test.desktop";
+    CHECK(SDL_ShowNotification("Title", "Message", NULL, NULL, 0) != 0);
+    CHECK(SDL_strcmp(request.desktop_entry, "org.example.Test") == 0);
+
+    desktop_file = "/usr/local/share/applications/org.example.Test.desktop";
+    CHECK(SDL_ShowNotification("Title", "Message", NULL, NULL, 0) != 0);
+    CHECK(SDL_strcmp(request.desktop_entry, "org.example.Test") == 0);
+
+    stop();
+}
+
 static void portal_without_message(void)
 {
     start(NOTIFICATION_PORTAL_NODE, handle_portal_call);
@@ -433,6 +478,7 @@ static const RegressionCase cases[] = {
     { "core_without_message", core_without_message },
     { "core_malformed_reply", core_malformed_reply },
     { "core_many_updates", core_many_updates },
+    { "core_desktop_file", core_desktop_file },
     { "portal_without_message", portal_without_message },
     { "portal_refuses", portal_refuses },
     { "portal_action", portal_action },
