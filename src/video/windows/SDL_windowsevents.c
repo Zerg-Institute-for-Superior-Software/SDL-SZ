@@ -1862,7 +1862,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         int w, h;
         int min_w, min_h;
         int max_w, max_h;
-        BOOL constrain_max_size;
+        BOOL constrain_max_w, constrain_max_h;
 
         // If this is an expected size change, allow it
         if (data->expected_resize) {
@@ -1883,13 +1883,10 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
            size so we don't need to call AdjustWindowRectEx twice */
         min_w -= w;
         min_h -= h;
-        if (max_w && max_h) {
-            max_w -= w;
-            max_h -= h;
-            constrain_max_size = TRUE;
-        } else {
-            constrain_max_size = FALSE;
-        }
+        constrain_max_w = (max_w != 0);
+        constrain_max_h = (max_h != 0);
+        max_w -= w;
+        max_h -= h;
 
         if (!(SDL_GetWindowFlags(data->window) & SDL_WINDOW_BORDERLESS) && !SDL_WINDOW_IS_POPUP(data->window)) {
             size.top = 0;
@@ -1917,8 +1914,10 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             info->ptMinTrackSize.x = (LONG)w + min_w;
             info->ptMinTrackSize.y = (LONG)h + min_h;
-            if (constrain_max_size) {
+            if (constrain_max_w) {
                 info->ptMaxTrackSize.x = (LONG)w + max_w;
+            }
+            if (constrain_max_h) {
                 info->ptMaxTrackSize.y = (LONG)h + max_h;
             }
         } else {
