@@ -27,3 +27,18 @@ if(SDL_DUMMYAUDIO)
             restart_subsystem
     )
 endif()
+
+if(SDL_RENDER AND SDL_DUMMYVIDEO)
+    add_ngage_regression_test(render
+        SOURCES
+            regress_ngage_render.cpp
+            "${SDL3_SOURCE_DIR}/src/render/SDL_render.c"
+            "${SDL3_SOURCE_DIR}/src/render/ngage/SDL_render_ngage.c"
+            "${SDL3_SOURCE_DIR}/src/render/ngage/SDL_render_ngage.cpp"
+            "${SDL3_SOURCE_DIR}/src/render/ngage/SDL_render_ops.cpp"
+        DEFINITIONS SDL_VIDEO_RENDER_NGAGE=1
+        CASES
+            fill_rects_in_viewport
+    )
+    target_compile_options(regress_ngage_render PRIVATE -Wno-unused-private-field)
+endif()

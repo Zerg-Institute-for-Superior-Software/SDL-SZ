@@ -18,12 +18,17 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+#include <new>
 
 typedef void TAny;
 typedef int TInt;
 typedef unsigned int TUint;
 typedef int TBool;
 typedef Uint8 TUint8;
+typedef Uint16 TUint16;
+typedef Uint32 TUint32;
 
 #define EFalse 0
 #define ETrue  1
@@ -45,6 +50,12 @@ static inline void FakeHang(const char *reason)
     fflush(stdout);
     _Exit(1);
 }
+
+class Mem
+{
+public:
+    static void Copy(TAny *aTarget, const TAny *aSource, TInt aLength) { memcpy(aTarget, aSource, aLength); }
+};
 
 /* Descriptors */
 
@@ -108,6 +119,49 @@ struct FakeLeave
 #define TRAPD(result, statement) \
     TInt result;                 \
     TRAP(result, statement)
+
+inline void *operator new(size_t aSize, TLeave)
+{
+    void *memory = ::operator new(aSize, std::nothrow);
+    if (!memory) {
+        FakeLeave leave;
+        leave.iReason = KErrNoMemory;
+        throw leave;
+    }
+    return memory;
+}
+
+inline void operator delete(void *aMemory, TLeave)
+{
+    ::operator delete(aMemory);
+}
+
+/* Time */
+
+class TInt64
+{
+public:
+    TInt64(TInt aValue = 0) : iValue(aValue) {}
+    TInt64(TUint aValue) : iValue(aValue) {}
+    bool operator>=(const TInt64 &aOther) const { return iValue >= aOther.iValue; }
+
+    Sint64 iValue;
+};
+
+class TTimeIntervalMicroSeconds
+{
+public:
+    const TInt64 &Int64() const { return iInterval; }
+
+    TInt64 iInterval;
+};
+
+class TTime
+{
+public:
+    void HomeTime() {}
+    TTimeIntervalMicroSeconds MicroSecondsFrom(TTime aTime) const { return TTimeIntervalMicroSeconds(); }
+};
 
 /* Threads */
 
@@ -244,6 +298,7 @@ public:
             }
         }
     }
+    static void ResetInactivityTime() {}
     static void WaitForRequest(TRequestStatus &aStatus)
     {
         FakeWaitForThread(aStatus.iThread);

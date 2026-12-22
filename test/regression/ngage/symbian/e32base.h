@@ -16,7 +16,6 @@
 
 #include <e32std.h>
 
-#include <new>
 #include <vector>
 
 /* The members of these classes start as zero */
@@ -47,7 +46,7 @@ public:
 class CleanupStack
 {
 public:
-    static void PushL(CBase *aObject) { Items().push_back(aObject); }
+    static void PushL(TAny *aObject) { Items().push_back(aObject); }
     static void Pop(TAny *aExpected)
     {
         if (Items().empty() || Items().back() != aExpected) {
@@ -55,17 +54,16 @@ public:
         }
         Items().pop_back();
     }
-    static void PopAndDestroy(TAny *aExpected)
+    template <class T> static void PopAndDestroy(T *aExpected)
     {
-        CBase *object = Items().back();
         Pop(aExpected);
-        delete object;
+        delete aExpected;
     }
 
 private:
-    static std::vector<CBase *> &Items()
+    static std::vector<TAny *> &Items()
     {
-        static thread_local std::vector<CBase *> items;
+        static thread_local std::vector<TAny *> items;
         return items;
     }
 };

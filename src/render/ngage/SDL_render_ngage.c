@@ -431,8 +431,9 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
             // Apply viewport.
             if (phdata->viewport && (phdata->viewport->x || phdata->viewport->y)) {
                 for (int i = 0; i < count; i++) {
-                    verts[i].x += phdata->viewport->x;
-                    verts[i].y += phdata->viewport->y;
+                    // Every rectangle has two vertices, the position and the size.
+                    verts[i * 2].x += phdata->viewport->x;
+                    verts[i * 2].y += phdata->viewport->y;
                 }
             }
 
