@@ -7,6 +7,7 @@ if(WIN32)
             failed_child_window
             failed_utility_window
             recreate_with_children
+            recreate_with_shape
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers

@@ -311,12 +311,85 @@ static void recreate_with_children(void)
     SDL_Quit();
 }
 
+/* The part of the window that isn't transparent to the mouse, or ERROR if that is all of it. */
+static int GetWindowRegion(SDL_Window *window, RECT *rect)
+{
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    int type;
+
+    REQUIRE(region != NULL);
+    type = GetWindowRgn(window->internal->hwnd, region);
+    SetRect(rect, -1, -1, -1, -1);
+    if (type != ERROR) {
+        GetRgnBox(region, rect);
+    }
+    DeleteObject(region);
+    return type;
+}
+
+/* A shape with the size of the test windows, where only this part is opaque. */
+static void SetTestWindowShape(SDL_Window *window, int x, int y, int w, int h)
+{
+    SDL_Surface *shape = SDL_CreateSurface(200, 100, SDL_PIXELFORMAT_ARGB8888);
+    const SDL_Rect rect = { x, y, w, h };
+
+    REQUIRE(shape != NULL);
+    REQUIRE(SDL_FillSurfaceRect(shape, NULL, 0));
+    REQUIRE(SDL_FillSurfaceRect(shape, &rect, 0xffffffff));
+    REQUIRE(SDL_SetWindowShape(window, shape));
+    SDL_DestroySurface(shape);
+}
+
+static void CheckWindowRegion(SDL_Window *window, int x, int y, int w, int h)
+{
+    RECT rect;
+
+    CHECK_INT(GetWindowRegion(window, &rect), SIMPLEREGION);
+    CHECK_INT(rect.left, x);
+    CHECK_INT(rect.top, y);
+    CHECK_INT(rect.right, x + w);
+    CHECK_INT(rect.bottom, y + h);
+}
+
+static void recreate_with_shape(void)
+{
+    SDL_Window *window;
+    RECT rect;
+
+    InitVideo();
+    window = CreateTestWindow(SDL_WINDOW_TRANSPARENT | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN, NULL);
+    CHECK_INT(GetWindowRegion(window, &rect), ERROR);
+    RecreateTestWindow(window);
+    CHECK_INT(GetWindowRegion(window, &rect), ERROR);
+
+    SetTestWindowShape(window, 30, 20, 70, 50);
+    CheckWindowRegion(window, 30, 20, 70, 50);
+    RecreateTestWindow(window);
+    CheckWindowRegion(window, 30, 20, 70, 50);
+
+    /* The shape is stretched to the size of the window */
+    CHECK(SDL_SetWindowSize(window, 400, 200));
+    CHECK_INT(GetWindowRegion(window, &rect), SIMPLEREGION);
+    CHECK(SDL_ShowWindow(window));
+    RecreateTestWindow(window);
+    CHECK_INT(GetWindowRegion(window, &rect), SIMPLEREGION);
+    CHECK(SDL_abs((int)rect.left - 60) <= 2 && SDL_abs((int)rect.top - 40) <= 2);
+    CHECK(SDL_abs((int)rect.right - 200) <= 2 && SDL_abs((int)rect.bottom - 140) <= 2);
+
+    CHECK(SDL_SetWindowShape(window, NULL));
+    RecreateTestWindow(window);
+    CHECK_INT(GetWindowRegion(window, &rect), ERROR);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
     { "failed_child_window", failed_child_window },
     { "failed_utility_window", failed_utility_window },
     { "recreate_with_children", recreate_with_children },
+    { "recreate_with_shape", recreate_with_shape },
     { NULL, NULL }
 };
 
