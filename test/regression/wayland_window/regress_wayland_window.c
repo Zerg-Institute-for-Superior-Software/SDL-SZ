@@ -898,6 +898,46 @@ static void tearing_hint_of_second_window(void)
     stop_video();
 }
 
+/* Draws a frame. The frame callback for the next one is received, but SDL handles it when it swaps again. */
+static void swap(SDL_Window *window)
+{
+    CHECK(SDL_GL_SwapWindow(window));
+    wl_surface_commit(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL));
+    settle();
+    LockCompositor();
+    HoldFrames(false); /* Send those that are due now */
+    UnlockCompositor();
+    settle();
+}
+
+static void disconnect_before_swap(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+
+    alarm(10); /* Ends the test if a function doesn't return */
+    objects_leak = true;
+    use_fake_egl();
+    start_video();
+    window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_OPENGL);
+    context = SDL_GL_CreateContext(window);
+    REQUIRE(window && context);
+    CHECK(SDL_GL_SetSwapInterval(1));
+    for (int i = 0; i < 4; ++i) {
+        swap(window);
+    }
+
+    LockCompositor();
+    DisconnectClient();
+    UnlockCompositor();
+    while (!SDL_HasEvent(SDL_EVENT_QUIT)) {
+        SDL_PumpEvents();
+    }
+    SDL_GL_SwapWindow(window); /* The application finishes the frame that it was drawing */
+    SDL_GL_DestroyContext(context);
+    quit_after_disconnect(window);
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -922,6 +962,7 @@ static const RegressionCase cases[] = {
     { "output_without_size", output_without_size },
     { "buffer_scale_after_fullscreen", buffer_scale_after_fullscreen },
     { "tearing_hint_of_second_window", tearing_hint_of_second_window },
+    { "disconnect_before_swap", disconnect_before_swap },
     { NULL, NULL }
 };
 

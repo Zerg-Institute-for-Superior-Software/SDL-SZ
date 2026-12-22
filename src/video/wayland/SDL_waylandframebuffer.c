@@ -144,7 +144,9 @@ void Wayland_WaitForSwapInterval(SDL_WindowData *wind)
              */
             if (WAYLAND_wl_display_prepare_read_queue(videodata->display, wind->presentation.queue) != 0) {
                 // We have some pending events. Check if the frame callback happened.
-                WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue);
+                if (WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue) < 0) {
+                    break; // The connection was lost, and the events stay in the queue.
+                }
                 continue;
             }
 
@@ -163,8 +165,10 @@ void Wayland_WaitForSwapInterval(SDL_WindowData *wind)
             }
 
             // We have events. Read and dispatch them.
-            WAYLAND_wl_display_read_events(videodata->display);
-            WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue);
+            if (WAYLAND_wl_display_read_events(videodata->display) < 0 ||
+                WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue) < 0) {
+                break;
+            }
         }
         SDL_SetAtomicInt(&wind->presentation.swap_interval_ready, 0);
     }
