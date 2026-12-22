@@ -24,4 +24,8 @@ add_sdl_regression_test(gpu_webgpu
         timestamps
         occlusion_queries
         too_many_occlusion_queries
+        all_fragment_bindings
+        stale_bindings
+        switched_pipelines
+        vertex_storage_write
 )

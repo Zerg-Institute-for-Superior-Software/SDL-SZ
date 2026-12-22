@@ -93,31 +93,34 @@ static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureFormat
     return texture;
 }
 
-static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage stage)
+/* Creates a shader. Only the numbers of bindings are taken from the description, which may be NULL. */
+static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage stage, const SDL_GPUShaderCreateInfo2 *bindings)
 {
     static const Uint8 code[] = "fn main() {}";
-    SDL_GPUShaderCreateInfo info;
-    SDL_GPUShader *shader;
+    SDL_GPUShaderCreateInfo2 info;
 
-    SDL_zero(info);
+    if (bindings) {
+        info = *bindings;
+    } else {
+        SDL_zero(info);
+    }
     info.code = code;
     info.code_size = sizeof(code) - 1;
     info.entrypoint = "main";
     info.format = SDL_GPU_SHADERFORMAT_WGSL;
     info.stage = stage;
-    shader = SDL_CreateGPUShader(device, &info);
-    REQUIRE(shader != NULL);
-    return shader;
+    return SDL_CreateGPUShader2(device, &info);
 }
 
 /* Everything but the shaders comes from the caller */
-static SDL_GPUGraphicsPipeline *CreatePipelineFromInfo(SDL_GPUDevice *device, const SDL_GPUGraphicsPipelineCreateInfo *pipeline_info)
+static SDL_GPUGraphicsPipeline *CreatePipelineFromInfo(SDL_GPUDevice *device, const SDL_GPUGraphicsPipelineCreateInfo *pipeline_info, const SDL_GPUShaderCreateInfo2 *vertex_bindings, const SDL_GPUShaderCreateInfo2 *fragment_bindings)
 {
     SDL_GPUGraphicsPipelineCreateInfo info = *pipeline_info;
     SDL_GPUGraphicsPipeline *pipeline;
 
-    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX);
-    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_bindings);
+    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_bindings);
+    REQUIRE(info.vertex_shader != NULL && info.fragment_shader != NULL);
     pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
     REQUIRE(pipeline != NULL);
     SDL_ReleaseGPUShader(device, info.vertex_shader);
@@ -125,8 +128,8 @@ static SDL_GPUGraphicsPipeline *CreatePipelineFromInfo(SDL_GPUDevice *device, co
     return pipeline;
 }
 
-/* A pipeline for a single color target */
-static SDL_GPUGraphicsPipeline *CreatePipeline(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
+/* A pipeline for a single color target, with these bindings in the shaders */
+static SDL_GPUGraphicsPipeline *CreatePipelineWithAllBindings(SDL_GPUDevice *device, SDL_GPUTextureFormat format, const SDL_GPUShaderCreateInfo2 *vertex_bindings, const SDL_GPUShaderCreateInfo2 *fragment_bindings)
 {
     SDL_GPUGraphicsPipelineCreateInfo info;
     SDL_GPUColorTargetDescription target;
@@ -136,7 +139,17 @@ static SDL_GPUGraphicsPipeline *CreatePipeline(SDL_GPUDevice *device, SDL_GPUTex
     SDL_zero(info);
     info.target_info.color_target_descriptions = &target;
     info.target_info.num_color_targets = 1;
-    return CreatePipelineFromInfo(device, &info);
+    return CreatePipelineFromInfo(device, &info, vertex_bindings, fragment_bindings);
+}
+
+static SDL_GPUGraphicsPipeline *CreatePipelineWithBindings(SDL_GPUDevice *device, SDL_GPUTextureFormat format, const SDL_GPUShaderCreateInfo2 *fragment_bindings)
+{
+    return CreatePipelineWithAllBindings(device, format, NULL, fragment_bindings);
+}
+
+static SDL_GPUGraphicsPipeline *CreatePipeline(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
+{
+    return CreatePipelineWithBindings(device, format, NULL);
 }
 
 static SDL_GPURenderPass *BeginRenderPass(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target)
@@ -203,7 +216,7 @@ static WGPUDepthStencilState DrawWithDepthState(SDL_GPUDevice *device, const SDL
     info.rasterizer_state = *rasterizer_state;
     info.target_info.has_depth_stencil_target = true;
     info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
-    pipeline = CreatePipelineFromInfo(device, &info);
+    pipeline = CreatePipelineFromInfo(device, &info, NULL, NULL);
 
     SDL_zero(target_info);
     target_info.texture = target;
@@ -444,6 +457,364 @@ static void compute_3d_mip_level(void)
 static Uint8 *GetBufferData(SDL_GPUBuffer *buffer)
 {
     return ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer->data;
+}
+
+/* A render pass that lets the fragment shader write to these textures and buffers */
+static SDL_GPURenderPass *BeginStoragePass(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, SDL_GPUTexture *const *textures, int num_textures, SDL_GPUBuffer *const *buffers, int num_buffers)
+{
+    SDL_GPUStorageTextureReadWriteBinding texture_bindings[MAX_STORAGE_TEXTURES_PER_STAGE];
+    SDL_GPUStorageBufferReadWriteBinding buffer_bindings[MAX_STORAGE_BUFFERS_PER_STAGE];
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPURenderPassInfo info;
+    SDL_GPURenderPass *pass;
+    int i;
+
+    SDL_zeroa(texture_bindings);
+    for (i = 0; i < num_textures; ++i) {
+        texture_bindings[i].texture = textures[i];
+    }
+    SDL_zeroa(buffer_bindings);
+    for (i = 0; i < num_buffers; ++i) {
+        buffer_bindings[i].buffer = buffers[i];
+    }
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_zero(info);
+    info.color_target_infos = &target_info;
+    info.num_color_targets = 1;
+    info.readwrite_fragment_storage_texture_bindings = texture_bindings;
+    info.num_readwrite_fragment_storage_texture_bindings = num_textures;
+    info.readwrite_fragment_storage_buffer_bindings = buffer_bindings;
+    info.num_readwrite_fragment_storage_buffer_bindings = num_buffers;
+    pass = SDL_BeginGPURenderPass2(cmd, &info);
+    REQUIRE(pass != NULL);
+    return pass;
+}
+
+/* The bindings for samplers, storage textures and storage buffers of the fragment shader */
+static WGPUBindGroup GetFragmentBindings(int draw)
+{
+    REQUIRE(draw < fake.num_draws && fake.draws[draw].groups[2] != NULL);
+    return fake.draws[draw].groups[2];
+}
+
+/* A fragment shader with as many bindings as possible */
+static void all_fragment_bindings(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *target;
+    SDL_GPUTexture *textures[MAX_TEXTURE_SAMPLERS_PER_STAGE + 2 * MAX_STORAGE_TEXTURES_PER_STAGE];
+    SDL_GPUBuffer *buffers[2 * MAX_STORAGE_BUFFERS_PER_STAGE];
+    SDL_GPUTexture *const *readonly_textures = &textures[MAX_TEXTURE_SAMPLERS_PER_STAGE];
+    SDL_GPUTexture *const *readwrite_textures = &readonly_textures[MAX_STORAGE_TEXTURES_PER_STAGE];
+    SDL_GPUTextureSamplerBinding samplers[MAX_TEXTURE_SAMPLERS_PER_STAGE];
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUSampler *sampler;
+    SDL_GPUShaderCreateInfo2 bindings;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPURenderPass *pass;
+    WGPUBindGroup group;
+    int i;
+
+    fake.no_storage_limits = true;
+    device = CreateDevice();
+    target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_zero(sampler_info);
+    sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(sampler != NULL);
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
+        if (i < MAX_TEXTURE_SAMPLERS_PER_STAGE) {
+            usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        } else if (i < MAX_TEXTURE_SAMPLERS_PER_STAGE + MAX_STORAGE_TEXTURES_PER_STAGE) {
+            usage = SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        }
+        textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, usage, 4, 4);
+    }
+    for (i = 0; i < SDL_arraysize(buffers); ++i) {
+        buffers[i] = CreateBuffer(device, i < MAX_STORAGE_BUFFERS_PER_STAGE ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ : SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    }
+    for (i = 0; i < SDL_arraysize(samplers); ++i) {
+        samplers[i].texture = textures[i];
+        samplers[i].sampler = sampler;
+    }
+    SDL_zero(bindings);
+    bindings.num_samplers = MAX_TEXTURE_SAMPLERS_PER_STAGE;
+    bindings.num_readonly_storage_textures = MAX_STORAGE_TEXTURES_PER_STAGE;
+    bindings.num_readonly_storage_buffers = MAX_STORAGE_BUFFERS_PER_STAGE;
+    bindings.num_readwrite_storage_textures = MAX_STORAGE_TEXTURES_PER_STAGE;
+    bindings.num_readwrite_storage_buffers = MAX_STORAGE_BUFFERS_PER_STAGE;
+    pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = BeginStoragePass(cmd, target, readwrite_textures, MAX_STORAGE_TEXTURES_PER_STAGE, &buffers[MAX_STORAGE_BUFFERS_PER_STAGE], MAX_STORAGE_BUFFERS_PER_STAGE);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_BindGPUFragmentSamplers(pass, 0, samplers, MAX_TEXTURE_SAMPLERS_PER_STAGE);
+    SDL_BindGPUFragmentStorageTextures(pass, 0, readonly_textures, MAX_STORAGE_TEXTURES_PER_STAGE);
+    SDL_BindGPUFragmentStorageBuffers(pass, 0, buffers, MAX_STORAGE_BUFFERS_PER_STAGE);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    group = GetFragmentBindings(0);
+    REQUIRE(group->num_entries == 64);
+    for (i = 0; i < 64; ++i) {
+        const WGPUBindGroupEntry *entry = &group->entries[i];
+        CHECK_INT(entry->binding, i);
+        if (i < 32) {
+            if (i % 2 == 0) {
+                CHECK(entry->textureView != NULL && entry->textureView->texture == ((WebGPUTextureContainer *)textures[i / 2])->activeTexture->texture);
+            } else {
+                CHECK(entry->sampler != NULL);
+            }
+        } else if (i < 40) {
+            CHECK(entry->textureView != NULL && entry->textureView->texture == ((WebGPUTextureContainer *)readonly_textures[i - 32])->activeTexture->texture);
+        } else if (i < 48) {
+            CHECK(entry->buffer == ((WebGPUBufferContainer *)buffers[i - 40])->activeBuffer->buffer);
+        } else if (i < 56) {
+            CHECK(entry->textureView != NULL && entry->textureView->texture == ((WebGPUTextureContainer *)readwrite_textures[i - 48])->activeTexture->texture);
+        } else {
+            CHECK(entry->buffer == ((WebGPUBufferContainer *)buffers[i - 56 + 8])->activeBuffer->buffer);
+        }
+    }
+
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        SDL_ReleaseGPUTexture(device, textures[i]);
+    }
+    for (i = 0; i < SDL_arraysize(buffers); ++i) {
+        SDL_ReleaseGPUBuffer(device, buffers[i]);
+    }
+    SDL_ReleaseGPUTexture(device, target);
+    SDL_ReleaseGPUSampler(device, sampler);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
+static WGPUTexture GetTexture(SDL_GPUTexture *texture)
+{
+    return ((WebGPUTextureContainer *)texture)->activeTexture->texture;
+}
+
+static WGPUBuffer GetBuffer(SDL_GPUBuffer *buffer)
+{
+    return ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer;
+}
+
+/* Each pipeline uses the bindings that it has, no matter what else is bound, and the other ones are still there for the next pipeline */
+static void switched_pipelines(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUTexture *sampled = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
+    SDL_GPUTexture *readonly_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ, 4, 4);
+    SDL_GPUTexture *readwrite_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_GPUBuffer *readonly_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 16);
+    SDL_GPUBuffer *readwrite_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    SDL_GPUGraphicsPipeline *pipelines[2];
+    SDL_GPUShaderCreateInfo2 vertex_bindings, fragment_bindings;
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUTextureSamplerBinding binding;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass;
+    WGPUBindGroup group;
+    int i;
+
+    SDL_zero(sampler_info);
+    binding.texture = sampled;
+    binding.sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(binding.sampler != NULL);
+
+    /* the first pipeline has everything, the second one only has what comes last */
+    SDL_zero(vertex_bindings);
+    SDL_zero(fragment_bindings);
+    vertex_bindings.num_readonly_storage_buffers = 1;
+    fragment_bindings.num_readwrite_storage_buffers = 1;
+    pipelines[1] = CreatePipelineWithAllBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &vertex_bindings, &fragment_bindings);
+    vertex_bindings.num_samplers = 1;
+    vertex_bindings.num_readonly_storage_textures = 1;
+    fragment_bindings.num_samplers = 1;
+    fragment_bindings.num_readonly_storage_textures = 1;
+    fragment_bindings.num_readonly_storage_buffers = 1;
+    fragment_bindings.num_readwrite_storage_textures = 1;
+    pipelines[0] = CreatePipelineWithAllBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &vertex_bindings, &fragment_bindings);
+
+    pass = BeginStoragePass(cmd, target, &readwrite_texture, 1, &readwrite_buffer, 1);
+    SDL_BindGPUVertexSamplers(pass, 0, &binding, 1);
+    SDL_BindGPUVertexStorageTextures(pass, 0, &readonly_texture, 1);
+    SDL_BindGPUVertexStorageBuffers(pass, 0, &readonly_buffer, 1);
+    SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+    SDL_BindGPUFragmentStorageTextures(pass, 0, &readonly_texture, 1);
+    SDL_BindGPUFragmentStorageBuffers(pass, 0, &readonly_buffer, 1);
+    for (i = 0; i < 3; ++i) {
+        SDL_BindGPUGraphicsPipeline(pass, pipelines[i % 2]);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    }
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    REQUIRE(fake.num_draws == 3);
+    for (i = 0; i < 3; i += 2) {
+        group = fake.draws[i].groups[0];
+        REQUIRE(group != NULL && group->num_entries == 4);
+        CHECK(group->entries[0].textureView != NULL && group->entries[0].textureView->texture == GetTexture(sampled));
+        CHECK(group->entries[1].sampler != NULL);
+        CHECK(group->entries[2].textureView != NULL && group->entries[2].textureView->texture == GetTexture(readonly_texture));
+        CHECK(group->entries[3].buffer == GetBuffer(readonly_buffer));
+
+        group = GetFragmentBindings(i);
+        REQUIRE(group->num_entries == 6);
+        CHECK(group->entries[0].textureView != NULL && group->entries[0].textureView->texture == GetTexture(sampled));
+        CHECK(group->entries[1].sampler != NULL);
+        CHECK(group->entries[2].textureView != NULL && group->entries[2].textureView->texture == GetTexture(readonly_texture));
+        CHECK(group->entries[3].buffer == GetBuffer(readonly_buffer));
+        CHECK(group->entries[4].textureView != NULL && group->entries[4].textureView->texture == GetTexture(readwrite_texture));
+        CHECK(group->entries[5].buffer == GetBuffer(readwrite_buffer));
+    }
+    group = fake.draws[1].groups[0];
+    REQUIRE(group != NULL && group->num_entries == 1);
+    CHECK(group->entries[0].buffer == GetBuffer(readonly_buffer));
+    group = GetFragmentBindings(1);
+    REQUIRE(group->num_entries == 1);
+    CHECK(group->entries[0].buffer == GetBuffer(readwrite_buffer));
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipelines[0]);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipelines[1]);
+    SDL_ReleaseGPUSampler(device, binding.sampler);
+    SDL_ReleaseGPUBuffer(device, readonly_buffer);
+    SDL_ReleaseGPUBuffer(device, readwrite_buffer);
+    SDL_ReleaseGPUTexture(device, readonly_texture);
+    SDL_ReleaseGPUTexture(device, readwrite_texture);
+    SDL_ReleaseGPUTexture(device, sampled);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
+/* What is bound in a render pass is not bound in the next one, and also not for a pipeline that doesn't have such bindings */
+static void stale_bindings(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUBuffer *vertices = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_INDEX, 16);
+    SDL_GPUBuffer *readonly[2], *readwrite;
+    SDL_GPUGraphicsPipeline *pipelines[4];
+    SDL_GPUShaderCreateInfo2 bindings;
+    SDL_GPUBufferBinding binding;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass;
+    int i;
+
+    readonly[0] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 16);
+    readonly[1] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 16);
+    readwrite = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    for (i = 0; i < SDL_arraysize(pipelines); ++i) {
+        SDL_zero(bindings);
+        bindings.num_readonly_storage_buffers = (i < 3) ? 2 - i : 1;
+        bindings.num_readwrite_storage_buffers = (i < 3) ? 1 : 0;
+        pipelines[i] = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings);
+    }
+
+    pass = BeginStoragePass(cmd, target, NULL, 0, &readwrite, 1);
+    binding.buffer = vertices;
+    binding.offset = 0;
+    SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+    SDL_BindGPUIndexBuffer(pass, &binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    SDL_BindGPUGraphicsPipeline(pass, pipelines[0]);
+    SDL_BindGPUFragmentStorageBuffers(pass, 0, readonly, 2);
+    for (i = 0; i < 3; ++i) {
+        SDL_BindGPUGraphicsPipeline(pass, pipelines[i]);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    }
+    SDL_EndGPURenderPass(pass);
+
+    pass = BeginStoragePass(cmd, target, NULL, 0, NULL, 0);
+    SDL_BindGPUGraphicsPipeline(pass, pipelines[3]);
+    SDL_BindGPUFragmentStorageBuffers(pass, 0, readonly, 1);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    REQUIRE(fake.num_draws == 4);
+    CHECK_INT(GetFragmentBindings(0)->num_entries, 3);
+    CHECK_INT(GetFragmentBindings(1)->num_entries, 2);
+    CHECK(GetFragmentBindings(1)->entries[0].buffer == ((WebGPUBufferContainer *)readonly[0])->activeBuffer->buffer);
+    CHECK_INT(GetFragmentBindings(2)->num_entries, 1);
+    CHECK(GetFragmentBindings(2)->entries[0].buffer == ((WebGPUBufferContainer *)readwrite)->activeBuffer->buffer);
+    CHECK(fake.draws[2].vertex_buffers[0] != NULL && fake.draws[2].index_buffer != NULL);
+    CHECK_INT(GetFragmentBindings(3)->num_entries, 1);
+    CHECK(GetFragmentBindings(3)->entries[0].buffer == ((WebGPUBufferContainer *)readonly[0])->activeBuffer->buffer);
+    CHECK(fake.draws[3].vertex_buffers[0] == NULL && fake.draws[3].index_buffer == NULL);
+
+    for (i = 0; i < SDL_arraysize(pipelines); ++i) {
+        SDL_ReleaseGPUGraphicsPipeline(device, pipelines[i]);
+    }
+    SDL_ReleaseGPUBuffer(device, vertices);
+    SDL_ReleaseGPUBuffer(device, readonly[0]);
+    SDL_ReleaseGPUBuffer(device, readonly[1]);
+    SDL_ReleaseGPUBuffer(device, readwrite);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
+/* WebGPU has no writable storage in vertex shaders, so it has to be left out if the vertex shader does not use it */
+static void vertex_storage_write(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_GPUBuffer *buffers[2];
+    SDL_GPUStorageTextureReadWriteBinding texture_binding;
+    SDL_GPUStorageBufferReadWriteBinding buffer_bindings[2];
+    SDL_GPUShaderCreateInfo2 bindings;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPURenderPassInfo info;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPURenderPass *pass;
+
+    buffers[0] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    buffers[1] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    SDL_zero(bindings);
+    bindings.num_readwrite_storage_buffers = 1;
+    pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings);
+
+    SDL_zero(texture_binding);
+    texture_binding.texture = texture;
+    SDL_zeroa(buffer_bindings);
+    buffer_bindings[0].buffer = buffers[0];
+    buffer_bindings[1].buffer = buffers[1];
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_zero(info);
+    info.color_target_infos = &target_info;
+    info.num_color_targets = 1;
+    info.readwrite_vertex_storage_texture_bindings = &texture_binding;
+    info.num_readwrite_vertex_storage_texture_bindings = 1;
+    info.readwrite_vertex_storage_buffer_bindings = &buffer_bindings[0];
+    info.num_readwrite_vertex_storage_buffer_bindings = 1;
+    info.readwrite_fragment_storage_buffer_bindings = &buffer_bindings[1];
+    info.num_readwrite_fragment_storage_buffer_bindings = 1;
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = SDL_BeginGPURenderPass2(cmd, &info);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(fake.num_draws, 1);
+    CHECK_INT(GetBufferData(buffers[1])[0], FAKE_SHADER_BYTE);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTexture(device, target);
+    SDL_ReleaseGPUBuffer(device, buffers[0]);
+    SDL_ReleaseGPUBuffer(device, buffers[1]);
+    DestroyDevice(device);
 }
 
 /* A buffer for query results that is full of 0xEE */
@@ -1214,6 +1585,10 @@ static const RegressionCase cases[] = {
     { "timestamps", timestamps },
     { "occlusion_queries", occlusion_queries },
     { "too_many_occlusion_queries", too_many_occlusion_queries },
+    { "all_fragment_bindings", all_fragment_bindings },
+    { "stale_bindings", stale_bindings },
+    { "switched_pipelines", switched_pipelines },
+    { "vertex_storage_write", vertex_storage_write },
     { NULL, NULL }
 };
 

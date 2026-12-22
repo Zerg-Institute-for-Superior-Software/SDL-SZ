@@ -329,7 +329,7 @@ static struct
     size_t num_missing_features;
     bool fail_finish;   /* command encoders can't be finished */
     int hold_queue;     /* the queue finishes its work after this many waits, or never if this is negative */
-    bool no_bind_group_limits;
+    bool no_storage_limits; /* a shader stage can have any number of storage buffers and textures */
 
     /* Read these */
     int num_errors;
@@ -1166,7 +1166,7 @@ WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice device, const WGP
                        "format 0x%x doesn't support storage access %d", (unsigned int)entry->storageTexture.format, (int)entry->storageTexture.access);
         }
     }
-    if (!fake.no_bind_group_limits) {
+    if (!fake.no_storage_limits) {
         FakeCheck(num_storage_buffers <= 8 && num_storage_textures <= 4, "%d storage buffers and %d storage textures are too many", num_storage_buffers, num_storage_textures);
     }
     return layout;
