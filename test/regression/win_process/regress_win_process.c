@@ -159,6 +159,21 @@ static void batch_percent(void)
     CHECK(SDL_RemovePath(injection[0]));
 }
 
+static void batch_separators(void)
+{
+    static const char * const arguments[] = {
+        "--size=3",
+        "1,2;3",
+        "C:\\a,b\\c=d;e.txt",
+        "%CMDCMDLINE:~-5,1%",
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(arguments); ++i) {
+        CheckBatchArgument(".\\regress_separators.bat", arguments[i]);
+    }
+}
+
 /* An argument with a space comes in quotes. With the ones around "%1" there are two on each side, so the text between
    them isn't quoted anymore. An operator in it still must not start a command. */
 static void CheckBatchOperators(void)
@@ -167,6 +182,7 @@ static void CheckBatchOperators(void)
         "a&echo.ABCDE",
         "a &echo.ABCDE",
         "a |echo.ABCDE",
+        "a=b&echo.ABCDE",
         "\" &echo.ABCDE",
         "x %CMDCMDLINE:~-1%&echo.ABCDE",
     };
@@ -289,6 +305,7 @@ static const RegressionCase cases[] = {
     { "backslashes_before_quote", backslashes_before_quote },
     { "batch_percent", batch_percent },
     { "batch_quotes", batch_quotes },
+    { "batch_separators", batch_separators },
     { NULL, NULL }
 };
 

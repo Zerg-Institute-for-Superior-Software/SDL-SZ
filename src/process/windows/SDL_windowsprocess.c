@@ -109,11 +109,17 @@ static bool escape_backslash(const char *a, bool quotes)
 }
 
 /* surround an argument with double quotes if it is empty or contains whitespaces */
-static bool needs_quotes(const char *a, bool batch_path)
+static bool needs_quotes(const char *a, bool batch_file, bool is_path)
 {
-    /* CreateProcess() looks for a batch file before it starts cmd.exe, so the path can't have carets.
-       It needs quotes for everything that is special for cmd.exe. */
-    const char *special = batch_path ? " \r\n\t\v,;=()^&|<>" : " \r\n\t\v";
+    const char *special = " \r\n\t\v";
+    if (batch_file && is_path) {
+        /* CreateProcess() looks for a batch file before it starts cmd.exe, so the path can't have carets.
+           It needs quotes for everything that is special for cmd.exe. */
+        special = " \r\n\t\v,;=()^&|<>";
+    } else if (batch_file) {
+        /* cmd.exe also separates arguments at these characters */
+        special = " \r\n\t\v,;=";
+    }
     return *a == '\0' || SDL_strpbrk(a, special) != NULL;
 }
 
@@ -128,7 +134,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
     len = 0;
     for (i = 0; args[i]; i++) {
         const char *a = args[i];
-        bool quotes = needs_quotes(a, batch_file && i == 0);
+        bool quotes = needs_quotes(a, batch_file, i == 0);
 
         if (quotes) {
             len += 2;
@@ -174,7 +180,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
     i_out = 0;
     for (i = 0; args[i]; i++) {
         const char *a = args[i];
-        bool quotes = needs_quotes(a, batch_file && i == 0);
+        bool quotes = needs_quotes(a, batch_file, i == 0);
 
         if (quotes) {
             result[i_out++] = '"';
