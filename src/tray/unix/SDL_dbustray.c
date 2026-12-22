@@ -1093,9 +1093,22 @@ SDL_TrayEntry *InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *label,
     entry->parent = menu;
     entry->internal = entry_dbus;
     entry_dbus->item = SDL_DBus_CreateMenuItem();
+    if (!entry_dbus->item) {
+        SDL_free(entry_dbus);
+        SDL_free(entry);
+        SDL_SetError("Unable to create tray entry: allocation failure!");
+        return NULL;
+    }
     
     if (label) {
         entry_dbus->item->utf8 = SDL_strdup(label);
+        if (!entry_dbus->item->utf8) {
+            SDL_free(entry_dbus->item);
+            SDL_free(entry_dbus);
+            SDL_free(entry);
+            SDL_SetError("Unable to create tray entry: allocation failure!");
+            return NULL;
+        }
     } else {
         entry_dbus->item->utf8 = NULL;
     }
@@ -1130,7 +1143,14 @@ SDL_TrayEntry *InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *label,
         update = true;
     }
 
-    SDL_ListInsertAtPosition(&menu_dbus->menu, pos, entry_dbus->item);
+    if (!SDL_ListInsertAtPosition(&menu_dbus->menu, pos, entry_dbus->item)) {
+        SDL_free((void *)entry_dbus->item->utf8);
+        SDL_free(entry_dbus->item);
+        SDL_free(entry_dbus);
+        SDL_free(entry);
+        SDL_SetError("Unable to create tray entry: allocation failure!");
+        return NULL;
+    }
     SDL_free(menu_dbus->array_representation);
     menu_dbus->array_representation = NULL;
 

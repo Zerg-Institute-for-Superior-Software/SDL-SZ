@@ -17,6 +17,8 @@
 
 #include "regression.h"
 
+#include "../../testautomation_memory.h"
+
 #if defined(__SANITIZE_ADDRESS__)
 #define HAVE_ASAN
 #elif defined(__has_feature)
@@ -1214,6 +1216,57 @@ static void label_from_old_label(void)
     destroy_tray(tray);
 }
 
+/* SDL keeps the memory of its last two error messages. Let it have that before the blocks are counted. */
+static void allocate_error_messages(void)
+{
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        SDL_SetError("%0200d", i);
+    }
+}
+
+/* Lets each allocation fail in turn. The entry must be inserted completely or not at all. */
+static void insert_entry_out_of_memory(void)
+{
+    static const int positions[] = { -1, 1, 2 };
+    static const char *const labels[] = { "New", NULL };
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    int i, position, label;
+
+    add_entry(menu, "First", SDL_TRAYENTRY_BUTTON);
+    add_entry(menu, "Second", SDL_TRAYENTRY_BUTTON);
+
+    allocate_error_messages();
+    for (position = 0; position < (int)SDL_arraysize(positions); ++position) {
+        for (label = 0; label < (int)SDL_arraysize(labels); ++label) {
+            bool failed = true;
+
+            check_entries(menu, 2, "First Second ");
+            for (i = 0; failed; ++i) {
+                const int blocks = allocated_blocks;
+                SDL_TrayEntry *entry;
+
+                FailAllocation(i);
+                entry = SDL_InsertTrayEntryAt(menu, positions[position], labels[label], SDL_TRAYENTRY_BUTTON);
+                failed = RestoreAllocations();
+
+                CHECK_INT(entry != NULL, !failed);
+                if (entry) {
+                    CHECK_INT(SDL_GetTrayEntryLabel(entry) != NULL, labels[label] != NULL);
+                    SDL_RemoveTrayEntry(entry);
+                }
+                check_entries(menu, 2, "First Second ");
+                CHECK_INT(allocated_blocks, blocks);
+            }
+            CHECK(i > 1);
+        }
+    }
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1236,6 +1289,7 @@ static const RegressionCase cases[] = {
     { "parent_of_menu", parent_of_menu },
     { "label_of_separator", label_of_separator },
     { "label_from_old_label", label_from_old_label },
+    { "insert_entry_out_of_memory", insert_entry_out_of_memory },
     { NULL, NULL }
 };
 

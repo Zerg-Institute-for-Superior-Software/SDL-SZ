@@ -1773,6 +1773,9 @@ SDL_MenuItem *SDL_DBus_CreateMenuItem(void)
 {
     SDL_DBusMenuItem *item;
     item = SDL_malloc(sizeof(SDL_DBusMenuItem));
+    if (!item) {
+        return NULL;
+    }
     item->id = 0;
     item->revision = 0;
     return (SDL_MenuItem *)item;
