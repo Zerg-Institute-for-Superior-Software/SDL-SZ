@@ -2125,7 +2125,8 @@ static size_t SDL_PrintUnsignedLongLong(char *text, size_t maxlen, SDL_FormatInf
 
 static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, double arg, bool g)
 {
-    char num[327];
+    char smallnum[327];
+    char *num = smallnum;
     size_t length = 0;
     size_t integer_length;
     int precision = info->precision;
@@ -2140,7 +2141,7 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
         num[length++] = '+';
     }
     value = (unsigned long long)arg;
-    integer_length = SDL_PrintUnsignedLongLong(&num[length], sizeof(num) - length, NULL, value);
+    integer_length = SDL_PrintUnsignedLongLong(&num[length], sizeof(smallnum) - length, NULL, value);
     length += integer_length;
     arg -= value;
     if (precision < 0) {
@@ -2150,16 +2151,26 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
         // The precision includes the integer portion
         precision -= SDL_min((int)integer_length, precision);
     }
+
+    // The fraction needs room for the decimal separator, a carried digit and the null terminator, too.
+    if (length + (size_t)precision + 3 > sizeof(smallnum)) {
+        num = (char *)SDL_malloc(length + (size_t)precision + 3);
+        if (num) {
+            SDL_memcpy(num, smallnum, length);
+        } else {
+            num = smallnum;
+            precision = (int)(sizeof(smallnum) - length - 3);
+        }
+    }
+
     if (info->force_type || precision > 0) {
         const char decimal_separator = '.';
         double integer_value;
 
-        SDL_assert(length < sizeof(num));
         num[length++] = decimal_separator;
         while (precision > 1) {
             arg *= 10.0;
             arg = SDL_modf(arg, &integer_value);
-            SDL_assert(length < sizeof(num));
             num[length++] = '0' + (char)integer_value;
             --precision;
         }
@@ -2187,10 +2198,8 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
                         break;
                     }
                 }
-                SDL_assert(length < sizeof(num));
                 num[length++] = '0';
             } else {
-                SDL_assert(length < sizeof(num));
                 num[length++] = '0' + (char)integer_value;
             }
         }
@@ -2214,7 +2223,12 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     num[length] = '\0';
 
     info->precision = -1;
-    return SDL_PrintString(text, maxlen, info, num);
+    length = SDL_PrintString(text, maxlen, info, num);
+
+    if (num != smallnum) {
+        SDL_free(num);
+    }
+    return length;
 }
 
 static size_t SDL_PrintPointer(char *text, size_t maxlen, SDL_FormatInfo *info, const void *value)

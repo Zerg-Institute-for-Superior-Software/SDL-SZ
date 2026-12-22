@@ -93,8 +93,46 @@ static void left_justify_truncated(void)
     SDL_free(text);
 }
 
+static void *SDLCALL failing_malloc(size_t size)
+{
+    return NULL;
+}
+
+static void float_large_precision(void)
+{
+    char expected[1000];
+    char text[1024];
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    int precision;
+    int result;
+
+    memset(expected, '0', sizeof(expected));
+    memcpy(expected, "1.5", 3);
+    expected[902] = '\0';
+    CHECK_FORMAT(expected, "%.900f", 1.5);
+    CHECK_FORMAT(expected, "%.*f", 900, 1.5);
+    CHECK_FORMAT("1.5", "%.900g", 1.5);
+    CHECK_FORMAT("1.500000", "%f", 1.5);
+
+    for (precision = 1; precision < 400; ++precision) {
+        CHECK_INT(SDL_snprintf(NULL, 0, "%.*f", precision, -1.5), 1 + 2 + precision);
+    }
+
+    /* Without memory the text may be shorter, but it must still be the number */
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &free_func);
+    SDL_SetMemoryFunctions(failing_malloc, calloc_func, realloc_func, free_func);
+    result = SDL_snprintf(text, sizeof(text), "%.900f", 1.5);
+    SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, free_func);
+    CHECK_INT(result, strlen(text));
+    CHECK(result >= 3 && strncmp(text, expected, (size_t)result) == 0);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
+    { "float_large_precision", float_large_precision },
     { NULL, NULL }
 };
 
