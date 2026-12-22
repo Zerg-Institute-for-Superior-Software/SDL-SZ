@@ -366,6 +366,63 @@ static int SDLCALL rect_testIntersectRectAndLineEmpty(void *arg)
 }
 
 /**
+ * Tests SDL_GetRectAndLineIntersection() with lines that are longer than the largest int
+ *
+ * \sa SDL_GetRectAndLineIntersection
+ */
+static int SDLCALL rect_testIntersectRectAndLineLong(void *arg)
+{
+    const int max = SDL_MAX_SINT32, min = SDL_MIN_SINT32;
+    const struct
+    {
+        SDL_Rect rect;
+        SDL_Point line[2];
+        SDL_Point expected[2];
+        int tolerance; /* This is 1 if the exact value is not an integer, it is rounded towards the first point */
+    } tests[] = {
+        /* A line that isn't too long */
+        { { 0, 0, 32, 32 }, { { -10, -10 }, { 50, 50 } }, { { 0, 0 }, { 31, 31 } }, 0 },
+        /* Only the difference of the x or y coordinates is too large */
+        { { 0, 0, 100, 100 }, { { -1000000000, 25 }, { 2000000000, 100 } }, { { 0, 50 }, { 99, 50 } }, 1 },
+        { { 0, 0, 100, 100 }, { { 25, -1000000000 }, { 100, 2000000000 } }, { { 50, 0 }, { 50, 99 } }, 1 },
+        { { 0, 0, 16, 16 }, { { -1500000000, 1 }, { 1500000000, 14 } }, { { 0, 7 }, { 15, 7 } }, 1 },
+        { { 0, 0, 16, 16 }, { { 1, -1500000000 }, { 14, 1500000000 } }, { { 7, 0 }, { 7, 15 } }, 1 },
+        { { 0, 0, 16, 16 }, { { -1500000000, 14 }, { 1500000000, 1 } }, { { 0, 7 }, { 15, 7 } }, 1 },
+        /* Both differences are too large */
+        { { -10, -10, 20, 20 }, { { min, min }, { max, max } }, { { -10, -10 }, { 9, 9 } }, 0 },
+        { { -10, -10, 20, 20 }, { { min, max }, { max, min } }, { { -10, 9 }, { 9, -10 } }, 0 },
+        /* The product of the differences is larger than SDL_MAX_SINT64 */
+        { { 899999000, 1000000000, 2000, 101 }, { { -2100000000, -1400000000 }, { 2100000000, 1960000000 } }, { { 900000000, 1000000000 }, { 900000125, 1000000100 } }, 0 },
+        { { 1000000000, 899999000, 101, 2000 }, { { -1400000000, -2100000000 }, { 1960000000, 2100000000 } }, { { 1000000000, 900000000 }, { 1000000100, 900000125 } }, 0 },
+        { { 20, 0, 20, 100 }, { { -2000000000, -1000000000 }, { 2000000000, 1000000000 } }, { { 20, 10 }, { 39, 19 } }, 1 },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const int tolerance = tests[i].tolerance;
+
+        /* Check both directions of the line */
+        for (j = 0; j < 2; ++j) {
+            const SDL_Point *expected1 = &tests[i].expected[j];
+            const SDL_Point *expected2 = &tests[i].expected[1 - j];
+            SDL_Point p1 = tests[i].line[j];
+            SDL_Point p2 = tests[i].line[1 - j];
+            bool intersected;
+
+            SDLTest_AssertPass("Intersect rect (%d,%d,%d,%d) with line (%d,%d - %d,%d)", tests[i].rect.x, tests[i].rect.y, tests[i].rect.w, tests[i].rect.h, p1.x, p1.y, p2.x, p2.y);
+            intersected = SDL_GetRectAndLineIntersection(&tests[i].rect, &p1.x, &p1.y, &p2.x, &p2.y);
+            SDLTest_AssertCheck(intersected, "Check for correct intersection result, expected: true, got: %s", intersected ? "true" : "false");
+            SDLTest_AssertCheck(SDL_abs(p1.x - expected1->x) <= tolerance && SDL_abs(p1.y - expected1->y) <= tolerance &&
+                                SDL_abs(p2.x - expected2->x) <= tolerance && SDL_abs(p2.y - expected2->y) <= tolerance,
+                                "Check the clipped line, expected: (%d,%d - %d,%d) +/- %d, got: (%d,%d - %d,%d)",
+                                expected1->x, expected1->y, expected2->x, expected2->y, tolerance, p1.x, p1.y, p2.x, p2.y);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Negative tests against SDL_GetRectAndLineIntersection() with invalid parameters
  *
  * \sa SDL_GetRectAndLineIntersection
@@ -2361,6 +2418,10 @@ static const SDLTest_TestCaseReference rectTestIntersectRectAndLineEmpty = {
     rect_testIntersectRectAndLineEmpty, "rect_testIntersectRectAndLineEmpty", "Tests SDL_GetRectAndLineIntersection with empty rectangle ", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference rectTestIntersectRectAndLineLong = {
+    rect_testIntersectRectAndLineLong, "rect_testIntersectRectAndLineLong", "Tests SDL_GetRectAndLineIntersection with very long lines", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference rectTestIntersectRectAndLineParam = {
     rect_testIntersectRectAndLineParam, "rect_testIntersectRectAndLineParam", "Negative tests against SDL_GetRectAndLineIntersection with invalid parameters", TEST_ENABLED
 };
@@ -2532,6 +2593,7 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestIntersectRectAndLineInside,
     &rectTestIntersectRectAndLineOutside,
     &rectTestIntersectRectAndLineEmpty,
+    &rectTestIntersectRectAndLineLong,
     &rectTestIntersectRectAndLineParam,
     &rectTestIntersectRectFloat,
     &rectTestIntersectRectInside,
