@@ -259,6 +259,10 @@ static SDL_Surface *SDL_CreateSurfaceInternal(int width, int height, SDL_PixelFo
         // Overflow...
         return NULL;
     }
+    if (pitch > SDL_MAX_SINT32) {
+        SDL_SetError("pitch would overflow");
+        return NULL;
+    }
 
     // Allocate and initialize the surface
     surface = (SDL_Surface *)SDL_malloc(sizeof(*surface));

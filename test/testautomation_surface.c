@@ -7449,6 +7449,50 @@ static int SDLCALL surface_testOverflow(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests creating surfaces with rows that are too long for the pitch, which is an int
+ */
+static int SDLCALL surface_testCreatePitchOverflow(void *arg)
+{
+    /* These surfaces don't have any rows, so they don't need memory */
+    const struct {
+        int width;
+        SDL_PixelFormat format;
+        int pitch;
+    } sizes[] = {
+        { 0x1FFFFFFF, SDL_PIXELFORMAT_ARGB8888, 0x7FFFFFFC },
+        { 0x20000000, SDL_PIXELFORMAT_ARGB8888, 0 },
+        { 0x40000001, SDL_PIXELFORMAT_ARGB8888, 0 },
+        { 0x7FFFFFFC, SDL_PIXELFORMAT_INDEX8, 0x7FFFFFFC },
+        { 0x7FFFFFFD, SDL_PIXELFORMAT_INDEX8, 0 },
+        { 0x7FFFFFFF, SDL_PIXELFORMAT_INDEX1MSB, 0x10000000 },
+        { 0x07FFFFFF, SDL_PIXELFORMAT_RGBA128_FLOAT, 0x7FFFFFF0 },
+        { 0x10000001, SDL_PIXELFORMAT_RGBA128_FLOAT, 0 },
+        { 0x40000000, SDL_PIXELFORMAT_YUY2, 0 },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        const char *name = SDL_GetPixelFormatName(sizes[i].format);
+        SDL_Surface *surface;
+
+        SDL_ClearError();
+        surface = SDL_CreateSurface(sizes[i].width, 0, sizes[i].format);
+        if (sizes[i].pitch > 0) {
+            SDLTest_AssertCheck(surface != NULL, "Create a surface with the width 0x%x and the format %s: %s", (unsigned int)sizes[i].width, name, SDL_GetError());
+            if (surface) {
+                SDLTest_AssertCheck(surface->pitch == sizes[i].pitch, "Verify the pitch, expected: 0x%x, got: 0x%x", (unsigned int)sizes[i].pitch, (unsigned int)surface->pitch);
+            }
+        } else {
+            SDLTest_AssertCheck(surface == NULL, "A surface with the width 0x%x and the format %s should not be created, got the pitch %d", (unsigned int)sizes[i].width, name, surface ? surface->pitch : 0);
+            SDLTest_AssertCheck(*SDL_GetError() != '\0', "There should be an error message, got: '%s'", SDL_GetError());
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int surface_testSetGetSurfaceClipRect(void *args)
 {
     const struct {
@@ -11040,6 +11084,10 @@ static const SDLTest_TestCaseReference surfaceTestOverflow = {
     surface_testOverflow, "surface_testOverflow", "Test overflow detection.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestCreatePitchOverflow = {
+    surface_testCreatePitchOverflow, "surface_testCreatePitchOverflow", "Tests creating surfaces with rows that are too long.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestSetGetClipRect = {
     surface_testSetGetSurfaceClipRect, "surface_testSetGetSurfaceClipRect", "Test SDL_(Set|Get)SurfaceClipRect.", TEST_ENABLED
 };
@@ -11319,6 +11367,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitYUV,
     &surfaceTestBlitsWithBadCoordinates,
     &surfaceTestOverflow,
+    &surfaceTestCreatePitchOverflow,
     &surfaceTestSetGetClipRect,
     &surfaceTestFlip,
     &surfaceTestFlipView,
