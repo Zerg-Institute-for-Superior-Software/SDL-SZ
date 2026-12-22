@@ -2647,7 +2647,9 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     done = true;
                     break;
                 }
-                ++fmt;
+                if (*fmt) { // the format can end in the middle of a conversion.
+                    ++fmt;
+                }
             }
         } else {
             if (length < maxlen) {

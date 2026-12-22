@@ -434,6 +434,26 @@ static void wide_precision_whole_characters(void)
     CHECK_FORMAT("[a   ]", "[%-4.2ls]", text);
 }
 
+static void incomplete_conversion(void)
+{
+    /* What follows the null terminator is not a part of the format */
+    static const char formats[][16] = { "100%\0SECRET", "100%-\0SECRET", "100%5\0SECRET", "100%.2\0SECRET", "100%l\0SECRET" };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int failures = regression_failures;
+        char text[32];
+
+        memset(text, '~', sizeof(text));
+        CHECK_INT(SDL_snprintf(text, sizeof(text), formats[i], 7), 3);
+        CHECK(memcmp(text, "100\0~~~~~~~~", 12) == 0);
+        if (regression_failures != failures) {
+            printf("... with \"%s\"\n", formats[i]);
+        }
+    }
+    CHECK_FORMAT("100% SECRET", "100%% %s", "SECRET");
+}
+
 static SDL_malloc_func original_malloc;
 static int mallocs_before_failure;
 
@@ -495,6 +515,7 @@ static const RegressionCase cases[] = {
     { "arguments_in_order", arguments_in_order },
     { "char_width", char_width },
     { "wide_precision_whole_characters", wide_precision_whole_characters },
+    { "incomplete_conversion", incomplete_conversion },
     { "swprintf_out_of_memory", swprintf_out_of_memory },
     { NULL, NULL }
 };

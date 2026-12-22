@@ -17,5 +17,6 @@ add_sdl_regression_test(snprintf
         arguments_in_order
         char_width
         wide_precision_whole_characters
+        incomplete_conversion
         swprintf_out_of_memory
 )
