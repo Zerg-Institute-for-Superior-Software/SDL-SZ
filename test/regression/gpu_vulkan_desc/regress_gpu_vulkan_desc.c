@@ -23,6 +23,7 @@
 #define MAX_READONLY_BUFFERS  8
 #define MAX_WRITE_TEXTURES    8
 #define MAX_WRITE_BUFFERS     8
+#define MAX_UNIFORM_BUFFERS   4
 
 /* A resource for each binding of a vertex shader, and then for each binding of a fragment shader */
 #define NUM_TEXTURES (MAX_SAMPLERS + MAX_READONLY_TEXTURES + MAX_WRITE_TEXTURES)
@@ -329,9 +330,66 @@ static void pipelines_with_different_write_bindings(void)
     SDL_Quit();
 }
 
+/* Every descriptor must arrive at the driver when both shaders use all the bindings that they can have */
+static void draw_with_all_bindings(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUShaderCreateInfo2 bindings[2]; /* vertex shader, fragment shader */
+    SDL_GPUGraphicsPipeline *pipeline;
+    Resources resources;
+    Uint32 shader, i;
+
+    SDL_zeroa(bindings);
+    bindings[0].stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    bindings[1].stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    for (shader = 0; shader < 2; ++shader) {
+        bindings[shader].num_samplers = MAX_SAMPLERS;
+        bindings[shader].num_readonly_storage_textures = MAX_READONLY_TEXTURES;
+        bindings[shader].num_readonly_storage_buffers = MAX_READONLY_BUFFERS;
+        bindings[shader].num_readwrite_storage_textures = MAX_WRITE_TEXTURES;
+        bindings[shader].num_readwrite_storage_buffers = MAX_WRITE_BUFFERS;
+        bindings[shader].num_uniform_buffers = MAX_UNIFORM_BUFFERS;
+    }
+    pipeline = CreatePipeline(device, &bindings[0], &bindings[1]);
+    CreateResources(device, &resources);
+    Draw(device, pipeline, &resources);
+    CHECK_INT(fake.num_draws, 1);
+
+    for (shader = 0; shader < 2; ++shader) {
+        const FakeObject *set = fake.bound_sets[shader * 2];
+        const FakeObject *uniforms = fake.bound_sets[shader * 2 + 1];
+        Uint32 texture = shader * NUM_TEXTURES;
+        Uint32 buffer = shader * NUM_BUFFERS;
+
+        REQUIRE(set != NULL && uniforms != NULL);
+        CHECK_INT(set->num_bindings, NUM_TEXTURES + NUM_BUFFERS);
+        for (i = 0; i < set->num_bindings; ++i) {
+            if (set->bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+                CHECK(FAKE_HANDLE(set->buffer_infos[i].buffer) == FAKE_HANDLE(resources.vk_buffers[buffer]));
+                ++buffer;
+            } else {
+                const FakeObject *view = FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(set->image_infos[i].imageView));
+                CHECK(view && FAKE_HANDLE(view->image) == FAKE_HANDLE(resources.images[texture]));
+                ++texture;
+            }
+        }
+        CHECK_INT(uniforms->num_bindings, MAX_UNIFORM_BUFFERS);
+        for (i = 0; i < uniforms->num_bindings; ++i) {
+            CHECK(uniforms->buffer_infos[i].buffer != VK_NULL_HANDLE);
+        }
+    }
+    CHECK_INT(fake.num_errors, 0);
+
+    ReleaseResources(device, &resources);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
+    { "draw_with_all_bindings", draw_with_all_bindings },
     { NULL, NULL }
 };
 
