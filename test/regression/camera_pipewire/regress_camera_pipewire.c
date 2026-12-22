@@ -129,6 +129,8 @@ static struct pw_stream *stream;
 
 static SDL_AtomicInt num_properties; /* how many of them exist */
 
+static int connect_error; /* the result of the next pw_stream_connect() call */
+
 /* The loop */
 
 static void PostJob(const Job *template)
@@ -681,6 +683,11 @@ int pw_stream_connect(struct pw_stream *s, enum pw_direction direction, uint32_t
 {
     const Job job = { StartStream, s };
 
+    if (connect_error) {
+        const int result = connect_error;
+        connect_error = 0;
+        return result;
+    }
     SetStreamState(PW_STREAM_STATE_CONNECTING);
     PostJob(&job);
     return 0;
@@ -1014,6 +1021,28 @@ static void capture(void)
     SDL_Quit();
 }
 
+static void failed_connect(void)
+{
+    SDL_Camera *camera;
+    SDL_Surface *frame;
+
+    SetupRGB(&nodes[0], "Webcam");
+    StartCameras();
+    connect_error = -ENOMEM;
+    CHECK(SDL_OpenCamera(FindCamera("Webcam"), NULL) == NULL);
+    CHECK_INT(connect_error, 0);
+
+    /* PipeWire still works. */
+    RunOnLoop(TakePicture, NULL);
+    camera = OpenCamera("Webcam");
+    frame = WaitForPicture(camera);
+    CHECK(IsPictureOf(frame, &nodes[0]));
+    SDL_ReleaseCameraFrame(camera, frame);
+    SDL_CloseCamera(camera);
+    SDL_Quit();
+    CHECK_INT(SDL_GetAtomicInt(&num_properties), 0);
+}
+
 static void properties_are_freed(void)
 {
     SDL_Camera *camera;
@@ -1119,6 +1148,7 @@ static void unplug_while_open(void)
 
 static const RegressionCase cases[] = {
     { "capture", capture },
+    { "failed_connect", failed_connect },
     { "properties_are_freed", properties_are_freed },
     { "unplug", unplug },
     { "unplug_before_quit", unplug_before_quit },

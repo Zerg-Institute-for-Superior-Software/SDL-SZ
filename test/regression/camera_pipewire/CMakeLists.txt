@@ -7,6 +7,7 @@ add_sdl_regression_test(camera_pipewire
     SOURCES regress_camera_pipewire.c
     CASES
         capture
+        failed_connect
         properties_are_freed
         unplug
         unplug_before_quit

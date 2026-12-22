@@ -485,12 +485,14 @@ static bool PIPEWIRECAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
                     PW_KEY_TARGET_OBJECT, device->name,
                     NULL);
     if (props == NULL) {
-        return false;
+        PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
+        return SDL_SetError("Pipewire: Failed to create stream properties (%i)", errno);
     }
 
     device->hidden->stream = PIPEWIRE_pw_stream_new(hotplug.core, "SDL PipeWire Camera", props);
     if (device->hidden->stream == NULL) {
-        return false;
+        PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
+        return SDL_SetError("Pipewire: Failed to create stream (%i)", errno);
     }
 
     PIPEWIRE_pw_stream_add_listener(device->hidden->stream,
@@ -522,7 +524,8 @@ static bool PIPEWIRECAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
                                     PW_STREAM_FLAG_AUTOCONNECT |
                                     PW_STREAM_FLAG_MAP_BUFFERS,
                                     params, n_params)) < 0) {
-        return false;
+        PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
+        return SDL_SetError("Pipewire: Failed to connect stream (%i)", res);
     }
 
     PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
