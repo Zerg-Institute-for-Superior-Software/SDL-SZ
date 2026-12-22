@@ -1,0 +1,261 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+#include "SDL_internal.h"
+
+#include "hidapi/SDL_hidapi_c.h"
+
+#include "fakehid.h"
+
+#define MAX_PACKETS 64
+#define MAX_WRITES  256
+
+struct SDL_hid_device
+{
+    SDL_PropertiesID props;
+};
+
+static struct
+{
+    SDL_hid_device_info info;
+    Uint8 filler;
+
+    Uint8 packets[MAX_PACKETS][64];
+    int packet_sizes[MAX_PACKETS];
+    int first_packet;
+    int num_packets;
+
+    /* Rumble is written by its own thread */
+    SDL_SpinLock write_lock;
+    FakeHidWrite writes[MAX_WRITES];
+    int num_writes;
+} fake;
+
+void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int interface_subclass, int interface_protocol)
+{
+    fake.info.vendor_id = vendor_id;
+    fake.info.product_id = product_id;
+    fake.info.interface_class = interface_class;
+    fake.info.interface_subclass = interface_subclass;
+    fake.info.interface_protocol = interface_protocol;
+    fake.info.bus_type = SDL_HID_API_BUS_USB;
+}
+
+void FakeHid_QueuePacket(const void *data, int size)
+{
+    int i = (fake.first_packet + fake.num_packets) % MAX_PACKETS;
+
+    if (fake.num_packets == MAX_PACKETS || size > (int)sizeof(fake.packets[i])) {
+        SDL_Log("The test queued too much");
+        SDL_abort();
+    }
+    SDL_memcpy(fake.packets[i], data, size);
+    fake.packet_sizes[i] = size;
+    ++fake.num_packets;
+}
+
+void FakeHid_SetFiller(Uint8 filler)
+{
+    fake.filler = filler;
+}
+
+bool FakeHid_NextWrite(FakeHidWrite *write)
+{
+    bool result = false;
+
+    SDL_LockSpinlock(&fake.write_lock);
+    if (fake.num_writes > 0) {
+        *write = fake.writes[0];
+        --fake.num_writes;
+        SDL_memmove(&fake.writes[0], &fake.writes[1], fake.num_writes * sizeof(fake.writes[0]));
+        result = true;
+    }
+    SDL_UnlockSpinlock(&fake.write_lock);
+    return result;
+}
+
+static int Unsupported(void)
+{
+    SDL_Unsupported();
+    return -1;
+}
+
+bool SDL_HIDAPI_HasDeviceNotifications(void)
+{
+    return true;
+}
+
+bool SDL_HIDAPI_ShouldIgnoreDevice(int bus_type, Uint16 vendor_id, Uint16 product_id, Uint16 usage_page, Uint16 usage, bool libusb, bool is_xbox)
+{
+    return false;
+}
+
+void SDL_HIDAPI_DeviceChanged(void)
+{
+}
+
+int SDL_hid_init(void)
+{
+    return 0;
+}
+
+int SDL_hid_exit(void)
+{
+    return 0;
+}
+
+Uint32 SDL_hid_device_change_count(void)
+{
+    return 1;
+}
+
+SDL_hid_device_info *SDL_hid_enumerate(unsigned short vendor_id, unsigned short product_id)
+{
+    SDL_hid_device_info *info;
+
+    if (!fake.info.vendor_id ||
+        (vendor_id && vendor_id != fake.info.vendor_id) ||
+        (product_id && product_id != fake.info.product_id)) {
+        return NULL;
+    }
+
+    info = (SDL_hid_device_info *)SDL_malloc(sizeof(*info));
+    if (info) {
+        *info = fake.info;
+        info->path = SDL_strdup(FAKEHID_PATH);
+    }
+    return info;
+}
+
+void SDL_hid_free_enumeration(SDL_hid_device_info *devs)
+{
+    if (devs) {
+        SDL_free(devs->path);
+        SDL_free(devs);
+    }
+}
+
+SDL_hid_device *SDL_hid_open(unsigned short vendor_id, unsigned short product_id, const wchar_t *serial_number)
+{
+    SDL_Unsupported();
+    return NULL;
+}
+
+SDL_hid_device *SDL_hid_open_path(const char *path)
+{
+    if (SDL_strcmp(path, FAKEHID_PATH) != 0) {
+        SDL_SetError("No such device");
+        return NULL;
+    }
+    return (SDL_hid_device *)SDL_calloc(1, sizeof(SDL_hid_device));
+}
+
+int SDL_hid_close(SDL_hid_device *device)
+{
+    SDL_DestroyProperties(device->props);
+    SDL_free(device);
+    return 0;
+}
+
+SDL_PropertiesID SDL_hid_get_properties(SDL_hid_device *device)
+{
+    if (!device->props) {
+        device->props = SDL_CreateProperties();
+    }
+    return device->props;
+}
+
+int SDL_hid_write(SDL_hid_device *device, const unsigned char *data, size_t length)
+{
+    SDL_LockSpinlock(&fake.write_lock);
+    if (fake.num_writes < MAX_WRITES && length <= sizeof(fake.writes[0].data)) {
+        FakeHidWrite *write = &fake.writes[fake.num_writes++];
+        SDL_zerop(write);
+        SDL_memcpy(write->data, data, length);
+        write->size = (int)length;
+    }
+    SDL_UnlockSpinlock(&fake.write_lock);
+    return (int)length;
+}
+
+int SDL_hid_read_timeout(SDL_hid_device *device, unsigned char *data, size_t length, int milliseconds)
+{
+    int size;
+
+    if (!fake.num_packets) {
+        return 0;
+    }
+    size = SDL_min(fake.packet_sizes[fake.first_packet], (int)length);
+    SDL_memset(data, fake.filler, length);
+    SDL_memcpy(data, fake.packets[fake.first_packet], size);
+    fake.first_packet = (fake.first_packet + 1) % MAX_PACKETS;
+    --fake.num_packets;
+    return size;
+}
+
+int SDL_hid_read(SDL_hid_device *device, unsigned char *data, size_t length)
+{
+    return SDL_hid_read_timeout(device, data, length, 0);
+}
+
+int SDL_hid_set_nonblocking(SDL_hid_device *device, int nonblock)
+{
+    return 0;
+}
+
+int SDL_hid_send_feature_report(SDL_hid_device *device, const unsigned char *data, size_t length)
+{
+    return Unsupported();
+}
+
+int SDL_hid_get_feature_report(SDL_hid_device *device, unsigned char *data, size_t length)
+{
+    return Unsupported();
+}
+
+int SDL_hid_get_input_report(SDL_hid_device *device, unsigned char *data, size_t length)
+{
+    return Unsupported();
+}
+
+int SDL_hid_get_manufacturer_string(SDL_hid_device *device, wchar_t *string, size_t maxlen)
+{
+    return Unsupported();
+}
+
+int SDL_hid_get_product_string(SDL_hid_device *device, wchar_t *string, size_t maxlen)
+{
+    return Unsupported();
+}
+
+int SDL_hid_get_serial_number_string(SDL_hid_device *device, wchar_t *string, size_t maxlen)
+{
+    return Unsupported();
+}
+
+int SDL_hid_get_indexed_string(SDL_hid_device *device, int string_index, wchar_t *string, size_t maxlen)
+{
+    return Unsupported();
+}
+
+SDL_hid_device_info *SDL_hid_get_device_info(SDL_hid_device *device)
+{
+    return &fake.info;
+}
+
+int SDL_hid_get_report_descriptor(SDL_hid_device *device, unsigned char *buf, size_t buf_size)
+{
+    return Unsupported();
+}
+
+void SDL_hid_ble_scan(bool active)
+{
+}

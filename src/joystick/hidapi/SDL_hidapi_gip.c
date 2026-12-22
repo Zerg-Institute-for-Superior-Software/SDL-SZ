@@ -2599,13 +2599,14 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
                     SDL_free(attachment->fragment_data);
                     attachment->fragment_data = NULL;
                 }
+                attachment->fragment_message = 0;
             }
             offset += GIP_DecodeLength(&total_length, &bytes[offset], num_bytes - offset);
             if (total_length > MAX_MESSAGE_LENGTH) {
                 return;
             }
             attachment->total_length = (Uint16) total_length;
-            attachment->fragment_message = header.message_type;
+            attachment->fragment_offset = 0;
             if (header.length > num_bytes - offset) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
                     "GIP: Received fragment that claims to be %" SDL_PRIu64 " bytes, expected %i",
@@ -2619,12 +2620,16 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
                 return;
             }
             attachment->fragment_data = SDL_malloc(attachment->total_length);
+            if (!attachment->fragment_data) {
+                return;
+            }
+            attachment->fragment_message = header.message_type;
             SDL_memcpy(attachment->fragment_data, &bytes[offset], (size_t) header.length);
             fragment_offset = header.length;
             attachment->fragment_offset = (Uint32) fragment_offset;
             bytes_remaining = (Uint16) (attachment->total_length - fragment_offset);
         } else {
-            if (header.message_type != attachment->fragment_message) {
+            if (!attachment->fragment_data || header.message_type != attachment->fragment_message) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
                     "GIP: Received out of sequence message type %02x, expected %02x",
                     header.message_type, attachment->fragment_message);

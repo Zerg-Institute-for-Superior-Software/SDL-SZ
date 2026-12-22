@@ -1,0 +1,264 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The Xbox drivers with the packets of a fake controller, see fakehid.h */
+#include "SDL_internal.h"
+
+/* The GIP driver is included to give it a clock that only the test moves */
+static Uint64 fake_ticks = 1000;
+
+static Uint64 GetFakeTicks(void)
+{
+    return fake_ticks;
+}
+
+#undef SDL_GetTicks
+#define SDL_GetTicks GetFakeTicks
+#include "joystick/hidapi/SDL_hidapi_gip.c"
+
+#include "fakehid.h"
+#include "regression.h"
+
+#define SYSTEM GIP_FLAG_SYSTEM
+
+static SDL_JoystickID FindJoystick(void)
+{
+    SDL_JoystickID result = 0;
+    int i, count = 0;
+    SDL_JoystickID *joysticks = SDL_GetJoysticks(&count);
+
+    for (i = 0; i < count; ++i) {
+        const char *path = SDL_GetJoystickPathForID(joysticks[i]);
+        if (path && SDL_strcmp(path, FAKEHID_PATH) == 0) {
+            result = joysticks[i];
+            break;
+        }
+    }
+    SDL_free(joysticks);
+    return result;
+}
+
+static int PutLength(Uint8 *bytes, Uint64 length)
+{
+    int size = 0;
+
+    while (length >= 0x80) {
+        bytes[size++] = (Uint8)(0x80 | (length & 0x7f));
+        length >>= 7;
+    }
+    bytes[size++] = (Uint8)length;
+    return size;
+}
+
+/* Sends a GIP packet, with an offset (or for the first fragment the total length) if it's a fragment.
+ * The length may be wrong, size is what the packet really carries. */
+static void SendGIPPacket(Uint8 type, unsigned int flags, Uint64 length, Uint64 offset, const void *data, int size)
+{
+    Uint8 packet[64] = { type, (Uint8)flags, 1 };
+    int header = 3;
+
+    header += PutLength(&packet[header], length);
+    if (flags & GIP_FLAG_FRAGMENT) {
+        header += PutLength(&packet[header], offset);
+    }
+    REQUIRE(header + size <= (int)sizeof(packet));
+    if (size > 0) {
+        SDL_memcpy(&packet[header], data, size);
+    }
+    FakeHid_QueuePacket(packet, header + size);
+}
+
+/* Sends a complete GIP message, the way a controller does it */
+static void SendGIP(Uint8 type, unsigned int flags, const Uint8 *data, int size)
+{
+    const int max_size = 50;
+    int offset;
+
+    if (size <= max_size) {
+        SendGIPPacket(type, flags, size, 0, data, size);
+    } else {
+        flags |= GIP_FLAG_FRAGMENT;
+        SendGIPPacket(type, flags | GIP_FLAG_INIT_FRAG, max_size, size, data, max_size);
+        for (offset = max_size; offset < size; offset += max_size) {
+            const int part = SDL_min(size - offset, max_size);
+            SendGIPPacket(type, flags, part, offset, &data[offset], part);
+        }
+        SendGIPPacket(type, flags, 0, size, NULL, 0);
+    }
+    SDL_UpdateJoysticks();
+}
+
+typedef struct GIPController
+{
+    Uint16 vendor_id;
+    Uint16 product_id;
+    Uint8 firmware_major;
+    Uint8 firmware_minor;
+    const char *type;
+    const GUID *interfaces[4];
+} GIPController;
+
+static void SendGIPHello(const GIPController *controller)
+{
+    Uint8 hello[28] = { 0 };
+
+    hello[8] = (Uint8)controller->vendor_id;
+    hello[9] = (Uint8)(controller->vendor_id >> 8);
+    hello[10] = (Uint8)controller->product_id;
+    hello[11] = (Uint8)(controller->product_id >> 8);
+    hello[12] = controller->firmware_major;
+    hello[14] = controller->firmware_minor;
+    hello[22] = 1; /* RF protocol 1.0 */
+    hello[24] = 1; /* Security protocol 1.0 */
+    hello[26] = 1; /* GIP 1.0 */
+    SendGIP(GIP_CMD_HELLO_DEVICE, SYSTEM, hello, sizeof(hello));
+}
+
+static void SendGIPMetadata(const GIPController *controller)
+{
+    static const Uint8 in_messages[] = {
+        GIP_CMD_PROTO_CONTROL, GIP_CMD_HELLO_DEVICE, GIP_CMD_STATUS_DEVICE, GIP_CMD_METADATA,
+        GIP_CMD_GUIDE_BUTTON, GIP_CMD_HID_REPORT, GIP_CMD_EXTENDED
+    };
+    Uint8 metadata[256] = { 0 };
+    Uint8 *device = &metadata[16];
+    const int type_length = (int)SDL_strlen(controller->type);
+    int length = 16;
+    int i;
+
+    device[6] = (Uint8)length;
+    device[length++] = sizeof(in_messages);
+    SDL_memcpy(&device[length], in_messages, sizeof(in_messages));
+    length += sizeof(in_messages);
+
+    device[10] = (Uint8)length;
+    device[length++] = 1;
+    device[length] = (Uint8)type_length;
+    length += 2;
+    SDL_memcpy(&device[length], controller->type, type_length);
+    length += type_length;
+
+    device[12] = (Uint8)length;
+    for (i = 0; i < SDL_arraysize(controller->interfaces) && controller->interfaces[i]; ++i) {
+        SDL_memcpy(&device[length + 1 + i * 16], controller->interfaces[i], 16);
+    }
+    device[length++] = (Uint8)i;
+    length += i * 16;
+    device[0] = (Uint8)length;
+
+    metadata[0] = 16; /* The size of this header */
+    metadata[2] = 1;  /* Version 1.0 */
+    length += 16;
+    length += 1; /* No vendor messages */
+    metadata[14] = (Uint8)length;
+    SendGIP(GIP_CMD_METADATA, SYSTEM, metadata, length);
+}
+
+/* The number of GIP messages of this type that SDL has sent since the last call, with this first byte if it isn't -1 */
+static int CountGIPWrites(Uint8 type, int first_byte)
+{
+    FakeHidWrite write;
+    int count = 0;
+
+    while (FakeHid_NextWrite(&write)) {
+        if (write.data[0] == type && (write.data[1] & SYSTEM) && (first_byte < 0 || write.data[4] == first_byte)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+static void InitJoysticks(void)
+{
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_JOYSTICK));
+}
+
+static SDL_Joystick *OpenGIPController(const GIPController *controller)
+{
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(controller->vendor_id, controller->product_id, 0xff, 71, 208);
+    InitJoysticks();
+
+    SendGIPHello(controller);
+    REQUIRE(CountGIPWrites(GIP_CMD_METADATA, -1) == 1);
+    SendGIPMetadata(controller);
+
+    joystick = SDL_OpenJoystick(FindJoystick());
+    REQUIRE(joystick != NULL);
+    return joystick;
+}
+
+static const GIPController xbox_one_s = {
+    0x045e, 0x02ea, 1, 0, "Windows.Xbox.Input.Gamepad", { &GUID_IController, &GUID_IGamepad }
+};
+
+/* Sends a serial number in two fragments and checks that it arrives */
+static void CheckGIPSerial(SDL_Joystick *joystick, const char *serial)
+{
+    const int length = (int)SDL_strlen(serial);
+    const unsigned int flags = SYSTEM | GIP_FLAG_FRAGMENT;
+    Uint8 message[34] = { GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK };
+
+    REQUIRE(length > 6 && length <= 32);
+    SDL_memcpy(&message[2], serial, length);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, length + 2, message, 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, length - 6, 8, &message[8], length - 6);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, length + 2, NULL, 0);
+    SDL_UpdateJoysticks();
+
+    CHECK(SDL_GetJoystickSerial(joystick) != NULL);
+    if (SDL_GetJoystickSerial(joystick)) {
+        CHECK(SDL_strcmp(SDL_GetJoystickSerial(joystick), serial) == 0);
+    }
+}
+
+static void gip_rejected_first_fragment(void)
+{
+    static const Uint8 data[4] = { GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK, 'X', 'X' };
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+    unsigned int flags = SYSTEM | GIP_FLAG_FRAGMENT;
+
+    /* The first fragment claims more than the packet carries, so there is no message to continue */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 32, 32, data, 4);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 4, 0, data, 4);
+    SDL_UpdateJoysticks();
+
+    /* The same while an earlier message is incomplete */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 4, 32, data, 4);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 4, MAX_MESSAGE_LENGTH + 1, data, 4);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 4, 4, data, 4);
+    SDL_UpdateJoysticks();
+
+    /* Message type 0 is valid too */
+    flags = GIP_FLAG_FRAGMENT;
+    SendGIPPacket(GIP_CMD_DEVICE_CAPABILITIES, flags | GIP_FLAG_INIT_FRAG, 32, 32, data, 4);
+    SendGIPPacket(GIP_CMD_DEVICE_CAPABILITIES, flags, 4, 0, data, 4);
+    SDL_UpdateJoysticks();
+
+    CheckGIPSerial(joystick, "0123456789ABCD");
+}
+
+static const RegressionCase cases[] = {
+    { "gip_rejected_first_fragment", gip_rejected_first_fragment },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    int result = RunRegressionCases(argc, argv, cases);
+
+    SDL_Quit();
+    return result;
+}
