@@ -1285,8 +1285,17 @@ bool SDL_SetPaletteColors(SDL_Palette *palette, const SDL_Color *colors, int fir
     if (!palette) {
         return false;
     }
+    CHECK_PARAM(firstcolor < 0) {
+        return SDL_InvalidParamError("firstcolor");
+    }
+    CHECK_PARAM(ncolors < 0) {
+        return SDL_InvalidParamError("ncolors");
+    }
     if (ncolors > (palette->ncolors - firstcolor)) {
         ncolors = (palette->ncolors - firstcolor);
+    }
+    if (ncolors <= 0) {
+        return true;
     }
 
     if (colors != (palette->colors + firstcolor)) {
