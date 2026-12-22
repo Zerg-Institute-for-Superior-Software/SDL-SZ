@@ -9,6 +9,7 @@ if(SDL_HAPTIC_LINUX)
         CASES
             close_one_of_two_devices
             unplug_device
+            open_mouse
     )
 endif()
 

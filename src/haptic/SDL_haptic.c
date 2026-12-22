@@ -329,7 +329,7 @@ SDL_Haptic *SDL_OpenHapticFromMouse(void)
     if (device_index < 0) {
         SDL_SetError("Haptic: Mouse isn't a haptic device.");
     } else {
-        haptic = OpenHaptic(device_index);
+        haptic = OpenHaptic(SDL_SYS_HapticInstanceID(device_index));
     }
 
     SDL_UnlockJoysticks();

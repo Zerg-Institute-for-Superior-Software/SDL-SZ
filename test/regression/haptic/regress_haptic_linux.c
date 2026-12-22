@@ -179,13 +179,23 @@ static void FakeUdevDelCallback(SDL_UDEV_Callback callback)
 
 static SDL_HapticID haptics[MAX_DEVICES + 1];
 
-static void PlugWheel(int i)
+static void PlugDevice(int i, const char *name, int first_button)
 {
     static const char *paths[MAX_DEVICES] = { "/dev/input/event3", "/dev/input/event5" };
 
     devices[i].path = paths[i];
-    devices[i].name = "Wheel";
-    devices[i].first_button = BTN_JOYSTICK;
+    devices[i].name = name;
+    devices[i].first_button = first_button;
+}
+
+static void PlugWheel(int i)
+{
+    PlugDevice(i, "Wheel", BTN_JOYSTICK);
+}
+
+static void PlugMouse(int i)
+{
+    PlugDevice(i, "Mouse", BTN_MOUSE);
 }
 
 static int UpdateHaptics(void)
@@ -354,9 +364,28 @@ static void unplug_device(void)
 #endif
 }
 
+static void open_mouse(void)
+{
+    SDL_Haptic *haptic;
+
+    PlugMouse(0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 1);
+
+    CHECK(SDL_IsMouseHaptic());
+    haptic = SDL_OpenHapticFromMouse();
+    REQUIRE(haptic != NULL);
+    CHECK_INT(SDL_GetHapticID(haptic), haptics[0]);
+    CHECK(SDL_strcmp(SDL_GetHapticName(haptic), "Mouse") == 0);
+    CHECK(SDL_OpenHapticFromMouse() == haptic);
+
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
+    { "open_mouse", open_mouse },
     { NULL, NULL }
 };
 
