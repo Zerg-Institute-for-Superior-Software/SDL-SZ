@@ -35,6 +35,9 @@
 #define HATS_CHANGED        0x00000008
 #define TOUCHPADS_CHANGED   0x00000010
 
+// Joystick events have an 8-bit index, so nothing can be reported for any axes, balls, buttons and hats after these
+#define MAX_REPORTED_CONTROLS   256
+
 /**
  * Data for a virtual, software-only joystick.
  */
@@ -640,28 +643,32 @@ static void VIRTUAL_JoystickUpdate(SDL_Joystick *joystick)
     }
 
     if (hwdata->changes & AXES_CHANGED) {
-        for (Uint8 i = 0; i < hwdata->desc.naxes; ++i) {
-            SDL_SendJoystickAxis(timestamp, joystick, i, hwdata->axes[i]);
+        const int naxes = SDL_min(hwdata->desc.naxes, MAX_REPORTED_CONTROLS);
+        for (int i = 0; i < naxes; ++i) {
+            SDL_SendJoystickAxis(timestamp, joystick, (Uint8)i, hwdata->axes[i]);
         }
     }
     if (hwdata->changes & BALLS_CHANGED) {
-        for (Uint8 i = 0; i < hwdata->desc.nballs; ++i) {
+        const int nballs = SDL_min(hwdata->desc.nballs, MAX_REPORTED_CONTROLS);
+        for (int i = 0; i < nballs; ++i) {
             SDL_JoystickBallData *ball = &hwdata->balls[i];
             if (ball->dx || ball->dy) {
-                SDL_SendJoystickBall(timestamp, joystick, i, (Sint16)ball->dx, (Sint16)ball->dy);
+                SDL_SendJoystickBall(timestamp, joystick, (Uint8)i, (Sint16)ball->dx, (Sint16)ball->dy);
                 ball->dx = 0;
                 ball->dy = 0;
             }
         }
     }
     if (hwdata->changes & BUTTONS_CHANGED) {
-        for (Uint8 i = 0; i < hwdata->desc.nbuttons; ++i) {
-            SDL_SendJoystickButton(timestamp, joystick, i, hwdata->buttons[i]);
+        const int nbuttons = SDL_min(hwdata->desc.nbuttons, MAX_REPORTED_CONTROLS);
+        for (int i = 0; i < nbuttons; ++i) {
+            SDL_SendJoystickButton(timestamp, joystick, (Uint8)i, hwdata->buttons[i]);
         }
     }
     if (hwdata->changes & HATS_CHANGED) {
-        for (Uint8 i = 0; i < hwdata->desc.nhats; ++i) {
-            SDL_SendJoystickHat(timestamp, joystick, i, hwdata->hats[i]);
+        const int nhats = SDL_min(hwdata->desc.nhats, MAX_REPORTED_CONTROLS);
+        for (int i = 0; i < nhats; ++i) {
+            SDL_SendJoystickHat(timestamp, joystick, (Uint8)i, hwdata->hats[i]);
         }
     }
     if (hwdata->changes & TOUCHPADS_CHANGED) {
