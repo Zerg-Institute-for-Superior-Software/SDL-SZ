@@ -5648,6 +5648,81 @@ static int SDLCALL surface_testBlitBlendMul(void *arg)
 }
 
 /**
+ * Tests that blending surfaces without alpha channel but with alpha mod gives the right alpha values in the destination
+ */
+static int SDLCALL surface_testBlitAlphaModDestinationAlpha(void *arg)
+{
+    static const struct {
+        SDL_PixelFormat src;
+        SDL_PixelFormat dst;
+    } formats[] = {
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888 },
+        { SDL_PIXELFORMAT_XBGR8888, SDL_PIXELFORMAT_ABGR8888 },
+        { SDL_PIXELFORMAT_RGBX8888, SDL_PIXELFORMAT_RGBA8888 },
+        { SDL_PIXELFORMAT_BGRX8888, SDL_PIXELFORMAT_BGRA8888 },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_BGRA8888 },
+        { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_ARGB8888 },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_XRGB8888 }
+    };
+    static const Uint8 alpha_mods[] = { 0, 64, 127, 128, 200 };
+    static const Uint8 dst_alphas[] = { 0, 100, 255, 128, 1 };
+    enum { WIDTH = 11 }; /* More than two vectors with four pixels, and some that remain */
+    int i, j, x, c;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *src = SDL_CreateSurface(WIDTH, 1, formats[i].src);
+        SDL_Surface *dst = SDL_CreateSurface(WIDTH, 1, formats[i].dst);
+        const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(formats[i].src);
+        const bool dst_has_alpha = SDL_ISPIXELFORMAT_ALPHA(formats[i].dst);
+
+        SDLTest_AssertCheck(src != NULL && dst != NULL && details != NULL, "Verify that the surfaces were created");
+        if (src == NULL || dst == NULL || details == NULL) {
+            return TEST_ABORTED;
+        }
+        for (x = 0; x < WIDTH; ++x) {
+            CHECK_FUNC(SDL_WriteSurfacePixel, (src, x, 0, (Uint8)(x * 25), 255, (Uint8)(255 - x * 20), 255));
+            if (details->bytes_per_pixel == 4 && (x & 1)) {
+                /* The unused bits can have any value */
+                ((Uint32 *)src->pixels)[x] ^= ~(details->Rmask | details->Gmask | details->Bmask);
+            }
+        }
+
+        for (j = 0; j < SDL_arraysize(alpha_mods); ++j) {
+            const float alpha = alpha_mods[j] / 255.0f;
+
+            for (x = 0; x < WIDTH; ++x) {
+                CHECK_FUNC(SDL_WriteSurfacePixel, (dst, x, 0, 40, (Uint8)(x * 12), 200, dst_alphas[x % SDL_arraysize(dst_alphas)]));
+            }
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+            CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, alpha_mods[j]));
+            CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+            for (x = 0; x < WIDTH; ++x) {
+                const Uint8 from[4] = { (Uint8)(x * 25), 255, (Uint8)(255 - x * 20), 255 };
+                const Uint8 to[4] = { 40, (Uint8)(x * 12), 200, dst_has_alpha ? dst_alphas[x % SDL_arraysize(dst_alphas)] : 255 };
+                int expected[4];
+                Uint8 actual[4];
+                bool matches = true;
+
+                CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, 0, &actual[0], &actual[1], &actual[2], &actual[3]));
+                for (c = 0; c < 4; ++c) {
+                    expected[c] = (int)SDL_roundf(from[c] * alpha + to[c] * (1.0f - alpha));
+                    if (SDL_abs(actual[c] - expected[c]) > 1) {
+                        matches = false;
+                    }
+                }
+                SDLTest_AssertCheck(matches, "%s to %s, alpha mod %d, pixel %d with alpha %d, expected: %d,%d,%d,%d, got: %d,%d,%d,%d",
+                                    SDL_GetPixelFormatName(formats[i].src), SDL_GetPixelFormatName(formats[i].dst), alpha_mods[j], x, to[3],
+                                    expected[0], expected[1], expected[2], expected[3], actual[0], actual[1], actual[2], actual[3]);
+            }
+        }
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests all blend modes with formats that have more than 8 bits per channel
  */
 static int SDLCALL surface_testBlitBlendWideFormat(void *arg)
@@ -10295,6 +10370,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitAlphaMod = {
     surface_testBlitAlphaMod, "surface_testBlitAlphaMod", "Tests some blitting routines with alpha mod.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitAlphaModDestinationAlpha = {
+    surface_testBlitAlphaModDestinationAlpha, "surface_testBlitAlphaModDestinationAlpha", "Tests the alpha channel of the destination after blending with alpha mod.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitBlendBlend = {
     surface_testBlitBlendBlend, "surface_testBlitBlendBlend", "Tests blitting routines with blend blending mode.", TEST_ENABLED
 };
@@ -10618,6 +10697,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertYUVUnsupported,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
+    &surfaceTestBlitAlphaModDestinationAlpha,
     &surfaceTestBlitBlendBlend,
     &surfaceTestBlitBlendPremultiplied,
     &surfaceTestBlitBlendAdd,
