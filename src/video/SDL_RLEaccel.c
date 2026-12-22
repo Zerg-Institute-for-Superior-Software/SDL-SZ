@@ -506,7 +506,8 @@ static bool SDLCALL SDL_RLEBlit(SDL_Surface *surf_src, const SDL_Rect *srcrect,
         }
     }
 
-    alpha = surf_src->map.info.a;
+    // The alpha modulation is only used for blending
+    alpha = (surf_src->map.info.flags & SDL_COPY_BLEND) ? surf_src->map.info.a : 255;
     // if left or right edge clipping needed, call clip blit
     if (srcrect->x || srcrect->w != surf_src->w) {
         RLEClipBlit(w, srcbuf, surf_dst, dstbuf, srcrect, alpha);
