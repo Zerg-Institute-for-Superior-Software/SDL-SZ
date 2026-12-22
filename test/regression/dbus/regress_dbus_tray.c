@@ -1150,6 +1150,54 @@ static void parent_of_menu(void)
     destroy_tray(tray);
 }
 
+static void check_label(SDL_TrayEntry *entry, const char *expected)
+{
+    const char *label = SDL_GetTrayEntryLabel(entry);
+
+    CHECK(label != NULL && SDL_strcmp(label, expected) == 0);
+}
+
+static void label_of_separator(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *button = add_entry(menu, "Button", SDL_TRAYENTRY_BUTTON);
+    SDL_TrayEntry *separator = add_entry(menu, NULL, SDL_TRAYENTRY_BUTTON);
+    SDL_TrayEntry *checkbox = add_entry(menu, "", SDL_TRAYENTRY_CHECKBOX);
+    Layout layout;
+
+    /* An entry can't change between a separator and an ordinary entry */
+    SDL_SetTrayEntryLabel(separator, "Text");
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+    SDL_SetTrayEntryLabel(separator, "");
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+    SDL_SetTrayEntryLabel(separator, NULL);
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+    SDL_SetTrayEntryLabel(button, NULL);
+    check_label(button, "Button");
+    SDL_SetTrayEntryLabel(checkbox, NULL);
+    check_label(checkbox, "");
+
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, 0, "Button   ");
+    CHECK(SDL_strcmp(layout.items[1].type, "standard") == 0);
+    CHECK(SDL_strcmp(layout.items[2].type, "separator") == 0);
+    CHECK(SDL_strcmp(layout.items[3].type, "standard") == 0);
+
+    /* An empty text isn't a separator */
+    SDL_SetTrayEntryLabel(checkbox, "Checkbox");
+    check_label(checkbox, "Checkbox");
+    SDL_SetTrayEntryLabel(button, "");
+    check_label(button, "");
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, 0, "  Checkbox ");
+    CHECK(SDL_strcmp(layout.items[1].type, "standard") == 0);
+    SDL_SetTrayEntryLabel(button, "New");
+    check_label(button, "New");
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1170,6 +1218,7 @@ static const RegressionCase cases[] = {
     { "entries_without_count", entries_without_count },
     { "insert_position_out_of_bounds", insert_position_out_of_bounds },
     { "parent_of_menu", parent_of_menu },
+    { "label_of_separator", label_of_separator },
     { NULL, NULL }
 };
 

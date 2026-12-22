@@ -1293,15 +1293,16 @@ void SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
     entry_dbus = (SDL_TrayEntryDBus *)entry->internal;
     main_menu_dbus = (SDL_TrayMenuDBus *)tray->menu->internal;
 
+    // An entry can't change between a separator and an ordinary entry
+    if (!label || entry_dbus->item->type == SDL_MENU_ITEM_TYPE_SEPERATOR) {
+        return;
+    }
+
     if (entry_dbus->item->utf8) {
         SDL_free((void*)entry_dbus->item->utf8);
     }
 
-    if (label) {
-        entry_dbus->item->utf8 = (const char*)SDL_strdup(label);
-    } else {
-        entry_dbus->item->utf8 = NULL;
-    }
+    entry_dbus->item->utf8 = (const char*)SDL_strdup(label);
 
     SDL_DBus_UpdateMenu(driver->dbus, tray_dbus->connection, main_menu_dbus->menu, main_menu_dbus->menu_path, TrayNewMenuOnMenuUpdateCallback, tray, SDL_DBUS_UPDATE_MENU_FLAGS_NONE);
 }
