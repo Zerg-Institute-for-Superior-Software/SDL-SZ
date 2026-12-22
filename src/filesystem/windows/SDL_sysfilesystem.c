@@ -132,7 +132,7 @@ char *SDL_SYS_GetUserFolder(SDL_Folder folder)
     if (pSHGetKnownFolderPath) {
         GUID type; // KNOWNFOLDERID
         HRESULT hr;
-        wchar_t *path;
+        wchar_t *path = NULL;
 
         switch (folder) {
         case SDL_FOLDER_HOME:
@@ -190,6 +190,7 @@ char *SDL_SYS_GetUserFolder(SDL_Folder folder)
         } else {
             WIN_SetErrorFromHRESULT("Couldn't get folder", hr);
         }
+        CoTaskMemFree(path);
 
     } else {
         int type;

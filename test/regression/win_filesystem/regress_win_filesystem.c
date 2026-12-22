@@ -14,6 +14,9 @@
 #include "core/windows/SDL_windows.h"
 #include "filesystem/SDL_sysfilesystem.h"
 
+#include <objbase.h>
+#include <objidl.h>
+
 /* A server isn't always at hand, so this can stand in for the file system. It only knows the names of folders. */
 static bool fake_folders = false;
 static char fake_names[8][64];
@@ -247,11 +250,127 @@ static void path_info_junction(void)
     CHECK(SDL_RemovePath("regress_junction"));
 }
 
+/* Counts the blocks of COM task memory that are in use */
+static LONG num_task_blocks;
+
+static HRESULT STDMETHODCALLTYPE Spy_QueryInterface(IMallocSpy *This, REFIID riid, void **object)
+{
+    *object = This;
+    return S_OK;
+}
+
+static ULONG STDMETHODCALLTYPE Spy_AddRefOrRelease(IMallocSpy *This)
+{
+    return 1;
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PreAlloc(IMallocSpy *This, SIZE_T size)
+{
+    return size;
+}
+
+static void * STDMETHODCALLTYPE Spy_PostAlloc(IMallocSpy *This, void *block)
+{
+    if (block) {
+        InterlockedIncrement(&num_task_blocks);
+    }
+    return block;
+}
+
+static void * STDMETHODCALLTYPE Spy_PreFree(IMallocSpy *This, void *block, BOOL spied)
+{
+    if (block && spied) {
+        InterlockedDecrement(&num_task_blocks);
+    }
+    return block;
+}
+
+static void STDMETHODCALLTYPE Spy_PostFree(IMallocSpy *This, BOOL spied)
+{
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PreRealloc(IMallocSpy *This, void *block, SIZE_T size, void **new_block, BOOL spied)
+{
+    *new_block = block;
+    return size;
+}
+
+static void * STDMETHODCALLTYPE Spy_PassBlock(IMallocSpy *This, void *block, BOOL spied)
+{
+    return block;
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PostGetSize(IMallocSpy *This, SIZE_T size, BOOL spied)
+{
+    return size;
+}
+
+static int STDMETHODCALLTYPE Spy_PostDidAlloc(IMallocSpy *This, void *block, BOOL spied, int actual)
+{
+    return actual;
+}
+
+static void STDMETHODCALLTYPE Spy_HeapMinimize(IMallocSpy *This)
+{
+}
+
+static IMallocSpyVtbl spy_vtbl = {
+    Spy_QueryInterface,
+    Spy_AddRefOrRelease,
+    Spy_AddRefOrRelease,
+    Spy_PreAlloc,
+    Spy_PostAlloc,
+    Spy_PreFree,
+    Spy_PostFree,
+    Spy_PreRealloc,
+    Spy_PassBlock, /* PostRealloc */
+    Spy_PassBlock, /* PreGetSize */
+    Spy_PostGetSize,
+    Spy_PassBlock, /* PreDidAlloc */
+    Spy_PostDidAlloc,
+    Spy_HeapMinimize,
+    Spy_HeapMinimize
+};
+static IMallocSpy spy = { &spy_vtbl };
+
+static void user_folder_leak(void)
+{
+    LONG before;
+    void *block;
+    char *folder;
+    int i;
+
+    if (FAILED(CoRegisterMallocSpy(&spy))) {
+        SKIP("can't watch the COM task memory");
+    }
+
+    before = num_task_blocks;
+    block = CoTaskMemAlloc(16);
+    CHECK_INT(num_task_blocks - before, 1);
+    CoTaskMemFree(block);
+    CHECK_INT(num_task_blocks - before, 0);
+
+    /* The first call may set up things that stay */
+    folder = SDL_SYS_GetUserFolder(SDL_FOLDER_HOME);
+    CHECK(folder != NULL);
+    SDL_free(folder);
+
+    before = num_task_blocks;
+    for (i = 0; i < 10; ++i) {
+        SDL_free(SDL_SYS_GetUserFolder(SDL_FOLDER_HOME));
+    }
+    printf("%ld more blocks after 10 calls\n", num_task_blocks - before);
+    CHECK(num_task_blocks - before < 10);
+
+    CoRevokeMallocSpy();
+}
+
 static const RegressionCase cases[] = {
     { "create_missing_parents", create_missing_parents },
     { "enumerate_root", enumerate_root },
     { "path_info_symlink", path_info_symlink },
     { "path_info_junction", path_info_junction },
+    { "user_folder_leak", user_folder_leak },
     { NULL, NULL }
 };
 
