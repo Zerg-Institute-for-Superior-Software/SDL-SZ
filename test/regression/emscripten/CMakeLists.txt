@@ -36,6 +36,7 @@ add_sdl_regression_script(emscripten/javascript
     CASES
         close_audio_context
         close_microphone
+        drop_complete_after_files
         microphone_allowed_after_close
 )
 # There is nothing to compile, but it can be built by name like the other tests

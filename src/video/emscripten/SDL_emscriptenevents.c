@@ -1296,13 +1296,14 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
 
             SDL3.eventHandlerDropDrop = function(event) {
                 event.preventDefault();
+                let files_to_read = 0;
                 if (event.dataTransfer.types.includes("text/plain")) {
                     let plain_text = stringToNewUTF8(event.dataTransfer.getData("text/plain"));
                     _Emscripten_SendDragTextEvent(data, plain_text);
                     _Emscripten_force_free(plain_text);
                 } else if (event.dataTransfer.types.includes("Files")) {
                     let files_read = 0;
-                    const files_to_read = event.dataTransfer.files.length;
+                    files_to_read = event.dataTransfer.files.length;
                     for (let i = 0; i < files_to_read; i++) {
                         const file = event.dataTransfer.files.item(i);
                         const file_reader = new FileReader();
@@ -1339,7 +1340,9 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                         }
                     }
                 }
-                _Emscripten_SendDragCompleteEvent(data);
+                if (files_to_read === 0) {  // otherwise, onFileRead sends this after the last file.
+                    _Emscripten_SendDragCompleteEvent(data);
+                }
             };
             target.addEventListener("drop", SDL3.eventHandlerDropDrop);
 
