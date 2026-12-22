@@ -302,7 +302,7 @@ static void check_drawing(SDL_Window *window)
     REQUIRE(surface != NULL);
     CHECK_INT(surface->w, card.w);
     CHECK_INT(surface->h, card.h);
-    CHECK_INT(SDL_BITSPERPIXEL(surface->format), card.bpp);
+    CHECK_INT(SDL_BYTESPERPIXEL(surface->format) * 8, card.bpp);
 
     ++color;
     memset(surface->pixels, color, (size_t)surface->pitch * surface->h);
@@ -383,10 +383,80 @@ static void vga_only(void)
     SDL_Quit();
 }
 
+static void set_format(SDL_Window *window, SDL_PixelFormat format)
+{
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), NULL);
+    bool found = false;
+    int i;
+
+    printf("%s\n", SDL_GetPixelFormatName(format));
+    REQUIRE(modes != NULL);
+    for (i = 0; modes[i]; ++i) {
+        if (modes[i]->w == 640 && modes[i]->h == 480 && modes[i]->format == format) {
+            found = true;
+            CHECK(SDL_SetWindowFullscreenMode(window, modes[i]));
+        }
+    }
+    SDL_free(modes);
+    REQUIRE(found);
+    CHECK_INT(card.w, 640);
+    CHECK_INT(card.h, 480);
+    CHECK_INT(card.bpp, SDL_BYTESPERPIXEL(format) * 8);
+    CHECK_INT(SDL_GetWindowPixelFormat(window), format);
+}
+
+/* The size of the window stays the same */
+static void format_change(void)
+{
+    static const struct
+    {
+        const char *name;
+        bool has_lfb;
+        const char *direct;
+    } tests[] = {
+        { "linear framebuffer", true, "0" },
+        { "banks", false, "0" },
+        { "banks without a copy", false, "1" },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *window;
+        SDL_Renderer *renderer;
+        Uint32 pixel;
+
+        printf("%s\n", tests[i].name);
+        SDL_SetHint(SDL_HINT_DOS_ALLOW_DIRECT_FRAMEBUFFER, tests[i].direct);
+        init_video(true, tests[i].has_lfb);
+        window = SDL_CreateWindow("", 640, 480, 0);
+        REQUIRE(window != NULL);
+        set_format(window, SDL_PIXELFORMAT_RGB565);
+        check_drawing(window);
+        set_format(window, SDL_PIXELFORMAT_INDEX8);
+        check_drawing(window);
+        check_drawing(window);
+        set_format(window, SDL_PIXELFORMAT_XRGB8888);
+        check_drawing(window);
+
+        /* The software renderer draws to the surface of the window */
+        CHECK(SDL_DestroyWindowSurface(window));
+        renderer = SDL_CreateRenderer(window, SDL_SOFTWARE_RENDERER);
+        REQUIRE(renderer != NULL);
+        set_format(window, SDL_PIXELFORMAT_RGB565);
+        CHECK(SDL_SetRenderDrawColor(renderer, 0xFF, 0x00, 0xFF, 0xFF));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_RenderPresent(renderer));
+        SDL_memcpy(&pixel, fake_memory + LFB_ADDRESS, sizeof(pixel));
+        CHECK_INT(pixel, 0xF81FF81F);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
     { "window_larger_than_modes", window_larger_than_modes },
     { "vga_only", vga_only },
+    { "format_change", format_change },
     { NULL, NULL }
 };
 

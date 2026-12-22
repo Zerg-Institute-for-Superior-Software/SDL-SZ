@@ -500,6 +500,11 @@ bool DOSVESA_SetDisplayMode(SDL_VideoDevice *device, SDL_VideoDisplay *sdl_displ
 
     DOSVESA_InvalidateCachedFramebuffer();
 
+    // SDL only does this when the size of the window changes, but the format of the surface has to match, too.
+    for (SDL_Window *window = device->windows; window; window = window->next) {
+        window->surface_valid = false;
+    }
+
     if (data->mapping.size) {
         __dpmi_free_physical_address_mapping(&data->mapping); // dump existing video mapping.
         SDL_zero(data->mapping);
