@@ -2053,7 +2053,7 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
      * by checks earlier in this function.
      */
     spec->freq = format->frequency;
-    spec->channels = (Uint8)format->channels;
+    spec->channels = format->channels;
     spec->format = SDL_AUDIO_UNKNOWN;
 
     switch (format->encoding) {

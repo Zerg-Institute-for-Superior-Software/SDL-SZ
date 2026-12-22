@@ -3554,6 +3554,46 @@ static int SDLCALL audio_loadWaveWithoutRIFF(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that the number of channels of a WAVE file is reported correctly
+ *
+ * \sa SDL_LoadWAV_IO
+ */
+static int SDLCALL audio_loadWaveManyChannels(void *arg)
+{
+    static const Uint16 all_channels[] = { 1, 8, 255, 256, 258, 1000 };
+    const int num_frames = 2;
+    Uint8 data[2 * 1000];
+    int i;
+
+    audio_fillNoise(data, sizeof(data));
+
+    for (i = 0; i < SDL_arraysize(all_channels); ++i) {
+        const int channels = all_channels[i];
+        audio_Wave wave;
+        SDL_AudioSpec spec;
+        Uint8 *output = NULL;
+        Uint32 output_len = 0;
+        bool result;
+
+        SDL_zero(wave);
+        wave.format = WAVE_FORMAT_PCM;
+        wave.channels = (Uint16)channels;
+        wave.block_align = (Uint16)channels;
+        wave.bits = 8;
+        wave.data = data;
+        wave.data_len = num_frames * channels;
+
+        result = SDL_LoadWAV_IO(audio_openWave(&wave), true, &spec, &output, &output_len);
+        SDLTest_AssertCheck(result == true, "Loading a file with %d channels should succeed: %s", channels, result ? "ok" : SDL_GetError());
+        SDLTest_AssertCheck(spec.channels == channels, "It should have %d channels, got %d", channels, spec.channels);
+        SDLTest_AssertCheck(output_len == (Uint32)(num_frames * channels), "It should have %d bytes, got %d", num_frames * channels, (int)output_len);
+        SDL_free(output);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3735,6 +3775,10 @@ static const SDLTest_TestCaseReference audioTestLoadWaveWithoutRIFF = {
     audio_loadWaveWithoutRIFF, "audio_loadWaveWithoutRIFF", "Load WAVE data without a RIFF header from the middle of a stream.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadWaveManyChannels = {
+    audio_loadWaveManyChannels, "audio_loadWaveManyChannels", "Load WAVE files with many channels.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3762,6 +3806,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadMSADPCMCoefficientIndex,
     &audioTestLoadMSADPCMLargePrediction,
     &audioTestLoadWaveWithoutRIFF,
+    &audioTestLoadWaveManyChannels,
     NULL
 };
 
