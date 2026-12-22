@@ -70,13 +70,28 @@ static BOOL WINAPI GetFileSizeOrFail(HANDLE file, PLARGE_INTEGER size)
     return GetFileSizeEx(file, size);
 }
 
-#define ReadFile      ReadFileOrHugeFile
-#define WriteFile     WriteFileWithLimit
-#define GetFileSizeEx GetFileSizeOrFail
+static int num_flushes;
+static DWORD flush_error;
+
+static BOOL WINAPI FlushFileBuffersOrFail(HANDLE file)
+{
+    ++num_flushes;
+    if (flush_error) {
+        SetLastError(flush_error);
+        return FALSE;
+    }
+    return FlushFileBuffers(file);
+}
+
+#define ReadFile         ReadFileOrHugeFile
+#define WriteFile        WriteFileWithLimit
+#define GetFileSizeEx    GetFileSizeOrFail
+#define FlushFileBuffers FlushFileBuffersOrFail
 #include "io/SDL_iostream.c"
 #undef ReadFile
 #undef WriteFile
 #undef GetFileSizeEx
+#undef FlushFileBuffers
 
 #include "regression.h"
 
@@ -445,6 +460,51 @@ static void unknown_size(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static void flush_nothing(void)
+{
+    SDL_IOStream *io;
+    char buffer[4];
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    io = SDL_IOFromFile(TEST_FILE, "rb");
+    REQUIRE(io != NULL);
+    CHECK(SDL_FlushIO(io));
+    CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_READY);
+    CHECK_INT(SDL_ReadIO(io, buffer, 4), 4);
+    CHECK(SDL_FlushIO(io));
+    CHECK_INT(SDL_ReadIO(io, buffer, 4), 4);
+    CHECK(SDL_memcmp(buffer, "4567", 4) == 0);
+    CHECK(SDL_CloseIO(io));
+
+    io = SDL_IOFromFile("NUL", "wb");
+    REQUIRE(io != NULL);
+    CHECK_INT(SDL_WriteIO(io, "0123456789", 10), 10);
+    CHECK(SDL_FlushIO(io));
+    CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_READY);
+    flush_error = ERROR_INVALID_HANDLE; /* what a console returns */
+    CHECK(SDL_FlushIO(io));
+    flush_error = ERROR_IO_DEVICE;
+    CHECK(!SDL_FlushIO(io));
+    CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_ERROR);
+    flush_error = 0;
+    CHECK(SDL_CloseIO(io));
+
+    /* Written data is still synced, and errors are reported */
+    io = SDL_IOFromFile(TEST_FILE, "r+b");
+    REQUIRE(io != NULL);
+    CHECK_INT(SDL_WriteIO(io, "ABCD", 4), 4);
+    num_flushes = 0;
+    CHECK(SDL_FlushIO(io));
+    CHECK_INT(num_flushes, 1);
+    flush_error = ERROR_INVALID_FUNCTION;
+    CHECK(!SDL_FlushIO(io));
+    CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_ERROR);
+    flush_error = 0;
+    CHECK(SDL_CloseIO(io));
+
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static int num_assertions;
 
 static SDL_AssertState SDLCALL CountAssertion(const SDL_AssertData *data, void *userdata)
@@ -500,6 +560,7 @@ static const RegressionCase cases[] = {
     { "write_after_read_far", write_after_read_far },
     { "huge_transfers", huge_transfers },
     { "unknown_size", unknown_size },
+    { "flush_nothing", flush_nothing },
     { NULL, NULL }
 };
 

@@ -10,5 +10,6 @@ if(WIN32)
             write_after_read_far
             huge_transfers
             unknown_size
+            flush_nothing
     )
 endif()

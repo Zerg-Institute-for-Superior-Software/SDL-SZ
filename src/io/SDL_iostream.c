@@ -447,9 +447,12 @@ static bool SDLCALL windows_file_flush(void *userdata, SDL_IOStatus *status)
         return false;
     }
 
-    // Sync to disk
-    if (!FlushFileBuffers(iodata->h)) {
-        return WIN_SetError("Error flushing datastream");
+    // Sync to disk. This fails for read-only files, and for devices like NUL or a console, but they have nothing to sync.
+    if (iodata->writable && !FlushFileBuffers(iodata->h)) {
+        const DWORD error = GetLastError();
+        if (iodata->is_disk || (error != ERROR_INVALID_FUNCTION && error != ERROR_INVALID_HANDLE)) {
+            return WIN_SetError("Error flushing datastream");
+        }
     }
     return true;
 }
