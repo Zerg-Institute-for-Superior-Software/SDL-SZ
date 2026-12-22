@@ -110,6 +110,55 @@ static void backslashes_before_quote(void)
     }
 }
 
+/* Passes an argument to a batch file and checks that %~1 is the same text there. */
+static void CheckBatchArgument(const char *path, const char *argument)
+{
+    static const char script[] =
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "set \"batch_argument1=%~1\"\r\n"
+        "set \"batch_argument2=%~2\"\r\n"
+        "set batch_argument\r\n";
+    const char *args[] = { path, argument, NULL };
+    const char *more_args[] = { path, argument, "next", NULL };
+    char expected[256];
+
+    REQUIRE(SDL_SaveFile(path, script, sizeof(script) - 1));
+    SDL_snprintf(expected, sizeof(expected), "batch_argument1=%s\r\n", argument);
+    CheckProcessOutput(args, expected);
+    SDL_snprintf(expected, sizeof(expected), "batch_argument1=%s\r\nbatch_argument2=next\r\n", argument);
+    CheckProcessOutput(more_args, expected);
+    CHECK(SDL_RemovePath(path));
+}
+
+static void batch_percent(void)
+{
+    static const char * const arguments[] = {
+        /* no percent sign */
+        "plain",
+        "a&b",
+        /* percent signs that don't belong to a variable */
+        "50%",
+        "%d%%%s",
+        /* the name of a variable */
+        "100%REGRESS_VALUE%",
+    };
+    /* The 30th character from the end of the command line is the first one of this argument.
+       If cmd.exe expands it, the result is a bare '&' and the rest is a command. */
+    static const char *injection[] = { ".\\regress_percent.bat", "&%CMDCMDLINE:~-30,1%echo.ABCDE", NULL };
+    static const char script[] = "@echo off\r\necho batch file\r\n";
+    int i;
+
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "REGRESS_VALUE", "expanded", true);
+    for (i = 0; i < SDL_arraysize(arguments); ++i) {
+        CheckBatchArgument(injection[0], arguments[i]);
+    }
+
+    REQUIRE(SDL_SaveFile(injection[0], script, sizeof(script) - 1));
+    CheckProcessOutput(injection, "batch file\r\n");
+    CHECK(SDL_RemovePath(injection[0]));
+}
+
 /* A console event goes to every process of a console, so this part runs in a console of its own. */
 static int StopConsoleChild(void)
 {
@@ -165,6 +214,7 @@ static void stop_console_child(void)
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
+    { "batch_percent", batch_percent },
     { NULL, NULL }
 };
 

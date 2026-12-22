@@ -95,6 +95,10 @@ static bool is_batch_file_path(const char *path) {
     return false;
 }
 
+/* cmd.exe has no escape character for the percent sign on a command line. This is a percent sign followed by an empty
+   substring of the variable CD, which always exists, so the first sign can't be the start of a variable. */
+#define BATCH_PERCENT "%%cd:~,%"
+
 /* only escape backslashes in a run that precedes a double quote (including the enclosing double quote) */
 static bool escape_backslash(const char *a, bool quotes)
 {
@@ -129,6 +133,9 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                 break;
             case '\\':
                 len += escape_backslash(a, quotes) ? 2 : 1;
+                break;
+            case '%':
+                len += (batch_file && i > 0) ? sizeof(BATCH_PERCENT) - 1 : 1;
                 break;
             case ' ':
             case '^':
@@ -178,6 +185,14 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
             case '\\':
                 result[i_out++] = *a;
                 if (escape_backslash(a, quotes)) {
+                    result[i_out++] = *a;
+                }
+                break;
+            case '%':
+                if (batch_file && i > 0) {
+                    SDL_memcpy(&result[i_out], BATCH_PERCENT, sizeof(BATCH_PERCENT) - 1);
+                    i_out += sizeof(BATCH_PERCENT) - 1;
+                } else {
                     result[i_out++] = *a;
                 }
                 break;
