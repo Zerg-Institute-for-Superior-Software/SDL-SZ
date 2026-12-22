@@ -131,6 +131,7 @@ if(SDL_DUMMYVIDEO)
         CASES
             held_keys
             second_window
+            surrogate_pairs
     )
     # The driver has u"" strings, and SDL_egl_c.h repeats typedefs of the EGL headers
     set_target_properties(regress_vita_video PROPERTIES C_STANDARD 11)

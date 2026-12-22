@@ -113,6 +113,7 @@ int sceHidMouseRead(SceUInt32 handle, SceHidMouseReport *reports[], int num_repo
 
 /* The dialog to enter text */
 
+static SceImeDialogParam dialog;
 static SceCommonDialogStatus dialog_status = SCE_COMMON_DIALOG_STATUS_NONE;
 
 void sceImeDialogParamInit(SceImeDialogParam *param)
@@ -123,6 +124,7 @@ void sceImeDialogParamInit(SceImeDialogParam *param)
 int sceImeDialogInit(const SceImeDialogParam *param)
 {
     CHECK_INT(dialog_status, SCE_COMMON_DIALOG_STATUS_NONE);
+    dialog = *param;
     dialog_status = SCE_COMMON_DIALOG_STATUS_RUNNING;
     return 0;
 }
@@ -142,6 +144,16 @@ int sceImeDialogTerm(void)
 {
     dialog_status = SCE_COMMON_DIALOG_STATUS_NONE;
     return 0;
+}
+
+/* The user enters a text and confirms it */
+static void send_text(const SceWChar16 *text, int length)
+{
+    REQUIRE(dialog_status == SCE_COMMON_DIALOG_STATUS_RUNNING);
+    REQUIRE(length <= (int)dialog.maxTextLength);
+    SDL_memcpy(dialog.inputTextBuffer, text, length * sizeof(*text));
+    dialog.inputTextBuffer[length] = 0;
+    dialog_status = SCE_COMMON_DIALOG_STATUS_FINISHED;
 }
 
 static void init_video(void)
@@ -197,6 +209,65 @@ static void check_touch(SDL_Window *window)
     SDL_PumpEvents();
     CHECK(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FINGER_UP, SDL_EVENT_FINGER_UP) == 1);
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+/* Returns whether the app gets this text from the system */
+static bool enter_text(SDL_Window *window, const SceWChar16 *text, int length, const char *expected)
+{
+    bool result = false;
+    SDL_Event event;
+
+    CHECK(SDL_StartTextInput(window));
+    send_text(text, length);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_TEXT_INPUT) {
+            CHECK(!result);
+            result = (SDL_strcmp(event.text.text, expected) == 0);
+        }
+    }
+    CHECK(SDL_StopTextInput(window));
+    return result;
+}
+
+/* The system has UTF-16 */
+static void surrogate_pairs(void)
+{
+    static const Uint32 codepoints[] = {
+        0x41, 0xE9, 0x7FF, 0x800, 0x20AC, 0xD7FF, 0xE000, 0xFFFD, /* one unit */
+        0x10000, 0x103FF, 0x10400, 0x1F600, 0x20BB7, 0x3FFFF, 0x40000, 0xABCDE, 0xFFFFF, 0x100000, 0x10FFFF
+    };
+    SDL_Window *window;
+    int i;
+
+    init_video();
+    window = create_window();
+
+    for (i = 0; i < (int)SDL_arraysize(codepoints); ++i) {
+        const Uint32 codepoint = codepoints[i];
+        SceWChar16 text[4];
+        char expected[8];
+        char *end = expected;
+        int length = 0;
+
+        text[length++] = '<';
+        if (codepoint < 0x10000) {
+            text[length++] = (SceWChar16)codepoint;
+        } else {
+            text[length++] = (SceWChar16)(0xD800 | ((codepoint - 0x10000) >> 10));
+            text[length++] = (SceWChar16)(0xDC00 | (codepoint & 0x3FF));
+        }
+        text[length++] = '>';
+
+        *end++ = '<';
+        end = SDL_UCS4ToUTF8(codepoint, end);
+        *end++ = '>';
+        *end = '\0';
+
+        printf("U+%04X\n", (unsigned int)codepoint);
+        CHECK(enter_text(window, text, length, expected));
+    }
+
+    SDL_Quit();
 }
 
 /* There can only be one window. The attempt to create another one must not break it. */
@@ -255,6 +326,7 @@ static void held_keys(void)
 static const RegressionCase cases[] = {
     { "held_keys", held_keys },
     { "second_window", second_window },
+    { "surrogate_pairs", surrogate_pairs },
     { NULL, NULL }
 };
 
