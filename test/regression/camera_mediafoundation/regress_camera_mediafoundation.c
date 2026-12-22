@@ -758,11 +758,29 @@ static void top_down_buffer(void)
     CheckRGBCamera(&SDL_MFVideoFormat_RGB565, BUFFER_1D, 0, false);
 }
 
+static void rgb_channel_order(void)
+{
+    static const GUID *subtypes[] = {
+        &SDL_MFVideoFormat_RGB555,
+        &SDL_MFVideoFormat_RGB565,
+        &SDL_MFVideoFormat_RGB24,
+        &SDL_MFVideoFormat_RGB32,
+        &SDL_MFVideoFormat_ARGB32,
+        &SDL_MFVideoFormat_A2R10G10B10
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(subtypes); ++i) {
+        CheckRGBCamera(subtypes[i], BUFFER_2D_WITH_SIZE, 0, false);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "bottom_up_buffer", bottom_up_buffer },
     { "bottom_up_2d_buffer", bottom_up_2d_buffer },
     { "bottom_up_2d_buffer_with_size", bottom_up_2d_buffer_with_size },
     { "top_down_buffer", top_down_buffer },
+    { "rgb_channel_order", rgb_channel_order },
     { NULL, NULL }
 };
 
