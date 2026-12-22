@@ -10,5 +10,6 @@ if(SDL_HIDAPI_JOYSTICK)
         CASES
             close_while_playing
             use_with_locked_joysticks
+            direction_without_steering
     )
 endif()

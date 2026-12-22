@@ -246,6 +246,18 @@ static Uint16 get_effect_direction(SDL_HapticEffect *effect)
     return direction;
 }
 
+static double get_direction_gain(Uint16 direction)
+{
+    const int degrees = direction * 360 / 0x10000;
+
+    // A force from the north or south doesn't turn the wheel, treat the direction as not meaningful and use full force
+    if ((degrees % 180) == 0) {
+        return 1.0;
+    }
+
+    return sin_deg(degrees);
+}
+
 static Uint32 get_effect_replay_length(SDL_HapticEffect *effect)
 {
     Uint32 length = 0;
@@ -376,10 +388,7 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
         if (!test_bit(FF_EFFECT_UPDATING, &state->flags)) {
             state->updated_at = state->play_at;
         }
-        state->direction_gain = sin_deg(effect_direction * 360 / 0x10000);
-        if (state->direction_gain == 0.0) {
-            state->direction_gain = 0x7fff;
-        }
+        state->direction_gain = get_direction_gain(effect_direction);
         if (effect_is_periodic(effect)) {
             state->phase_adj = effect->periodic.phase * 360 / effect->periodic.period;
         }
@@ -392,10 +401,7 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
     if (test_bit(FF_EFFECT_UPDATING, &state->flags)) {
         __clear_bit(FF_EFFECT_PLAYING, &state->flags);
         state->play_at = state->updated_at + get_effect_replay_delay(effect);
-        state->direction_gain = sin_deg(effect_direction * 360 / 0x10000);
-        if (state->direction_gain == 0.0) {
-            state->direction_gain = 0x7fff;
-        }
+        state->direction_gain = get_direction_gain(effect_direction);
         if (get_effect_replay_length(effect)) {
             state->stop_at = state->updated_at + get_effect_replay_length(effect);
         }

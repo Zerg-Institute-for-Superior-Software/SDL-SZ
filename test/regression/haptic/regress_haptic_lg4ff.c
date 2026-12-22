@@ -279,9 +279,65 @@ static void use_with_locked_joysticks(void)
     CloseWheel();
 }
 
+static void CheckDirection(SDL_HapticDirectionType type, Sint32 x, Sint32 y, int percent)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+
+    InitConstant(&effect, 0x1000, 1000);
+    effect.constant.direction.type = type;
+    effect.constant.direction.dir[0] = x;
+    effect.constant.direction.dir[1] = y;
+    id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x1000 * percent / 100);
+
+    /* The direction is evaluated again if the effect changes */
+    effect.constant.level = 0x4000;
+    CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+    CHECK_FORCE_AT(20, 0x4000 * percent / 100);
+    StopEffect(id);
+}
+
+static void direction_without_steering(void)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+
+    OpenWheel();
+
+    /* A wheel can't be pushed to the north or south, it gets the level of the effect then */
+    CheckDirection(SDL_HAPTIC_POLAR, 0, 0, 100);
+    CheckDirection(SDL_HAPTIC_POLAR, 18000, 0, 100);
+    CheckDirection(SDL_HAPTIC_CARTESIAN, 0, -1, 100);
+    CheckDirection(SDL_HAPTIC_CARTESIAN, 0, 1, 100);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, 9000, 0, 100);
+    CheckDirection(SDL_HAPTIC_SPHERICAL, 27000, 0, 100);
+
+    /* The others are the part of the force that turns the wheel */
+    CheckDirection(SDL_HAPTIC_STEERING_AXIS, 0, 0, 100);
+    CheckDirection(SDL_HAPTIC_POLAR, 9000, 0, 100);
+    CheckDirection(SDL_HAPTIC_POLAR, 27000, 0, -100);
+    CheckDirection(SDL_HAPTIC_POLAR, 3000, 0, 50);
+    CheckDirection(SDL_HAPTIC_POLAR, 21000, 0, -50);
+
+    SDL_zero(effect);
+    effect.periodic.type = SDL_HAPTIC_SQUARE;
+    effect.periodic.direction.type = SDL_HAPTIC_POLAR;
+    effect.periodic.period = 1000;
+    effect.periodic.magnitude = 0x1000;
+    effect.periodic.length = 2000;
+    id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(250, 0x1000);
+    CHECK_FORCE_AT(750, -0x1000);
+    StopEffect(id);
+
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
+    { "direction_without_steering", direction_without_steering },
     { NULL, NULL }
 };
 
