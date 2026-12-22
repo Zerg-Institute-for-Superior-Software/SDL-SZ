@@ -1990,6 +1990,160 @@ static void defragmentation_without_memory(void)
     UninstallFailingAllocator();
 }
 
+/* The descriptors that some GLSL code needs, for each set and binding */
+typedef struct GLSLBindings
+{
+    Uint32 num_bindings[4];
+    VkDescriptorType types[4][16];
+} GLSLBindings;
+
+/* Which descriptor a declaration needs, see the table "Shader resource and descriptor type correspondence" in the Vulkan
+ * specification, and the GLSL extension GL_KHR_vulkan_glsl.
+ */
+static VkDescriptorType GetGLSLDescriptorType(const char *declaration)
+{
+    static const struct
+    {
+        const char *keyword;
+        VkDescriptorType type;
+    } types[] = {
+        { " sampler2D ", VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER },
+        { " texture2D ", VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE },
+        { " image2D ", VK_DESCRIPTOR_TYPE_STORAGE_IMAGE },
+        { " buffer ", VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+        { " uniform ", VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC } /* a block */
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        if (SDL_strstr(declaration, types[i].keyword)) {
+            return types[i].type;
+        }
+    }
+    printf("unknown declaration: %s\n", declaration);
+    REQUIRE(!"the type is known");
+    return VK_DESCRIPTOR_TYPE_MAX_ENUM;
+}
+
+/* Reads the last GLSL example in the documentation of a function */
+static void ReadDocumentedBindings(const char *function, GLSLBindings *bindings)
+{
+    char *header = (char *)SDL_LoadFile(SDL_GPU_HEADER, NULL);
+    char declaration[128];
+    char *line, *end, *next, *example = NULL;
+
+    REQUIRE(header != NULL);
+    SDL_snprintf(declaration, sizeof(declaration), "SDLCALL %s(", function);
+    end = SDL_strstr(header, declaration);
+    REQUIRE(end != NULL);
+    *end = '\0';
+    for (next = header; (next = SDL_strstr(next, "```glsl")) != NULL; ++next) {
+        example = next;
+    }
+    REQUIRE(example != NULL);
+    end = SDL_strstr(example + 3, "```");
+    REQUIRE(end != NULL);
+    *end = '\0';
+
+    SDL_zerop(bindings);
+    for (line = SDL_strtok_r(example, "\r\n", &next); line; line = SDL_strtok_r(NULL, "\r\n", &next)) {
+        unsigned int set, binding;
+        const char *layout = SDL_strstr(line, "layout(");
+        if (layout) {
+            REQUIRE(SDL_sscanf(layout, "layout(set = %u, binding = %u)", &set, &binding) == 2);
+            REQUIRE(set < SDL_arraysize(bindings->num_bindings) && binding < SDL_arraysize(bindings->types[set]));
+            REQUIRE(binding == bindings->num_bindings[set]); /* "leaving no gaps" */
+            bindings->types[set][binding] = GetGLSLDescriptorType(layout);
+            ++bindings->num_bindings[set];
+        }
+    }
+    SDL_free(header);
+}
+
+/* Shaders can be written like in the documentation. The examples have 2 of each resource. */
+static void documented_glsl_declarations(void)
+{
+    static const char *functions[] = { "SDL_CreateGPUComputePipeline", "SDL_CreateGPUShader", "SDL_CreateGPUShader2" };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUShaderCreateInfo2 no_bindings;
+    SDL_GPUShader *fragment_shader;
+    int i;
+
+    SDL_zero(no_bindings);
+    no_bindings.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    fragment_shader = CreateShader(device, &no_bindings);
+    REQUIRE(fragment_shader != NULL);
+
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        SDL_GPUComputePipeline *compute_pipeline = NULL;
+        SDL_GPUGraphicsPipeline *graphics_pipeline = NULL;
+        SDL_GPUShader *vertex_shader = NULL;
+        const FakeObject *created;
+        GLSLBindings documented;
+        Uint32 set, num_documented = 0;
+
+        printf("%s\n", functions[i]);
+        if (i == 0) {
+            SDL_GPUComputePipelineCreateInfo info;
+            SDL_zero(info);
+            info.num_samplers = 2;
+            info.num_readonly_storage_textures = 2;
+            info.num_readonly_storage_buffers = 2;
+            info.num_readwrite_storage_textures = 2;
+            info.num_readwrite_storage_buffers = 2;
+            info.num_uniform_buffers = 2;
+            compute_pipeline = CreateComputePipeline(device, &info);
+            REQUIRE(compute_pipeline != NULL);
+        } else if (i == 1) {
+            SDL_GPUShaderCreateInfo info;
+            SDL_zero(info);
+            info.code = (const Uint8 *)spirv_code;
+            info.code_size = sizeof(spirv_code);
+            info.entrypoint = "main";
+            info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+            info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+            info.num_samplers = 2;
+            info.num_storage_textures = 2;
+            info.num_storage_buffers = 2;
+            info.num_uniform_buffers = 2;
+            vertex_shader = SDL_CreateGPUShader(device, &info);
+        } else {
+            SDL_GPUShaderCreateInfo2 info;
+            SDL_zero(info);
+            info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+            info.num_samplers = 2;
+            info.num_readonly_storage_textures = 2;
+            info.num_readonly_storage_buffers = 2;
+            info.num_readwrite_storage_textures = 2;
+            info.num_readwrite_storage_buffers = 2;
+            info.num_uniform_buffers = 2;
+            vertex_shader = CreateShader(device, &info);
+        }
+        if (i > 0) {
+            REQUIRE(vertex_shader != NULL);
+            graphics_pipeline = CreatePipelineWithShaders(device, vertex_shader, fragment_shader);
+            REQUIRE(graphics_pipeline != NULL);
+        }
+
+        created = FakeLast(VK_OBJECT_TYPE_PIPELINE);
+        ReadDocumentedBindings(functions[i], &documented);
+        for (set = 0; set < created->num_sets; ++set) {
+            CheckBindings(created->set_layouts[set], documented.types[set], documented.num_bindings[set]);
+            num_documented += documented.num_bindings[set];
+        }
+        CHECK_INT(num_documented, (i == 1) ? 8 : 12);
+
+        SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+        SDL_ReleaseGPUGraphicsPipeline(device, graphics_pipeline);
+        SDL_ReleaseGPUShader(device, vertex_shader);
+    }
+
+    SDL_ReleaseGPUShader(device, fragment_shader);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -2018,6 +2172,7 @@ static const RegressionCase cases[] = {
     { "released_resources_without_memory", released_resources_without_memory },
     { "cycled_resources_without_memory", cycled_resources_without_memory },
     { "defragmentation_without_memory", defragmentation_without_memory },
+    { "documented_glsl_declarations", documented_glsl_declarations },
     { NULL, NULL }
 };
 

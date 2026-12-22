@@ -2906,6 +2906,11 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
  * order, in order of how they are bound via
  * `SDL_BindGPUComputeStorageTextures()`.
  *
+ * Read-only storage textures must be declared as sampled images (for example
+ * `texture2D`), not as storage images (for example `image2D`). They are read
+ * with `texelFetch()`, which needs the
+ * `GL_EXT_samplerless_texture_functions` extension.
+ *
  * All read-only storage buffers must come after all read-only storage
  * textures in the binding order, in order of how they are bound via
  * `SDL_BindGPUComputeStorageBuffers()`.
@@ -2927,8 +2932,8 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
  * layout(set = 0, binding = 0) uniform sampler2D samplerBoundToSlot0;
  * layout(set = 0, binding = 1) uniform sampler2D samplerBoundToSlot1;
  * // Any read-only storage textures come next in Set 0, in SDL bind slot order
- * layout(set = 0, binding = 2) uniform image2D storageTextureBoundToSlot0;
- * layout(set = 0, binding = 3) uniform image2D storageTextureBoundToSlot1;
+ * layout(set = 0, binding = 2) uniform texture2D storageTextureBoundToSlot0;
+ * layout(set = 0, binding = 3) uniform texture2D storageTextureBoundToSlot1;
  * // Any read-only storage buffers come next in Set 0, in SDL bind slot order
  * layout(set = 0, binding = 4) buffer storageBufferBoundToSlot0 { ... };
  * layout(set = 0, binding = 5) buffer storageBufferBoundToSlot1 { ... };
@@ -3222,6 +3227,11 @@ extern SDL_DECLSPEC SDL_GPUSampler * SDLCALL SDL_CreateGPUSampler(
  * All storage textures must come after all samplers in the binding order, in
  * order of how they are bound via `SDL_Bind*StorageTextures()`.
  *
+ * Read-only storage textures must be declared as sampled images (for example
+ * `texture2D`), not as storage images (for example `image2D`). They are read
+ * with `texelFetch()`, which needs the
+ * `GL_EXT_samplerless_texture_functions` extension.
+ *
  * All storage buffers must come after all storage textures in the binding
  * order, in order of how they are bound via `SDL_Bind*StorageBuffers()`.
  *
@@ -3235,8 +3245,8 @@ extern SDL_DECLSPEC SDL_GPUSampler * SDLCALL SDL_CreateGPUSampler(
  * layout(set = 0, binding = 0) uniform sampler2D samplerBoundToSlot0;
  * layout(set = 0, binding = 1) uniform sampler2D samplerBoundToSlot1;
  * // Any storage textures come next in the set, in SDL bind slot order
- * layout(set = 0, binding = 2) uniform image2D storageTextureBoundToSlot0;
- * layout(set = 0, binding = 3) uniform image2D storageTextureBoundToSlot1;
+ * layout(set = 0, binding = 2) uniform texture2D storageTextureBoundToSlot0;
+ * layout(set = 0, binding = 3) uniform texture2D storageTextureBoundToSlot1;
  * // Any storage buffers come next in the set, in SDL bind slot order
  * layout(set = 0, binding = 4) buffer storageBufferBoundToSlot0 { ... };
  * layout(set = 0, binding = 5) buffer storageBufferBoundToSlot1 { ... };
@@ -3470,6 +3480,11 @@ extern SDL_DECLSPEC SDL_GPUShader * SDLCALL SDL_CreateGPUShader(
  * All storage textures must come after all samplers in the binding order, in
  * order of how they are bound via `SDL_Bind*StorageTextures()`.
  *
+ * Read-only storage textures must be declared as sampled images (for example
+ * `texture2D`), not as storage images (for example `image2D`). They are read
+ * with `texelFetch()`, which needs the
+ * `GL_EXT_samplerless_texture_functions` extension.
+ *
  * All storage buffers must come after all storage textures in the binding
  * order, in order of how they are bound via `SDL_Bind*StorageBuffers()`.
  *
@@ -3483,8 +3498,8 @@ extern SDL_DECLSPEC SDL_GPUShader * SDLCALL SDL_CreateGPUShader(
  * layout(set = 0, binding = 0) uniform sampler2D samplerBoundToSlot0;
  * layout(set = 0, binding = 1) uniform sampler2D samplerBoundToSlot1;
  * // Any readonly storage textures come next in the set, in SDL bind slot order
- * layout(set = 0, binding = 2) uniform image2D storageTextureBoundToSlot0;
- * layout(set = 0, binding = 3) uniform image2D storageTextureBoundToSlot1;
+ * layout(set = 0, binding = 2) uniform texture2D storageTextureBoundToSlot0;
+ * layout(set = 0, binding = 3) uniform texture2D storageTextureBoundToSlot1;
  * // Any readonly storage buffers come next in the set, in SDL bind slot order
  * layout(set = 0, binding = 4) buffer storageBufferBoundToSlot0 { ... };
  * layout(set = 0, binding = 5) buffer storageBufferBoundToSlot1 { ... };

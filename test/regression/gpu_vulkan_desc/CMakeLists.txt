@@ -1,5 +1,6 @@
 add_sdl_regression_test(gpu_vulkan_desc
     SOURCES regress_gpu_vulkan_desc.c
+    DEFINITIONS "SDL_GPU_HEADER=\"${SDL3_SOURCE_DIR}/include/SDL3/SDL_gpu.h\""
     CASES
         shader_binding_order
         pipelines_with_different_write_bindings
@@ -28,4 +29,5 @@ add_sdl_regression_test(gpu_vulkan_desc
         released_resources_without_memory
         cycled_resources_without_memory
         defragmentation_without_memory
+        documented_glsl_declarations
 )
