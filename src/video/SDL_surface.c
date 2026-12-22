@@ -798,6 +798,35 @@ static void SDL_ConvertColorkeyToAlpha(SDL_Surface *surface, bool ignore_alpha)
     SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_BLEND);
 }
 
+/* The same for formats with more than 4 bytes per pixel. A colorkey has 32 bits,
+   so these surfaces can't have one, and the key is a whole pixel instead.
+   The alpha of the key is ignored. */
+static void SDL_ConvertLargeColorkeyToAlpha(SDL_Surface *surface, const Uint8 *key)
+{
+    if (!surface->pixels || !SDL_ISPIXELFORMAT_ALPHA(surface->format)) {
+        return;
+    }
+
+    const int bpp = SDL_BYTESPERPIXEL(surface->format);
+    const int channel_size = bpp / 4;
+    const bool alpha_first = (SDL_PIXELORDER(surface->format) == SDL_ARRAYORDER_ARGB ||
+                              SDL_PIXELORDER(surface->format) == SDL_ARRAYORDER_ABGR);
+    const int alpha_offset = alpha_first ? 0 : 3 * channel_size;
+    const int color_offset = alpha_first ? channel_size : 0;
+
+    Uint8 *row = (Uint8 *)surface->pixels;
+    for (int y = surface->h; y--;) {
+        Uint8 *spot = row;
+        for (int x = surface->w; x--;) {
+            if (SDL_memcmp(spot + color_offset, key + color_offset, 3 * channel_size) == 0) {
+                SDL_memset(spot + alpha_offset, 0, channel_size);
+            }
+            spot += bpp;
+        }
+        row += surface->pitch;
+    }
+}
+
 bool SDL_SetSurfaceColorMod(SDL_Surface *surface, Uint8 r, Uint8 g, Uint8 b)
 {
     int flags;
@@ -2102,6 +2131,11 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
             set_colorkey_by_color = true;
         }
 
+        if (SDL_BYTESPERPIXEL(surface->format) > sizeof(surface->map.info.colorkey)) {
+            // The colorkey can't match any pixel of this surface
+            set_colorkey_by_color = false;
+        }
+
         if (set_colorkey_by_color) {
             SDL_Surface *tmp;
             SDL_Surface *tmp2;
@@ -2118,6 +2152,13 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
                 SDL_SetSurfacePalette(tmp, surface->palette);
             }
 
+            // Convert the colorkey the same way as the pixels
+            SDL_SetSurfaceColorspace(tmp, src_colorspace);
+            if (src_properties && !SDL_CopyProperties(src_properties, SDL_GetSurfaceProperties(tmp))) {
+                SDL_DestroySurface(tmp);
+                goto error;
+            }
+
             SDL_FillSurfaceRect(tmp, NULL, surface->map.info.colorkey);
 
             tmp->map.info.flags &= ~SDL_COPY_COLORKEY;
@@ -2129,19 +2170,23 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
                 goto error;
             }
 
-            // Get the converted colorkey
-            SDL_memcpy(&converted_colorkey, tmp2->pixels, tmp2->fmt->bytes_per_pixel);
+            if (tmp2->fmt->bytes_per_pixel > sizeof(converted_colorkey)) {
+                SDL_ConvertLargeColorkeyToAlpha(convert, (const Uint8 *)tmp2->pixels);
+            } else {
+                // Get the converted colorkey
+                SDL_memcpy(&converted_colorkey, tmp2->pixels, tmp2->fmt->bytes_per_pixel);
+
+                // Set the converted colorkey on the new surface
+                SDL_SetSurfaceColorKey(convert, true, converted_colorkey);
+
+                // This is needed when converting for 3D texture upload
+                if (convert_colorkey) {
+                    SDL_ConvertColorkeyToAlpha(convert, true);
+                }
+            }
 
             SDL_DestroySurface(tmp);
             SDL_DestroySurface(tmp2);
-
-            // Set the converted colorkey on the new surface
-            SDL_SetSurfaceColorKey(convert, true, converted_colorkey);
-
-            // This is needed when converting for 3D texture upload
-            if (convert_colorkey) {
-                SDL_ConvertColorkeyToAlpha(convert, true);
-            }
         }
     }
 

@@ -1861,6 +1861,91 @@ static int SDLCALL surface_testCompleteSurfaceConversion(void *arg)
 }
 
 /**
+ * Tests converting surfaces with a colorkey to and from formats that are too large for a colorkey
+ */
+static int SDLCALL surface_testConvertColorkeyWideFormat(void *arg)
+{
+    const SDL_PixelFormat src_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565
+    };
+    const SDL_Colorspace src_colorspaces[] = {
+        SDL_COLORSPACE_SRGB, SDL_COLORSPACE_SRGB_LINEAR
+    };
+    const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_RGB48, SDL_PIXELFORMAT_BGR48_FLOAT, SDL_PIXELFORMAT_RGB96_FLOAT,
+        SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_ARGB64, SDL_PIXELFORMAT_BGRA64, SDL_PIXELFORMAT_ABGR64,
+        SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_PIXELFORMAT_ARGB64_FLOAT,
+        SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_PIXELFORMAT_ABGR128_FLOAT,
+        SDL_PIXELFORMAT_ARGB8888 /* For comparison, this one is small enough */
+    };
+    SDL_Surface *src, *dst;
+    Uint32 key;
+    float r, g, b, a;
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(src_formats); ++i) {
+        for (j = 0; j < SDL_arraysize(src_colorspaces); ++j) {
+            src = SDL_CreateSurface(2, 1, src_formats[i]);
+            SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface()");
+            if (!src) {
+                return TEST_ABORTED;
+            }
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (src, src_colorspaces[j]));
+            CHECK_FUNC(SDL_WriteSurfacePixel, (src, 0, 0, 0x80, 0x00, 0xff, 0xff));
+            CHECK_FUNC(SDL_WriteSurfacePixel, (src, 1, 0, 0x00, 0xff, 0x00, 0xff));
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, SDL_MapSurfaceRGB(src, 0x80, 0x00, 0xff)));
+
+            for (k = 0; k < SDL_arraysize(dst_formats); ++k) {
+                const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(dst_formats[k]);
+
+                dst = SDL_ConvertSurface(src, dst_formats[k]);
+                SDLTest_AssertCheck(dst != NULL, "Convert %s with colorspace 0x%x to %s",
+                                    SDL_GetPixelFormatName(src_formats[i]), (unsigned int)src_colorspaces[j],
+                                    SDL_GetPixelFormatName(dst_formats[k]));
+                if (!dst) {
+                    continue;
+                }
+                SDLTest_AssertCheck(!SDL_SurfaceHasColorKey(dst), "The converted surface should not have a colorkey");
+
+                CHECK_FUNC(SDL_ReadSurfacePixelFloat, (dst, 0, 0, &r, &g, &b, &a));
+                SDLTest_AssertCheck(a == (has_alpha ? 0.0f : 1.0f), "Alpha of the keyed pixel, expected: %g, got: %g", has_alpha ? 0.0f : 1.0f, a);
+                SDLTest_AssertCheck(r > 0.1f && r < 0.9f && g < 0.001f && b > 0.999f, "Color of the keyed pixel, got: %g,%g,%g", r, g, b);
+
+                CHECK_FUNC(SDL_ReadSurfacePixelFloat, (dst, 1, 0, &r, &g, &b, &a));
+                SDLTest_AssertCheck(r < 0.001f && g > 0.999f && b < 0.001f && a == 1.0f, "Color of the other pixel, expected: 0,1,0,1, got: %g,%g,%g,%g", r, g, b, a);
+                SDL_DestroySurface(dst);
+            }
+            SDL_DestroySurface(src);
+        }
+    }
+
+    /* A colorkey on a surface with such a format doesn't match any pixel */
+    src = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA64);
+    SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface()");
+    if (!src) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_WriteSurfacePixel, (src, 0, 0, 0x00, 0xff, 0x00, 0xff));
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, 0));
+    dst = SDL_DuplicateSurface(src);
+    SDLTest_AssertCheck(dst != NULL, "SDL_DuplicateSurface()");
+    if (dst) {
+        SDLTest_AssertCheck(SDL_memcmp(dst->pixels, src->pixels, 8) == 0, "The duplicate should have the same pixel");
+        SDL_DestroySurface(dst);
+    }
+    dst = SDL_ConvertSurface(src, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "Convert SDL_PIXELFORMAT_RGBA64 to SDL_PIXELFORMAT_XRGB8888");
+    if (dst) {
+        key = 0;
+        SDLTest_AssertCheck(!SDL_GetSurfaceColorKey(dst, &key), "The converted surface should not have a colorkey, got: 0x%.8" SDL_PRIx32, key);
+        SDL_DestroySurface(dst);
+    }
+    SDL_DestroySurface(src);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -3803,6 +3888,10 @@ static const SDLTest_TestCaseReference surfaceTestCompleteSurfaceConversion = {
     surface_testCompleteSurfaceConversion, "surface_testCompleteSurfaceConversion", "Tests surface conversion across all pixel formats", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertColorkeyWideFormat = {
+    surface_testConvertColorkeyWideFormat, "surface_testConvertColorkeyWideFormat", "Tests converting surfaces with a colorkey to formats with more than 4 bytes per pixel.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -3909,6 +3998,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEPixels,
     &surfaceTestSurfaceConversion,
     &surfaceTestCompleteSurfaceConversion,
+    &surfaceTestConvertColorkeyWideFormat,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
