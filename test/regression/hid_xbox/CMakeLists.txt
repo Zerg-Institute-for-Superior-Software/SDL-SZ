@@ -18,4 +18,7 @@ add_sdl_regression_test(hid_xbox
         gip_elite_paddle_held
         gip_elite2_raw_paddle_held
         gip_elite_buttons_without_paddles
+        gip_short_input_report
+        gip_short_guide_message
+        gip_short_elite2_report
 )

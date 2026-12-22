@@ -1720,6 +1720,9 @@ static bool GIP_HandleCommandGuideButtonStatus(
     if (!joystick) {
         return false;
     }
+    if (num_bytes < 2) {
+        return false;
+    }
     if (bytes[1] == VK_LWIN) {
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, (bytes[0] & 0x03) != 0);
     }
@@ -2055,6 +2058,10 @@ static void GIP_HandleGamepadReport(
     }
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
 
+    if (num_bytes < 14) {
+        return;
+    }
+
     axis = bytes[6];
     axis |= bytes[7] << 8;
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
@@ -2338,13 +2345,13 @@ static bool GIP_HandleLLInputReport(
             } else {
                 clear = true;
             }
-        } else if ((attachment->xbe_format == GIP_BTN_FMT_XBE2_4 ||
-            attachment->xbe_format == GIP_BTN_FMT_XBE2_5) &&
-            num_bytes > GIP_BTN_OFFSET_XBE2)
+        } else if (attachment->xbe_format == GIP_BTN_FMT_XBE2_4 ||
+            attachment->xbe_format == GIP_BTN_FMT_XBE2_5)
         {
             int profile_offset = attachment->xbe_format == GIP_BTN_FMT_XBE2_4 ? 15 : 20;
-            if (attachment->last_input[GIP_BTN_OFFSET_XBE2] != bytes[GIP_BTN_OFFSET_XBE2] ||
-                attachment->last_input[profile_offset] != bytes[profile_offset])
+            if (num_bytes > profile_offset &&
+                (attachment->last_input[GIP_BTN_OFFSET_XBE2] != bytes[GIP_BTN_OFFSET_XBE2] ||
+                attachment->last_input[profile_offset] != bytes[profile_offset]))
             {
                 if (bytes[profile_offset] & 3) {
                     clear = true;

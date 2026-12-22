@@ -503,6 +503,84 @@ static void gip_elite_buttons_without_paddles(void)
     }
 }
 
+static void gip_short_input_report(void)
+{
+    /* Triggers in the middle and at a quarter, then the sticks: 10000, 20000, -10000, -20000 */
+    static const Uint8 full[14] = { 0, 0, 0x00, 0x02, 0x00, 0x01, 0x10, 0x27, 0x20, 0x4e, 0xf0, 0xd8, 0xe0, 0xb1 };
+    static const Uint8 cut_off[13] = { 0x10, 0x40, 0x00, 0x01, 0x00, 0x02 };
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+    int i;
+
+    FakeHid_SetFiller(0x7f);
+    SendGIP(GIP_LL_INPUT_REPORT, 0, full, sizeof(full));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), -16384);
+
+    for (i = 0; i < 3; ++i) {
+        if (i == 0) {
+            SendGIP(GIP_LL_INPUT_REPORT, 0, cut_off, 6);
+        } else if (i == 1) {
+            /* In fragments, the message is in a buffer of its own size */
+            SendGIPPacket(GIP_LL_INPUT_REPORT, GIP_FLAG_FRAGMENT | GIP_FLAG_INIT_FRAG, 6, 6, cut_off, 6);
+            SendGIPPacket(GIP_LL_INPUT_REPORT, GIP_FLAG_FRAGMENT, 0, 6, NULL, 0);
+            SDL_UpdateJoysticks();
+        } else {
+            /* Only the last byte of the sticks is missing */
+            SendGIP(GIP_LL_INPUT_REPORT, 0, cut_off, 13);
+        }
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK));
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), -16384);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0);
+
+        /* The Y axes of the sticks point the other way */
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 10000);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTY), -20001);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), -10000);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 19999);
+    }
+}
+
+static void gip_short_guide_message(void)
+{
+    static const Uint8 guide_down[2] = { 1, 0x5b };
+    static const Uint8 guide_up[2] = { 0, 0x5b };
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+
+    /* The second byte is the key */
+    FakeHid_SetFiller(0x5b);
+    SendGIP(GIP_CMD_GUIDE_BUTTON, SYSTEM, guide_down, 1);
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
+
+    SendGIP(GIP_CMD_GUIDE_BUTTON, SYSTEM, guide_down, 2);
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
+    SendGIP(GIP_CMD_GUIDE_BUTTON, SYSTEM, guide_up, 2);
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
+}
+
+static void gip_short_elite2_report(void)
+{
+    static const GIPController controller = {
+        0x045e, 0x0b00, 5, 21, "Windows.Xbox.Input.Gamepad", { &GUID_IController, &GUID_IGamepad, &GUID_IEliteButtons }
+    };
+    const int paddle = 11;
+    SDL_Joystick *joystick = OpenGIPController(&controller);
+    Uint8 report[47] = { 0 };
+
+    report[14] = 0x01;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(SDL_GetJoystickButton(joystick, paddle));
+
+    /* The byte with the profile is missing, and the next one looks like a profile without paddles */
+    FakeHid_SetFiller(1);
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, 20);
+    CHECK(SDL_GetJoystickButton(joystick, paddle));
+
+    report[20] = 1;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(!SDL_GetJoystickButton(joystick, paddle));
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -649,6 +727,9 @@ static const RegressionCase cases[] = {
     { "gip_elite_paddle_held", gip_elite_paddle_held },
     { "gip_elite2_raw_paddle_held", gip_elite2_raw_paddle_held },
     { "gip_elite_buttons_without_paddles", gip_elite_buttons_without_paddles },
+    { "gip_short_input_report", gip_short_input_report },
+    { "gip_short_guide_message", gip_short_guide_message },
+    { "gip_short_elite2_report", gip_short_elite2_report },
     { NULL, NULL }
 };
 
