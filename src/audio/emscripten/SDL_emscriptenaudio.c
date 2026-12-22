@@ -221,7 +221,12 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
 
         MAIN_THREAD_EM_ASM({
             var SDL3 = Module['SDL3'];
+            var audio_recording = SDL3.audio_recording;
             var have_microphone = function(stream) {
+                if (SDL3.audio_recording !== audio_recording) {  // the device was closed before the user approved use.
+                    stream.getAudioTracks().forEach(track => track.stop());
+                    return;
+                }
                 //console.log('SDL audio recording: we have a microphone! Replacing silence callback.');
                 if (SDL3.audio_recording.silenceTimer !== undefined) {
                     clearInterval(SDL3.audio_recording.silenceTimer);

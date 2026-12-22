@@ -146,8 +146,42 @@ async function closeMicrophone() {
     check('microphone after closing the device', stream.track.readyState, 'ended');
 }
 
+async function microphoneAllowedAfterClose() {
+    const page = new AudioPage();
+
+    page.open(true);
+    page.close(true);
+    check('number of timers', page.timers.size, 0);
+    let stream = await page.allowMicrophone();
+    check('microphone after closing the device', stream.track.readyState, 'ended');
+
+    // The answer to the first question must not affect the device that has been opened since then
+    page.open(true);
+    page.close(true);
+    page.open(false);
+    page.open(true);
+    stream = await page.allowMicrophone();
+    check('microphone of the closed device', stream.track.readyState, 'ended');
+    check('number of timers', page.timers.size, 1);
+    stream = await page.allowMicrophone();
+    check('microphone of the open device', stream.track.readyState, 'live');
+    check('number of timers', page.timers.size, 0);
+    page.close(true);
+    check('microphone after closing the device', stream.track.readyState, 'ended');
+    page.close(false);
+
+    // Only playback is open when the user answers
+    page.open(true);
+    page.close(true);
+    page.open(false);
+    stream = await page.allowMicrophone();
+    check('microphone during playback', stream.track.readyState, 'ended');
+    page.close(false);
+}
+
 const CASES = {
     close_microphone: closeMicrophone,
+    microphone_allowed_after_close: microphoneAllowedAfterClose,
 };
 
 async function runCase(name) {
