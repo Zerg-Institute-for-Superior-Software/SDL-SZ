@@ -330,7 +330,9 @@ void VITA_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_free(data);
 
     window->internal = NULL;
-    Vita_Window = NULL;
+    if (Vita_Window == window) {
+        Vita_Window = NULL;
+    }
 }
 
 bool VITA_HasScreenKeyboardSupport(SDL_VideoDevice *_this)

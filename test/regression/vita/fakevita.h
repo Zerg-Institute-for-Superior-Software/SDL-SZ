@@ -18,8 +18,11 @@
 
 typedef int SceUID;
 typedef unsigned int SceUInt;
+typedef int32_t SceInt32;
+typedef uint32_t SceUInt32;
 typedef int SceBool;
 typedef float SceFloat;
+typedef uint16_t SceWChar16;
 
 #define SCE_FALSE 0
 #define SCE_TRUE  1
@@ -61,6 +64,8 @@ typedef enum
 extern int sceAppUtilInit(SceAppUtilInitParam *init_param, SceAppUtilBootParam *boot_param);
 extern int sceAppUtilShutdown(void);
 extern int sceAppUtilSystemParamGetInt(SceSystemParamId id, int *value);
+
+extern int sceSysmoduleLoadModule(int id);
 
 /* The clock */
 
@@ -148,6 +153,117 @@ extern int sceMotionSetAngleThreshold(SceFloat threshold);
 extern int sceMotionSetDeadband(SceBool enabled);
 extern int sceMotionSetTiltCorrection(SceBool enabled);
 extern int sceMotionGetSensorState(SceMotionSensorState *states, int num_states);
+
+/* Keyboards and mice */
+
+#define SCE_HID_MAX_REPORT 16
+
+typedef struct
+{
+    unsigned char modifiers[2]; /* [1] has the state of the LEDs */
+    unsigned char keycodes[6];
+    uint64_t timestamp;
+} SceHidKeyboardReport;
+
+typedef struct
+{
+    unsigned char buttons;
+    int16_t rel_x;
+    int16_t rel_y;
+    int8_t wheel;
+    int8_t tilt;
+    uint64_t timestamp;
+} SceHidMouseReport;
+
+extern int sceHidKeyboardEnumerate(int *handles, int count);
+extern int sceHidKeyboardRead(SceUInt32 handle, SceHidKeyboardReport *reports[], int num_reports);
+extern int sceHidMouseEnumerate(int *handles, int count);
+extern int sceHidMouseRead(SceUInt32 handle, SceHidMouseReport *reports[], int num_reports);
+
+/* Touch */
+
+enum
+{
+    SCE_TOUCH_PORT_FRONT,
+    SCE_TOUCH_PORT_BACK,
+    SCE_TOUCH_PORT_MAX_NUM
+};
+
+typedef enum
+{
+    SCE_TOUCH_SAMPLING_STATE_STOP,
+    SCE_TOUCH_SAMPLING_STATE_START
+} SceTouchSamplingState;
+
+typedef struct
+{
+    int16_t minAaX, minAaY;
+    int16_t maxAaX, maxAaY;
+    uint8_t minForce, maxForce;
+} SceTouchPanelInfo;
+
+typedef struct
+{
+    uint8_t id;
+    uint8_t force;
+    int16_t x, y;
+} SceTouchReport;
+
+typedef struct
+{
+    SceUInt32 reportNum;
+    SceTouchReport report[8];
+} SceTouchData;
+
+extern int sceTouchSetSamplingState(SceUInt32 port, SceTouchSamplingState state);
+extern int sceTouchEnableTouchForce(SceUInt32 port);
+extern int sceTouchDisableTouchForce(SceUInt32 port);
+extern int sceTouchGetPanelInfo(SceUInt32 port, SceTouchPanelInfo *info);
+extern int sceTouchPeek(SceUInt32 port, SceTouchData *data, SceUInt32 count);
+
+/* The dialog to enter text */
+
+typedef enum
+{
+    SCE_COMMON_DIALOG_STATUS_NONE,
+    SCE_COMMON_DIALOG_STATUS_RUNNING,
+    SCE_COMMON_DIALOG_STATUS_FINISHED
+} SceCommonDialogStatus;
+
+#define SCE_IME_TYPE_DEFAULT                   0
+#define SCE_IME_DIALOG_MAX_TEXT_LENGTH         2048
+#define SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR 1
+#define SCE_IME_DIALOG_BUTTON_ENTER            2
+
+typedef struct
+{
+    SceUInt32 supportedLanguages;
+    SceBool languagesForced;
+    SceUInt32 type;
+    SceUInt32 option;
+    SceUInt32 textBoxMode;
+    const SceWChar16 *title;
+    SceUInt32 maxTextLength; /* without the terminator */
+    SceWChar16 *initialText;
+    SceWChar16 *inputTextBuffer;
+} SceImeDialogParam;
+
+typedef struct
+{
+    SceInt32 button;
+} SceImeDialogResult;
+
+extern void sceImeDialogParamInit(SceImeDialogParam *param);
+extern int sceImeDialogInit(const SceImeDialogParam *param);
+extern SceCommonDialogStatus sceImeDialogGetStatus(void);
+extern int sceImeDialogGetResult(SceImeDialogResult *result);
+extern int sceImeDialogTerm(void);
+
+/* Power saving */
+
+#define SCE_KERNEL_POWER_TICK_DEFAULT 0
+
+extern int sceKernelPowerTick(int type);
 
 /* Threads */
 

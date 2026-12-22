@@ -11,11 +11,19 @@ foreach(header
     psp2/apputil.h
     psp2/audioin.h
     psp2/audioout.h
+    psp2/ctrl.h
+    psp2/display.h
+    psp2/hid.h
+    psp2/ime_dialog.h
     psp2/kernel/error.h
+    psp2/kernel/processmgr.h
     psp2/kernel/threadmgr.h
+    psp2/message_dialog.h
     psp2/motion.h
     psp2/rtc.h
+    psp2/sysmodule.h
     psp2/system_param.h
+    psp2/touch.h
     psp2/types.h
 )
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vitasdk/${header}" CONTENT "#include \"fakevita.h\"\n")
@@ -107,3 +115,22 @@ add_psp_regression_test(time
     CASES
         to_date_time
 )
+
+if(SDL_DUMMYVIDEO)
+    add_vita_regression_test(video
+        SOURCES
+            regress_vita_video.c
+            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitakeyboard.c"
+            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitamessagebox.c"
+            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitamouse.c"
+            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitatouch.c"
+            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitavideo.c"
+        DEFINITIONS
+            SDL_VIDEO_DRIVER_VITA=1
+            VITA_bootstrap=DUMMY_bootstrap # Take the place of the dummy driver
+        CASES
+            second_window
+    )
+    # The driver has u"" strings, and SDL_egl_c.h repeats typedefs of the EGL headers
+    set_target_properties(regress_vita_video PROPERTIES C_STANDARD 11)
+endif()
