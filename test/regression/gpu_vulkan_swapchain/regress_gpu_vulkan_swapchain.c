@@ -244,9 +244,71 @@ static void released_fence_in_use(void)
     SDL_Quit();
 }
 
+/* A window that has no size gets a new swapchain when it has one again */
+static void minimized_window(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    fake_queue.acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+
+    fake_queue.minimized = true;
+    fake_queue.acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
+    CHECK_INT(PresentFrame(device, window), FRAME_SKIPPED);
+    CHECK_INT(PresentFrame(device, window), FRAME_SKIPPED);
+    fake_queue.minimized = false;
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(fake.num_errors, 0);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+/* Everything that creates a new swapchain can fail, and then the next frame tries it again */
+static void failed_swapchain_recreation(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    int cause;
+
+    for (cause = 0; cause < 3; ++cause) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        fake.failing_function = "vkCreateSwapchainKHR";
+        switch (cause) {
+        case 0:
+            fake_queue.acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
+            CHECK_INT(PresentFrame(device, window), FRAME_FAILED);
+            break;
+        case 1:
+            CHECK(!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC));
+            break;
+        default:
+            CHECK(!SDL_SetGPUAllowedFramesInFlight(device, 3));
+            break;
+        }
+        CHECK_INT(PresentFrame(device, window), FRAME_FAILED);
+        fake.failing_function = NULL;
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        CHECK_INT(fake.num_errors, 0);
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
+    { "minimized_window", minimized_window },
+    { "failed_swapchain_recreation", failed_swapchain_recreation },
     { NULL, NULL }
 };
 

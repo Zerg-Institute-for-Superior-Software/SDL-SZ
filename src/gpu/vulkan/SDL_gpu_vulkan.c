@@ -11370,6 +11370,9 @@ static Uint32 VULKAN_INTERNAL_RecreateSwapchain(
 #else
     VULKAN_INTERNAL_DestroySwapchainImage(renderer, windowData);
 #endif
+
+    // Until this succeeds there is nothing to render to, so the next acquire has to try it again
+    windowData->needsSwapchainRecreate = true;
     return VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
 }
 

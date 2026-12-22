@@ -3,4 +3,6 @@ add_sdl_regression_test(gpu_vulkan_swapchain
     CASES
         recreation_during_cleanup
         released_fence_in_use
+        minimized_window
+        failed_swapchain_recreation
 )
