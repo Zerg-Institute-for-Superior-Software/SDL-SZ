@@ -188,12 +188,33 @@ static void preedit_insert_text(void)
     EndComposition();
 }
 
+/* The highlighting stays with the characters that it is for. */
+static void preedit_delete_text(void)
+{
+    const XIMFeedback feedback[] = { XIMUnderline, XIMUnderline, XIMUnderline, XIMReverse, XIMUnderline };
+    const XIMFeedback underline[] = { XIMUnderline };
+
+    StartComposition();
+    DrawText(0, 0, 5, "abcde", feedback, 5);
+    CHECK_EDITING("abcde", 3, 1);
+    Draw(0, 1, 4, NULL);
+    CHECK_EDITING("bcde", 2, 1);
+    DrawText(0, 2, 1, "f", underline, 1);
+    CHECK_EDITING("fde", 1, 1);
+    Draw(2, 1, 2, NULL);
+    CHECK_EDITING("fd", 1, 1);
+    Draw(1, 1, 1, NULL);
+    CHECK_EDITING("f", 1, 0);
+    EndComposition();
+}
+
 static const RegressionCase cases[] = {
     { "preedit_empty_text", preedit_empty_text },
     { "preedit_highlight_only", preedit_highlight_only },
     { "preedit_text_without_feedback", preedit_text_without_feedback },
     { "preedit_after_input_method_quit", preedit_after_input_method_quit },
     { "preedit_insert_text", preedit_insert_text },
+    { "preedit_delete_text", preedit_delete_text },
     { NULL, NULL }
 };
 

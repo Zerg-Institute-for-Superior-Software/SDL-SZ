@@ -692,7 +692,7 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
 
         if (end > start) {
             SDL_memmove((char *)start, end, SDL_strlen(end) + 1);
-            if ((chg_first + chg_length) > data->preedit_length) {
+            if ((chg_first + chg_length) < data->preedit_length) {
                 SDL_memmove(&data->preedit_feedback[chg_first], &data->preedit_feedback[chg_first + chg_length], (data->preedit_length - chg_first - chg_length) * sizeof(*data->preedit_feedback));
             }
         }
