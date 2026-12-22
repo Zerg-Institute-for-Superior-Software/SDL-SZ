@@ -959,10 +959,8 @@ static bool X11Toolkit_ShouldFlipUI(void)
     }
     for (i = 0; i < SDL_arraysize(rtl_locales); ++i) {
         if (SDL_startswith(current_locales[0]->language, rtl_locales[i].language)) {
-            if (!rtl_locales[i].country) {
+            if (!rtl_locales[i].country || SDL_startswith(current_locales[0]->country, rtl_locales[i].country)) {
                 return true;
-            } else {
-                return SDL_startswith(current_locales[0]->country, rtl_locales[i].country);
             }
         }
     }
