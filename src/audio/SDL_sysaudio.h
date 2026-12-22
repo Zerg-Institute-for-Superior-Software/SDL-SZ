@@ -386,6 +386,9 @@ struct SDL_AudioDevice
 
     // All logical devices associated with this physical device.
     SDL_LogicalAudioDevice *logical_devices;
+
+    // Logical devices that a callback closed while `processing` was true. The audio thread frees them when it's done. This list uses `prev`, as `next` still leads the audio thread to the other devices.
+    SDL_LogicalAudioDevice *closed_logical_devices;
 };
 
 typedef struct AudioBootStrap

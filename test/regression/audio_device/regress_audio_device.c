@@ -1366,6 +1366,114 @@ static void set_channel_map_during_iterate(void)
     }
 }
 
+static SDL_AudioDeviceID open_ids[3];  /* the audio thread uses the last one first */
+static const char *ids_to_close;
+
+static void CloseDevicesInCallback(void)
+{
+    while (*ids_to_close) {
+        SDL_CloseAudioDevice(open_ids[*ids_to_close++ - '0']);
+    }
+}
+
+static void SDLCALL CloseDevicesInStreamCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    CloseDevicesInCallback();
+}
+
+static void SDLCALL CloseDevicesInPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    CloseDevicesInCallback();
+}
+
+static void SDLCALL CountPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    ++*(int *)userdata;
+}
+
+/* Callbacks can close logical devices, as long as another one still uses the hardware. */
+static void close_device_in_callback(void)
+{
+    static const struct
+    {
+        int caller;  /* the callback belongs to this device */
+        const char *close;
+    } tests[] = {
+        { 0, "" }, { 2, "2" }, { 1, "1" }, { 0, "0" }, { 2, "1" }, { 0, "2" }, { 2, "21" }, { 2, "12" }, { 1, "10" }, { 1, "12" }, { 0, "01" }
+    };
+    static Uint8 data[256 * 1024];
+    int expected = 0;
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests) * 6; ++i) {
+        const int caller = tests[i / 6].caller;
+        const char *close = tests[i / 6].close;
+        const bool recording = (i & 1) != 0;
+        const bool close_in_postmix = (i % 6) / 2 == 1;
+        const bool count_postmix = (i % 6) / 2 == 2;
+        int available[SDL_arraysize(open_ids)];
+        int num_postmix[SDL_arraysize(open_ids)] = { 0, 0, 0 };
+        SDL_AudioStream *streams[SDL_arraysize(open_ids)];
+        SDL_AudioDevice *device;
+
+        printf("%s #%d of device %d closes '%s'\n", recording ? "recording" : "playback", (i % 6) / 2, caller, close);
+        StartAudio();
+        device = recording ? microphone : speakers;
+        for (j = 0; j < SDL_arraysize(open_ids); ++j) {
+            open_ids[j] = SDL_OpenAudioDevice(device->instance_id, NULL);
+            REQUIRE(open_ids[j]);
+            streams[j] = CreateStream();
+            if (!recording) {
+                CHECK(SDL_PutAudioStreamData(streams[j], data, sizeof(data)));
+            }
+            CHECK(SDL_BindAudioStream(open_ids[j], streams[j]));
+            if (count_postmix) {
+                CHECK(SDL_SetAudioPostmixCallback(open_ids[j], CountPostmix, &num_postmix[j]));
+            }
+        }
+        if (close_in_postmix) {
+            CHECK(SDL_SetAudioPostmixCallback(open_ids[caller], CloseDevicesInPostmix, NULL));
+        } else if (recording) {
+            CHECK(SDL_SetAudioStreamPutCallback(streams[caller], CloseDevicesInStreamCallback, NULL));
+        } else {
+            CHECK(SDL_SetAudioStreamGetCallback(streams[caller], CloseDevicesInStreamCallback, NULL));
+        }
+
+        for (j = 0; j < SDL_arraysize(open_ids); ++j) {
+            available[j] = SDL_GetAudioStreamAvailable(streams[j]);
+        }
+        ids_to_close = close;
+        CHECK(recording ? SDL_RecordingAudioThreadIterate(device) : SDL_PlaybackAudioThreadIterate(device));
+        CHECK(*ids_to_close == '\0');
+        for (j = 0; j < SDL_arraysize(open_ids); ++j) {
+            const bool closed = SDL_strchr(close, '0' + j) != NULL;
+
+            CHECK_INT(SDL_GetAudioStreamDevice(streams[j]), closed ? 0 : open_ids[j]);
+            CHECK(SDL_ResumeAudioDevice(open_ids[j]) == !closed);
+            if (!closed) {
+                /* the others don't miss anything */
+                CHECK(SDL_GetAudioStreamAvailable(streams[j]) != available[j]);
+                CHECK_INT(num_postmix[j], count_postmix ? 1 : 0);
+            } else if (j < caller) {
+                /* it was closed before it was its turn */
+                CHECK_INT(SDL_GetAudioStreamAvailable(streams[j]), available[j]);
+                CHECK_INT(num_postmix[j], 0);
+            } else if (j == caller && !recording) {
+                /* the callback of the stream was before the postmix */
+                CHECK_INT(num_postmix[j], 0);
+            }
+        }
+        CHECK(recording ? SDL_RecordingAudioThreadIterate(device) : SDL_PlaybackAudioThreadIterate(device));
+        SDL_Quit();
+        CHECK_INT(hardware.num_open, 0);
+
+        if (i == 0) {
+            expected = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -1387,6 +1495,7 @@ static const RegressionCase cases[] = {
     { "bind_stream_twice", bind_stream_twice },
     { "change_format_during_quit", change_format_during_quit },
     { "set_channel_map_during_iterate", set_channel_map_during_iterate },
+    { "close_device_in_callback", close_device_in_callback },
     { NULL, NULL }
 };
 

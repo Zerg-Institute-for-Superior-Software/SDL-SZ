@@ -640,7 +640,24 @@ static void DestroyLogicalAudioDevice(SDL_LogicalAudioDevice *logdev)
         SDL_DestroyProperties(logdev->props);
     }
 
-    SDL_free(logdev);
+    if (logdev->physical_device->processing) {  // we hold the lock, so this is a callback in the audio thread, which still needs `logdev`.
+        logdev->bound_streams = NULL;
+        logdev->postmix = NULL;
+        logdev->prev = logdev->physical_device->closed_logical_devices;
+        logdev->physical_device->closed_logical_devices = logdev;
+    } else {
+        SDL_free(logdev);
+    }
+}
+
+// the audio thread calls this, with the device lock held, when it doesn't use the logical devices anymore.
+static void FreeClosedLogicalAudioDevices(SDL_AudioDevice *device)
+{
+    while (device->closed_logical_devices) {
+        SDL_LogicalAudioDevice *logdev = device->closed_logical_devices;
+        device->closed_logical_devices = logdev->prev;
+        SDL_free(logdev);
+    }
 }
 
 static void FreePhysicalAudioDevice(SDL_AudioDevice *device)
@@ -1406,6 +1423,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
         }
 
         device->processing = false;
+        FreeClosedLogicalAudioDevices(device);
         if (AudioDeviceCanUseSimpleCopy(device) != device->simple_copy) {
             UpdateAudioStreamFormatsPhysical(device);  // a callback changed something, switch over for the next buffer.
         }
@@ -1552,6 +1570,7 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
             }
 
             device->processing = false;
+            FreeClosedLogicalAudioDevices(device);
             UpdateAudioStreamFormatsPhysical(device);  // if a callback changed something, switch over for the next buffer.
         }
     }
