@@ -222,10 +222,49 @@ static void field_sizes(void)
     SDL_SetAssertionHandler(NULL, NULL);
 }
 
+static void field_bounds(void)
+{
+    static const Uint8 bytes[5] = { 0x12, 0x34, 0x56, 0x78, 0x9a };
+    Uint8 *report = (Uint8 *)SDL_malloc(2);
+    Uint32 value;
+
+    REQUIRE(report != NULL);
+    report[0] = 0x12;
+    report[1] = 0x34;
+
+    /* The controller sent less than its descriptor says */
+    value = 1;
+    CHECK(!SDL_ReadReportData(report, 2, 8, 16, &value));
+    CHECK_INT(value, 0);
+    value = 1;
+    CHECK(!SDL_ReadReportData(report, 2, 9, 8, &value));
+    CHECK_INT(value, 0);
+    CHECK(!SDL_ReadReportData(report, 2, 16, 1, &value));
+    CHECK(!SDL_ReadReportData(report, 0, 0, 1, &value));
+    CHECK(SDL_ReadReportData(report, 2, 0, 16, &value));
+    CHECK_INT(value, 0x3412);
+    CHECK(SDL_ReadReportData(report, 2, 9, 7, &value));
+    CHECK_INT(value, 0x1a);
+    SDL_free(report);
+
+    /* A field can be in one byte more than it needs for its size */
+    CHECK(SDL_ReadReportData(bytes, sizeof(bytes), 7, 10, &value));
+    CHECK_INT(value, 0x068);
+    CHECK(SDL_ReadReportData(bytes, sizeof(bytes), 2, 32, &value));
+    CHECK_INT(value, 0x9e158d04);
+    CHECK(SDL_ReadReportData(bytes, sizeof(bytes), 8, 32, &value));
+    CHECK_INT(value, 0x9a785634);
+
+    /* This doesn't fit into the value */
+    CHECK(!SDL_ReadReportData(bytes, sizeof(bytes), 0, 33, &value));
+    CHECK(!SDL_ReadReportData(bytes, sizeof(bytes), 0, 40, &value));
+}
+
 static const RegressionCase cases[] = {
     { "huge_usage_range", huge_usage_range },
     { "huge_reports", huge_reports },
     { "field_sizes", field_sizes },
+    { "field_bounds", field_bounds },
     { NULL, NULL }
 };
 

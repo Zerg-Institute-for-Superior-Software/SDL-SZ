@@ -568,17 +568,21 @@ void SDL_DestroyDescriptor(SDL_ReportDescriptor *descriptor)
 
 bool SDL_ReadReportData(const Uint8 *data, size_t size, int bit_offset, int bit_size, Uint32 *value)
 {
-    int offset = (bit_offset / 8);
-    if ((size_t)offset >= size) {
-        *value = 0;
+    *value = 0;
+    if (bit_size > 32) {
+        return SDL_SetError("Report field is too big");
+    }
+
+    const size_t offset = (bit_offset / 8);
+    const int shift = (bit_offset % 8);
+    const size_t length = (shift + bit_size + 7) / 8;
+    if (offset + length > size) {
         return SDL_SetError("Out of bounds reading report data");
     }
 
-    *value = ReadValue(data + offset, (bit_size + 7) / 8);
-
-    int shift = (bit_offset % 8);
-    if (shift > 0) {
-        *value >>= shift;
+    *value = ReadValue(data + offset, SDL_min(length, 4)) >> shift;
+    if (length > 4) {
+        *value |= (Uint32)data[offset + 4] << (32 - shift);
     }
 
     if (bit_size < 32) {
