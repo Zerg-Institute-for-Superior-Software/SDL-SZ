@@ -41,3 +41,11 @@ add_n3ds_regression_test(time
     CASES
         to_date_time
 )
+
+if(SDL_DUMMYVIDEO)
+    add_n3ds_regression_test(video
+        SOURCES regress_n3ds_video.c
+        CASES
+            format_change
+    )
+endif()

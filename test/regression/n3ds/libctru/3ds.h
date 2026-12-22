@@ -21,6 +21,8 @@
 
 typedef Uint8 u8;
 typedef Sint16 s16;
+typedef Uint16 u16;
+typedef Uint32 u32;
 typedef Uint64 u64;
 typedef Sint32 Result;
 
@@ -48,6 +50,56 @@ static inline Result CFGU_GetRegionCanadaUSA(u8 *value)
 
 /* In milliseconds since 1900, this is January 1, 2000 */
 static inline u64 osGetTime(void) { return SDL_UINT64_C(3155673600000); }
+
+/* The screens. They are mounted sideways, so their width is the height for the user. */
+
+#define GSP_SCREEN_WIDTH         240
+#define GSP_SCREEN_HEIGHT_TOP    400
+#define GSP_SCREEN_HEIGHT_BOTTOM 320
+
+typedef enum
+{
+    GFX_TOP,
+    GFX_BOTTOM
+} gfxScreen_t;
+
+typedef enum
+{
+    GFX_LEFT,
+    GFX_RIGHT
+} gfx3dSide_t;
+
+typedef enum
+{
+    GSP_RGBA8_OES,
+    GSP_BGR8_OES,
+    GSP_RGB565_OES,
+    GSP_RGB5_A1_OES,
+    GSP_RGBA4_OES
+} GSPGPU_FramebufferFormat;
+
+typedef struct
+{
+    GSPGPU_FramebufferFormat format;
+    u8 pixels[GSP_SCREEN_WIDTH * GSP_SCREEN_HEIGHT_TOP * 4];
+} FakeScreen;
+
+extern FakeScreen fake_screens[2];
+
+static inline int fake_bytes_per_pixel(GSPGPU_FramebufferFormat format)
+{
+    return (format == GSP_RGBA8_OES) ? 4 : (format == GSP_BGR8_OES) ? 3 : 2;
+}
+
+#define gfxInit(top, bottom, vram) (fake_screens[GFX_TOP].format = (top), fake_screens[GFX_BOTTOM].format = (bottom))
+#define gfxExit()
+
+#define gfxSetScreenFormat(screen, new_format) (fake_screens[screen].format = (new_format))
+#define gfxGetFramebuffer(screen, side, width, height) \
+    (*(width) = GSP_SCREEN_WIDTH, *(height) = ((screen) == GFX_TOP) ? GSP_SCREEN_HEIGHT_TOP : GSP_SCREEN_HEIGHT_BOTTOM, fake_screens[screen].pixels)
+
+static inline Result GSPGPU_FlushDataCache(const void *address, u32 size) { return 0; }
+static inline void gfxScreenSwapBuffers(gfxScreen_t screen, bool has_stereo) {}
 
 /* The user's input */
 
