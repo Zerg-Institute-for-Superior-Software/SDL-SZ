@@ -288,15 +288,16 @@ int hid_winapi_descriptor_reconstruct_pp_data(void *preparsed_data, unsigned cha
 						for (HIDP_REPORT_TYPE rt_idx = 0; rt_idx < NUM_OF_HIDP_REPORT_TYPES; rt_idx++) {
 							// Merge bit range from childs
 							if ((coll_bit_range[child_idx][reportid_idx][rt_idx]->FirstBit != -1) &&
-								(coll_bit_range[collection_node_idx][reportid_idx][rt_idx]->FirstBit > coll_bit_range[child_idx][reportid_idx][rt_idx]->FirstBit)) {
+								((coll_bit_range[collection_node_idx][reportid_idx][rt_idx]->FirstBit == -1) ||
+								 (coll_bit_range[collection_node_idx][reportid_idx][rt_idx]->FirstBit > coll_bit_range[child_idx][reportid_idx][rt_idx]->FirstBit))) {
 								coll_bit_range[collection_node_idx][reportid_idx][rt_idx]->FirstBit = coll_bit_range[child_idx][reportid_idx][rt_idx]->FirstBit;
 							}
 							if (coll_bit_range[collection_node_idx][reportid_idx][rt_idx]->LastBit < coll_bit_range[child_idx][reportid_idx][rt_idx]->LastBit) {
 								coll_bit_range[collection_node_idx][reportid_idx][rt_idx]->LastBit = coll_bit_range[child_idx][reportid_idx][rt_idx]->LastBit;
 							}
-							child_idx = link_collection_nodes[child_idx].NextSibling;
 						}
 					}
+					child_idx = link_collection_nodes[child_idx].NextSibling;
 				}
 			}
 		}

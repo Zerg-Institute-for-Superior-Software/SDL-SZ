@@ -129,8 +129,169 @@ static void write_after_timeout(void)
     ClosePipeDevice(device);
 }
 
+/* A device with 8 bit axes. Windows only tells which collection each of them is in, and where it is in the report. */
+typedef struct FakeCollection
+{
+    USAGE usage;
+    UCHAR type;
+    USHORT parent;
+    USHORT num_children;
+    USHORT first_child;  /* This is the last one in the descriptor */
+    USHORT next_sibling;
+} FakeCollection;
+
+typedef struct FakeAxis
+{
+    USAGE usage;
+    USHORT collection;
+} FakeAxis;
+
+#define USAGE_JOYSTICK  0x04
+#define USAGE_POINTER   0x01
+#define USAGE_COUNTED   0x3A
+#define USAGE_X         0x30
+#define USAGE_Y         0x31
+#define USAGE_Z         0x32
+#define USAGE_RX        0x33
+
+#define PHYSICAL        0x00
+#define APPLICATION     0x01
+#define LOGICAL         0x02
+
+/* The items of a report descriptor */
+#define ITEM_APPLICATION    0x05, 0x01, 0x09, USAGE_JOYSTICK, 0xA1, APPLICATION
+#define ITEM_REPORT_ID(id)  0x85, id
+#define ITEM_LOGICAL        0x09, USAGE_COUNTED, 0xA1, LOGICAL
+#define ITEM_PHYSICAL       0x09, USAGE_POINTER, 0xA1, PHYSICAL
+#define ITEM_AXIS(usage)    0x09, usage, 0x15, 0x00, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02
+#define ITEM_END            0xC0
+
+static void CheckDescriptor(const FakeCollection *collections, int num_collections, const FakeAxis *axes, int num_axes, UCHAR report_id,
+                            const unsigned char *expected, int expected_size)
+{
+    const size_t caps_size = num_axes * sizeof(hid_pp_cap);
+    hidp_preparsed_data *data;
+    hid_pp_link_collection_node *nodes;
+    unsigned char descriptor[256];
+    int i, size;
+
+    data = (hidp_preparsed_data *)SDL_calloc(1, offsetof(hidp_preparsed_data, caps) + caps_size + num_collections * sizeof(*nodes));
+    REQUIRE(data != NULL);
+    SDL_memcpy(data->MagicKey, "HidP KDR", sizeof(data->MagicKey));
+    data->UsagePage = 1;
+    data->Usage = collections[0].usage;
+    data->caps_info[HidP_Input].LastCap = data->caps_info[HidP_Input].NumberOfCaps = (USHORT)num_axes;
+    data->caps_info[HidP_Input].ReportByteLength = (USHORT)(1 + num_axes);
+    data->caps_info[HidP_Output].FirstCap = data->caps_info[HidP_Output].LastCap = (USHORT)num_axes;
+    data->caps_info[HidP_Feature].FirstCap = data->caps_info[HidP_Feature].LastCap = (USHORT)num_axes;
+    data->FirstByteOfLinkCollectionArray = (USHORT)caps_size;
+    data->NumberLinkCollectionNodes = (USHORT)num_collections;
+
+    for (i = 0; i < num_axes; ++i) {
+        const FakeCollection *collection = &collections[axes[i].collection];
+        hid_pp_cap *cap = &data->caps[i];
+
+        cap->UsagePage = 1;
+        cap->ReportID = report_id;
+        cap->ReportSize = 8;
+        cap->ReportCount = 1;
+        cap->BytePosition = (USHORT)(1 + i);
+        cap->BitCount = 8;
+        cap->BitField = 2;
+        cap->NextBytePosition = (USHORT)(2 + i);
+        cap->LinkCollection = axes[i].collection;
+        cap->LinkUsagePage = 1;
+        cap->LinkUsage = collection->usage;
+        cap->IsAbsolute = 1;
+        cap->NotRange.Usage = cap->NotRange.Reserved1 = axes[i].usage;
+        cap->NotRange.DataIndex = cap->NotRange.Reserved4 = (USHORT)i;
+        cap->NotButton.LogicalMax = 127;
+    }
+
+    nodes = (hid_pp_link_collection_node *)((unsigned char *)data->caps + caps_size);
+    for (i = 0; i < num_collections; ++i) {
+        nodes[i].LinkUsagePage = 1;
+        nodes[i].LinkUsage = collections[i].usage;
+        nodes[i].CollectionType = collections[i].type;
+        nodes[i].Parent = collections[i].parent;
+        nodes[i].NumberOfChildren = collections[i].num_children;
+        nodes[i].FirstChild = collections[i].first_child;
+        nodes[i].NextSibling = collections[i].next_sibling;
+    }
+
+    size = hid_winapi_descriptor_reconstruct_pp_data(data, descriptor, sizeof(descriptor));
+    CHECK_INT(size, expected_size);
+    if (size != expected_size || SDL_memcmp(descriptor, expected, expected_size) != 0) {
+        CHECK(!"the descriptor is right");
+        for (i = 0; i < size; ++i) {
+            printf(" %02X", descriptor[i]);
+        }
+        printf("\n");
+    }
+    SDL_free(data);
+}
+
+/* The order of the axes and collections can only be found with the positions of the axes in the inner collections */
+static void descriptor_nested_collections(void)
+{
+#define CHECK_DESCRIPTOR(collections, axes, report_id, expected) \
+    CheckDescriptor(collections, SDL_arraysize(collections), axes, SDL_arraysize(axes), report_id, expected, sizeof(expected))
+    {
+        static const FakeCollection collections[] = {
+            { USAGE_JOYSTICK, APPLICATION, 0, 1, 1, 0 },
+            { USAGE_COUNTED, LOGICAL, 0, 0, 0, 0 }
+        };
+        static const FakeAxis axes[] = { { USAGE_X, 0 }, { USAGE_Y, 1 }, { USAGE_Z, 0 } };
+        static const unsigned char expected[] = {
+            ITEM_APPLICATION, ITEM_AXIS(USAGE_X), ITEM_LOGICAL, ITEM_AXIS(USAGE_Y), ITEM_END, ITEM_AXIS(USAGE_Z), ITEM_END
+        };
+        CHECK_DESCRIPTOR(collections, axes, 0, expected);
+    }
+    {
+        static const FakeCollection collections[] = {
+            { USAGE_JOYSTICK, APPLICATION, 0, 1, 1, 0 },
+            { USAGE_COUNTED, LOGICAL, 0, 1, 2, 0 },
+            { USAGE_POINTER, PHYSICAL, 1, 0, 0, 0 }
+        };
+        static const FakeAxis outer_axis_first[] = { { USAGE_X, 0 }, { USAGE_Y, 2 } };
+        static const unsigned char expected_first[] = {
+            ITEM_APPLICATION, ITEM_AXIS(USAGE_X), ITEM_LOGICAL, ITEM_PHYSICAL, ITEM_AXIS(USAGE_Y), ITEM_END, ITEM_END, ITEM_END
+        };
+        static const FakeAxis outer_axis_last[] = { { USAGE_Y, 2 }, { USAGE_X, 0 } };
+        static const unsigned char expected_last[] = {
+            ITEM_APPLICATION, ITEM_LOGICAL, ITEM_PHYSICAL, ITEM_AXIS(USAGE_Y), ITEM_END, ITEM_END, ITEM_AXIS(USAGE_X), ITEM_END
+        };
+        static const FakeAxis three_axes[] = { { USAGE_X, 0 }, { USAGE_Z, 1 }, { USAGE_Y, 2 } };
+        static const unsigned char expected_three[] = {
+            ITEM_APPLICATION, ITEM_REPORT_ID(1), ITEM_AXIS(USAGE_X), ITEM_LOGICAL, ITEM_AXIS(USAGE_Z), ITEM_PHYSICAL, ITEM_AXIS(USAGE_Y),
+            ITEM_END, ITEM_END, ITEM_END
+        };
+        CHECK_DESCRIPTOR(collections, outer_axis_first, 0, expected_first);
+        CHECK_DESCRIPTOR(collections, outer_axis_last, 0, expected_last);
+        CHECK_DESCRIPTOR(collections, three_axes, 1, expected_three);
+    }
+    {
+        static const FakeCollection collections[] = {
+            { USAGE_JOYSTICK, APPLICATION, 0, 2, 3, 0 },
+            { USAGE_COUNTED, LOGICAL, 0, 1, 2, 0 },
+            { USAGE_POINTER, PHYSICAL, 1, 0, 0, 0 },
+            { USAGE_COUNTED, LOGICAL, 0, 1, 4, 1 },
+            { USAGE_POINTER, PHYSICAL, 3, 0, 0, 0 }
+        };
+        static const FakeAxis axes[] = { { USAGE_X, 0 }, { USAGE_Y, 2 }, { USAGE_RX, 0 }, { USAGE_Z, 4 } };
+        static const unsigned char expected[] = {
+            ITEM_APPLICATION, ITEM_REPORT_ID(5), ITEM_AXIS(USAGE_X),
+            ITEM_LOGICAL, ITEM_PHYSICAL, ITEM_AXIS(USAGE_Y), ITEM_END, ITEM_END, ITEM_AXIS(USAGE_RX),
+            ITEM_LOGICAL, ITEM_PHYSICAL, ITEM_AXIS(USAGE_Z), ITEM_END, ITEM_END, ITEM_END
+        };
+        CHECK_DESCRIPTOR(collections, axes, 5, expected);
+    }
+#undef CHECK_DESCRIPTOR
+}
+
 static const RegressionCase cases[] = {
     { "write_after_timeout", write_after_timeout },
+    { "descriptor_nested_collections", descriptor_nested_collections },
     { NULL, NULL }
 };
 
