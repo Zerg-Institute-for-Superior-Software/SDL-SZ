@@ -5430,6 +5430,45 @@ static int SDLCALL surface_testRLEColorspace(void *arg)
 }
 
 /**
+ * Tests the colorkey of surfaces with an alpha channel, with and without RLE
+ */
+static int SDLCALL surface_testRLEColorkeyBlend(void *arg)
+{
+    const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565
+    };
+    const SDL_Color background = { 0x00, 0x00, 0x00, 0xFF };
+    /* The alpha of a pixel doesn't matter for the colorkey */
+    const SDL_Color image[5] = {
+        { 0xFF, 0x00, 0x00, 0xFF }, { 0xFF, 0x00, 0xFF, 0xFF }, { 0x00, 0xFF, 0x00, 0x80 }, { 0xFF, 0x00, 0xFF, 0x80 }, { 0x00, 0x00, 0xFF, 0xFF }
+    };
+    const SDL_Color expected[5] = {
+        { 0xFF, 0x00, 0x00, 0xFF }, { 0x00, 0x00, 0x00, 0xFF }, { 0x00, 0x80, 0x00, 0xFF }, { 0x00, 0x00, 0x00, 0xFF }, { 0x00, 0x00, 0xFF, 0xFF }
+    };
+    int i, x;
+
+    for (i = 0; i < SDL_arraysize(dst_formats); ++i) {
+        SDL_Surface *src = SDL_CreateSurface(SDL_arraysize(image), 1, SDL_PIXELFORMAT_ARGB8888);
+        SDL_Surface *dst = SDL_CreateSurface(SDL_arraysize(image), 1, dst_formats[i]);
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create an ARGB8888 surface and a %s surface", SDL_GetPixelFormatName(dst_formats[i]));
+        if (!src || !dst) {
+            return TEST_ABORTED;
+        }
+        for (x = 0; x < SDL_arraysize(image); ++x) {
+            CHECK_FUNC(SDL_WriteSurfacePixel, (src, x, 0, image[x].r, image[x].g, image[x].b, image[x].a));
+        }
+        CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, SDL_MapSurfaceRGB(src, 0xFF, 0x00, 0xFF)));
+        /* RGB565 has 64 levels of green and 32 levels of the other colors */
+        CheckBlitWithRLE(src, dst, background, expected, (dst_formats[i] == SDL_PIXELFORMAT_RGB565) ? 9 : 1, "blend with colorkey");
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -6352,6 +6391,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEColorspace = {
     surface_testRLEColorspace, "surface_testRLEColorspace", "Test blitting RLE surfaces to another colorspace.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEColorkeyBlend = {
+    surface_testRLEColorkeyBlend, "surface_testRLEColorkeyBlend", "Test RLE surfaces with an alpha channel and a colorkey.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -6455,6 +6498,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEAlphaMod8Bit,
     &surfaceTestRLEDestinationAlpha,
     &surfaceTestRLEColorspace,
+    &surfaceTestRLEColorkeyBlend,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestBlitLargePitch,
