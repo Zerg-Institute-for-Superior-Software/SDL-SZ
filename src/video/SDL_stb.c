@@ -590,6 +590,9 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
     int trns_size = 0;
 
     if (SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
+        const bool has_colorkey = SDL_SurfaceHasColorKey(surface);
+        const Uint32 colorkey = surface->map.info.colorkey;
+
         if (!surface->palette) {
             SDL_SetError("Indexed surfaces must have a palette");
             goto done;
@@ -617,6 +620,9 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
             plte[i * 3 + 2] = colors[i].b;
             trns[i] = colors[i].a;
         }
+        if (has_colorkey && colorkey < (Uint32)trns_size) {
+            trns[colorkey] = SDL_ALPHA_TRANSPARENT;
+        }
     } else {
         SDL_PixelFormat format;
         if (SDL_ISPIXELFORMAT_ALPHA(surface->format) || SDL_SurfaceHasColorKey(surface)) {
@@ -624,7 +630,8 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
         } else {
             format = SDL_PIXELFORMAT_RGB24;
         }
-        if (surface->format != format) {
+        // The conversion makes pixels with the colorkey transparent
+        if (surface->format != format || SDL_SurfaceHasColorKey(surface)) {
             surface = SDL_ConvertSurface(surface, format);
             if (!surface) {
                 goto done;

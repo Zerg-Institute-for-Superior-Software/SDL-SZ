@@ -4893,6 +4893,92 @@ static int SDLCALL surface_testSavePNGIndexedColors(void *arg)
 }
 
 /**
+ * Tests that surfaces with a colorkey are saved as PNG with transparent pixels
+ */
+static int SDLCALL surface_testSavePNGColorkey(void *arg)
+{
+    static const struct {
+        SDL_PixelFormat format;
+        int ncolors;            /* The size of the palette, 0 without a palette */
+        Uint32 key;             /* The pixels have the colors 0, 1, 2, ..., this one is transparent */
+        Uint8 alpha;            /* The alpha value of color 1 */
+    } surfaces[] = {
+        { SDL_PIXELFORMAT_RGB24, 0, 1, SDL_ALPHA_OPAQUE },
+        { SDL_PIXELFORMAT_ARGB8888, 0, 3, 100 },
+        { SDL_PIXELFORMAT_RGBA32, 0, 1, SDL_ALPHA_OPAQUE },
+        { SDL_PIXELFORMAT_RGBA32, 0, 3, 100 },
+        { SDL_PIXELFORMAT_INDEX8, 256, 0, SDL_ALPHA_OPAQUE },
+        { SDL_PIXELFORMAT_INDEX8, 256, 1, SDL_ALPHA_OPAQUE },
+        { SDL_PIXELFORMAT_INDEX8, 4, 3, SDL_ALPHA_OPAQUE },
+        { SDL_PIXELFORMAT_INDEX8, 4, 3, 100 },
+        { SDL_PIXELFORMAT_INDEX4MSB, 16, 1, SDL_ALPHA_OPAQUE },
+        { SDL_PIXELFORMAT_INDEX2LSB, 4, 2, SDL_ALPHA_OPAQUE },
+        { SDL_PIXELFORMAT_INDEX1MSB, 2, 1, SDL_ALPHA_OPAQUE },
+        /* The palette was replaced after the colorkey was set, no pixel can have this color */
+        { SDL_PIXELFORMAT_INDEX8, 4, 100, SDL_ALPHA_OPAQUE },
+    };
+    int i, x;
+
+    for (i = 0; i < SDL_arraysize(surfaces); ++i) {
+        const char *name = SDL_GetPixelFormatName(surfaces[i].format);
+        const int ncolors = surfaces[i].ncolors;
+        SDL_Surface *surface = SDL_CreateSurface(4, 1, surfaces[i].format);
+        SDL_Surface *loaded;
+        Uint32 key = surfaces[i].key;
+
+        SDLTest_AssertCheck(surface != NULL, "Verify %s surface is not NULL", name);
+        if (surface == NULL) {
+            return TEST_ABORTED;
+        }
+        if (ncolors == 0) {
+            key = SDL_MapSurfaceRGB(surface, (Uint8)key, (Uint8)key, (Uint8)key);
+        }
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, key));
+        if (ncolors > 0) {
+            SDL_Palette *palette = SDL_CreatePalette(ncolors);
+            SDLTest_AssertCheck(palette != NULL, "Verify palette is not NULL");
+            for (x = 0; x < ncolors; ++x) {
+                SDL_Color color;
+                color.r = color.g = color.b = (Uint8)x;
+                color.a = (x == 1) ? surfaces[i].alpha : SDL_ALPHA_OPAQUE;
+                CHECK_FUNC(SDL_SetPaletteColors, (palette, &color, x, 1));
+            }
+            CHECK_FUNC(SDL_SetSurfacePalette, (surface, palette));
+            SDL_DestroyPalette(palette);
+            for (x = 0; x < surface->w; ++x) {
+                SetIndexedPixel(surface, x, 0, x % ncolors);
+            }
+        } else {
+            for (x = 0; x < surface->w; ++x) {
+                CHECK_FUNC(SDL_WriteSurfacePixel, (surface, x, 0, (Uint8)x, (Uint8)x, (Uint8)x, (x == 1) ? surfaces[i].alpha : SDL_ALPHA_OPAQUE));
+            }
+        }
+
+        BeginMemoryGuards();
+        loaded = SaveAndLoadPNG(surface);
+        EndMemoryGuards();
+        SDLTest_AssertCheck(damaged_guards == 0, "Verify memory, expected: 0 blocks with writes past their end, got: %d", damaged_guards);
+        if (loaded != NULL) {
+            for (x = 0; x < surface->w; ++x) {
+                const Uint8 value = (Uint8)((ncolors > 0) ? (x % ncolors) : x);
+                const Uint8 expected = (value == surfaces[i].key) ? SDL_ALPHA_TRANSPARENT : (value == 1) ? surfaces[i].alpha : SDL_ALPHA_OPAQUE;
+                Uint8 r = 0, g = 0, b = 0, a = 0;
+                CHECK_FUNC(SDL_ReadSurfacePixel, (loaded, x, 0, &r, &g, &b, &a));
+                SDLTest_AssertCheck(a == expected, "Verify alpha of pixel %d of a saved %s surface with %d colors and color %" SDL_PRIu32 " as colorkey, expected: %d, got: %d",
+                                    x, name, ncolors, surfaces[i].key, expected, a);
+                if (expected != SDL_ALPHA_TRANSPARENT) {
+                    SDLTest_AssertCheck(r == value && g == value && b == value, "Verify color of pixel %d, expected: %d,%d,%d, got: %d,%d,%d", x, value, value, value, r, g, b);
+                }
+            }
+            SDL_DestroySurface(loaded);
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7739,6 +7825,10 @@ static const SDLTest_TestCaseReference surfaceTestSavePNGIndexedColors = {
     surface_testSavePNGIndexedColors, "surface_testSavePNGIndexedColors", "Tests that saving indexed surfaces as PNG doesn't change the colors.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSavePNGColorkey = {
+    surface_testSavePNGColorkey, "surface_testSavePNGColorkey", "Tests that surfaces with a colorkey are saved as PNG with transparent pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -8044,6 +8134,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadPNGSmallPalette,
     &surfaceTestLoadPNGStreamPosition,
     &surfaceTestSavePNGIndexedColors,
+    &surfaceTestSavePNGColorkey,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
