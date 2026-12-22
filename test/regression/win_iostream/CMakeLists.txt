@@ -1,0 +1,8 @@
+if(WIN32)
+    add_sdl_regression_test(win_iostream
+        SOURCES regress_win_iostream.c
+        CASES
+            pipe_small_writes
+            disk_short_writes
+    )
+endif()

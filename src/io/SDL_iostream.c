@@ -87,6 +87,7 @@ typedef struct IOStreamWindowsData
     bool writable;
     bool append;
     bool autoclose;
+    bool is_disk;
 } IOStreamWindowsData;
 
 
@@ -187,17 +188,28 @@ static bool windows_flush_write_buffer(IOStreamWindowsData *iodata,
         }
     }
 
-    DWORD bytes;
-    if (!WriteFile(iodata->h, iodata->write_data,
-                   (DWORD)iodata->write_pos, &bytes, NULL)) {
-        if (status) {
-            *status = SDL_IO_STATUS_ERROR;
+    while (iodata->write_pos > 0) {
+        DWORD bytes = 0;
+        if (!WriteFile(iodata->h, iodata->write_data,
+                       (DWORD)iodata->write_pos, &bytes, NULL)) {
+            if (status) {
+                *status = SDL_IO_STATUS_ERROR;
+            }
+            WIN_SetError("Error writing to datastream");
+            return false;
+        } else if (bytes == 0) {
+            if (status) {
+                *status = SDL_IO_STATUS_ERROR;
+            }
+            SDL_SetError("Error writing to datastream");
+            return false;
         }
-        WIN_SetError("Error writing to datastream");
-        return false;
-    }
 
-    iodata->write_pos = 0;
+        // Keep what wasn't written
+        iodata->write_pos -= bytes;
+        SDL_memmove(iodata->write_data, (char *)iodata->write_data + bytes,
+                    iodata->write_pos);
+    }
     return true;
 }
 
@@ -350,8 +362,9 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
         iodata->left = 0;
     }
 
-    // For large writes, flush buffer and write directly
-    if (size >= WRITEBEHIND_BUFFER_SIZE) {
+    // For large writes, flush buffer and write directly.
+    // Pipes and devices may not take all the data, and the app has to know about that right away.
+    if (size >= WRITEBEHIND_BUFFER_SIZE || !iodata->is_disk) {
         if (!windows_flush_write_buffer(iodata, status)) {
             return 0;
         }
@@ -373,7 +386,7 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
             *status = SDL_IO_STATUS_ERROR;
             WIN_SetError("Error writing to datastream");
             return 0;
-        } else if (bytes == 0 && size > 0) {
+        } else if (bytes < size) {
             *status = SDL_IO_STATUS_NOT_READY;
         }
         return bytes;
@@ -455,7 +468,8 @@ SDL_IOStream *SDL_IOFromHandle(HANDLE handle, const char *mode, bool autoclose)
 
     SDL_IOStreamInterface iface;
     SDL_INIT_INTERFACE(&iface);
-    if (GetFileType(handle) == FILE_TYPE_DISK) {
+    iodata->is_disk = (GetFileType(handle) == FILE_TYPE_DISK);
+    if (iodata->is_disk) {
         iface.size = windows_file_size;
         iface.seek = windows_file_seek;
     }
