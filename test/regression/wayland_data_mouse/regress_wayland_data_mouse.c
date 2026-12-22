@@ -845,6 +845,35 @@ static void cursor_images_for_scales(void)
     stop_video();
 }
 
+static void cursor_images_with_equal_sizes(void)
+{
+    static const int counts[] = { 5, 12, 13, 20, 31 };
+    SDL_Window *window = start_cursor_test(NULL);
+    int i, j;
+
+    set_window_scale(2);
+    enter_window(window);
+    for (i = 0; i < (int)SDL_arraysize(counts); ++i) {
+        SDL_Surface *surface = create_image(20, 20);
+        SDL_Cursor *custom;
+
+        for (j = 1; j < counts[i]; ++j) {
+            const int size = (j == counts[i] / 2) ? 40 : 20;
+            SDL_Surface *image = create_image(size, size);
+            CHECK(SDL_AddSurfaceAlternateImage(surface, image));
+            SDL_DestroySurface(image);
+        }
+        custom = SDL_CreateColorCursor(surface, 0, 0);
+        SDL_DestroySurface(surface);
+        REQUIRE(custom != NULL);
+        CHECK(SDL_SetCursor(custom));
+        settle();
+        check_cursor(40, 40, 20);
+        SDL_DestroyCursor(custom);
+    }
+    stop_video();
+}
+
 #ifdef HAVE_TEST_BUS
 
 /* The cursor theme in the settings of the desktop */
@@ -1115,6 +1144,7 @@ static const RegressionCase cases[] = {
     { "theme_without_delays", theme_without_delays },
     { "cursor_with_long_frames", cursor_with_long_frames },
     { "cursor_images_for_scales", cursor_images_for_scales },
+    { "cursor_images_with_equal_sizes", cursor_images_with_equal_sizes },
 #ifdef HAVE_TEST_BUS
     { "change_cursor_theme", change_cursor_theme },
     { "change_animated_cursor_theme", change_animated_cursor_theme },

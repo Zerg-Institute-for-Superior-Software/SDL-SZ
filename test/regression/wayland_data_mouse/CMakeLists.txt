@@ -44,5 +44,6 @@ add_sdl_regression_test(wayland_data_mouse
         theme_without_delays
         cursor_with_long_frames
         cursor_images_for_scales
+        cursor_images_with_equal_sizes
         ${dbus_cases}
 )

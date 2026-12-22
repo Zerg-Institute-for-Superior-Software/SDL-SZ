@@ -588,8 +588,10 @@ static int surface_sort_callback(const void *a, const void *b)
 {
     const SDL_Surface *s1 = *(const SDL_Surface **)a;
     const SDL_Surface *s2 = *(const SDL_Surface **)b;
+    const Sint64 area1 = (Sint64)s1->w * s1->h;
+    const Sint64 area2 = (Sint64)s2->w * s2->h;
 
-    return (s1->w * s1->h) <= (s2->w * s2->h) ? -1 : 1;
+    return (area1 > area2) - (area1 < area2);
 }
 
 static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int frame_count, int hot_x, int hot_y)
