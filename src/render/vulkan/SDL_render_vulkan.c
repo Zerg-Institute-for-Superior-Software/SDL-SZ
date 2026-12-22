@@ -3082,6 +3082,11 @@ static bool VULKAN_CreatePaletteResources(SDL_Renderer *renderer, VULKAN_Palette
     VkFormat format = VULKAN_GetVkImageFormat(SDL_PIXELFORMAT_RGBA32, renderer->output_colorspace);
     VkImageUsageFlags usage = (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     VkComponentMapping imageViewSwizzle = data->identitySwizzle;
+
+    if (!data->device) {
+        return SDL_SetError("Device lost and couldn't be recovered");
+    }
+
     VkResult result = VULKAN_AllocateImage(data, 0, NULL, 256, 1, format, usage, VK_NULL_HANDLE, NULL, &palettedata->image);
     if (result != VK_SUCCESS) {
         SET_ERROR_CODE("VULKAN_AllocateImage()", result);
@@ -3137,9 +3142,6 @@ static bool VULKAN_UpdatePalette(SDL_Renderer *renderer, SDL_TexturePalette *pal
     VULKAN_PaletteData *palettedata = (VULKAN_PaletteData *)palette->internal;
 
     if (palettedata->image.image == VK_NULL_HANDLE) {
-        if (!data->device) {
-            return SDL_SetError("Device lost and couldn't be recovered");
-        }
         if (!VULKAN_CreatePaletteResources(renderer, palettedata)) {
             return false;
         }

@@ -465,6 +465,38 @@ static void render_target_after_device_lost(void)
     DestroyRenderer(renderer);
 }
 
+/* If the device is lost for good, nothing may be created on it any more */
+static void palette_without_device(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *texture = CreateTexture(renderer, SDL_PIXELFORMAT_INDEX8, SDL_TEXTUREACCESS_STATIC, 4, 4);
+    SDL_Palette *palettes[2];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(palettes); ++i) {
+        palettes[i] = SDL_CreatePalette(256);
+        REQUIRE(palettes[i] != NULL);
+    }
+    CHECK(SDL_SetTexturePalette(texture, palettes[0]));
+    DrawRect(renderer, texture, 1.0f, 2.0f);
+    fake_render.lose_device = true;
+    fake.failing_function = "vkCreateDevice";
+    SDL_RenderPresent(renderer);
+    fake.failing_function = NULL;
+    CHECK_INT(GetNumEvents(SDL_EVENT_RENDER_DEVICE_LOST), 1);
+    CHECK(fake.objects == NULL);
+
+    SDL_ClearError();
+    CHECK(!SDL_SetTexturePalette(texture, palettes[1]));
+    CHECK(SDL_strcmp(SDL_GetError(), "Device lost and couldn't be recovered") == 0);
+    CHECK(fake.objects == NULL);
+
+    for (i = 0; i < SDL_arraysize(palettes); ++i) {
+        SDL_DestroyPalette(palettes[i]);
+    }
+    DestroyRenderer(renderer);
+}
+
 /* Memory functions that count the blocks that aren't freed */
 static SDL_malloc_func original_malloc;
 static SDL_calloc_func original_calloc;
@@ -664,6 +696,7 @@ static const RegressionCase cases[] = {
     { "render_target_without_swapchain", render_target_without_swapchain },
     { "semaphores_after_device_lost", semaphores_after_device_lost },
     { "render_target_after_device_lost", render_target_after_device_lost },
+    { "palette_without_device", palette_without_device },
     { "renderer_memory", renderer_memory },
     { "out_of_memory_create", out_of_memory_create },
     { "out_of_memory_swapchain", out_of_memory_swapchain },

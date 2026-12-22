@@ -11,6 +11,7 @@ add_sdl_regression_test(render_vulkan
         render_target_without_swapchain
         semaphores_after_device_lost
         render_target_after_device_lost
+        palette_without_device
         renderer_memory
         out_of_memory_create
         out_of_memory_swapchain
