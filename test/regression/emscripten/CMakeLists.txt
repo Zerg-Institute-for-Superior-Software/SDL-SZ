@@ -21,6 +21,24 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+# The tests of the JavaScript code are skipped without Node.js
+find_program(NODEJS_EXECUTABLE NAMES node nodejs)
+if(NOT NODEJS_EXECUTABLE)
+    set(NODEJS_EXECUTABLE "")
+endif()
+add_sdl_regression_script(emscripten/javascript
+    SCRIPT regress_emscripten_javascript.py
+    ENVIRONMENT
+        "REGRESSION_CC=${CMAKE_C_COMPILER}"
+        "REGRESSION_CFLAGS=${CMAKE_C_FLAGS}"
+        "REGRESSION_INCLUDE_DIRS=$<JOIN:$<TARGET_PROPERTY:SDL3-static,INCLUDE_DIRECTORIES>,:>"
+        "REGRESSION_NODEJS=${NODEJS_EXECUTABLE}"
+    CASES
+        close_microphone
+)
+# There is nothing to compile, but it can be built by name like the other tests
+add_custom_target(regress_emscripten_javascript)
+
 add_emscripten_regression_test(power
     CASES
         percentage

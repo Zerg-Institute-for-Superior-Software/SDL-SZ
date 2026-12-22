@@ -105,7 +105,7 @@ static void EMSCRIPTENAUDIO_CloseDevice(SDL_AudioDevice *device)
             if (SDL3.audio_recording.stream !== undefined) {
                 var tracks = SDL3.audio_recording.stream.getAudioTracks();
                 for (var i = 0; i < tracks.length; i++) {
-                    SDL3.audio_recording.stream.removeTrack(tracks[i]);
+                    tracks[i].stop();
                 }
             }
             if (SDL3.audio_recording.scriptProcessorNode !== undefined) {

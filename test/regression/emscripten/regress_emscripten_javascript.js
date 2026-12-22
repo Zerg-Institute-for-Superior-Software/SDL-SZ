@@ -1,0 +1,157 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+// The test cases for the JavaScript in SDL's C files, see regress_emscripten_javascript.py.
+// The script puts the code from the C files into BLOCKS and calls runCase().
+
+let failures = 0;
+
+function check(what, actual, expected) {
+    actual = JSON.stringify(actual);
+    expected = JSON.stringify(expected);
+    if (actual !== expected) {
+        ++failures;
+        console.log(`check failed: ${what} is ${actual}, expected ${expected}`);
+    }
+}
+
+// Lets the promises that have been resolved call their handlers
+function runPromises() {
+    return new Promise((resolve) => setImmediate(resolve));
+}
+
+// A web page with SDL. "globals" has everything that the JavaScript in the C files can see.
+class Page {
+    constructor(platform, globals) {
+        this.platform = platform;
+        this.globals = { Module: {}, ...globals };
+        this.run('SDL_InitSubSystem', {});
+        this.SDL3 = this.globals.Module.SDL3;
+    }
+
+    // Runs the JavaScript of a C function. If the function has more than one block, "text" selects the
+    // one that contains it. "values" has the values of the C expressions that are passed to JavaScript.
+    run(name, values, text = '') {
+        const blocks = BLOCKS[this.platform].filter((b) => b.function === name && b.code.includes(text));
+        if (blocks.length !== 1) {
+            throw new Error(`${name} has ${blocks.length} blocks with "${text}"`);
+        }
+        const args = {};
+        blocks[0].arguments.forEach((expression, i) => {
+            if (!(expression in values)) {
+                throw new Error(`The value of "${expression}" is missing`);
+            }
+            args[`$${i}`] = values[expression];
+        });
+        const scope = { ...this.globals, ...args };
+        return new Function(...Object.keys(scope), blocks[0].code)(...Object.values(scope));
+    }
+}
+
+//
+// Audio
+//
+
+class FakeTrack {
+    readyState = 'live';
+    stop() { this.readyState = 'ended'; }
+}
+
+class FakeStream {
+    track = new FakeTrack();
+    tracks = [this.track];
+    getTracks() { return [...this.tracks]; }
+    getAudioTracks() { return [...this.tracks]; }
+    removeTrack(track) { this.tracks = this.tracks.filter((t) => t !== track); }
+}
+
+class FakeAudioNode {
+    connect() {}
+    disconnect() {}
+}
+
+class FakeAudioContext {
+    state = 'running';
+    sampleRate = 48000;
+    destination = new FakeAudioNode();
+    createMediaStreamSource() { return new FakeAudioNode(); }
+    createScriptProcessor() { return new FakeAudioNode(); }
+    createBuffer(channels, length) { return { getChannelData: () => new Float32Array(length) }; }
+    close() { this.state = 'closed'; }
+}
+
+class AudioPage extends Page {
+    constructor() {
+        const prompts = [];
+        const timers = new Set();
+        super('wasm32', {
+            AudioContext: FakeAudioContext,
+            autoResumeAudioContext() {},
+            clearInterval: (id) => timers.delete(id),
+            dynCall() {},
+            navigator: {
+                mediaDevices: { getUserMedia: () => new Promise((resolve) => prompts.push(resolve)) },
+                userActivation: { hasBeenActive: true },
+            },
+            setInterval: (callback) => { timers.add(callback); return callback; },
+        });
+        this.prompts = prompts;
+        this.timers = timers;
+    }
+
+    open(recording) {
+        const values = {
+            'device': 1000,
+            'device->recording': recording ? 1 : 0,
+            'device->sample_frames': 2048,
+            'device->spec.channels': 1,
+            'SDL_PlaybackAudioThreadIterate': 100,
+            'SDL_RecordingAudioThreadIterate': 200,
+        };
+        this.run('EMSCRIPTENAUDIO_OpenDevice', values, 'new AudioContext()');
+        this.run('EMSCRIPTENAUDIO_OpenDevice', values, recording ? 'getUserMedia(' : "['createScriptProcessor']");
+    }
+
+    close(recording) {
+        this.run('EMSCRIPTENAUDIO_CloseDevice', { 'device->recording': recording ? 1 : 0 });
+    }
+
+    // The user answers the oldest question for permission
+    async allowMicrophone() {
+        const stream = new FakeStream();
+        this.prompts.shift()(stream);
+        await runPromises();
+        return stream;
+    }
+}
+
+async function closeMicrophone() {
+    const page = new AudioPage();
+
+    page.open(true);
+    check('number of timers', page.timers.size, 1);
+    const stream = await page.allowMicrophone();
+    check('number of timers', page.timers.size, 0);
+    check('microphone while the device is open', stream.track.readyState, 'live');
+    page.close(true);
+    check('microphone after closing the device', stream.track.readyState, 'ended');
+}
+
+const CASES = {
+    close_microphone: closeMicrophone,
+};
+
+async function runCase(name) {
+    await CASES[name]();
+    console.log(`${name}: ${failures ? 'FAILED' : 'passed'}`);
+    process.exitCode = failures ? 1 : 0;
+}
