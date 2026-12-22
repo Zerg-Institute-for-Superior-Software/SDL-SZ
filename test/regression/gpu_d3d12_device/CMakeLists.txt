@@ -8,4 +8,6 @@ add_sdl_regression_test(gpu_d3d12_device
         pipeline_with_all_bindings
         fence_released_early
         fence_of_failed_submission
+        render_to_3d_texture_with_mips
+        compute_to_3d_texture_with_mips
 )

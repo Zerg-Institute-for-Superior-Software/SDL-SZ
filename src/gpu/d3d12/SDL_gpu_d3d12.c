@@ -3708,11 +3708,12 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
                 levelIndex,
                 layerIndex,
                 createinfo->num_levels);
+            Uint32 levelDepth = SDL_max(1u, depth >> levelIndex);
 
             texture->subresources[subresourceIndex].parent = texture;
             texture->subresources[subresourceIndex].layer = layerIndex;
             texture->subresources[subresourceIndex].level = levelIndex;
-            texture->subresources[subresourceIndex].depth = depth;
+            texture->subresources[subresourceIndex].depth = levelDepth;
             texture->subresources[subresourceIndex].index = subresourceIndex;
 
             texture->subresources[subresourceIndex].rtvHandles = NULL;
@@ -3721,9 +3722,9 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
 
             // Create RTV if needed
             if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
-                texture->subresources[subresourceIndex].rtvHandles = (D3D12StagingDescriptor *)SDL_calloc(depth, sizeof(D3D12StagingDescriptor));
+                texture->subresources[subresourceIndex].rtvHandles = (D3D12StagingDescriptor *)SDL_calloc(levelDepth, sizeof(D3D12StagingDescriptor));
 
-                for (Uint32 depthIndex = 0; depthIndex < depth; depthIndex += 1) {
+                for (Uint32 depthIndex = 0; depthIndex < levelDepth; depthIndex += 1) {
                     D3D12_RENDER_TARGET_VIEW_DESC rtvDesc;
 
                     D3D12_INTERNAL_AssignStagingDescriptorHandle(
@@ -3812,7 +3813,7 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
                     uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
                     uavDesc.Texture3D.MipSlice = levelIndex;
                     uavDesc.Texture3D.FirstWSlice = 0;
-                    uavDesc.Texture3D.WSize = depth;
+                    uavDesc.Texture3D.WSize = levelDepth;
                 } else {
                     uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
                     uavDesc.Texture2D.MipSlice = levelIndex;
@@ -7512,8 +7513,13 @@ static void D3D12_GenerateMipmaps(
     }
 
     // We have to do this one subresource at a time
-    for (Uint32 layerOrDepthIndex = 0; layerOrDepthIndex < container->header.info.layer_count_or_depth; layerOrDepthIndex += 1) {
-        for (Uint32 levelIndex = 1; levelIndex < container->header.info.num_levels; levelIndex += 1) {
+    for (Uint32 levelIndex = 1; levelIndex < container->header.info.num_levels; levelIndex += 1) {
+        Uint32 layerCountOrDepth = container->header.info.layer_count_or_depth;
+        if (container->header.info.type == SDL_GPU_TEXTURETYPE_3D) {
+            layerCountOrDepth = SDL_max(1u, layerCountOrDepth >> levelIndex);
+        }
+
+        for (Uint32 layerOrDepthIndex = 0; layerOrDepthIndex < layerCountOrDepth; layerOrDepthIndex += 1) {
             SDL_GPUBlitInfo blitInfo;
             SDL_zero(blitInfo);
 

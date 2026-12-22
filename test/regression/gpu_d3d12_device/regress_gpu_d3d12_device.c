@@ -562,10 +562,155 @@ static void fence_of_failed_submission(void)
     DestroyDevice(device);
 }
 
+/* The depth of these 3D textures is not a power of 2, and it gets down to 1 before the width does. */
+#define VOLUME_SIZE         8
+#define VOLUME_DEPTH        6
+#define VOLUME_LEVELS       4
+
+static Uint32 GetVolumeDepth(Uint32 level)
+{
+    return SDL_max(1u, (Uint32)VOLUME_DEPTH >> level);
+}
+
+/* Each mip level of a 3D texture has half as many slices as the one before. */
+static void render_to_3d_texture_with_mips(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, VOLUME_SIZE, VOLUME_DEPTH, VOLUME_LEVELS);
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUColorTargetInfo target_info;
+    Uint32 level;
+    Uint32 slice;
+
+    /* An invalid view removes the device, and then nothing works anymore. */
+    REQUIRE(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    for (level = 0; level < VOLUME_LEVELS; ++level) {
+        for (slice = 0; slice < GetVolumeDepth(level); ++slice) {
+            SDL_zero(target_info);
+            target_info.texture = texture;
+            target_info.mip_level = level;
+            target_info.layer_or_depth_plane = slice;
+            target_info.clear_color.r = (level + 1) / 255.0f;
+            target_info.clear_color.g = (slice + 1) / 255.0f;
+            target_info.clear_color.a = 1.0f;
+            target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+            target_info.store_op = SDL_GPU_STOREOP_STORE;
+            SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target_info, 1, NULL));
+        }
+    }
+    REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
+    for (level = 0; level < VOLUME_LEVELS; ++level) {
+        for (slice = 0; slice < GetVolumeDepth(level); ++slice) {
+            CHECK_INT(ReadTexture(device, texture, level, slice), 0xFF000000 | ((slice + 1) << 8) | (level + 1));
+        }
+    }
+
+    /* The mip levels of a texture with a single color have the same color. */
+    for (slice = 0; slice < VOLUME_DEPTH; ++slice) {
+        FillTexture(device, texture, 0, slice, VOLUME_SIZE, 0xFF332211);
+    }
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    SDL_GenerateMipmapsForGPUTexture(commands, texture);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
+    for (level = 0; level < VOLUME_LEVELS; ++level) {
+        for (slice = 0; slice < GetVolumeDepth(level); ++slice) {
+            CHECK_INT(ReadTexture(device, texture, level, slice), 0xFF332211);
+        }
+    }
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const char *source, ShaderResources resources)
+{
+    ID3DBlob *code = CompileShader(source, "cs_5_1");
+    SDL_GPUComputePipelineCreateInfo info;
+    SDL_GPUComputePipeline *pipeline;
+
+    SDL_zero(info);
+    info.code = (const Uint8 *)ID3D10Blob_GetBufferPointer(code);
+    info.code_size = ID3D10Blob_GetBufferSize(code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_DXBC;
+    info.num_samplers = resources.samplers;
+    info.num_readonly_storage_textures = resources.read_textures;
+    info.num_readonly_storage_buffers = resources.read_buffers;
+    info.num_readwrite_storage_textures = resources.write_textures;
+    info.num_readwrite_storage_buffers = resources.write_buffers;
+    info.num_uniform_buffers = resources.uniform_buffers;
+    info.threadcount_x = 1;
+    info.threadcount_y = 1;
+    info.threadcount_z = 1;
+    pipeline = SDL_CreateGPUComputePipeline(device, &info);
+    ID3D10Blob_Release(code);
+    REQUIRE(pipeline != NULL);
+    return pipeline;
+}
+
+static void compute_to_3d_texture_with_mips(void)
+{
+    /* The size of the view is the size of the mip level, but its depth can be different. */
+    static const char source[] =
+        "RWTexture3D<unorm float4> image : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)]\n"
+        "void main(uint3 id : SV_DispatchThreadID)\n"
+        "{\n"
+        "    uint width, height, depth;\n"
+        "    image.GetDimensions(width, height, depth);\n"
+        "    image[id] = float4(width, id.z + 1, depth, 255.0) / 255.0;\n"
+        "}\n";
+    const ShaderResources resources = { 0, 0, 0, 1, 0, 0 };
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, VOLUME_SIZE, VOLUME_DEPTH, VOLUME_LEVELS);
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUStorageTextureReadWriteBinding binding;
+    SDL_GPUComputePass *pass;
+    Uint32 level;
+    Uint32 slice;
+
+    REQUIRE(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+
+    pipeline = CreateComputePipeline(device, source, resources);
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    for (level = 0; level < VOLUME_LEVELS; ++level) {
+        SDL_zero(binding);
+        binding.texture = texture;
+        binding.mip_level = level;
+        pass = SDL_BeginGPUComputePass(commands, &binding, 1, NULL, 0);
+        SDL_BindGPUComputePipeline(pass, pipeline);
+        SDL_DispatchGPUCompute(pass, VOLUME_SIZE >> level, VOLUME_SIZE >> level, GetVolumeDepth(level));
+        SDL_EndGPUComputePass(pass);
+    }
+    REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
+
+    for (level = 0; level < VOLUME_LEVELS; ++level) {
+        for (slice = 0; slice < GetVolumeDepth(level); ++slice) {
+            CHECK_INT(ReadTexture(device, texture, level, slice), 0xFF000000 | (GetVolumeDepth(level) << 16) | ((slice + 1) << 8) | (VOLUME_SIZE >> level));
+        }
+    }
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
     { "fence_of_failed_submission", fence_of_failed_submission },
+    { "render_to_3d_texture_with_mips", render_to_3d_texture_with_mips },
+    { "compute_to_3d_texture_with_mips", compute_to_3d_texture_with_mips },
     { NULL, NULL }
 };
 
