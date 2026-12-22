@@ -336,10 +336,56 @@ static void old_file_location(void)
     VirtualFree(pages, 0, MEM_RELEASE);
 }
 
+static void SDLCALL count_callback(void *userdata, const char * const *files, int filter)
+{
+    int *calls = (int *)userdata;
+
+    (void)filter;
+    ++calls[0];
+    if (!files) {
+        ++calls[1];
+    }
+}
+
+static void old_file_out_of_memory(void)
+{
+    bool failed = true;
+    int errors = 0;
+    int i;
+
+    use_old_dialogs = true;
+    use_failing_allocator();
+
+    /* Let each allocation fail once */
+    for (i = 1; i < 100 && failed; ++i) {
+        int calls[2] = { 0, 0 }; /* all of them, and those that report an error */
+        winArgs args;
+
+        SDL_zero(args);
+        args.callback = count_callback;
+        args.userdata = calls;
+        args.default_file = "a.txt";
+        args.title = "Title";
+
+        dialog_file[0] = L'\0';
+        allocations_until_failure = i;
+        windows_ShowFileDialog(&args);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        CHECK_INT(calls[0], 1);
+        /* There is an error if the dialog wasn't shown */
+        CHECK_INT(calls[1], dialog_file[0] ? 0 : 1);
+        errors += calls[1];
+    }
+    CHECK(errors > 0);
+    CHECK(!failed);
+}
+
 static const RegressionCase cases[] = {
     { "filters_out_of_memory", filters_out_of_memory },
     { "forward_slashes", forward_slashes },
     { "old_file_location", old_file_location },
+    { "old_file_out_of_memory", old_file_out_of_memory },
     { "old_folder_location", old_folder_location },
     { NULL, NULL }
 };

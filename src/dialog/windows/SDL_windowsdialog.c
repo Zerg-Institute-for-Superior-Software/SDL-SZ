@@ -832,10 +832,12 @@ void windows_ShowFileDialog(void *ptr)
 
     /* If SELECTLIST_SIZE is too large, putting filebuffer on the stack might
        cause an overflow */
-    filebuffer = (wchar_t *) SDL_malloc(SELECTLIST_SIZE * sizeof(wchar_t));
-
-    // Necessary for the return code below
-    SDL_memset(filebuffer, 0, SELECTLIST_SIZE * sizeof(wchar_t));
+    // Zeroes are necessary for the return code below
+    filebuffer = (wchar_t *) SDL_calloc(SELECTLIST_SIZE, sizeof(wchar_t));
+    if (!filebuffer) {
+        callback(userdata, NULL, -1);
+        return;
+    }
 
     if (default_file && *default_file) {
         /* On Windows 10, 11 and possibly others, lpstrFile can be initialized

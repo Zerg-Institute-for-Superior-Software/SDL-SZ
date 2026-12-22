@@ -5,6 +5,7 @@ if(WIN32)
             filters_out_of_memory
             forward_slashes
             old_file_location
+            old_file_out_of_memory
             old_folder_location
     )
 endif()
