@@ -23,5 +23,6 @@ if(SDL_DUMMYAUDIO)
             NGAGEAUDIO_bootstrap=DUMMYAUDIO_bootstrap
         CASES
             buffer_size
+            out_of_memory
     )
 endif()

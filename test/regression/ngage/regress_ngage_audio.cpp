@@ -35,10 +35,17 @@ typedef union BlockHeader
 static BlockHeader *freed_blocks; /* for leak checkers, these blocks aren't lost */
 static SDL_SpinLock freed_blocks_lock;
 static SDL_AtomicInt overflows;
+static SDL_AtomicInt double_frees;
+static SDL_AtomicInt allocations_left; /* the last one of these fails, 0 for no limit */
 
 static void *SDLCALL checked_calloc(size_t count, size_t size)
 {
-    BlockHeader *header = (BlockHeader *)calloc(1, sizeof(*header) + count * size + GUARD_SIZE);
+    BlockHeader *header;
+
+    if (SDL_GetAtomicInt(&allocations_left) > 0 && SDL_AddAtomicInt(&allocations_left, -1) == 1) {
+        return NULL;
+    }
+    header = (BlockHeader *)calloc(1, sizeof(*header) + count * size + GUARD_SIZE);
     if (!header) {
         return NULL;
     }
@@ -59,13 +66,16 @@ static void SDLCALL checked_free(void *memory)
         const Uint8 *guard = (const Uint8 *)memory + header->info.size;
         int i;
 
+        if (SDL_SetAtomicInt(&header->info.freed, 1)) {
+            SDL_AddAtomicInt(&double_frees, 1);
+            return;
+        }
         for (i = 0; i < GUARD_SIZE; ++i) {
             if (guard[i] != GUARD_BYTE) {
                 SDL_AddAtomicInt(&overflows, 1);
                 break;
             }
         }
-        SDL_SetAtomicInt(&header->info.freed, 1);
         memset(memory, 0, header->info.size);
         SDL_LockSpinlock(&freed_blocks_lock);
         header->info.next = freed_blocks;
@@ -183,8 +193,37 @@ static void buffer_size(void)
     }
 }
 
+static void out_of_memory(void)
+{
+    SDL_AudioDeviceID device = 0;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(checked_malloc, checked_calloc, checked_realloc, checked_free));
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "N-Gage", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_AUDIO));
+    for (i = 1; !device; ++i) {
+        REQUIRE(i < 100);
+        printf("allocation %d fails\n", i);
+        SDL_ClearError();
+        SDL_SetAtomicInt(&allocations_left, i);
+        device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        if (SDL_SetAtomicInt(&allocations_left, 0) == 0) {
+            CHECK(device == 0);
+            CHECK(SDL_strcmp(SDL_GetError(), "Out of memory") == 0);
+        } else {
+            CHECK(device != 0);
+        }
+        CHECK_INT(SDL_SetAtomicInt(&double_frees, 0), 0);
+    }
+    CHECK(i > 4); /* the device, its data and two buffers */
+    SDL_CloseAudioDevice(device);
+    SDL_Quit();
+    CHECK_INT(SDL_GetAtomicInt(&double_frees), 0);
+}
+
 static const RegressionCase cases[] = {
     { "buffer_size", buffer_size },
+    { "out_of_memory", out_of_memory },
     { NULL, NULL }
 };
 
