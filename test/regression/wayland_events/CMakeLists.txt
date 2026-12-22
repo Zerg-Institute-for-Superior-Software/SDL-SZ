@@ -28,4 +28,7 @@ add_sdl_regression_test(wayland_events
         key_release_older_than_press
         shift_before_dead_key_release
         shift_while_dead_key_repeats
+        mouse_rect_in_emulated_mode
+        mouse_rect_in_high_dpi_window
+        mouse_rect_in_fractional_window
 )

@@ -196,14 +196,15 @@ static void RemoveTouch(Wayland_Seat *seat, SDL_TouchID id, wl_fixed_t *fx, wl_f
     }
 }
 
+// Get the smallest area in surface coordinates that covers the mouse rect.
 static void GetScaledMouseRect(SDL_Window *window, SDL_Rect *scaled_rect)
 {
     SDL_WindowData *window_data = window->internal;
 
     scaled_rect->x = (int)SDL_floor(window->mouse_rect.x / window_data->pointer_scale.x);
     scaled_rect->y = (int)SDL_floor(window->mouse_rect.y / window_data->pointer_scale.y);
-    scaled_rect->w = (int)SDL_ceil(window->mouse_rect.w / window_data->pointer_scale.x);
-    scaled_rect->h = (int)SDL_ceil(window->mouse_rect.h / window_data->pointer_scale.y);
+    scaled_rect->w = (int)SDL_ceil((window->mouse_rect.x + window->mouse_rect.w) / window_data->pointer_scale.x) - scaled_rect->x;
+    scaled_rect->h = (int)SDL_ceil((window->mouse_rect.y + window->mouse_rect.h) / window_data->pointer_scale.y) - scaled_rect->y;
 }
 
 static Uint64 AdjustEventTimestampBase(Uint64 nsTimestamp)
@@ -3501,28 +3502,34 @@ void Wayland_UpdatePointerGrab(Wayland_Seat *seat)
 
                 /* Some compositors will only confine the pointer to an arbitrary region if the pointer
                  * is already within the confinement area when it is created. Warp the pointer to the
-                 * closest point within the confinement zone if outside.
+                 * closest point within the confinement zone if outside. The last motion and warp positions
+                 * are in window coordinates, as is the unscaled mouse rect.
                  */
-                if (!SDL_PointInRect(&seat->pointer.last_motion, &scaled_mouse_rect)) {
+                if (!SDL_PointInRect(&seat->pointer.last_motion, &window->mouse_rect)) {
                     /* Warp the pointer to the closest point within the confinement zone if outside,
                      * The confinement region will be created when a true position event is received.
                      */
                     int closest_x = seat->pointer.last_motion.x;
                     int closest_y = seat->pointer.last_motion.y;
 
-                    if (closest_x < scaled_mouse_rect.x) {
-                        closest_x = scaled_mouse_rect.x;
-                    } else if (closest_x >= scaled_mouse_rect.x + scaled_mouse_rect.w) {
-                        closest_x = (scaled_mouse_rect.x + scaled_mouse_rect.w) - 1;
+                    if (closest_x < window->mouse_rect.x) {
+                        closest_x = window->mouse_rect.x;
+                    } else if (closest_x >= window->mouse_rect.x + window->mouse_rect.w) {
+                        closest_x = (window->mouse_rect.x + window->mouse_rect.w) - 1;
                     }
 
-                    if (closest_y < scaled_mouse_rect.y) {
-                        closest_y = scaled_mouse_rect.y;
-                    } else if (closest_y >= scaled_mouse_rect.y + scaled_mouse_rect.h) {
-                        closest_y = (scaled_mouse_rect.y + scaled_mouse_rect.h) - 1;
+                    if (closest_y < window->mouse_rect.y) {
+                        closest_y = window->mouse_rect.y;
+                    } else if (closest_y >= window->mouse_rect.y + window->mouse_rect.h) {
+                        closest_y = (window->mouse_rect.y + window->mouse_rect.h) - 1;
                     }
 
-                    Wayland_WarpMouse(seat, w, closest_x, closest_y);
+                    /* Aim for the center of the pixel in scaled windows, as converting the position to surface
+                     * coordinates and back can round it down to the previous pixel, which is outside again.
+                     */
+                    const float offset_x = w->pointer_scale.x != 1.0 ? 0.5f : 0.0f;
+                    const float offset_y = w->pointer_scale.y != 1.0 ? 0.5f : 0.0f;
+                    Wayland_WarpMouse(seat, w, closest_x + offset_x, closest_y + offset_y);
                 }
             }
 

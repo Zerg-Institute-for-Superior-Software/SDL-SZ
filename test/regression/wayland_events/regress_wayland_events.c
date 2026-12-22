@@ -21,14 +21,17 @@
 
 /* Optional protocols, compiled into SDL */
 extern const struct wl_interface wl_data_device_manager_interface;
+extern const struct wl_interface wp_fractional_scale_manager_v1_interface;
 extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface xdg_activation_v1_interface;
+extern const struct wl_interface zwp_pointer_constraints_v1_interface;
 extern const struct wl_interface zwp_primary_selection_device_manager_v1_interface;
 extern const struct wl_interface zwp_text_input_manager_v3_interface;
 extern const struct wl_interface zwp_pointer_gestures_v1_interface;
 extern const struct wl_interface zwp_tablet_manager_v2_interface;
 extern const struct wl_interface zwp_tablet_tool_v2_interface;
 extern const struct wl_interface zwp_tablet_v2_interface;
+extern const struct wl_interface zxdg_output_manager_v1_interface;
 
 #if defined(__SANITIZE_ADDRESS__)
 #define HAVE_ASAN
@@ -984,6 +987,188 @@ static void shift_while_dead_key_repeats(void)
     stop_video();
 }
 
+/* The requests that confine and warp the pointer, in surface coordinates */
+static SDL_Rect last_region, confine_region;
+static int confine_requests, warp_requests;
+static double warp_x, warp_y;
+static bool warp_pending;
+
+static void watch_pointer_constraints(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(interface, "wl_region") == 0 && strcmp(request, "add") == 0) {
+        last_region.x = args[0].i;
+        last_region.y = args[1].i;
+        last_region.w = args[2].i;
+        last_region.h = args[3].i;
+    } else if (strcmp(request, "confine_pointer") == 0) {
+        confine_region = last_region;
+        ++confine_requests;
+    } else if (strcmp(request, "set_cursor_position_hint") == 0) {
+        warp_x = wl_fixed_to_double(args[0].f);
+        warp_y = wl_fixed_to_double(args[1].f);
+        warp_pending = true;
+        ++warp_requests;
+    } else if (warp_pending && strcmp(interface, "zwp_locked_pointer_v1") == 0 && strcmp(request, "destroy") == 0) {
+        /* The end of the lock moves the pointer to the position in the hint */
+        SendEvent(FindObject("wl_pointer", 0), "motion", CompositorTime(), warp_x, warp_y);
+        SendEvent(FindObject("wl_pointer", 0), "frame");
+        warp_pending = false;
+    }
+}
+
+static void check_confine_region(int x, int y, int w, int h)
+{
+    CHECK_INT(confine_requests, 1);
+    CHECK_INT(confine_region.x, x);
+    CHECK_INT(confine_region.y, y);
+    CHECK_INT(confine_region.w, w);
+    CHECK_INT(confine_region.h, h);
+}
+
+static void check_warp(double x, double y)
+{
+    CHECK_INT(warp_requests, 1);
+    CHECK(warp_x == x);
+    CHECK(warp_y == y);
+    CHECK(warp_x >= confine_region.x && warp_x < confine_region.x + confine_region.w);
+    CHECK(warp_y >= confine_region.y && warp_y < confine_region.y + confine_region.h);
+}
+
+/* Moves the pointer to a position of the surface and confines it. */
+static void set_mouse_rect(SDL_Window *window, double x, double y, const SDL_Rect *rect)
+{
+    CHECK(SDL_SetWindowMouseRect(window, NULL));
+    settle();
+    LockCompositor();
+    SendEvent(FindObject("wl_pointer", 0), "motion", CompositorTime(), x, y);
+    SendEvent(FindObject("wl_pointer", 0), "frame");
+    UnlockCompositor();
+    settle();
+
+    LockCompositor();
+    confine_requests = 0;
+    warp_requests = 0;
+    SetRequestHook(watch_pointer_constraints);
+    UnlockCompositor();
+    CHECK(SDL_SetWindowMouseRect(window, rect));
+    settle();
+}
+
+/* Creates a window with keyboard and pointer focus. */
+static SDL_Window *start_with_pointer_constraints(void)
+{
+    SDL_Window *window;
+
+    AddGlobal(&zwp_pointer_constraints_v1_interface, 1);
+    AddSeat("seat0", SEAT_POINTER | SEAT_KEYBOARD, 8);
+    start_video();
+    window = create_window(320, 240);
+    LockCompositor();
+    keyboard_enter(FindObject("wl_keyboard", 0), get_surface(window));
+    pointer_enter(FindObject("wl_pointer", 0), get_surface(window), 10.0, 10.0);
+    UnlockCompositor();
+    settle();
+    return window;
+}
+
+static void mouse_rect_in_emulated_mode(void)
+{
+    static const SDL_Rect rect = { 600, 250, 200, 150 };
+    SDL_DisplayMode mode;
+    SDL_Window *window;
+    float x, y;
+
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddGlobal(&zxdg_output_manager_v1_interface, 3);
+    window = start_with_pointer_constraints();
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), 1280, 720, 0.0f, false, &mode));
+    REQUIRE(mode.w == 1280 && mode.h == 720);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(SDL_SyncWindow(window));
+
+    /* The surface is 1920x1080, so window coordinates are 2/3 of the ones that the compositor uses. */
+    set_mouse_rect(window, 1050.0, 510.0, &rect);
+    SDL_GetMouseState(&x, &y);
+    CHECK_INT(SDL_lroundf(x), 700);
+    CHECK_INT(SDL_lroundf(y), 340);
+    check_confine_region(900, 375, 300, 225);
+    CHECK_INT(warp_requests, 0);
+
+    set_mouse_rect(window, 300.0, 150.0, &rect);
+    check_confine_region(900, 375, 300, 225);
+    check_warp(900.75, 375.75);
+
+    set_mouse_rect(window, 1800.0, 900.0, &rect);
+    check_confine_region(900, 375, 300, 225);
+    check_warp(1199.25, 599.25);
+
+    stop_video();
+}
+
+static void mouse_rect_in_high_dpi_window(void)
+{
+    static const SDL_Rect rect = { 11, 21, 100, 90 };
+    SDL_Window *window;
+    float x, y;
+
+    AddGlobal(&wp_fractional_scale_manager_v1_interface, 1);
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddGlobal(&zxdg_output_manager_v1_interface, 3);
+    SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, "1");
+    window = start_with_pointer_constraints();
+    LockCompositor();
+    SendEvent(FindObject("wp_fractional_scale_v1", 0), "preferred_scale", 240u); /* 200% */
+    UnlockCompositor();
+    settle();
+
+    /* The window has pixel coordinates, two for each unit of the compositor. */
+    set_mouse_rect(window, 50.0, 50.0, &rect);
+    SDL_GetMouseState(&x, &y);
+    CHECK_INT(SDL_lroundf(x), 100);
+    CHECK_INT(SDL_lroundf(y), 100);
+    check_confine_region(5, 10, 51, 46);
+    CHECK_INT(warp_requests, 0);
+
+    set_mouse_rect(window, 150.0, 110.0, &rect);
+    check_confine_region(5, 10, 51, 46);
+    check_warp(55.25, 55.25);
+
+    set_mouse_rect(window, 1.0, 1.0, &rect);
+    check_confine_region(5, 10, 51, 46);
+    check_warp(5.75, 10.75);
+
+    stop_video();
+}
+
+/* Most window coordinates have no exact equivalent on the surface here, and the compositor only knows the rounded ones. */
+static void mouse_rect_in_fractional_window(void)
+{
+    static const SDL_Rect rect = { 101, 53, 100, 90 };
+    SDL_Window *window;
+    float x, y;
+
+    AddGlobal(&wp_fractional_scale_manager_v1_interface, 1);
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddGlobal(&zxdg_output_manager_v1_interface, 3);
+    SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, "1");
+    window = start_with_pointer_constraints();
+    LockCompositor();
+    SendEvent(FindObject("wp_fractional_scale_v1", 0), "preferred_scale", 180u); /* 150% */
+    UnlockCompositor();
+    settle();
+
+    /* The position that the compositor reports after the warp is inside of the rect, so there is nothing left to do. */
+    set_mouse_rect(window, 10.0, 10.0, &rect);
+    settle();
+    CHECK_INT(warp_requests, 1);
+    SDL_GetMouseState(&x, &y);
+    CHECK_INT(SDL_floorf(x), 101);
+    CHECK_INT(SDL_floorf(y), 53);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -999,6 +1184,9 @@ static const RegressionCase cases[] = {
     { "key_release_older_than_press", key_release_older_than_press },
     { "shift_before_dead_key_release", shift_before_dead_key_release },
     { "shift_while_dead_key_repeats", shift_while_dead_key_repeats },
+    { "mouse_rect_in_emulated_mode", mouse_rect_in_emulated_mode },
+    { "mouse_rect_in_high_dpi_window", mouse_rect_in_high_dpi_window },
+    { "mouse_rect_in_fractional_window", mouse_rect_in_fractional_window },
     { NULL, NULL }
 };
 
