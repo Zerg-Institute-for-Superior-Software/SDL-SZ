@@ -40,6 +40,7 @@ if(SDL_DUMMYVIDEO)
             format_change
             surface_leak
             cursor_colors
+            window_size
     )
 endif()
 

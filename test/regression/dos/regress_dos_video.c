@@ -652,6 +652,75 @@ static void cursor_colors(void)
     }
 }
 
+static void check_window_size(SDL_Window *window, int w, int h)
+{
+    int window_w, window_h;
+
+    SDL_GetWindowSize(window, &window_w, &window_h);
+    CHECK_INT(window_w, w);
+    CHECK_INT(window_h, h);
+    check_current_mode(w, h);
+    check_drawing(window);
+}
+
+/* A fullscreen window has the size of its mode, other windows get a mode for their new size */
+static void window_size(void)
+{
+    static const struct
+    {
+        int w, h, expected_w, expected_h;
+    } tests[] = {
+        { 800, 600, 800, 600 },
+        { 640, 480, 640, 480 },
+        { 700, 500, 800, 600 },
+        { 640, 400, 640, 480 },
+        { 1280, 720, 800, 600 },
+    };
+    SDL_DisplayMode mode;
+    const SDL_DisplayMode *window_mode;
+    SDL_Window *window;
+    SDL_Event event;
+    int i;
+
+    init_video(true, true);
+
+    printf("fullscreen window\n");
+    window = SDL_CreateWindow("", 640, 480, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), 800, 600, 0.0f, false, &mode));
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    check_window_size(window, 800, 600);
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        printf("%dx%d\n", tests[i].w, tests[i].h);
+        CHECK(SDL_SetWindowSize(window, tests[i].w, tests[i].h));
+        check_window_size(window, 800, 600);
+        window_mode = SDL_GetWindowFullscreenMode(window);
+        REQUIRE(window_mode != NULL);
+        CHECK_INT(window_mode->w, 800);
+        CHECK_INT(window_mode->h, 600);
+    }
+    SDL_DestroyWindow(window);
+
+    printf("hidden window\n");
+    window = SDL_CreateWindow("", 640, 480, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    check_window_size(window, 640, 480);
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        printf("%dx%d\n", tests[i].w, tests[i].h);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        CHECK(SDL_SetWindowSize(window, tests[i].w, tests[i].h));
+        REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_RESIZED) == 1);
+        CHECK_INT(event.window.data1, tests[i].expected_w);
+        CHECK_INT(event.window.data2, tests[i].expected_h);
+        check_window_size(window, tests[i].expected_w, tests[i].expected_h);
+    }
+    CHECK(SDL_ShowWindow(window));
+    check_window_size(window, 800, 600);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
     { "window_larger_than_modes", window_larger_than_modes },
@@ -659,6 +728,7 @@ static const RegressionCase cases[] = {
     { "format_change", format_change },
     { "surface_leak", surface_leak },
     { "cursor_colors", cursor_colors },
+    { "window_size", window_size },
     { NULL, NULL }
 };
 
