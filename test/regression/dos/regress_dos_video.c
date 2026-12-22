@@ -721,6 +721,44 @@ static void window_size(void)
     SDL_Quit();
 }
 
+/* There is no desktop, so a window covers the screen even if it isn't fullscreen */
+static void leave_fullscreen(void)
+{
+    static const struct
+    {
+        int w, h, mode_w, mode_h;
+    } tests[] = {
+        { 640, 480, 640, 480 },
+        { 800, 600, 800, 600 },
+        { 640, 480, 800, 600 },
+        { 800, 600, 640, 480 },
+    };
+    int i, j;
+
+    init_video(true, true);
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_DisplayMode mode;
+        SDL_Window *window = SDL_CreateWindow("", tests[i].w, tests[i].h, 0);
+
+        printf("window %dx%d, mode %dx%d\n", tests[i].w, tests[i].h, tests[i].mode_w, tests[i].mode_h);
+        REQUIRE(window != NULL);
+        REQUIRE(SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), tests[i].mode_w, tests[i].mode_h, 0.0f, false, &mode));
+        CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+        check_window_size(window, tests[i].mode_w, tests[i].mode_h);
+        for (j = 0; j < 2; ++j) {
+            CHECK(SDL_SetWindowFullscreen(window, false));
+            CHECK(!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+            check_window_size(window, tests[i].w, tests[i].h);
+
+            CHECK(SDL_SetWindowFullscreen(window, true));
+            CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+            check_window_size(window, tests[i].mode_w, tests[i].mode_h);
+        }
+        SDL_DestroyWindow(window);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
     { "window_larger_than_modes", window_larger_than_modes },
@@ -729,6 +767,7 @@ static const RegressionCase cases[] = {
     { "surface_leak", surface_leak },
     { "cursor_colors", cursor_colors },
     { "window_size", window_size },
+    { "leave_fullscreen", leave_fullscreen },
     { NULL, NULL }
 };
 

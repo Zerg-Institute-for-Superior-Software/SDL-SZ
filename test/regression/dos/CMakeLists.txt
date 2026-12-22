@@ -41,6 +41,7 @@ if(SDL_DUMMYVIDEO)
             surface_leak
             cursor_colors
             window_size
+            leave_fullscreen
     )
 endif()
 
