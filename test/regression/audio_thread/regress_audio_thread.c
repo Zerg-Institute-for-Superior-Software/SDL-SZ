@@ -34,6 +34,7 @@ static SDL_AudioDevice *recording_devices[2];
 static int num_open_devices;
 static int hardware_channels;  /* if not zero, the hardware can't do anything else */
 static int hardware_sample_frames;  /* if not zero, OpenDevice reports this as a format change, like WASAPI */
+static const int *hardware_map;  /* which of SDL's channels each channel of the hardware is, NULL if they are the same */
 
 /* The hardware records the same buffer every time, with a different value in every channel */
 static int RecordedSample(int frame, int channel)
@@ -54,6 +55,8 @@ static bool FAKE_OpenDevice(SDL_AudioDevice *device)
         const SDL_AudioSpec spec = device->spec;
         REQUIRE(SDL_AudioDeviceFormatChangedAlreadyLocked(device, &spec, hardware_sample_frames));
     }
+    SDL_free(device->chmap);
+    device->chmap = SDL_ChannelMapDup(hardware_map, device->spec.channels);
     if (!device->recording) {
         device->hidden->buffer = (Uint8 *)SDL_malloc(device->buffer_size + GUARD_SIZE);
         REQUIRE(device->hidden->buffer != NULL);
@@ -155,19 +158,27 @@ static void CheckRecording(SDL_AudioStream *stream, int channels, float gain)
     }
 }
 
-/* Checks that the hardware plays the same S16 stereo frame during the whole buffer */
+/* The sample that the hardware plays, as S16 */
+static int PlayedSample(const SDL_AudioDevice *device, int index)
+{
+    if (device->spec.format == SDL_AUDIO_F32) {
+        return (int)SDL_lroundf(((const float *)device->hidden->buffer)[index] * 32768.0f);
+    }
+    REQUIRE(device->spec.format == SDL_AUDIO_S16);
+    return ((const Sint16 *)device->hidden->buffer)[index];
+}
+
+/* Checks that the hardware plays the same stereo frame during the whole buffer */
 static void CheckPlayback(SDL_AudioDevice *device, int left, int right)
 {
-    const Sint16 *data = (const Sint16 *)device->hidden->buffer;
     int i;
 
-    CHECK_INT(device->spec.format, SDL_AUDIO_S16);
     CHECK_INT(device->spec.channels, 2);
     for (i = 0; i < device->sample_frames; i++) {
-        if (data[i * 2] != left || data[i * 2 + 1] != right) {
+        if (PlayedSample(device, i * 2) != left || PlayedSample(device, i * 2 + 1) != right) {
             printf("first difference in frame %d\n", i);
-            CHECK_INT(data[i * 2], left);
-            CHECK_INT(data[i * 2 + 1], right);
+            CHECK_INT(PlayedSample(device, i * 2), left);
+            CHECK_INT(PlayedSample(device, i * 2 + 1), right);
             break;
         }
     }
@@ -375,6 +386,54 @@ static void playback_postmix_change_in_callback(void)
     SDL_CloseAudioDevice(playback_id);
     SDL_DestroyAudioStream(music.stream);
     SDL_Quit();
+}
+
+/* Hardware with swapped channels must play a stream that has its own channel map the same way, no matter
+   if the stream is alone or if it is mixed with another one */
+static void playback_channel_map(void)
+{
+    static const int swapped[] = { 1, 0 };
+    static const int maps[][2] = { { 0, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { 0, -1 } };
+    static const SDL_AudioFormat formats[] = { SDL_AUDIO_S16, SDL_AUDIO_F32 };
+    SDL_AudioDevice *device;
+    size_t f, m;
+
+    hardware_map = swapped;
+    for (f = 0; f < SDL_arraysize(formats); f++) {
+        const SDL_AudioSpec spec = { formats[f], 2, 48000 };
+
+        StartAudio();
+        device = playback_devices[0];
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+        REQUIRE(playback_id);
+        CreateSound(&music);
+        CreateSound(&effect);
+        REQUIRE(SDL_BindAudioStream(playback_id, music.stream));
+        SDL_PlaybackAudioThreadIterate(device);
+        CheckPlayback(device, 3000, 1000);
+
+        for (m = 0; m < SDL_arraysize(maps); m++) {
+            const int left = (maps[m][0] < 0) ? 0 : music.frame[maps[m][0]];
+            const int right = (maps[m][1] < 0) ? 0 : music.frame[maps[m][1]];
+
+            printf("%s, map { %d, %d }\n", SDL_GetAudioFormatName(formats[f]), maps[m][0], maps[m][1]);
+            CHECK(SDL_SetAudioStreamOutputChannelMap(music.stream, maps[m], 2));
+            SDL_PlaybackAudioThreadIterate(device);
+            CheckPlayback(device, right, left);
+
+            REQUIRE(SDL_BindAudioStream(playback_id, effect.stream));
+            CHECK(SDL_SetAudioStreamOutputChannelMap(music.stream, maps[m], 2));
+            SDL_PlaybackAudioThreadIterate(device);
+            CheckPlayback(device, right - 400, left + 200);
+            SDL_UnbindAudioStream(effect.stream);
+        }
+
+        SDL_CloseAudioDevice(playback_id);
+        SDL_DestroyAudioStream(music.stream);
+        SDL_DestroyAudioStream(effect.stream);
+        SDL_Quit();
+    }
+    hardware_map = NULL;
 }
 
 /* SDL converts between at most 8 channels, but there is hardware with more */
@@ -611,6 +670,7 @@ static void recording_shared_device(void)
 static const RegressionCase cases[] = {
     { "playback_change_in_callback", playback_change_in_callback },
     { "playback_postmix_change_in_callback", playback_postmix_change_in_callback },
+    { "playback_channel_map", playback_channel_map },
     { "device_channel_count", device_channel_count },
     { "format_change_while_opening", format_change_while_opening },
     { "recording_gain", recording_gain },

@@ -1841,6 +1841,33 @@ static int SDLCALL audio_recordingChannelMapFloat(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that an input channel map doesn't damage data that a postmix callback got as float
+ *
+ * \sa SDL_SetAudioStreamInputChannelMap
+ * \sa SDL_SetAudioPostmixCallback
+ */
+static int SDLCALL audio_recordingChannelMapPostmix(void *arg)
+{
+    static const int left_only[] = { 0, 0 };
+    static const int right_only[] = { 1, 1 };
+    static const int no_map[] = { 0, 1 };
+    static const SDL_AudioFormat formats[] = { SDL_AUDIO_U8, SDL_AUDIO_S16, SDL_AUDIO_S32 };
+    int i;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        audio_checkRecordingChannelMap(formats[i], true, no_map, 2);
+        audio_checkRecordingChannelMap(formats[i], true, left_only, 2);
+        audio_checkRecordingChannelMap(formats[i], true, right_only, 2);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -1942,6 +1969,10 @@ static const SDLTest_TestCaseReference audioTestRecordingChannelMapFloat = {
     audio_recordingChannelMapFloat, "audio_recordingChannelMapFloat", "Record in float format with an input channel map.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestRecordingChannelMapPostmix = {
+    audio_recordingChannelMapPostmix, "audio_recordingChannelMapPostmix", "Record with a postmix callback and an input channel map.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -1951,6 +1982,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest17, &audioTest18,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
+    &audioTestRecordingChannelMapPostmix,
     NULL
 };
 

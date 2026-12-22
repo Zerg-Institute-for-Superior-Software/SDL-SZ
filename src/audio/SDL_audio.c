@@ -1329,8 +1329,8 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                     } else if (br > 0) {  // it's okay if we get less than requested, we mix what we have.
                         // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
                         if (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap)) {
-                            ConvertAudio(br / SDL_AUDIO_FRAMESIZE(device->spec), device->work_buffer, device->spec.format, device->spec.channels, NULL,
-                                         device->work_buffer, device->spec.format, device->spec.channels, device->chmap, NULL, 1.0f);
+                            ConvertAudio(br / SDL_AUDIO_FRAMESIZE(outspec), device->work_buffer, outspec.format, outspec.channels, NULL,
+                                         device->work_buffer, outspec.format, outspec.channels, device->chmap, NULL, 1.0f);
                         }
                         MixFloat32Audio(mix_buffer, (float *) device->work_buffer, br);
                     }
@@ -1449,12 +1449,12 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
 
                 void *output_buffer = device->work_buffer;
                 int output_size = br;
+                SDL_AudioSpec outspec;
+                SDL_copyp(&outspec, &device->spec);
 
                 // I don't know why someone would want a postmix on a recording device, but we offer it for API consistency.
                 if (logdev->postmix || (logdev->gain != 1.0f)) {
                     // move to float format.
-                    SDL_AudioSpec outspec;
-                    SDL_copyp(&outspec, &device->spec);
                     outspec.format = SDL_AUDIO_F32;
                     output_buffer = device->postmix_buffer;
                     const int frames = br / SDL_AUDIO_FRAMESIZE(device->spec);
@@ -1477,8 +1477,8 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
                     // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to stream layout.
                     if (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->src_chmap, device->chmap)) {
                         final_buf = device->mix_buffer;  // this is otherwise unused on recording devices, so it makes convenient scratch space here.
-                        ConvertAudio(output_size / SDL_AUDIO_FRAMESIZE(device->spec), output_buffer, device->spec.format, device->spec.channels, NULL,
-                                     final_buf, device->spec.format, device->spec.channels, stream->src_chmap, NULL, 1.0f);
+                        ConvertAudio(output_size / SDL_AUDIO_FRAMESIZE(outspec), output_buffer, outspec.format, outspec.channels, NULL,
+                                     final_buf, outspec.format, outspec.channels, stream->src_chmap, NULL, 1.0f);
                     }
 
                     /* this will hold a lock on `stream` while putting. We don't explicitly lock the streams
