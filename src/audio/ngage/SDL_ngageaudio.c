@@ -42,6 +42,12 @@ static bool NGAGEAUDIO_OpenDevice(SDL_AudioDevice *device)
     }
     device->hidden = phdata;
 
+    device->spec.format = SDL_AUDIO_S16LE;
+    device->spec.channels = 1;
+    device->spec.freq = 8000;
+
+    SDL_UpdatedAudioDeviceFormat(device);
+
     phdata->buffer[0] = SDL_calloc(1, device->buffer_size);
     phdata->buffer[1] = SDL_calloc(1, device->buffer_size);
     if (!phdata->buffer[0] || !phdata->buffer[1])
@@ -56,12 +62,6 @@ static bool NGAGEAUDIO_OpenDevice(SDL_AudioDevice *device)
     phdata->fill_index = 0;
 
     devptr = device;
-
-    device->spec.format = SDL_AUDIO_S16LE;
-    device->spec.channels = 1;
-    device->spec.freq = 8000;
-
-    SDL_UpdatedAudioDeviceFormat(device);
 
     return true;
 }
