@@ -13621,12 +13621,7 @@ static void VULKAN_INTERNAL_LoadEntryPoints(void)
     // Required for MoltenVK support
     SDL_setenv_unsafe("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 1);
 
-    // Load Vulkan entry points
-    if (!SDL_Vulkan_LoadLibrary(NULL)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Vulkan: SDL_Vulkan_LoadLibrary failed!");
-        return;
-    }
-
+    // Load Vulkan entry points. The caller has loaded the library.
 #ifdef HAVE_GCC_DIAGNOSTIC_PRAGMA
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"

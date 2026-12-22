@@ -826,6 +826,40 @@ static void failed_device_creation(void)
     SDL_Quit();
 }
 
+/* A device keeps the Vulkan library loaded for as long as it exists, so that another one can be chosen afterwards */
+static void vulkan_library_unloaded(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+
+    CHECK_INT(fake.libraries_loaded, 1);
+    CHECK(!SDL_Vulkan_LoadLibrary("another-vulkan-library"));
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.libraries_loaded, 0);
+
+    /* The same if there is no device */
+    fake.failing_function = "vkCreateDevice";
+    CHECK(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan") == NULL);
+    CHECK_INT(fake.libraries_loaded, 0);
+    fake.failing_function = "vkCreateInstance";
+    CHECK(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan") == NULL);
+    CHECK_INT(fake.libraries_loaded, 0);
+    fake.failing_function = NULL;
+
+    CHECK(SDL_Vulkan_LoadLibrary("another-vulkan-library"));
+    CHECK_INT(fake.libraries_loaded, 1);
+
+    /* The library of the app is the one that a device uses, and it stays loaded */
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    CHECK(device != NULL);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.libraries_loaded, 1);
+    SDL_Vulkan_UnloadLibrary();
+    CHECK_INT(fake.libraries_loaded, 0);
+
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -838,6 +872,7 @@ static const RegressionCase cases[] = {
     { "failed_descriptor_set_layout", failed_descriptor_set_layout },
     { "failed_3d_color_target", failed_3d_color_target },
     { "failed_device_creation", failed_device_creation },
+    { "vulkan_library_unloaded", vulkan_library_unloaded },
     { NULL, NULL }
 };
 
