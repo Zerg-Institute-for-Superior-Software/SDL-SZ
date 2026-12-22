@@ -618,7 +618,8 @@ SDL_HapticEffectID SDL_CreateHapticEffect(SDL_Haptic *haptic, const SDL_HapticEf
 
 static bool ValidEffect(SDL_Haptic *haptic, SDL_HapticEffectID effect)
 {
-    if ((effect < 0) || (effect >= haptic->neffects)) {
+    // Unused slots have no effect type
+    if ((effect < 0) || (effect >= haptic->neffects) || !haptic->effects[effect].effect.type) {
         SDL_SetError("Haptic: Invalid effect identifier.");
         return false;
     }
@@ -723,6 +724,7 @@ void SDL_DestroyHapticEffect(SDL_Haptic *haptic, SDL_HapticEffectID effect)
     }
 
     SDL_SYS_HapticDestroyEffect(haptic, &haptic->effects[effect]);
+    SDL_zero(haptic->effects[effect].effect);
 }
 
 bool SDL_GetHapticEffectStatus(SDL_Haptic *haptic, SDL_HapticEffectID effect)

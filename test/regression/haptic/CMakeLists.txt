@@ -13,6 +13,7 @@ if(SDL_HAPTIC_LINUX)
             find_mouse
             find_mouse_with_lost_device
             spherical_direction
+            use_destroyed_effect
     )
 endif()
 

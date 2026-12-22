@@ -474,6 +474,63 @@ static void spherical_direction(void)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
 }
 
+static void CheckInvalidEffect(SDL_Haptic *haptic, SDL_HapticEffectID id)
+{
+    SDL_HapticEffect effect;
+
+    InitConstant(&effect, SDL_HAPTIC_STEERING_AXIS, 0);
+    SDL_zero(devices[0].effect);
+    SDL_zero(devices[0].event);
+    CHECK(!SDL_UpdateHapticEffect(haptic, id, &effect));
+    CHECK(!SDL_RunHapticEffect(haptic, id, 1));
+    CHECK(!SDL_StopHapticEffect(haptic, id));
+    SDL_ClearError();
+    CHECK(!SDL_GetHapticEffectStatus(haptic, id));
+    CHECK(SDL_strcmp(SDL_GetError(), "Haptic: Invalid effect identifier.") == 0);
+    SDL_DestroyHapticEffect(haptic, id);
+    CHECK_INT(devices[0].effect.type, 0);
+    CHECK_INT(devices[0].event.type, 0);
+}
+
+static void use_destroyed_effect(void)
+{
+    SDL_Haptic *haptic;
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id, other_id;
+
+    PlugWheel(0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 1);
+    haptic = SDL_OpenHaptic(haptics[0]);
+    REQUIRE(haptic != NULL);
+
+    CheckInvalidEffect(haptic, 0);
+    CheckInvalidEffect(haptic, SDL_GetMaxHapticEffects(haptic) - 1);
+    CheckInvalidEffect(haptic, SDL_GetMaxHapticEffects(haptic));
+    CheckInvalidEffect(haptic, -1);
+
+    InitConstant(&effect, SDL_HAPTIC_STEERING_AXIS, 0);
+    id = SDL_CreateHapticEffect(haptic, &effect);
+    REQUIRE(id >= 0);
+    other_id = SDL_CreateHapticEffect(haptic, &effect);
+    REQUIRE(other_id >= 0 && other_id != id);
+    SDL_DestroyHapticEffect(haptic, id);
+    CheckInvalidEffect(haptic, id);
+    CHECK(SDL_RunHapticEffect(haptic, other_id, 1));
+    CHECK_INT(devices[0].event.value, 1);
+
+    /* Its place is free for another one */
+    effect.periodic.type = SDL_HAPTIC_SINE;
+    CHECK_INT(SDL_CreateHapticEffect(haptic, &effect), id);
+    CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+    CHECK(SDL_RunHapticEffect(haptic, id, 3));
+    CHECK_INT(devices[0].event.value, 3);
+    CHECK(SDL_StopHapticEffect(haptic, id));
+    CHECK_INT(devices[0].event.value, 0);
+
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
@@ -481,6 +538,7 @@ static const RegressionCase cases[] = {
     { "find_mouse", find_mouse },
     { "find_mouse_with_lost_device", find_mouse_with_lost_device },
     { "spherical_direction", spherical_direction },
+    { "use_destroyed_effect", use_destroyed_effect },
     { NULL, NULL }
 };
 
