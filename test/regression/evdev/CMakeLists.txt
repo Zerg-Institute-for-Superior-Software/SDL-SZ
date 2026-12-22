@@ -1,0 +1,10 @@
+# The kernel is replaced by a fake one in this test, only its headers are needed.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT SDL_INPUT_LINUXEV OR NOT SDL_DUMMYVIDEO)
+    return()
+endif()
+
+add_sdl_regression_test(evdev
+    SOURCES regress_evdev.c
+    CASES
+        lift_during_overflow
+)

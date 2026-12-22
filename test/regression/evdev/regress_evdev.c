@@ -1,0 +1,376 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Tests of the evdev code with a fake kernel: this file replaces the system calls that the code uses. */
+
+#include "SDL_internal.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+#include <linux/input.h>
+
+#include "core/linux/SDL_udev.h"
+
+#include "regression.h"
+
+/* The touchscreen */
+
+#define DEVICE_PATH "/dev/input/event-test"
+#define QUEUE_SIZE  64 /* the kernel uses this size for devices with small packets */
+#define NUM_SLOTS   5
+#define MAX_POS     1000
+
+typedef struct FakeTouchscreen
+{
+    int fd;
+
+    struct
+    {
+        int id; /* -1 if there is no contact */
+        int x, y;
+    } slots[NUM_SLOTS];
+    int slot; /* the one that the last event was for */
+
+    /* A ring buffer. Only complete packets can be read. */
+    struct input_event queue[QUEUE_SIZE];
+    int head, tail, packet_head;
+    int overflows;
+} FakeTouchscreen;
+
+static FakeTouchscreen screen;
+
+static void QueueEvent(int type, int code, int value)
+{
+    struct input_event event;
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    SDL_zero(event);
+    event.input_event_sec = now.tv_sec;
+    event.input_event_usec = now.tv_nsec / 1000;
+    event.type = (Uint16)type;
+    event.code = (Uint16)code;
+    event.value = value;
+
+    screen.queue[screen.head] = event;
+    screen.head = (screen.head + 1) % QUEUE_SIZE;
+    if (screen.head == screen.tail) {
+        /* The kernel drops everything but the newest event */
+        screen.tail = (screen.head + QUEUE_SIZE - 2) % QUEUE_SIZE;
+        event.type = EV_SYN;
+        event.code = SYN_DROPPED;
+        event.value = 0;
+        screen.queue[screen.tail] = event;
+        screen.packet_head = screen.tail;
+        ++screen.overflows;
+    }
+    if (type == EV_SYN && code == SYN_REPORT) {
+        screen.packet_head = screen.head;
+    }
+}
+
+static void EndPacket(void)
+{
+    QueueEvent(EV_SYN, SYN_REPORT, 0);
+}
+
+static void QueueSlotEvent(int slot, int code, int value)
+{
+    if (screen.slot != slot) {
+        screen.slot = slot;
+        QueueEvent(EV_ABS, ABS_MT_SLOT, slot);
+    }
+    QueueEvent(EV_ABS, code, value);
+}
+
+static void MoveContact(int slot, int x, int y)
+{
+    if (screen.slots[slot].x != x) {
+        screen.slots[slot].x = x;
+        QueueSlotEvent(slot, ABS_MT_POSITION_X, x);
+    }
+    if (screen.slots[slot].y != y) {
+        screen.slots[slot].y = y;
+        QueueSlotEvent(slot, ABS_MT_POSITION_Y, y);
+    }
+}
+
+static void AddContact(int slot, int id, int x, int y)
+{
+    screen.slots[slot].id = id;
+    QueueSlotEvent(slot, ABS_MT_TRACKING_ID, id);
+    MoveContact(slot, x, y);
+}
+
+static void RemoveContact(int slot)
+{
+    screen.slots[slot].id = -1;
+    QueueSlotEvent(slot, ABS_MT_TRACKING_ID, -1);
+}
+
+/* The system calls */
+
+static int Fail(int error)
+{
+    errno = error;
+    return -1;
+}
+
+static int FakeOpen(const char *path)
+{
+    if (SDL_strcmp(path, DEVICE_PATH) == 0) {
+        screen.fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        return screen.fd;
+    }
+    return Fail(ENOENT);
+}
+
+static ssize_t FakeRead(int fd, void *data, size_t size)
+{
+    struct input_event *events = (struct input_event *)data;
+    size_t count = 0;
+
+    REQUIRE(fd == screen.fd);
+    while (screen.tail != screen.packet_head && (count + 1) * sizeof(*events) <= size) {
+        events[count++] = screen.queue[screen.tail];
+        screen.tail = (screen.tail + 1) % QUEUE_SIZE;
+    }
+    return count ? (ssize_t)(count * sizeof(*events)) : Fail(EAGAIN);
+}
+
+static void GetAxis(int axis, struct input_absinfo *info)
+{
+    /* The kernel returns zeros for an axis that the device doesn't have */
+    SDL_zerop(info);
+    switch (axis) {
+    case ABS_X:
+    case ABS_Y:
+    case ABS_MT_POSITION_X:
+    case ABS_MT_POSITION_Y:
+        info->maximum = MAX_POS;
+        break;
+    case ABS_MT_SLOT:
+        info->maximum = NUM_SLOTS - 1;
+        info->value = screen.slot;
+        break;
+    default:
+        break;
+    }
+}
+
+static int GetSlots(Sint32 *data, size_t size)
+{
+    const int count = SDL_min((int)(size / sizeof(*data)) - 1, NUM_SLOTS);
+    int i;
+
+    for (i = 0; i < count; ++i) {
+        switch (data[0]) {
+        case ABS_MT_TRACKING_ID:
+            data[1 + i] = screen.slots[i].id;
+            break;
+        case ABS_MT_POSITION_X:
+            data[1 + i] = screen.slots[i].x;
+            break;
+        case ABS_MT_POSITION_Y:
+            data[1 + i] = screen.slots[i].y;
+            break;
+        default:
+            data[1 + i] = 0;
+            break;
+        }
+    }
+    return 0;
+}
+
+static int FakeIoctl(int fd, unsigned long request, void *arg)
+{
+    const int number = _IOC_NR(request);
+    const size_t size = _IOC_SIZE(request);
+
+    if (fd < 0) {
+        return Fail(EBADF);
+    }
+    REQUIRE(fd == screen.fd);
+    REQUIRE(_IOC_TYPE(request) == 'E');
+
+    if (request == EVIOCSCLOCKID) {
+        return 0;
+    } else if (number == _IOC_NR(EVIOCGNAME(0))) {
+        SDL_strlcpy((char *)arg, "Fake touchscreen", size);
+        return 0;
+    } else if (number == _IOC_NR(EVIOCGBIT(EV_REL, 0))) {
+        SDL_memset(arg, 0, size);
+        return 0;
+    } else if (number >= _IOC_NR(EVIOCGABS(0)) && number <= _IOC_NR(EVIOCGABS(ABS_MAX))) {
+        GetAxis(number - _IOC_NR(EVIOCGABS(0)), (struct input_absinfo *)arg);
+        return 0;
+    } else if (number == _IOC_NR(EVIOCGMTSLOTS(0))) {
+        return GetSlots((Sint32 *)arg, size);
+    }
+    return Fail(EINVAL);
+}
+
+/* Find the device with the hint */
+#define SDL_UDEV_Init() false
+
+#undef open
+#undef read
+#undef ioctl
+#define open(path, flags)         FakeOpen(path)
+#define read(fd, data, size)      FakeRead(fd, data, size)
+#define ioctl(fd, request, arg)   FakeIoctl(fd, request, (void *)(uintptr_t)(arg))
+
+#include "core/linux/SDL_evdev.c"
+#include "core/linux/SDL_evdev_kbd.c"
+
+#undef open
+#undef read
+#undef ioctl
+
+/* Helpers */
+
+static void Start(int device_class)
+{
+    char devices[64];
+    int i;
+
+    for (i = 0; i < NUM_SLOTS; ++i) {
+        screen.slots[i].id = -1;
+    }
+    SDL_snprintf(devices, sizeof(devices), "%d:%s", device_class, DEVICE_PATH);
+    SDL_SetHintWithPriority(SDL_HINT_EVDEV_DEVICES, devices, SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "evdev", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+}
+
+/* SDL's name for a contact, because 0 isn't a valid finger */
+#define FINGER(id) ((id) + 1)
+
+/* Compares the fingers that were pressed and lifted since the last call, for example "down 11, up 11, ". */
+static void CheckTouches(const char *expected)
+{
+    char touches[1024] = "";
+    SDL_Event event;
+
+    while (SDL_PollEvent(&event)) {
+        const char *action;
+        switch (event.type) {
+        case SDL_EVENT_FINGER_DOWN:
+            action = "down";
+            break;
+        case SDL_EVENT_FINGER_UP:
+            action = "up";
+            break;
+        case SDL_EVENT_FINGER_CANCELED:
+            action = "canceled";
+            break;
+        default:
+            continue;
+        }
+        SDL_snprintf(touches + SDL_strlen(touches), sizeof(touches) - SDL_strlen(touches), "%s %d, ", action, (int)event.tfinger.fingerID);
+    }
+    if (SDL_strcmp(touches, expected) != 0) {
+        printf("touches are \"%s\", expected \"%s\"\n", touches, expected);
+        CHECK(!"the touches are wrong");
+    }
+}
+
+static SDL_Finger **GetFingers(int *count)
+{
+    SDL_TouchID *devices = SDL_GetTouchDevices(count);
+    SDL_Finger **fingers;
+
+    REQUIRE(devices != NULL && *count == 1);
+    fingers = SDL_GetTouchFingers(devices[0], count);
+    REQUIRE(fingers != NULL);
+    SDL_free(devices);
+    return fingers;
+}
+
+/* SDL has to know the same contacts as the device when all events are handled. */
+static bool HasRightFingers(void)
+{
+    int count;
+    SDL_Finger **fingers = GetFingers(&count);
+    int expected = 0;
+    int found = 0;
+    int i, j;
+
+    for (i = 0; i < NUM_SLOTS; ++i) {
+        if (screen.slots[i].id >= 0) {
+            ++expected;
+            for (j = 0; j < count; ++j) {
+                if (fingers[j]->id == (SDL_FingerID)FINGER(screen.slots[i].id) &&
+                    SDL_lroundf(fingers[j]->x * MAX_POS) == screen.slots[i].x &&
+                    SDL_lroundf(fingers[j]->y * MAX_POS) == screen.slots[i].y) {
+                    ++found;
+                }
+            }
+        }
+    }
+    SDL_free(fingers);
+    return count == expected && found == expected;
+}
+
+/* The tests */
+
+static void lift_during_overflow(void)
+{
+    int i;
+
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN);
+    AddContact(0, 10, 100, 100);
+    EndPacket();
+    CheckTouches("down 11, ");
+    CHECK(HasRightFingers());
+
+    for (i = 1; i <= QUEUE_SIZE / 2; ++i) {
+        MoveContact(0, 100 + i, 100 + i);
+        EndPacket();
+    }
+    REQUIRE(screen.overflows == 1);
+    CheckTouches("");
+    CHECK(HasRightFingers());
+
+    for (i = 1; i <= QUEUE_SIZE / 2; ++i) {
+        MoveContact(0, 200 + i, 200 + i);
+        EndPacket();
+    }
+    RemoveContact(0);
+    EndPacket();
+    REQUIRE(screen.overflows == 2);
+    CheckTouches("up 11, ");
+    CHECK(HasRightFingers());
+
+    AddContact(0, 11, 500, 500);
+    EndPacket();
+    CheckTouches("down 12, ");
+    CHECK(HasRightFingers());
+    RemoveContact(0);
+    EndPacket();
+    CheckTouches("up 12, ");
+    CHECK(HasRightFingers());
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "lift_during_overflow", lift_during_overflow },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
