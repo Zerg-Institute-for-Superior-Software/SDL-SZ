@@ -133,6 +133,85 @@ static void disable_first_events_in_two_threads(void)
     CHECK(watched_memory_freed);
 }
 
+/* A thread that sends an event while the main thread quits the event subsystem, like a timer callback may do. */
+static SDL_Thread *late_thread;
+static SDL_AtomicInt late_thread_started;
+static SDL_AtomicInt late_thread_done;
+
+static int SDLCALL PushLateEvent(void *userdata)
+{
+    SDL_Event event;
+
+    SDL_SetAtomicInt(&late_thread_started, 1);
+    SDL_zero(event);
+    event.type = SDL_EVENT_USER;
+    SDL_PushEvent(&event);
+    SDL_SetAtomicInt(&late_thread_done, 1);
+    return 0;
+}
+
+static void StartLateThread(void)
+{
+    late_thread = SDL_CreateThread(PushLateEvent, "late_thread", NULL);
+    REQUIRE(late_thread != NULL);
+    while (!SDL_GetAtomicInt(&late_thread_started)) {
+        SDL_Delay(1);
+    }
+}
+
+static void CheckLateThread(void)
+{
+    for (int i = 0; i < 500 && !SDL_GetAtomicInt(&late_thread_done); ++i) {
+        SDL_Delay(10);
+    }
+    CHECK(SDL_GetAtomicInt(&late_thread_done));
+    if (SDL_GetAtomicInt(&late_thread_done)) {
+        SDL_WaitThread(late_thread, NULL);
+        SDL_Quit();
+    }
+}
+
+/* Finds the memory of the first event in the queue. */
+static SDL_malloc_func original_malloc;
+
+static void *SDLCALL WatchingMalloc(size_t size)
+{
+    void *mem = original_malloc(size);
+
+    if (!watched_memory) {
+        watched_memory = mem;
+    }
+    return mem;
+}
+
+static void SDLCALL StartLateThreadFree(void *mem)
+{
+    if (mem && mem == watched_memory && !late_thread) {
+        /* The queue is being emptied, so it's locked. Give the thread the time to wait for it. */
+        StartLateThread();
+        SDL_Delay(50);
+    }
+    original_free(mem);
+}
+
+static void events_quit_during_push(void)
+{
+    SDL_Event event;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(WatchingMalloc, calloc_func, realloc_func, StartLateThreadFree));
+    SDL_zero(event);
+    event.type = SDL_EVENT_USER;
+    REQUIRE(SDL_PushEvent(&event));
+
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    REQUIRE(late_thread != NULL);
+    CheckLateThread();
+}
+
 /* The dummy video driver can't wait for events. This adds a wait that calls on_wait() instead of
    blocking, where a test does what happens in the meantime. */
 static SDL_VideoDevice *video;
@@ -548,6 +627,7 @@ static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "register_all_events", register_all_events },
     { "disable_first_events_in_two_threads", disable_first_events_in_two_threads },
+    { "events_quit_during_push", events_quit_during_push },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
     { "wait_video_quit_by_callback", wait_video_quit_by_callback },
     { "wait_video_quit_in_wait", wait_video_quit_in_wait },

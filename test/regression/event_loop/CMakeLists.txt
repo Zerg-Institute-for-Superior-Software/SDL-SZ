@@ -4,6 +4,7 @@ add_sdl_regression_test(event_loop
         notification_action_id
         register_all_events
         disable_first_events_in_two_threads
+        events_quit_during_push
         wait_window_destroyed_by_callback
         wait_video_quit_by_callback
         wait_video_quit_in_wait

@@ -197,6 +197,10 @@ void SDL_DestroyEventLock(void)
         SDL_DestroyMutex(SDL_wakeup_lock);
         SDL_wakeup_lock = NULL;
     }
+    if (SDL_EventQ.lock) {
+        SDL_DestroyMutex(SDL_EventQ.lock);
+        SDL_EventQ.lock = NULL;
+    }
 }
 
 static void SDL_CleanupTemporaryMemory(void *data)
@@ -1056,9 +1060,8 @@ void SDL_StopEventLoop(void)
     const char *report = SDL_GetHint("SDL_EVENT_QUEUE_STATISTICS");
     int i;
     SDL_EventEntry *entry;
-    SDL_Mutex *lock = SDL_EventQ.lock;
 
-    SDL_LockMutex(lock);
+    SDL_LockMutex(SDL_EventQ.lock);
 
     SDL_EventQ.active = false;
 
@@ -1096,10 +1099,8 @@ void SDL_StopEventLoop(void)
     SDL_QuitEventWatchList(&SDL_event_watchers);
     SDL_QuitWindowEventWatch();
 
-    SDL_EventQ.lock = NULL;
-
-    SDL_UnlockMutex(lock);
-    SDL_DestroyMutex(lock);
+    // Other threads may be waiting for the lock, so it's only destroyed in SDL_DestroyEventLock()
+    SDL_UnlockMutex(SDL_EventQ.lock);
 }
 
 // This function (and associated calls) may be called more than once
