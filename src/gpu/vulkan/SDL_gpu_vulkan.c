@@ -11279,19 +11279,36 @@ static bool VULKAN_ClaimWindow(
         Uint32 createSwapchainResult = VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
         if (createSwapchainResult == 1 ||
             createSwapchainResult == VULKAN_INTERNAL_TRY_AGAIN) {
-            SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, windowData);
+            bool claimed = false;
 
             SDL_LockMutex(renderer->windowLock);
             if (renderer->claimedWindowCount >= renderer->claimedWindowCapacity) {
-                renderer->claimedWindowCapacity *= 2;
-                renderer->claimedWindows = SDL_realloc(
+                WindowData **claimedWindows = SDL_realloc(
                     renderer->claimedWindows,
-                    renderer->claimedWindowCapacity * sizeof(WindowData *));
+                    renderer->claimedWindowCapacity * 2 * sizeof(WindowData *));
+                if (claimedWindows) {
+                    renderer->claimedWindows = claimedWindows;
+                    renderer->claimedWindowCapacity *= 2;
+                }
             }
 
-            renderer->claimedWindows[renderer->claimedWindowCount] = windowData;
-            renderer->claimedWindowCount += 1;
+            if (renderer->claimedWindowCount < renderer->claimedWindowCapacity &&
+                SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, windowData)) {
+                renderer->claimedWindows[renderer->claimedWindowCount] = windowData;
+                renderer->claimedWindowCount += 1;
+                claimed = true;
+            }
             SDL_UnlockMutex(renderer->windowLock);
+
+            if (!claimed) { // OOM
+                VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+                renderer->vkDestroySurfaceKHR(
+                    renderer->instance,
+                    windowData->surface,
+                    NULL);
+                SDL_free(windowData);
+                return false;
+            }
 
             SDL_AddWindowEventWatch(SDL_WINDOW_EVENT_WATCH_NORMAL, VULKAN_INTERNAL_OnWindowResize, window);
 

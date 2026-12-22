@@ -618,6 +618,44 @@ static void present_to_many_windows(void)
     SDL_Quit();
 }
 
+static void out_of_memory_claim(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window, *other_window;
+    int index;
+    bool claimed, failed = true;
+
+    for (index = 0; index < 100 && failed; ++index) {
+        if (index > 0) {
+            device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+            REQUIRE(device != NULL);
+        }
+        other_window = CreateClaimedWindow(device);
+        window = SDL_CreateWindow("regression", 64, 64, 0);
+        REQUIRE(window != NULL);
+
+        FailAllocation(index);
+        claimed = SDL_ClaimWindowForGPUDevice(device, window);
+        failed = RestoreAllocations();
+        CHECK(claimed || failed);
+        if (!claimed) {
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 1);
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 1);
+            CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+        }
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        CHECK_INT(PresentFrame(device, other_window), FRAME_PRESENTED);
+
+        SDL_DestroyGPUDevice(device);
+        SDL_DestroyWindow(window);
+        SDL_DestroyWindow(other_window);
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.num_errors, 0);
+    }
+    CHECK(!failed && index > 1);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -629,6 +667,7 @@ static const RegressionCase cases[] = {
     { "window_without_surface", window_without_surface },
     { "window_claimed_twice", window_claimed_twice },
     { "present_to_many_windows", present_to_many_windows },
+    { "out_of_memory_claim", out_of_memory_claim },
     { NULL, NULL }
 };
 
