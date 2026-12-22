@@ -3711,6 +3711,13 @@ static SDL_Surface *SDL_CreateWindowFramebuffer(SDL_Window *window)
     SDL_GetWindowSizeInPixels(window, &w, &h);
 
     if (window->framebuffer_type == SDL_WINDOW_FRAMEBUFFER_NONE) {
+        // The software renderer draws to the window surface, any other renderer would be fighting with us over the window
+        SDL_Renderer *renderer = SDL_GetRenderer(window);
+        if (renderer && SDL_strcmp(SDL_GetRendererName(renderer), SDL_SOFTWARE_RENDERER) != 0) {
+            SDL_SetError("Window already has an associated renderer");
+            return NULL;
+        }
+
         if (ShouldAttemptTextureFramebuffer()) {
             if (SDL_CreateWindowTexture(_this, window, &format, &pixels, &pitch)) {
                 window->framebuffer_type = SDL_WINDOW_FRAMEBUFFER_TEXTURE;
