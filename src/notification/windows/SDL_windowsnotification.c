@@ -166,10 +166,10 @@ static HRESULT STDMETHODCALLTYPE Impl_OnActivated_Invoke(__FITypedEventHandler_2
             if (SUCCEEDED(hr)) {
                 PCWCHAR wstr = WIN_WindowsGetStringRawBuffer(hsEventString, NULL);
                 if (wstr) {
-                    char tmp[512];
-                    const int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, tmp, sizeof(tmp), NULL, NULL);
-                    if (len > 0 && len <= sizeof(tmp)) {
-                        SDL_SendNotificationAction(id, tmp);
+                    char *action_id = WIN_StringToUTF8W(wstr);
+                    if (action_id) {
+                        SDL_SendNotificationAction(id, action_id);
+                        SDL_free(action_id);
                     }
                 }
             }

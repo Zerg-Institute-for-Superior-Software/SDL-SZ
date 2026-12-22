@@ -3,6 +3,7 @@ if(WIN32 AND HAVE_WINDOWS_UI_NOTIFICATIONS_H)
         SOURCES regress_winnotification.c
         CASES
             long_action
+            long_action_id
             long_image_path
             long_sound_path
             no_message

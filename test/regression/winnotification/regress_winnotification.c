@@ -598,6 +598,157 @@ static void sound_in_package(void)
     SDL_DestroyProperties(props);
 }
 
+/* Objects that stand in for the ones that Windows passes to the handler when the user clicks on a notification */
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification ToastNotification;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotificationVtbl ToastNotificationVtbl;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification2 ToastNotification2;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification2Vtbl ToastNotification2Vtbl;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastActivatedEventArgs ToastActivatedEventArgs;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastActivatedEventArgsVtbl ToastActivatedEventArgsVtbl;
+typedef __FITypedEventHandler_2_Windows__CUI__CNotifications__CToastNotification_IInspectable ToastActivatedHandler;
+
+#define FAKE_NOTIFICATION_ID 12345
+
+static int fake_references; /* that the handler got and didn't release */
+static int fake_strings;    /* that the handler got and didn't delete */
+static const WCHAR *fake_arguments;
+
+static ULONG STDMETHODCALLTYPE Fake_AddRef(void *_this)
+{
+    (void)_this;
+    return (ULONG)++fake_references;
+}
+
+static ULONG STDMETHODCALLTYPE Fake_Release(void *_this)
+{
+    (void)_this;
+    return (ULONG)--fake_references;
+}
+
+static HRESULT WINAPI FakeWindowsDeleteString(HSTRING string)
+{
+    WindowsDeleteString_t delete_string = (WindowsDeleteString_t)WIN_LoadComBaseFunction("WindowsDeleteString");
+    if (string) {
+        --fake_strings;
+    }
+    return delete_string(string);
+}
+
+static HRESULT STDMETHODCALLTYPE FakeToast2_get_Tag(ToastNotification2 *_this, HSTRING *value)
+{
+    WCHAR tag[32];
+
+    (void)_this;
+    SDL_swprintf(tag, SDL_arraysize(tag), L"%d", FAKE_NOTIFICATION_ID);
+    *value = create_hstring(tag);
+    ++fake_strings;
+    return S_OK;
+}
+
+static ToastNotification2Vtbl fake_toast2_vtbl = {
+    .AddRef = (void *)Fake_AddRef,
+    .Release = (void *)Fake_Release,
+    .get_Tag = FakeToast2_get_Tag
+};
+static ToastNotification2 fake_toast2 = { &fake_toast2_vtbl };
+
+static HRESULT STDMETHODCALLTYPE FakeToast_QueryInterface(ToastNotification *_this, REFIID riid, void **object)
+{
+    (void)_this;
+    if (WIN_IsEqualGUID(riid, &IID_IToastNotification2)) {
+        *object = &fake_toast2;
+    } else {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    ++fake_references;
+    return S_OK;
+}
+
+static ToastNotificationVtbl fake_toast_vtbl = {
+    .QueryInterface = FakeToast_QueryInterface,
+    .AddRef = (void *)Fake_AddRef,
+    .Release = (void *)Fake_Release
+};
+static ToastNotification fake_toast = { &fake_toast_vtbl };
+
+static HRESULT STDMETHODCALLTYPE FakeEventArgs_get_Arguments(ToastActivatedEventArgs *_this, HSTRING *value)
+{
+    (void)_this;
+    *value = create_hstring(fake_arguments);
+    ++fake_strings;
+    return S_OK;
+}
+
+static ToastActivatedEventArgsVtbl fake_event_args_vtbl = {
+    .AddRef = (void *)Fake_AddRef,
+    .Release = (void *)Fake_Release,
+    .get_Arguments = FakeEventArgs_get_Arguments
+};
+static ToastActivatedEventArgs fake_event_args = { &fake_event_args_vtbl };
+
+static HRESULT STDMETHODCALLTYPE FakeInspectable_QueryInterface(IInspectable *_this, REFIID riid, void **object)
+{
+    (void)_this;
+    if (!WIN_IsEqualGUID(riid, &IID_IToastActivatedEventArgs)) {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    *object = &fake_event_args;
+    ++fake_references;
+    return S_OK;
+}
+
+static IInspectableVtbl fake_inspectable_vtbl = {
+    .QueryInterface = FakeInspectable_QueryInterface,
+    .AddRef = (void *)Fake_AddRef,
+    .Release = (void *)Fake_Release
+};
+static IInspectable fake_inspectable = { &fake_inspectable_vtbl };
+
+/* Clicks on a button with this ID and checks the event */
+static void click_button(const char *action_id)
+{
+    ToastActivatedHandler *handler = (ToastActivatedHandler *)&OnActivated;
+    WCHAR *arguments = WIN_UTF8ToStringW(action_id);
+    SDL_Event event;
+    int events = 0;
+
+    REQUIRE(arguments != NULL);
+    fake_arguments = arguments;
+    WIN_WindowsDeleteString = FakeWindowsDeleteString;
+    CHECK(SUCCEEDED(handler->lpVtbl->Invoke(handler, &fake_toast, &fake_inspectable)));
+    SDL_free(arguments);
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_NOTIFICATION_ACTION_INVOKED) {
+            ++events;
+            CHECK_INT(event.notification.which, FAKE_NOTIFICATION_ID);
+            CHECK(SDL_strcmp(event.notification.action_id, action_id) == 0);
+        }
+    }
+    CHECK_INT(events, 1);
+}
+
+static void long_action_id(void)
+{
+    static const size_t lengths[] = { 1, 510, 511, 512, 513, 5000 };
+    char action_id[5001];
+    int i;
+
+    init_windows_runtime();
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    click_button("ok");
+    click_button("caf\xc3\xa9 \xf0\x9f\x98\x80");
+    for (i = 0; i < (int)SDL_arraysize(lengths); ++i) {
+        SDL_memset(action_id, 'a', lengths[i]);
+        action_id[lengths[i]] = '\0';
+        click_button(action_id);
+    }
+    SDL_Quit();
+}
+
 /* The number of files in a directory. If empty_files isn't NULL, it receives how many of them have no data. */
 static int count_files(const WCHAR *directory, int *empty_files)
 {
@@ -680,6 +831,7 @@ static void temporary_files(void)
 
 static const RegressionCase cases[] = {
     { "long_action", long_action },
+    { "long_action_id", long_action_id },
     { "long_image_path", long_image_path },
     { "long_sound_path", long_sound_path },
     { "no_message", no_message },
