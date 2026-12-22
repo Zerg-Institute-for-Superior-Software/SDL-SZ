@@ -1306,6 +1306,17 @@ static void ChooseBestCameraSpec(SDL_Camera *device, const SDL_CameraSpec *spec,
     SDL_assert(closest->format != SDL_PIXELFORMAT_UNKNOWN);
 }
 
+// Cleans up after SDL_OpenCamera() has failed. This releases the device.
+static void AbortOpenCamera(SDL_Camera *device)
+{
+    if (device->hidden != NULL) {
+        ClosePhysicalCamera(device);  // in case anything is half-initialized. This also releases the reference that open devices hold.
+    } else {
+        UnrefPhysicalCamera(device);
+    }
+    ReleaseCamera(device);
+}
+
 SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
 {
     SDL_Camera *device = ObtainPhysicalCamera(instance_id);
@@ -1335,9 +1346,10 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
             closest.width, closest.height, SDL_GetPixelFormatName(closest.format), closest.framerate_numerator, closest.framerate_denominator);
     #endif
 
+    RefPhysicalCamera(device);  // we're opening it, hold a reference until it's closed.
+
     if (!camera_driver.impl.OpenDevice(device, &closest)) {
-        ClosePhysicalCamera(device);  // in case anything is half-initialized.
-        ReleaseCamera(device);
+        AbortOpenCamera(device);
         return NULL;
     }
 
@@ -1350,8 +1362,7 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
     //  itself, later but before the app is allowed to acquire images.
     if (closest.format != SDL_PIXELFORMAT_UNKNOWN) {
         if (!SDL_PrepareCameraSurfaces(device)) {
-            ClosePhysicalCamera(device);
-            ReleaseCamera(device);
+            AbortOpenCamera(device);
             return NULL;
         }
     }
@@ -1364,14 +1375,11 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
         SDL_GetCameraThreadName(device, threadname, sizeof (threadname));
         device->thread = SDL_CreateThread(CameraThread, threadname, device);
         if (!device->thread) {
-            ClosePhysicalCamera(device);
-            ReleaseCamera(device);
+            AbortOpenCamera(device);
             SDL_SetError("Couldn't create camera thread");
             return NULL;
         }
     }
-
-    RefPhysicalCamera(device);  // we're open, hold a reference.
 
     ReleaseCamera(device);  // unlock, we're good to go!
 
