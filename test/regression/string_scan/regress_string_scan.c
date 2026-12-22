@@ -659,6 +659,53 @@ static void bracket_in_set(void)
     CHECK_STRING(first, "a^");
 }
 
+static void white_space_is_text(void)
+{
+    char word[16];
+    signed char char_length = -1;
+    short short_length = -1;
+    int length = -1;
+    long long_length = -1;
+    long long longlong_length = -1;
+    size_t size_length = 99;
+    int a = -1, b = -1;
+
+    memset(word, '~', sizeof(word));
+
+    /* "%[" gets all characters of the set */
+    CHECK_INT(scan("  ab", "%[ a-z]", word), 1);
+    CHECK_STRING(word, "  ab");
+    CHECK_INT(scan("  ab", "%[a-z]", word), 0);
+    CHECK_CHARS(word, "");
+    CHECK_INT(scan("name = value", "name =%[^,]", word), 1);
+    CHECK_STRING(word, " value");
+    CHECK_INT(scan(" \t ", "%[^,]", word), 1);
+    CHECK_STRING(word, " \t ");
+    CHECK_INT(scan("  ab", "%*[ ]%n", &length), 0);
+    CHECK_INT(length, 2);
+    CHECK_INT(scan("  ab", " %[a-z]", word), 1);
+    CHECK_STRING(word, "ab");
+
+    /* "%n" is the number of characters that are used so far, and changes nothing for the next conversion */
+    CHECK_INT(scan("12  34", "%d%n%[ ]", &a, &length, word), 2);
+    CHECK_INT(a, 12);
+    CHECK_INT(length, 2);
+    CHECK_STRING(word, "  ");
+    CHECK_INT(scan("12  34", "%d %n%d", &a, &length, &b), 2);
+    CHECK_INT(length, 4);
+    CHECK_INT(b, 34);
+    CHECK_INT(scan("12  34", "%*d%hhn", &char_length), 0);
+    CHECK_INT(char_length, 2);
+    CHECK_INT(scan("12  34", "%*d%hn", &short_length), 0);
+    CHECK_INT(short_length, 2);
+    CHECK_INT(scan("12  34", "%*d%ln", &long_length), 0);
+    CHECK_INT(long_length, 2);
+    CHECK_INT(scan("12  34", "%*d%lln", &longlong_length), 0);
+    CHECK_INT(longlong_length, 2);
+    CHECK_INT(scan("12  34", "%*d%zn", &size_length), 0);
+    CHECK_INT(size_length, 2);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -673,6 +720,7 @@ static const RegressionCase cases[] = {
     { "white_space_in_format", white_space_in_format },
     { "unknown_conversion", unknown_conversion },
     { "bracket_in_set", bracket_in_set },
+    { "white_space_is_text", white_space_is_text },
     { NULL, NULL }
 };
 

@@ -14,4 +14,5 @@ add_sdl_regression_test(string_scan
         white_space_in_format
         unknown_conversion
         bracket_in_set
+        white_space_is_text
 )

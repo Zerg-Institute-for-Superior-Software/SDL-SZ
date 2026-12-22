@@ -1652,6 +1652,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 continue;
             }
 
+            const char *before_space = text; // "%[" and "%n" don't skip white space
             while (SDL_isspace((unsigned char)*text)) {
                 ++text;
             }
@@ -1891,6 +1892,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     done = true;
                     break;
                 case 'n':
+                    text = before_space;
                     switch (inttype) {
                     case DO_CHAR:
                     {
@@ -1927,6 +1929,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     break;
                 case '[':
                 {
+                    text = before_space;
                     const char *set = ++fmt;
                     if (*fmt == '^') {
                         ++fmt;
