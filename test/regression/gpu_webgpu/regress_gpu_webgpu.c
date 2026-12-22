@@ -2728,6 +2728,209 @@ static void download_buffer_cycle(void)
     DestroyDevice(device);
 }
 
+static WebGPUTexture *GetActiveTexture(SDL_GPUTexture *texture)
+{
+    return ((WebGPUTextureContainer *)texture)->activeTexture;
+}
+
+/* Clears a color target */
+static void ClearTarget(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *texture, float value, bool cycle)
+{
+    SDL_GPUColorTargetInfo info;
+
+    SDL_zero(info);
+    info.texture = texture;
+    info.clear_color.r = info.clear_color.g = info.clear_color.b = info.clear_color.a = value;
+    info.load_op = SDL_GPU_LOADOP_CLEAR;
+    info.store_op = SDL_GPU_STOREOP_STORE;
+    info.cycle = cycle;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &info, 1, NULL));
+}
+
+static void CopyToTexture(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *from, SDL_GPUTexture *to, bool cycle)
+{
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureLocation source, destination;
+
+    SDL_zero(source);
+    source.texture = from;
+    SDL_zero(destination);
+    destination.texture = to;
+    SDL_CopyGPUTextureToTexture(pass, &source, &destination, 4, 4, 1, cycle);
+    SDL_EndGPUCopyPass(pass);
+}
+
+/* A texture that a recorded command buffer uses keeps its content when it is cycled, even if that is submitted first */
+static void color_target_cycle(void)
+{
+    const SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, usage, 4, 4);
+    SDL_GPUTexture *copy = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, usage, 4, 4);
+    WebGPUTexture *first = GetActiveTexture(texture);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCommandBuffer *cmd2;
+
+    /* It is not cycled if nothing uses it */
+    ClearTarget(cmd, texture, 0.2f, true);
+    CHECK(GetActiveTexture(texture) == first);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CheckTextureFill(texture, 0, 0, 1, 51);
+
+    /* Read the texture, and render to it */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    CopyToTexture(cmd, texture, copy, false);
+    cmd2 = SDL_AcquireGPUCommandBuffer(device);
+    ClearTarget(cmd2, texture, 1.0f, true);
+    CHECK(GetActiveTexture(texture) != first);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd2));
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CheckTextureFill(copy, 0, 0, 1, 51);
+    CheckTextureFill(texture, 0, 0, 1, 255);
+
+    /* Render to the texture, and copy to it */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    ClearTarget(cmd, texture, 0.4f, false);
+    cmd2 = SDL_AcquireGPUCommandBuffer(device);
+    CopyToTexture(cmd2, copy, texture, true);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd2));
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTextureFill(texture, 0, 0, 1, 51);
+
+    SDL_ReleaseGPUTexture(device, copy);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+static void resolve_target_cycle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTextureCreateInfo texture_info;
+    SDL_GPUColorTargetInfo info;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    WebGPUTexture *first;
+
+    SDL_zero(texture_info);
+    texture_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    texture_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    texture_info.width = texture_info.height = 4;
+    texture_info.layer_count_or_depth = 1;
+    texture_info.num_levels = 1;
+    texture_info.sample_count = SDL_GPU_SAMPLECOUNT_4;
+    SDL_zero(info);
+    info.texture = SDL_CreateGPUTexture(device, &texture_info);
+    REQUIRE(info.texture != NULL);
+    info.resolve_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    first = GetActiveTexture(info.resolve_texture);
+    info.load_op = SDL_GPU_LOADOP_CLEAR;
+    info.store_op = SDL_GPU_STOREOP_RESOLVE;
+
+    info.cycle_resolve_texture = true;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &info, 1, NULL));
+    CHECK(GetActiveTexture(info.resolve_texture) == first);
+    info.cycle_resolve_texture = false;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &info, 1, NULL));
+    CHECK(GetActiveTexture(info.resolve_texture) == first);
+    info.cycle_resolve_texture = true;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &info, 1, NULL));
+    CHECK(GetActiveTexture(info.resolve_texture) != first);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ReleaseGPUTexture(device, info.resolve_texture);
+    SDL_ReleaseGPUTexture(device, info.texture);
+    DestroyDevice(device);
+}
+
+static void depth_target_cycle(void)
+{
+    static const struct
+    {
+        SDL_GPUTextureFormat format;
+        SDL_GPULoadOp load_op;
+        SDL_GPULoadOp stencil_load_op;
+        bool cycle;
+        bool expected;
+    } passes[] = {
+        { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_LOADOP_CLEAR, SDL_GPU_LOADOP_DONT_CARE, false, false },
+        { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_LOADOP_CLEAR, SDL_GPU_LOADOP_DONT_CARE, true, true },
+        { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_LOADOP_CLEAR, SDL_GPU_LOADOP_LOAD, true, true }, /* there is no stencil */
+        { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_LOADOP_LOAD, SDL_GPU_LOADOP_DONT_CARE, true, false },
+        { SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_LOADOP_CLEAR, SDL_GPU_LOADOP_CLEAR, true, true },
+        { SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_LOADOP_CLEAR, SDL_GPU_LOADOP_LOAD, true, false },
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    int i;
+
+    device->debug_mode = false; /* it doesn't allow to load and cycle */
+    for (i = 0; i < SDL_arraysize(passes); ++i) {
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPUDepthStencilTargetInfo info;
+        WebGPUTexture *first;
+
+        SDL_zero(info);
+        info.texture = CreateTexture(device, passes[i].format, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 4, 4);
+        info.load_op = info.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+        first = GetActiveTexture(info.texture);
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, NULL, 0, &info));
+
+        info.load_op = passes[i].load_op;
+        info.stencil_load_op = passes[i].stencil_load_op;
+        info.cycle = passes[i].cycle;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, NULL, 0, &info));
+        printf("pass %d\n", i);
+        CHECK_INT(GetActiveTexture(info.texture) != first, passes[i].expected);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        SDL_ReleaseGPUTexture(device, info.texture);
+    }
+    DestroyDevice(device);
+}
+
+/* Only one texture is presented, so all passes have to render to that */
+static void swapchain_target_cycle(void)
+{
+    struct WGPUSurfaceImpl surface;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    WebGPUWindowData *window_data;
+    SDL_GPUTexture *texture = NULL;
+    WebGPUTexture *first;
+    SDL_GPUCommandBuffer *cmd;
+
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        SKIP("there is no dummy video driver");
+    }
+    window = SDL_CreateWindow("test", 4, 4, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    device = CreateDevice();
+    SDL_zero(surface);
+    surface.device = ((WebGPURenderer *)device->driverData)->device;
+    surface.width = surface.height = 4;
+    window_data = (WebGPUWindowData *)SDL_calloc(1, sizeof(*window_data));
+    REQUIRE(window_data != NULL);
+    window_data->window = window;
+    window_data->surface = &surface;
+    SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, window_data);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &texture, NULL, NULL));
+    REQUIRE(texture != NULL);
+    first = GetActiveTexture(texture);
+    ClearTarget(cmd, texture, 0.2f, true);
+    ClearTarget(cmd, texture, 1.0f, true);
+    CHECK(GetActiveTexture(texture) == first);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ClearProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA);
+    SDL_free(window_data);
+    DestroyDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2786,6 +2989,10 @@ static const RegressionCase cases[] = {
     { "sample_depth_stencil", sample_depth_stencil },
     { "indirect_buffer_cycle", indirect_buffer_cycle },
     { "download_buffer_cycle", download_buffer_cycle },
+    { "color_target_cycle", color_target_cycle },
+    { "resolve_target_cycle", resolve_target_cycle },
+    { "depth_target_cycle", depth_target_cycle },
+    { "swapchain_target_cycle", swapchain_target_cycle },
     { NULL, NULL }
 };
 

@@ -58,4 +58,8 @@ add_sdl_regression_test(gpu_webgpu
         sample_depth_stencil
         indirect_buffer_cycle
         download_buffer_cycle
+        color_target_cycle
+        resolve_target_cycle
+        depth_target_cycle
+        swapchain_target_cycle
 )

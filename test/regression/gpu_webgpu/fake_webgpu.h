@@ -2267,7 +2267,14 @@ WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue queue, WGPUQueueWorkDoneCallba
     return FakeAddFuture(&future);
 }
 
-/* There are no windows */
+/* Each surface comes from the test, and every texture of it is new */
+
+struct WGPUSurfaceImpl
+{
+    WGPUDevice device;
+    uint32_t width;
+    uint32_t height;
+};
 
 void wgpuSurfaceConfigure(WGPUSurface surface, const WGPUSurfaceConfiguration *config)
 {
@@ -2290,9 +2297,19 @@ void wgpuSurfaceCapabilitiesFreeMembers(WGPUSurfaceCapabilities capabilities)
 
 void wgpuSurfaceGetCurrentTexture(WGPUSurface surface, WGPUSurfaceTexture *surface_texture)
 {
-    (void)surface;
-    surface_texture->texture = NULL;
-    surface_texture->status = WGPUSurfaceGetCurrentTextureStatus_Error;
+    WGPUTextureDescriptor desc;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.usage = WGPUTextureUsage_RenderAttachment;
+    desc.dimension = WGPUTextureDimension_2D;
+    desc.size.width = surface->width;
+    desc.size.height = surface->height;
+    desc.size.depthOrArrayLayers = 1;
+    desc.format = WGPUTextureFormat_BGRA8Unorm;
+    desc.mipLevelCount = 1;
+    desc.sampleCount = 1;
+    surface_texture->texture = wgpuDeviceCreateTexture(surface->device, &desc);
+    surface_texture->status = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 }
 
 WGPUStatus wgpuSurfacePresent(WGPUSurface surface)

@@ -982,6 +982,7 @@ struct WebGPUTextureContainer
     TextureCommonHeader header;
 
     WebGPUTexture *activeTexture;
+    bool isSwapchainTexture;
 
     Uint32 textureCapacity;
     Uint32 textureCount;
@@ -3344,6 +3345,7 @@ static SDL_GPUTexture *WEBGPU_CreateTexture(
     }
 
     container->activeTexture = texture;
+    container->isSwapchainTexture = false;
     container->textureCapacity = 1;
     container->textureCount = 1;
     container->textures = SDL_malloc(
@@ -3586,6 +3588,7 @@ static bool WEBGPU_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer, 
     WEBGPU_INTERNAL_InsertElementIntoArray(container->textures, container->textureCapacity, container->textureCount, WebGPUTexture *, texture);
 
     container->activeTexture = texture;
+    container->isSwapchainTexture = true;
     container->header.info.width = wgpuTextureGetWidth(texture->texture);
     container->header.info.height = wgpuTextureGetHeight(texture->texture);
     container->header.info.format = windowData->shouldUseFallbackFormat ? SwapchainCompositionToFallbackSDLFormat[windowData->swapchainComposition]
@@ -5459,6 +5462,22 @@ static void WEBGPU_INTERNAL_ResolveQueries(WebGPUCommandBuffer *cmdBuf, WGPUQuer
     WEBGPU_INTERNAL_QueueBufferContainerForRelease(cmdBuf->renderer, interimBuffer);
 }
 
+// Get the texture to render to, and keep others from changing it until the command buffer is done.
+static WebGPUTexture *WEBGPU_INTERNAL_PrepareRenderTarget(WebGPUCommandBuffer *cmdBuf, SDL_GPUTexture *texture, bool cycle)
+{
+    WebGPUTextureContainer *container = (WebGPUTextureContainer *)texture;
+
+    // Only the texture that was acquired will be presented, so it can't be replaced.
+    if (!container->isSwapchainTexture) {
+        if (cycle) {
+            WEBGPU_INTERNAL_CycleTextureContainer(cmdBuf->renderer, container);
+        }
+        WEBGPU_INTERNAL_TrackTexture(cmdBuf, container->activeTexture);
+    }
+
+    return container->activeTexture;
+}
+
 static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SDL_GPURenderPassInfo *renderPassInfo)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
@@ -5522,7 +5541,8 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
     cmdBuf->smallestColorTargetH = SDL_MAX_UINT32;
 
     for (int i = 0; i < renderPassInfo->num_color_targets; i++) {
-        WebGPUTexture *texture = ((WebGPUTextureContainer *)renderPassInfo->color_target_infos[i].texture)->activeTexture;
+        WebGPUTexture *texture = WEBGPU_INTERNAL_PrepareRenderTarget(cmdBuf, renderPassInfo->color_target_infos[i].texture,
+                                                                     renderPassInfo->color_target_infos[i].cycle && renderPassInfo->color_target_infos[i].load_op != SDL_GPU_LOADOP_LOAD);
         colorAttachments[i].clearValue.a = renderPassInfo->color_target_infos[i].clear_color.a;
         colorAttachments[i].clearValue.r = renderPassInfo->color_target_infos[i].clear_color.r;
         colorAttachments[i].clearValue.g = renderPassInfo->color_target_infos[i].clear_color.g;
@@ -5540,7 +5560,8 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
                                        ->view;
 
         if (renderPassInfo->color_target_infos[i].store_op == SDL_GPU_STOREOP_RESOLVE || renderPassInfo->color_target_infos[i].store_op == SDL_GPU_STOREOP_RESOLVE_AND_STORE) {
-            WebGPUTexture *resolveTexture = ((WebGPUTextureContainer *)renderPassInfo->color_target_infos[i].resolve_texture)->activeTexture;
+            WebGPUTexture *resolveTexture = WEBGPU_INTERNAL_PrepareRenderTarget(cmdBuf, renderPassInfo->color_target_infos[i].resolve_texture,
+                                                                                renderPassInfo->color_target_infos[i].cycle_resolve_texture);
 
             colorAttachments[i].resolveTarget = WEBGPU_INTERNAL_GetTextureView(resolveTexture,
                                                                                renderPassInfo->color_target_infos[i].resolve_layer,
@@ -5551,6 +5572,10 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
 
     if (renderPassInfo->depth_stencil_target_info != NULL) {
         SDL_GPUTextureFormat textureFormat = ((WebGPUTextureContainer *)renderPassInfo->depth_stencil_target_info->texture)->header.info.format;
+        bool load = renderPassInfo->depth_stencil_target_info->load_op == SDL_GPU_LOADOP_LOAD ||
+                    (IsStencilFormat(textureFormat) && renderPassInfo->depth_stencil_target_info->stencil_load_op == SDL_GPU_LOADOP_LOAD);
+        WebGPUTexture *texture = WEBGPU_INTERNAL_PrepareRenderTarget(cmdBuf, renderPassInfo->depth_stencil_target_info->texture,
+                                                                     renderPassInfo->depth_stencil_target_info->cycle && !load);
         depthStencilAttachment = (WGPURenderPassDepthStencilAttachment *)SDL_calloc(1, sizeof(*depthStencilAttachment));
 
         depthStencilAttachment->depthClearValue = renderPassInfo->depth_stencil_target_info->clear_depth;
@@ -5559,7 +5584,7 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
         depthStencilAttachment->stencilClearValue = IsStencilFormat(textureFormat) ? renderPassInfo->depth_stencil_target_info->clear_stencil : 0;
         depthStencilAttachment->stencilLoadOp = IsStencilFormat(textureFormat) ? SDLToWebGPU_LoadOp[renderPassInfo->depth_stencil_target_info->stencil_load_op] : WGPULoadOp_Undefined;
         depthStencilAttachment->stencilStoreOp = IsStencilFormat(textureFormat) ? SDLToWebGPU_StoreOp[renderPassInfo->depth_stencil_target_info->stencil_store_op] : WGPUStoreOp_Undefined;
-        depthStencilAttachment->view = WEBGPU_INTERNAL_GetTextureView(((WebGPUTextureContainer *)renderPassInfo->depth_stencil_target_info->texture)->activeTexture,
+        depthStencilAttachment->view = WEBGPU_INTERNAL_GetTextureView(texture,
                                                                       renderPassInfo->depth_stencil_target_info->layer,
                                                                       renderPassInfo->depth_stencil_target_info->mip_level)
                                            ->view;
