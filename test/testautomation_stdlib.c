@@ -1707,6 +1707,54 @@ static int SDLCALL stdlib_utf8strlcpy(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_StepUTF8 with codepoints around the largest one
+ */
+static int SDLCALL stdlib_StepUTF8Maximum(void *arg)
+{
+    const struct {
+        const char *text;
+        Uint32 codepoint; /* 0 if all of the bytes are invalid */
+    } inputs[] = {
+        { "\xF0\x90\x80\x80", 0x10000 },
+        { "\xF3\xBF\xBF\xBF", 0xFFFFF },
+        { "\xF4\x80\x80\x80", 0x100000 },
+        { "\xF4\x8F\xBF\xBF", 0x10FFFF },
+        { "\xF4\x90\x80\x80", 0 }, /* 0x110000 */
+        { "\xF5\x80\x80\x80", 0 }, /* 0x140000 */
+        { "\xF7\xBF\xBF\xBF", 0 }  /* 0x1FFFFF */
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *text = inputs[i].text;
+        const Uint32 expected = inputs[i].codepoint ? inputs[i].codepoint : SDL_INVALID_UNICODE_CODEPOINT;
+        const size_t expected_advance = inputs[i].codepoint ? 4 : 1;
+        const size_t expected_count = inputs[i].codepoint ? 1 : 4;
+        const char *ptr = text;
+        size_t length = 4;
+        size_t count;
+        Uint32 codepoint;
+
+        codepoint = SDL_StepUTF8(&ptr, NULL);
+        SDLTest_AssertPass("Call to SDL_StepUTF8(input %d, NULL)", (int)i);
+        SDLTest_AssertCheck(codepoint == expected, "Check codepoint, expected: 0x%X, got: 0x%X", (unsigned int)expected, (unsigned int)codepoint);
+        SDLTest_AssertCheck(ptr == text + expected_advance, "Check advance, expected: %d, got: %d", (int)expected_advance, (int)(ptr - text));
+
+        ptr = text;
+        codepoint = SDL_StepUTF8(&ptr, &length);
+        SDLTest_AssertPass("Call to SDL_StepUTF8(input %d, 4)", (int)i);
+        SDLTest_AssertCheck(codepoint == expected, "Check codepoint, expected: 0x%X, got: 0x%X", (unsigned int)expected, (unsigned int)codepoint);
+        SDLTest_AssertCheck(ptr == text + expected_advance, "Check advance, expected: %d, got: %d", (int)expected_advance, (int)(ptr - text));
+        SDLTest_AssertCheck(length == 4 - expected_advance, "Check length, expected: %d, got: %d", (int)(4 - expected_advance), (int)length);
+
+        count = SDL_utf8strlen(text);
+        SDLTest_AssertCheck(count == expected_count, "Check SDL_utf8strlen(), expected: %d, got: %d", (int)expected_count, (int)count);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -1786,6 +1834,10 @@ static const SDLTest_TestCaseReference stdlibTest_utf8strlcpy = {
     stdlib_utf8strlcpy, "stdlib_utf8strlcpy", "Call to SDL_utf8strlcpy with every buffer size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_StepUTF8Maximum = {
+    stdlib_StepUTF8Maximum, "stdlib_StepUTF8Maximum", "Call to SDL_StepUTF8 with codepoints around the largest one", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -1807,6 +1859,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strtod,
     &stdlibTest_itoaSmallestNumber,
     &stdlibTest_utf8strlcpy,
+    &stdlibTest_StepUTF8Maximum,
     NULL
 };
 

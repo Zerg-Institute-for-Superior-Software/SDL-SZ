@@ -244,7 +244,7 @@ static Uint32 StepUTF8(const char **_str, const size_t slen)
             const Uint32 octet3 = ((Uint32) (str2 & 0x3F)) << 6;
             const Uint32 octet4 = ((Uint32) (str3 & 0x3F));
             const Uint32 result = ((octet & 0x07) << 18) | octet2 | octet3 | octet4;
-            if (result >= 0x10000) {  // rfc3629 says you can't use overlong sequences for smaller values.
+            if ((result >= 0x10000) && (result <= 0x10FFFF)) {  // rfc3629 says you can't use overlong sequences for smaller values, or go above 0x10FFFF.
                 *_str += 4;
                 return result;
             }
