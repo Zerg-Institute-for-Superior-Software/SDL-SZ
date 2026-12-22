@@ -482,6 +482,7 @@ static bool VIRTUAL_JoystickOpen(SDL_Joystick *joystick, SDL_JoystickDevice *dev
 
     joystick->hwdata = hwdata;
     joystick->naxes = hwdata->desc.naxes;
+    joystick->nballs = hwdata->desc.nballs;
     joystick->nbuttons = hwdata->desc.nbuttons;
     joystick->nhats = hwdata->desc.nhats;
     hwdata->joystick = joystick;

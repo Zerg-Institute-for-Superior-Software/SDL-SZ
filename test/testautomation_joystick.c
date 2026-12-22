@@ -1707,6 +1707,68 @@ static int SDLCALL joystick_testRestoreMappingOfOpenGamepad(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check the trackballs of virtual joysticks.
+ *
+ * \sa SDL_SetJoystickVirtualBall
+ * \sa SDL_GetJoystickBall
+ */
+static int SDLCALL joystick_testVirtualBalls(void *arg)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_JoystickID device_id;
+    SDL_Joystick *joystick;
+    SDL_Event event;
+    int i, dx, dy, count;
+
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
+    desc.nballs = 2;
+    desc.name = "Virtual Trackballs";
+    device_id = SDL_AttachVirtualJoystick(&desc);
+    SDLTest_AssertCheck(device_id != 0, "SDL_AttachVirtualJoystick()");
+    joystick = SDL_OpenJoystick(device_id);
+    SDLTest_AssertCheck(joystick != NULL, "SDL_OpenJoystick()");
+    if (joystick) {
+        count = SDL_GetNumJoystickBalls(joystick);
+        SDLTest_AssertCheck(count == 2, "SDL_GetNumJoystickBalls() -> %d (expected 2)", count);
+
+        /* The motion is added up until the next update */
+        SDLTest_AssertCheck(SDL_SetJoystickVirtualBall(joystick, 1, 7, -9), "SDL_SetJoystickVirtualBall(1, 7, -9)");
+        SDLTest_AssertCheck(SDL_SetJoystickVirtualBall(joystick, 1, 3, 4), "SDL_SetJoystickVirtualBall(1, 3, 4)");
+        SDLTest_AssertCheck(!SDL_SetJoystickVirtualBall(joystick, 2, 1, 1), "SDL_SetJoystickVirtualBall(2, 1, 1) should fail");
+        SDL_FlushEvent(SDL_EVENT_JOYSTICK_BALL_MOTION);
+        SDL_UpdateJoysticks();
+
+        count = 0;
+        while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_JOYSTICK_BALL_MOTION, SDL_EVENT_JOYSTICK_BALL_MOTION) == 1) {
+            if (event.jball.which == device_id) {
+                ++count;
+                SDLTest_AssertCheck(event.jball.ball == 1 && event.jball.xrel == 10 && event.jball.yrel == -5, "Event for ball %d with motion %d,%d (expected ball 1 with 10,-5)",
+                                    event.jball.ball, event.jball.xrel, event.jball.yrel);
+            }
+        }
+        SDLTest_AssertCheck(count == 1, "Number of SDL_EVENT_JOYSTICK_BALL_MOTION events: %d (expected 1)", count);
+
+        /* Reading a ball resets its motion */
+        for (i = 0; i < 3; ++i) {
+            const int ball = (i == 0) ? 0 : 1;
+            const int expected_dx = (i == 1) ? 10 : 0;
+            const int expected_dy = (i == 1) ? -5 : 0;
+            bool result;
+
+            dx = dy = 1234;
+            result = SDL_GetJoystickBall(joystick, ball, &dx, &dy);
+            SDLTest_AssertCheck(result && dx == expected_dx && dy == expected_dy, "SDL_GetJoystickBall(%d) -> %d with %d,%d (expected 1 with %d,%d)",
+                                ball, result, dx, dy, expected_dx, expected_dy);
+        }
+        SDL_CloseJoystick(joystick);
+    }
+    SDL_DetachVirtualJoystick(device_id);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1786,6 +1848,9 @@ static const SDLTest_TestCaseReference joystickTestGuideButtonPressedAgain = {
 static const SDLTest_TestCaseReference joystickTestRestoreMappingOfOpenGamepad = {
     joystick_testRestoreMappingOfOpenGamepad, "joystick_testRestoreMappingOfOpenGamepad", "Test adding a mapping for an open gamepad that lost its mapping", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestVirtualBalls = {
+    joystick_testVirtualBalls, "joystick_testVirtualBalls", "Test the trackballs of virtual joysticks", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1814,6 +1879,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestMappingFilePlatform,
     &joystickTestGuideButtonPressedAgain,
     &joystickTestRestoreMappingOfOpenGamepad,
+    &joystickTestVirtualBalls,
     NULL
 };
 

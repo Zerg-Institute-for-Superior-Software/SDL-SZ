@@ -55,6 +55,7 @@ static void CheckLastControls(Uint16 count)
     const int last = SDL_min(count, 256) - 1;
     SDL_VirtualJoystickDesc desc;
     SDL_Joystick *joystick;
+    int dx = 0, dy = 0;
 
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_THROTTLE;
@@ -76,8 +77,11 @@ static void CheckLastControls(Uint16 count)
     RunWithTimeout(UpdateJoysticks, NULL);
     CHECK_INT(SDL_GetJoystickHat(joystick, last), SDL_HAT_LEFT);
 
-    CHECK(SDL_SetJoystickVirtualBall(joystick, last, 1, 1));
+    CHECK(SDL_SetJoystickVirtualBall(joystick, last, 1, 2));
     RunWithTimeout(UpdateJoysticks, NULL);
+    CHECK(SDL_GetJoystickBall(joystick, last, &dx, &dy));
+    CHECK_INT(dx, 1);
+    CHECK_INT(dy, 2);
 
     if (count > last + 1) {
         /* Nothing can be reported for these, and they must not be taken for other controls */
@@ -91,6 +95,9 @@ static void CheckLastControls(Uint16 count)
         CHECK_INT(SDL_GetJoystickAxis(joystick, other), 0);
         CHECK_INT(SDL_GetJoystickButton(joystick, other), false);
         CHECK_INT(SDL_GetJoystickHat(joystick, other), SDL_HAT_CENTERED);
+        CHECK(SDL_GetJoystickBall(joystick, other, &dx, &dy));
+        CHECK_INT(dx, 0);
+        CHECK_INT(dy, 0);
     }
 
     SDL_DetachVirtualJoystick(SDL_GetJoystickID(joystick));
