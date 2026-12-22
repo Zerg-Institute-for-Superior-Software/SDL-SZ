@@ -701,6 +701,41 @@ static void out_of_memory_acquire(void)
     SDL_Quit();
 }
 
+/* It can be any function that reports the lost surface while the window gets a new swapchain */
+static void surface_lost_during_recreation(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    FrameResult result;
+    int calls, frame;
+    bool success = false;
+
+    for (calls = 1; calls < 100 && !success; ++calls) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        fake_queue.surface_calls = calls;
+        success = SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+        CHECK(success || fake_queue.surface_calls == 1);
+        if (success) {
+            CHECK_INT(PresentFrame(device, window), FRAME_SKIPPED);
+        }
+        for (frame = 0, result = FRAME_SKIPPED; frame < 3 && result != FRAME_PRESENTED; ++frame) {
+            result = PresentFrame(device, window);
+            CHECK(result != FRAME_FAILED);
+        }
+        CHECK_INT(result, FRAME_PRESENTED);
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 1);
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 1);
+        CHECK_INT(fake.num_errors, 0);
+    }
+    CHECK(success && calls > 2);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -714,6 +749,7 @@ static const RegressionCase cases[] = {
     { "present_to_many_windows", present_to_many_windows },
     { "out_of_memory_claim", out_of_memory_claim },
     { "out_of_memory_acquire", out_of_memory_acquire },
+    { "surface_lost_during_recreation", surface_lost_during_recreation },
     { NULL, NULL }
 };
 

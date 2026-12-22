@@ -34,6 +34,7 @@ static struct
     /* Set these to change the behavior of the driver */
     VkResult acquire_result; /* what the next vkAcquireNextImageKHR() returns */
     VkResult present_result; /* what the next vkQueuePresentKHR() returns */
+    int surface_calls;       /* if this isn't 0, a surface is lost when it is used this many times */
     bool minimized;          /* the surfaces have no size, like those of a minimized window with some drivers */
     bool busy;               /* submissions don't finish on their own */
     void (*after_view_is_destroyed)(void);
@@ -58,6 +59,16 @@ static int FakeCountObjects(VkObjectType type)
 
 /* Surfaces */
 
+/* A surface that is lost stays lost, and the window needs a new one */
+static bool FakeSurfaceIsLost(void)
+{
+    if (fake_queue.surface_calls > 1) {
+        --fake_queue.surface_calls;
+        return false;
+    }
+    return fake_queue.surface_calls == 1;
+}
+
 static bool FakeWindow_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window, VkInstance instance, const struct VkAllocationCallbacks *allocator, VkSurfaceKHR *surface)
 {
     /* Like most video drivers, this doesn't write to the surface if it fails */
@@ -65,6 +76,7 @@ static bool FakeWindow_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window,
         return SDL_SetError("The window has no surface");
     }
     *surface = (VkSurfaceKHR)(uintptr_t)FakeCreate(VK_OBJECT_TYPE_SURFACE_KHR);
+    fake_queue.surface_calls = 0;
     return true;
 }
 
@@ -82,12 +94,18 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkDestroySurfaceKHR(VkInstance instance, 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice device, uint32_t family, VkSurfaceKHR surface, VkBool32 *supported)
 {
     *supported = (FakeFind(VK_OBJECT_TYPE_SURFACE_KHR, FAKE_HANDLE(surface)) != NULL);
+    if (FakeSurfaceIsLost()) {
+        return VK_ERROR_SURFACE_LOST_KHR;
+    }
     return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice device, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR *capabilities)
 {
     FakeFind(VK_OBJECT_TYPE_SURFACE_KHR, FAKE_HANDLE(surface));
+    if (FakeSurfaceIsLost()) {
+        return VK_ERROR_SURFACE_LOST_KHR;
+    }
     SDL_zerop(capabilities);
     capabilities->minImageCount = 2;
     if (!fake_queue.minimized) {
@@ -109,6 +127,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceCapabilitie
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t *count, VkSurfaceFormatKHR *formats)
 {
     FakeFind(VK_OBJECT_TYPE_SURFACE_KHR, FAKE_HANDLE(surface));
+    if (FakeSurfaceIsLost()) {
+        return VK_ERROR_SURFACE_LOST_KHR;
+    }
     if (formats) {
         formats[0].format = VK_FORMAT_B8G8R8A8_UNORM;
         formats[0].colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
@@ -120,6 +141,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceFormatsKHR(
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t *count, VkPresentModeKHR *modes)
 {
     FakeFind(VK_OBJECT_TYPE_SURFACE_KHR, FAKE_HANDLE(surface));
+    if (FakeSurfaceIsLost()) {
+        return VK_ERROR_SURFACE_LOST_KHR;
+    }
     if (modes) {
         modes[0] = VK_PRESENT_MODE_FIFO_KHR;
     }
@@ -147,6 +171,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
     }
     if (FakeFails("vkCreateSwapchainKHR")) {
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    if (FakeSurfaceIsLost()) {
+        return VK_ERROR_SURFACE_LOST_KHR;
     }
 
     data = (FakeSwapchain *)calloc(1, sizeof(*data));
@@ -196,7 +223,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetSwapchainImagesKHR(VkDevice devi
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t *index)
 {
     const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain));
-    const VkResult result = fake_queue.acquire_result;
+    const VkResult result = FakeSurfaceIsLost() ? VK_ERROR_SURFACE_LOST_KHR : fake_queue.acquire_result;
     FakeSwapchain *data;
 
     if (!object) {

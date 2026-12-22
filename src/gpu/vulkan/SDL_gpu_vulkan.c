@@ -4772,7 +4772,7 @@ static bool VULKAN_INTERNAL_QuerySwapchainSupport(
     SwapchainSupportDetails *outputDetails)
 {
     VkResult result;
-    VkBool32 supportsPresent;
+    VkBool32 supportsPresent = VK_FALSE;
 
     renderer->vkGetPhysicalDeviceSurfaceSupportKHR(
         physicalDevice,
@@ -4949,6 +4949,8 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
             renderer->physicalDevice,
             windowData->surface,
             &swapchainSupportDetails)) {
+        // The surface could be lost, so the next acquire creates a new one as well
+        windowData->needsSurfaceRecreate = true;
         return false;
     }
 
@@ -5107,6 +5109,9 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
 
     if (vulkanResult != VK_SUCCESS) {
         windowData->swapchain = VK_NULL_HANDLE;
+        if (vulkanResult == VK_ERROR_SURFACE_LOST_KHR) {
+            windowData->needsSurfaceRecreate = true;
+        }
         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateSwapchainKHR, false);
     }
 
