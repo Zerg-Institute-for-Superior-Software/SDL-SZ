@@ -1541,6 +1541,63 @@ static int SDLCALL audio_resampleHugeRate(void *arg)
 }
 
 /**
+ * Check that planar data is refused if its size in bytes doesn't fit an int
+ *
+ * \sa SDL_PutAudioStreamPlanarData
+ */
+static int SDLCALL audio_putPlanarDataTooLarge(void *arg)
+{
+    static const struct
+    {
+        SDL_AudioFormat format;
+        int channels;
+        int num_samples;
+    } tests[] = {
+        { SDL_AUDIO_F32, 1, 0x40000001 }, /* 2^32 + 4 bytes */
+        { SDL_AUDIO_F32, 1, 0x20000000 }, /* 2^31 bytes */
+        { SDL_AUDIO_S16, 1, 0x40000000 }, /* 2^31 bytes */
+        { SDL_AUDIO_F32, 8, 0x08000001 }, /* 2^32 + 32 bytes */
+        { SDL_AUDIO_F32, 8, 0x04000000 }, /* 2^31 bytes */
+        { SDL_AUDIO_S16, 3, 0x2AAAAAAB }, /* 2^32 + 2 bytes */
+        { SDL_AUDIO_U8, 2, 0x7FFFFFFF } /* 2^32 - 2 bytes */
+    };
+    static const float samples[] = { 0.25f, 0.5f };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_AudioSpec spec = { tests[i].format, tests[i].channels, 48000 };
+        const void *channel_buffers[8];
+        SDL_AudioStream *stream;
+        int queued;
+        bool result;
+
+        /* NULL means silence, so that the test doesn't need gigabytes of samples */
+        SDL_zeroa(channel_buffers);
+        if (spec.channels == 1) {
+            channel_buffers[0] = samples;
+        }
+
+        stream = SDL_CreateAudioStream(&spec, &spec);
+        SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream(%s, %d channels) should succeed", SDL_GetAudioFormatName(spec.format), spec.channels);
+
+        result = SDL_PutAudioStreamPlanarData(stream, channel_buffers, spec.channels, 2);
+        SDLTest_AssertCheck(result == true, "Putting 2 samples should succeed");
+        queued = SDL_GetAudioStreamQueued(stream);
+        SDLTest_AssertCheck(queued == 2 * SDL_AUDIO_FRAMESIZE(spec), "The stream should have %d bytes, got %d", 2 * SDL_AUDIO_FRAMESIZE(spec), queued);
+        SDL_ClearAudioStream(stream);
+
+        result = SDL_PutAudioStreamPlanarData(stream, channel_buffers, spec.channels, tests[i].num_samples);
+        SDLTest_AssertCheck(result == false, "Putting %d samples should fail", tests[i].num_samples);
+        queued = SDL_GetAudioStreamQueued(stream);
+        SDLTest_AssertCheck(queued == 0, "The stream should still be empty, got %d bytes", queued);
+
+        SDL_DestroyAudioStream(stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -3851,6 +3908,10 @@ static const SDLTest_TestCaseReference audioTestResampleHugeRate = {
     audio_resampleHugeRate, "audio_resampleHugeRate", "Convert audio that has a huge sample rate.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestPutPlanarDataTooLarge = {
+    audio_putPlanarDataTooLarge, "audio_putPlanarDataTooLarge", "Put more planar data than an int can count.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -3971,6 +4032,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest12, &audioTest13, &audioTest14, &audioTest15, &audioTest16,
     &audioTest17, &audioTest18,
     &audioTestResampleHugeRate,
+    &audioTestPutPlanarDataTooLarge,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

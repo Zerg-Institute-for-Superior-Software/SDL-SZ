@@ -1010,6 +1010,10 @@ bool SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void * const *c
     }
     SDL_UnlockMutex(stream->lock);
 
+    if (num_samples > (SDL_INT_MAX / (int) SDL_AUDIO_FRAMESIZE(spec))) {
+        return SDL_InvalidParamError("num_samples");
+    }
+
     if (spec.channels == 1) {  // nothing to interleave, just use the usual function.
         return SDL_PutAudioStreamData(stream, channel_buffers[0], SDL_AUDIO_FRAMESIZE(spec) * num_samples);
     }
