@@ -212,7 +212,7 @@ char *convert_ext_list(const char *list, const char *prefix,
         }
     }
 
-    if (list[SDL_strlen(list) - 1] == ';') {
+    if (*list == '\0' || list[SDL_strlen(list) - 1] == ';') {
         SDL_SetError("Empty pattern not allowed");
         SDL_free(converted);
         return NULL;
@@ -258,7 +258,7 @@ const char *validate_list(const char *list)
         }
     }
 
-    if (list[SDL_strlen(list) - 1] == ';') {
+    if (*list == '\0' || list[SDL_strlen(list) - 1] == ';') {
         return "Empty pattern not allowed";
     }
 
