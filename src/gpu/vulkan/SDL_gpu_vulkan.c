@@ -4155,10 +4155,14 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
         0,
         fragmentShader->numUniformBuffers);
 
-    descriptorSetLayouts[0] = pipelineResourceLayout->descriptorSetLayouts[0]->descriptorSetLayout;
-    descriptorSetLayouts[1] = pipelineResourceLayout->descriptorSetLayouts[1]->descriptorSetLayout;
-    descriptorSetLayouts[2] = pipelineResourceLayout->descriptorSetLayouts[2]->descriptorSetLayout;
-    descriptorSetLayouts[3] = pipelineResourceLayout->descriptorSetLayouts[3]->descriptorSetLayout;
+    for (Uint32 i = 0; i < SDL_arraysize(descriptorSetLayouts); i += 1) {
+        if (pipelineResourceLayout->descriptorSetLayouts[i] == NULL) {
+            VULKAN_INTERNAL_DestroyGraphicsPipelineResourceLayout(renderer, pipelineResourceLayout);
+            SDL_UnlockMutex(renderer->graphicsPipelineLayoutFetchLock);
+            return NULL;
+        }
+        descriptorSetLayouts[i] = pipelineResourceLayout->descriptorSetLayouts[i]->descriptorSetLayout;
+    }
 
     pipelineResourceLayout->numVertexSamplers = vertexShader->numSamplers;
     pipelineResourceLayout->numReadonlyVertexStorageTextures = vertexShader->numReadonlyStorageTextures;
@@ -4269,9 +4273,14 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
         0,
         createinfo->num_uniform_buffers);
 
-    descriptorSetLayouts[0] = pipelineResourceLayout->descriptorSetLayouts[0]->descriptorSetLayout;
-    descriptorSetLayouts[1] = pipelineResourceLayout->descriptorSetLayouts[1]->descriptorSetLayout;
-    descriptorSetLayouts[2] = pipelineResourceLayout->descriptorSetLayouts[2]->descriptorSetLayout;
+    for (Uint32 i = 0; i < SDL_arraysize(descriptorSetLayouts); i += 1) {
+        if (pipelineResourceLayout->descriptorSetLayouts[i] == NULL) {
+            VULKAN_INTERNAL_DestroyComputePipelineResourceLayout(renderer, pipelineResourceLayout);
+            SDL_UnlockMutex(renderer->computePipelineLayoutFetchLock);
+            return NULL;
+        }
+        descriptorSetLayouts[i] = pipelineResourceLayout->descriptorSetLayouts[i]->descriptorSetLayout;
+    }
 
     pipelineResourceLayout->numSamplers = createinfo->num_samplers;
     pipelineResourceLayout->numReadonlyStorageTextures = createinfo->num_readonly_storage_textures;

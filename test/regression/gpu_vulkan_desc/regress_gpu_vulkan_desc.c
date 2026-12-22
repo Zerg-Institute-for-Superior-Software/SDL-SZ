@@ -39,6 +39,9 @@ typedef struct Resources
     const FakeObject *vk_buffers[2 * NUM_BUFFERS];
 } Resources;
 
+/* An empty SPIR-V module */
+static const Uint32 spirv_code[] = { 0x07230203, 0x00010000, 0, 1, 0 };
+
 static SDL_GPUDevice *CreateDevice(void)
 {
     SDL_GPUDevice *device;
@@ -77,11 +80,10 @@ static SDL_GPUBuffer *CreateBuffer(SDL_GPUDevice *device, SDL_GPUBufferUsageFlag
 /* Creates a shader. Only the numbers of bindings and the stage are taken from the description. */
 static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, const SDL_GPUShaderCreateInfo2 *bindings)
 {
-    static const Uint32 code[] = { 0x07230203, 0x00010000, 0, 1, 0 }; /* an empty SPIR-V module */
     SDL_GPUShaderCreateInfo2 info = *bindings;
 
-    info.code = (const Uint8 *)code;
-    info.code_size = sizeof(code);
+    info.code = (const Uint8 *)spirv_code;
+    info.code_size = sizeof(spirv_code);
     info.entrypoint = "main";
     info.format = SDL_GPU_SHADERFORMAT_SPIRV;
     return SDL_CreateGPUShader2(device, &info);
@@ -649,6 +651,81 @@ static void failed_graphics_pipeline(void)
     SDL_Quit();
 }
 
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const SDL_GPUComputePipelineCreateInfo *bindings)
+{
+    SDL_GPUComputePipelineCreateInfo info = *bindings;
+
+    info.code = (const Uint8 *)spirv_code;
+    info.code_size = sizeof(spirv_code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    info.threadcount_x = 1;
+    info.threadcount_y = 1;
+    info.threadcount_z = 1;
+    return SDL_CreateGPUComputePipeline(device, &info);
+}
+
+/* Each set of a pipeline fails in turn, while the ones before it have been created */
+static void failed_descriptor_set_layout(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUShaderCreateInfo2 bindings[2]; /* vertex shader, fragment shader */
+    SDL_GPUComputePipelineCreateInfo compute_bindings;
+    SDL_GPUShader *vertex_shader, *fragment_shader;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUComputePipeline *compute_pipeline;
+    int i;
+
+    SDL_zeroa(bindings);
+    bindings[0].stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    bindings[0].num_samplers = 1;
+    bindings[0].num_uniform_buffers = 1;
+    bindings[1].stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    bindings[1].num_samplers = 1;
+    bindings[1].num_uniform_buffers = 1;
+    vertex_shader = CreateShader(device, &bindings[0]);
+    fragment_shader = CreateShader(device, &bindings[1]);
+    REQUIRE(vertex_shader != NULL && fragment_shader != NULL);
+
+    SDL_zero(compute_bindings);
+    compute_bindings.num_samplers = 1;
+    compute_bindings.num_readwrite_storage_buffers = 1;
+    compute_bindings.num_uniform_buffers = 1;
+
+    /* A layout that has been created is used again, so that one more can be created each time */
+    fake.failing_function = "vkCreateDescriptorSetLayout";
+    for (i = 0; i < 4; ++i) {
+        fake.failing_after = (i > 0) ? 1 : 0;
+        SDL_ClearError();
+        CHECK(CreatePipelineWithShaders(device, vertex_shader, fragment_shader) == NULL);
+        CHECK(*SDL_GetError() != '\0');
+        CHECK_INT(fake.failing_after, 0);
+    }
+    for (i = 0; i < 3; ++i) {
+        fake.failing_after = (i > 0) ? 1 : 0;
+        SDL_ClearError();
+        CHECK(CreateComputePipeline(device, &compute_bindings) == NULL);
+        CHECK(*SDL_GetError() != '\0');
+        CHECK_INT(fake.failing_after, 0);
+    }
+    fake.failing_function = NULL;
+
+    pipeline = CreatePipelineWithShaders(device, vertex_shader, fragment_shader);
+    CHECK(pipeline != NULL);
+    compute_pipeline = CreateComputePipeline(device, &compute_bindings);
+    CHECK(compute_pipeline != NULL);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+    SDL_ReleaseGPUShader(device, vertex_shader);
+    SDL_ReleaseGPUShader(device, fragment_shader);
+    SDL_DestroyGPUDevice(device);
+    CHECK(FakeLast(VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT) == NULL);
+    CHECK(FakeLast(VK_OBJECT_TYPE_SHADER_MODULE) == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -658,6 +735,7 @@ static const RegressionCase cases[] = {
     { "formats_reported_as_color_targets", formats_reported_as_color_targets },
     { "choose_between_two_gpus", choose_between_two_gpus },
     { "failed_graphics_pipeline", failed_graphics_pipeline },
+    { "failed_descriptor_set_layout", failed_descriptor_set_layout },
     { NULL, NULL }
 };
 
