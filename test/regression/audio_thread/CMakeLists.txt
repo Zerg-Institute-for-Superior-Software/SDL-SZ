@@ -3,6 +3,7 @@ add_sdl_regression_test(audio_thread
     DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1
     CASES
         playback_change_in_callback
+        playback_postmix_change_in_callback
         recording_gain
         recording_shared_device
 )

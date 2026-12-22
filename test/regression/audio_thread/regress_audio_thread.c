@@ -268,7 +268,7 @@ static void playback_change_in_callback(void)
         CheckPlayback(device, left_after, right_after);
 
     CHANGE_IN_CALLBACK(SetPostmix, 1000, 3000, 500, 1500)
-    CHANGE_IN_CALLBACK(RemovePostmix, 500, 1500, 1000, 3000)
+    CHANGE_IN_CALLBACK(RemovePostmix, 1000, 3000, 1000, 3000)
     CHANGE_IN_CALLBACK(OpenSecondDevice, 1000, 3000, 1000, 3000)
     CHANGE_IN_CALLBACK(CloseSecondDevice, 1000, 3000, 1000, 3000)
     CHANGE_IN_CALLBACK(BindEffect, 1000, 3000, 1200, 2600)
@@ -282,6 +282,84 @@ static void playback_change_in_callback(void)
     SDL_CloseAudioDevice(playback_id);
     SDL_DestroyAudioStream(music.stream);
     SDL_DestroyAudioStream(effect.stream);
+    SDL_Quit();
+}
+
+/* A postmix callback with its own userdata */
+typedef struct Postmix
+{
+    SDL_AudioPostmixCallback callback;
+    float gain;
+    int calls;
+} Postmix;
+
+static void RunPostmix(void *userdata, SDL_AudioPostmixCallback callback, float *buffer, int buflen)
+{
+    Postmix *postmix = (Postmix *)userdata;
+    int i;
+
+    CHECK(postmix != NULL);
+    if (postmix) {
+        CHECK(postmix->callback == callback);
+        for (i = 0; i < buflen / (int)sizeof(float); i++) {
+            buffer[i] *= postmix->gain;
+        }
+        postmix->calls++;
+    }
+}
+
+static void SDLCALL FirstPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    RunPostmix(userdata, FirstPostmix, buffer, buflen);
+}
+
+static void SDLCALL SecondPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    RunPostmix(userdata, SecondPostmix, buffer, buflen);
+}
+
+static Postmix first_postmix = { FirstPostmix, 0.5f, 0 };
+static Postmix second_postmix = { SecondPostmix, 0.25f, 0 };
+
+static void ReplacePostmix(void)
+{
+    CHECK(SDL_SetAudioPostmixCallback(playback_id, second_postmix.callback, &second_postmix));
+}
+
+/* SDL_SetAudioPostmixCallback() takes effect at once: after that the old callback isn't called anymore,
+   and never with the userdata of the new one. */
+static void playback_postmix_change_in_callback(void)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioDevice *device;
+
+    StartAudio();
+    device = playback_devices[0];
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+    REQUIRE(playback_id);
+    CreateSound(&music);
+    REQUIRE(SDL_BindAudioStream(playback_id, music.stream));
+
+    CHECK(SDL_SetAudioPostmixCallback(playback_id, first_postmix.callback, &first_postmix));
+    SDL_PlaybackAudioThreadIterate(device);
+    CheckPlayback(device, 500, 1500);
+    CHECK_INT(first_postmix.calls, 1);
+    CHECK_INT(second_postmix.calls, 0);
+
+    music.on_next_request = ReplacePostmix;
+    SDL_PlaybackAudioThreadIterate(device);
+    CheckPlayback(device, 250, 750);
+    CHECK_INT(first_postmix.calls, 1);
+    CHECK_INT(second_postmix.calls, 1);
+
+    music.on_next_request = RemovePostmix;
+    SDL_PlaybackAudioThreadIterate(device);
+    CheckPlayback(device, 1000, 3000);
+    CHECK_INT(first_postmix.calls, 1);
+    CHECK_INT(second_postmix.calls, 1);
+
+    SDL_CloseAudioDevice(playback_id);
+    SDL_DestroyAudioStream(music.stream);
     SDL_Quit();
 }
 
@@ -354,6 +432,7 @@ static void recording_shared_device(void)
 
 static const RegressionCase cases[] = {
     { "playback_change_in_callback", playback_change_in_callback },
+    { "playback_postmix_change_in_callback", playback_postmix_change_in_callback },
     { "recording_gain", recording_gain },
     { "recording_shared_device", recording_shared_device },
     { NULL, NULL }

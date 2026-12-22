@@ -1331,7 +1331,9 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
 
                 if (postmix) {
                     SDL_assert(mix_buffer == device->postmix_buffer);
-                    postmix(logdev->postmix_userdata, &outspec, mix_buffer, work_buffer_size);
+                    if (logdev->postmix) {  // check this again, a stream's callback might have removed or replaced it.
+                        logdev->postmix(logdev->postmix_userdata, &outspec, mix_buffer, work_buffer_size);
+                    }
                     MixFloat32Audio(final_mix_buffer, mix_buffer, work_buffer_size);
                 }
             }
