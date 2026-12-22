@@ -36,6 +36,16 @@ static int FakeGetHostname(char *name, size_t size)
 #define HAVE_FAKE_HOST_NAME
 #endif
 
+/* This fails if there is no memory for the thread-local storage */
+static bool fail_set_tls = false;
+
+static bool FakeSetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback destructor)
+{
+    return fail_set_tls ? SDL_OutOfMemory() : SDL_SetTLS(id, value, destructor);
+}
+#undef SDL_SetTLS
+#define SDL_SetTLS FakeSetTLS
+
 #include "SDL_utils.c"
 
 #include "regression.h"
@@ -232,6 +242,58 @@ static void fullscreen_with_huge_refresh_rate(void)
     SDL_Quit();
 }
 
+static int num_allocations;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    ++num_allocations;
+    return malloc(size);
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    ++num_allocations;
+    return calloc(nmemb, size);
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    if (!mem) {
+        ++num_allocations;
+    }
+    return realloc(mem, size);
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        --num_allocations;
+    }
+    free(mem);
+}
+
+static void persistent_string_without_storage(void)
+{
+    const char *string;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+
+    fail_set_tls = true;
+    for (i = 0; i < 10; ++i) {
+        SDL_GetPersistentString("string");
+    }
+    CHECK_INT(num_allocations, 0);
+
+    fail_set_tls = false;
+    string = SDL_GetPersistentString("string");
+    CHECK(string && SDL_strcmp(string, "string") == 0);
+    CHECK(SDL_GetPersistentString("string") == string);
+    CHECK(num_allocations > 0);
+    SDL_Quit();
+    CHECK_INT(num_allocations, 0);
+}
+
 static const RegressionCase cases[] = {
     { "uri_without_file_scheme", uri_without_file_scheme },
     { "uri_too_short", uri_too_short },
@@ -239,6 +301,7 @@ static const RegressionCase cases[] = {
     { "uri_with_short_host_name", uri_with_short_host_name },
     { "fraction_of_large_values", fraction_of_large_values },
     { "fullscreen_with_huge_refresh_rate", fullscreen_with_huge_refresh_rate },
+    { "persistent_string_without_storage", persistent_string_without_storage },
     { NULL, NULL }
 };
 

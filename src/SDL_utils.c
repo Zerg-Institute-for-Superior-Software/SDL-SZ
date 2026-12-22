@@ -485,7 +485,10 @@ const char *SDL_GetPersistentString(const char *string)
             return NULL;
         }
 
-        SDL_SetTLS(&SDL_string_storage, strings, SDL_FreePersistentStrings);
+        if (!SDL_SetTLS(&SDL_string_storage, strings, SDL_FreePersistentStrings)) {
+            SDL_DestroyHashTable(strings);
+            return NULL;
+        }
     }
 
     const char *result;

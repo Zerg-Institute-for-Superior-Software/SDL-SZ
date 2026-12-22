@@ -7,4 +7,5 @@ add_sdl_regression_test(utils
         uri_with_short_host_name
         fraction_of_large_values
         fullscreen_with_huge_refresh_rate
+        persistent_string_without_storage
 )
