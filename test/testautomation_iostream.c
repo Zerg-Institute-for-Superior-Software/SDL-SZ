@@ -876,6 +876,7 @@ typedef struct
     size_t max_write;    /* the most that one write takes, 0 for no limit */
     int not_ready_every; /* every n-th write takes nothing, 0 for never */
     int num_writes;
+    int fail_write;      /* the n-th write takes only 5 bytes and then fails, 0 for never */
     bool fail_close;
     int num_closes;
 } TestSink;
@@ -893,6 +894,11 @@ static size_t SDLCALL TestSinkWrite(void *userdata, const void *ptr, size_t size
     if (sink->max_write && bytes > sink->max_write) {
         bytes = sink->max_write;
         *status = SDL_IO_STATUS_NOT_READY;
+    }
+    if (sink->num_writes == sink->fail_write) {
+        bytes = SDL_min(size, 5);
+        SDL_SetError("Lost some data");
+        *status = SDL_IO_STATUS_ERROR;
     }
     if (sink->size < sizeof(sink->data)) {
         SDL_memcpy(sink->data + sink->size, ptr, SDL_min(bytes, sizeof(sink->data) - sink->size));
@@ -1331,6 +1337,55 @@ static int SDLCALL iostrm_testWriteDiskFull(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that saving stops if a write fails after a part of the data.
+ *
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFilePartialWriteError(void *arg)
+{
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int fail_write;
+
+    for (fail_write = 1; fail_write <= 3; fail_write++) {
+        TestSink sink;
+        SDL_IOStream *stream;
+        bool result;
+
+        SDL_zero(sink);
+        sink.max_write = 10;
+        sink.fail_write = fail_write;
+        stream = OpenTestSink(&sink);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDL_ClearError();
+        result = SDL_SaveFile_IO(stream, IOStreamAlphabetString, size, false);
+        SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO if write %d fails, expected false, got %s", fail_write, result ? "true" : "false");
+        SDLTest_AssertCheck(SDL_strcmp(SDL_GetError(), "Lost some data") == 0, "Verify that the error of the stream is kept, got '%s'", SDL_GetError());
+        SDLTest_AssertCheck(sink.num_writes == fail_write, "Verify number of writes, expected %d, got %d", fail_write, sink.num_writes);
+        SDL_CloseIO(stream);
+    }
+
+    /* The C library drops the contents of its buffer if they can't be written. The rest of the data fits into the buffer again. */
+    if (IsDevice("/dev/full")) {
+        static const Uint8 data[6000];
+        SDL_IOStream *stream = SDL_IOFromFile("/dev/full", "wb");
+        SDLTest_AssertCheck(stream != NULL, "Verify that opening /dev/full does not return NULL");
+        if (stream) {
+            bool result;
+
+            SDL_WriteIO(stream, data, 100);
+            result = SDL_SaveFile_IO(stream, data, sizeof(data), false);
+            SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO on a full device, expected false, got %s", result ? "true" : "false");
+            SDL_CloseIO(stream);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1410,13 +1465,17 @@ static const SDLTest_TestCaseReference iostrmTestWriteDiskFull = {
     iostrm_testWriteDiskFull, "iostrm_testWriteDiskFull", "Tests that a write that fails halfway is reported as an error", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestSaveFilePartialWriteError = {
+    iostrm_testSaveFilePartialWriteError, "iostrm_testSaveFilePartialWriteError", "Tests that saving stops if a write fails halfway", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
     &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
-    &iostrmTestWriteDiskFull,
+    &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError,
     NULL
 };
 
