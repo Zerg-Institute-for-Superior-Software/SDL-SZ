@@ -649,6 +649,108 @@ static int SDLCALL events_setEventEnabledThreads(void *arg)
 #endif
 }
 
+/* Gets the description of an event with a large buffer, and checks that the result is right for smaller ones */
+static void events_describe(const SDL_Event *event, char *description, int size)
+{
+    char *part = (char *)SDL_malloc(size);
+    int needed;
+    int result;
+    int length;
+    int i;
+
+    SDL_memset(description, 'x', size);
+    needed = SDL_GetEventDescription(event, description, size);
+    length = (int)SDL_strnlen(description, size);
+    SDLTest_AssertCheck(needed == length, "Check result of SDL_GetEventDescription(), expected: %d, got: %d", length, needed);
+
+    result = SDL_GetEventDescription(event, NULL, 0);
+    SDLTest_AssertCheck(result == length, "Check result without a buffer, expected: %d, got: %d", length, result);
+
+    SDLTest_AssertCheck(part != NULL, "Check allocation, expected non-NULL, got %p", (void *)part);
+    if (part && needed == length) {
+        for (i = 1; i <= length + 1; ++i) {
+            SDL_memset(part, 'x', size);
+            result = SDL_GetEventDescription(event, part, i);
+            if (result != length || (int)SDL_strnlen(part, size) != i - 1 || SDL_strncmp(part, description, i - 1) != 0 || part[i] != 'x') {
+                break;
+            }
+        }
+        SDLTest_AssertCheck(i == length + 2, "Check that the description is right for all smaller buffers, expected: %d, got: %d", length + 1, i - 1);
+    }
+    SDL_free(part);
+}
+
+/**
+ * Describes events in buffers of all sizes
+ *
+ * \sa SDL_GetEventDescription
+ *
+ */
+static int SDLCALL events_getEventDescription(void *arg)
+{
+    char description[1024];
+    char path[300];
+    char value[16];
+    SDL_Event event;
+    size_t length;
+    int i;
+
+    /* Every value of a sensor has to be there */
+    SDL_zero(event);
+    event.type = SDL_EVENT_SENSOR_UPDATE;
+    event.sensor.timestamp = SDL_MAX_UINT64;
+    event.sensor.which = 1;
+    for (i = 0; i < SDL_arraysize(event.sensor.data); ++i) {
+        event.sensor.data[i] = 1001.5f + (float)i;
+    }
+    events_describe(&event, description, sizeof(description));
+    for (i = 0; i < SDL_arraysize(event.sensor.data); ++i) {
+        SDL_snprintf(value, sizeof(value), "%d.5", 1001 + i);
+        SDLTest_AssertCheck(SDL_strstr(description, value) != NULL, "Check for value %s in '%s'", value, description);
+    }
+    length = SDL_strlen(description);
+    SDLTest_AssertCheck(length > 0 && description[length - 1] == ')', "Check for ')' at the end of '%s'", description);
+
+    /* A long file name, and what comes after it */
+    SDL_memset(path, 'a', sizeof(path) - 1);
+    path[sizeof(path) - 2] = 'z';
+    path[sizeof(path) - 1] = '\0';
+    SDL_zero(event);
+    event.type = SDL_EVENT_DROP_FILE;
+    event.drop.timestamp = 1;
+    event.drop.x = 1234.5f;
+    event.drop.data = path;
+    events_describe(&event, description, sizeof(description));
+    SDLTest_AssertCheck(SDL_strstr(description, path) != NULL, "Check for the file name in '%s'", description);
+    SDLTest_AssertCheck(SDL_strstr(description, "1234.5") != NULL, "Check for the position in '%s'", description);
+    length = SDL_strlen(description);
+    SDLTest_AssertCheck(length > 0 && description[length - 1] == ')', "Check for ')' at the end of '%s'", description);
+
+    /* A user event, an event without details and one without a name */
+    SDL_zero(event);
+    event.type = SDL_EVENT_USER + 12;
+    event.user.code = 4321;
+    events_describe(&event, description, sizeof(description));
+    SDLTest_AssertCheck(SDL_strncmp(description, "SDL_EVENT_USER+12 ", 18) == 0, "Check for the name in '%s'", description);
+    SDLTest_AssertCheck(SDL_strstr(description, "4321") != NULL, "Check for the code in '%s'", description);
+
+    SDL_zero(event);
+    event.type = SDL_EVENT_LOW_MEMORY;
+    events_describe(&event, description, sizeof(description));
+    SDLTest_AssertCheck(SDL_strcmp(description, "SDL_EVENT_LOW_MEMORY") == 0, "Check description, expected: 'SDL_EVENT_LOW_MEMORY', got: '%s'", description);
+
+    event.type = SDL_EVENT_POLL_SENTINEL;
+    events_describe(&event, description, sizeof(description));
+    SDLTest_AssertCheck(description[0] == '\0', "Check description of an internal event, expected: '', got: '%s'", description);
+
+    /* The buffer may be NULL, whatever the size is */
+    event.type = SDL_EVENT_QUIT;
+    i = SDL_GetEventDescription(&event, NULL, sizeof(description));
+    SDLTest_AssertCheck(i == SDL_GetEventDescription(&event, NULL, 0), "Check result for no buffer with a size, got: %d", i);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Events test cases */
@@ -680,6 +782,10 @@ static const SDLTest_TestCaseReference eventsTest_hasEventsAfterWait = {
     events_hasEventsAfterWait, "events_hasEventsAfterWait", "Checks that the end of a poll cycle does not count as an event", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference eventsTest_getEventDescription = {
+    events_getEventDescription, "events_getEventDescription", "Describes events in buffers of all sizes", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference eventsTest_registerTooManyEvents = {
     events_registerTooManyEvents, "events_registerTooManyEvents", "Registers more user events than there are left", TEST_ENABLED
 };
@@ -701,6 +807,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_removeEventWatchInFilter,
     &eventsTest_readdEventWatchInWatch,
     &eventsTest_hasEventsAfterWait,
+    &eventsTest_getEventDescription,
     &eventsTest_registerTooManyEvents,
     &eventsTest_setEventEnabledThreads,
     &eventsTest_mainThreadCallbacks,
