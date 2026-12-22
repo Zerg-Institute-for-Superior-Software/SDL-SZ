@@ -1240,6 +1240,73 @@ static void d3d12_fence_event_leak(void)
     CHECK_INT(CountFenceEvents(), before);
 }
 
+typedef HRESULT (STDMETHODCALLTYPE *D3D12MapFunc)(ID3D12Resource *resource, UINT subresource, const D3D12_RANGE *range, void **data);
+
+static D3D12MapFunc RealD3D12Map;
+static int d3d12_map_failures;
+
+static HRESULT STDMETHODCALLTYPE FakeD3D12Map(ID3D12Resource *resource, UINT subresource, const D3D12_RANGE *range, void **data)
+{
+    if (d3d12_map_failures > 0) {
+        --d3d12_map_failures;
+        return E_OUTOFMEMORY;
+    }
+    return RealD3D12Map(resource, subresource, range, data);
+}
+
+static void d3d12_lock_after_failed_map(void)
+{
+    static const GUID iid = { 0x696442be, 0xa72e, 0x4059, { 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad } };
+    ID3D12Device *device;
+    ID3D12Resource *buffer = NULL;
+    D3D12_HEAP_PROPERTIES heap;
+    D3D12_RESOURCE_DESC desc;
+    SDL_Texture *texture;
+    SDL_Surface *surface;
+    void *pixels;
+    int pitch, y;
+
+    OpenRenderer("direct3d12");
+    device = (ID3D12Device *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D12_DEVICE_POINTER, NULL);
+    REQUIRE(device != NULL);
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, 8, 8);
+    REQUIRE(texture != NULL);
+
+    /* All upload buffers share the methods of this one */
+    SDL_zero(heap);
+    heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heap.CreationNodeMask = 1;
+    heap.VisibleNodeMask = 1;
+    SDL_zero(desc);
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = 256;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    REQUIRE(SUCCEEDED(ID3D12Device_CreateCommittedResource(device, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &iid, (void **)&buffer)));
+    RealD3D12Map = (D3D12MapFunc)ReplaceMethod((void *)&buffer->lpVtbl->Map, (void *)FakeD3D12Map);
+
+    d3d12_map_failures = 1;
+    CHECK(!SDL_LockTexture(texture, NULL, &pixels, &pitch));
+    CHECK_INT(d3d12_map_failures, 0);
+    REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
+    for (y = 0; y < 8; ++y) {
+        SDL_memset4((Uint8 *)pixels + y * pitch, 0x0000FF, 8);
+    }
+    SDL_UnlockTexture(texture);
+    Clear(0, 0, 0);
+    DrawTextureAt(texture, 0, 0, 8, 8);
+    surface = ReadPixels();
+    CHECK_INT(GetSurfacePixel(surface, 4, 4), 0x0000FF);
+    SDL_DestroySurface(surface);
+
+    ReplaceMethod((void *)&buffer->lpVtbl->Map, (void *)RealD3D12Map);
+    ID3D12Resource_Release(buffer);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1266,6 +1333,7 @@ int main(int argc, char *argv[])
         { "d3d9_palette_scale_modes", d3d9_palette_scale_modes },
         { "d3d9_read_from_lost_device", d3d9_read_from_lost_device },
         { "d3d12_fence_event_leak", d3d12_fence_event_leak },
+        { "d3d12_lock_after_failed_map", d3d12_lock_after_failed_map },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
