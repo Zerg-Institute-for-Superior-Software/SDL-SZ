@@ -22,5 +22,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
         DEFINITIONS SDL_VIDEO_RENDER_PS2=1
         CASES
             render_target
+            viewport_and_clip_rect
+            queued_viewports_and_clip_rects
     )
 endif()

@@ -52,7 +52,9 @@ typedef struct
 {
     GSGLOBAL *gsGlobal;
     uint64_t drawColor;
-    SDL_Rect *viewport;
+    SDL_Rect viewport;
+    SDL_Rect cliprect;
+    bool cliprect_enabled;
     int32_t vsync_callback_id;
     int vsync; // 0 (Disabled), 1 (Enabled), -1 (Dynamic)
 } PS2_RenderData;
@@ -227,11 +229,10 @@ static bool PS2_QueueSetViewport(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
     const SDL_Rect *viewport = &cmd->data.viewport.rect;
-    data->viewport = (SDL_Rect *)viewport;
 
+    // This is used when the vertices are queued
     data->gsGlobal->OffsetX = (int)((2048.0f + (float)viewport->x) * 16.0f);
     data->gsGlobal->OffsetY = (int)((2048.0f + (float)viewport->y) * 16.0f);
-    gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(viewport->x, viewport->x + viewport->w - 1, viewport->y, viewport->y + viewport->h - 1));
 
     return true;
 }
@@ -347,26 +348,60 @@ static bool PS2_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SD
     return true;
 }
 
+// Cuts off everything that isn't in an area of this size at 0,0
+static void PS2_ClampRect(SDL_Rect *rect, int w, int h)
+{
+    if (rect->x < 0) {
+        rect->w += rect->x;
+        rect->x = 0;
+    }
+    if (rect->y < 0) {
+        rect->h += rect->y;
+        rect->y = 0;
+    }
+    rect->w = SDL_min(rect->w, w - rect->x);
+    rect->h = SDL_min(rect->h, h - rect->y);
+}
+
+static void PS2_UpdateScissor(PS2_RenderData *data)
+{
+    const SDL_Rect *viewport = &data->viewport;
+    SDL_Rect rect = { 0, 0, viewport->w, viewport->h };
+
+    if (data->cliprect_enabled) {
+        // This is relative to the viewport
+        SDL_copyp(&rect, &data->cliprect);
+        PS2_ClampRect(&rect, viewport->w, viewport->h);
+    }
+    rect.x += viewport->x;
+    rect.y += viewport->y;
+    PS2_ClampRect(&rect, data->gsGlobal->Width, data->gsGlobal->Height);
+
+    if (SDL_RectEmpty(&rect)) {
+        // The last pixel is part of the region, so it has to be in front of the first one
+        gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(1, 0, 1, 0));
+    } else {
+        gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(rect.x, rect.x + rect.w - 1, rect.y, rect.y + rect.h - 1));
+    }
+}
+
 static bool PS2_RenderSetViewPort(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
-    return true; // nothing to do in this backend.
+    PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
+
+    SDL_copyp(&data->viewport, &cmd->data.viewport.rect);
+    PS2_UpdateScissor(data);
+
+    return true;
 }
 
 static bool PS2_RenderSetClipRect(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
-    SDL_Rect *viewport = data->viewport;
 
-    const SDL_Rect *rect = &cmd->data.cliprect.rect;
-
-    if (cmd->data.cliprect.enabled) {
-        // We need to do it relative to saved viewport
-        viewport->x += rect->x;
-        viewport->y += rect->y;
-        viewport->w = SDL_min(viewport->w, rect->w);
-        viewport->h = SDL_min(viewport->h, rect->h);
-    }
-    gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(viewport->x, viewport->x + viewport->w - 1, viewport->y, viewport->y + viewport->h - 1));
+    data->cliprect_enabled = cmd->data.cliprect.enabled;
+    SDL_copyp(&data->cliprect, &cmd->data.cliprect.rect);
+    PS2_UpdateScissor(data);
 
     return true;
 }
@@ -382,7 +417,6 @@ static bool PS2_RenderSetDrawColor(SDL_Renderer *renderer, SDL_RenderCommand *cm
 static bool PS2_RenderClear(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
     int offsetX, offsetY;
-    SDL_Rect *viewport;
 
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
 
@@ -400,8 +434,7 @@ static bool PS2_RenderClear(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
     data->gsGlobal->OffsetY = offsetY;
 
     // // Put back view port
-    viewport = data->viewport;
-    gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(viewport->x, viewport->x + viewport->w - 1, viewport->y, viewport->y + viewport->h - 1));
+    PS2_UpdateScissor(data);
 
     return true;
 }
@@ -528,7 +561,6 @@ static bool PS2_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
         case SDL_RENDERCMD_SETVIEWPORT:
         {
             PS2_RenderSetViewPort(renderer, cmd);
-            // FIXME: We need to update the clip rect too, see https://github.com/libsdl-org/SDL/issues/9094
             break;
         }
         case SDL_RENDERCMD_SETCLIPRECT:
