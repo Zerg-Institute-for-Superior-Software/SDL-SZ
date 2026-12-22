@@ -1282,11 +1282,11 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                 return ptr;
             };
 
-            SDL3.eventHandlerDropDragover = function(event) {
+            target.sdlEventHandlerDropDragover = function(event) {
                 event.preventDefault();
                 var d = makeDropEventCStruct(event); if (d != 0) { _Emscripten_SendDragEvent(data, d); _SDL_free(d); }
             };
-            target.addEventListener("dragover", SDL3.eventHandlerDropDragover);
+            target.addEventListener("dragover", target.sdlEventHandlerDropDragover);
 
             SDL3.drop_count = 0;
 
@@ -1294,7 +1294,7 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
             //  but we ignore all of these in a catch handler; you just won't get the drop event if there's a problem.
             try { FS.mkdir("/tmp/filedrop"); } catch (e) {}
 
-            SDL3.eventHandlerDropDrop = function(event) {
+            target.sdlEventHandlerDropDrop = function(event) {
                 event.preventDefault();
                 let files_to_read = 0;
                 if (event.dataTransfer.types.includes("text/plain")) {
@@ -1302,6 +1302,7 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                     _Emscripten_SendDragTextEvent(data, plain_text);
                     _Emscripten_force_free(plain_text);
                 } else if (event.dataTransfer.types.includes("Files")) {
+                    const drop_handler = target.sdlEventHandlerDropDrop;
                     let files_read = 0;
                     files_to_read = event.dataTransfer.files.length;
                     for (let i = 0; i < files_to_read; i++) {
@@ -1309,6 +1310,10 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                         const file_reader = new FileReader();
                         file_reader.readAsArrayBuffer(file);
                         file_reader.onload = function(event) {
+                            if (target.sdlEventHandlerDropDrop !== drop_handler) {
+                                return;  // the window was destroyed in the meantime.
+                            }
+
                             const fs_dropdir = `/tmp/filedrop/${SDL3.drop_count}`;
                             SDL3.drop_count += 1;
 
@@ -1335,7 +1340,7 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                     }
                     function onFileRead() {
                         ++files_read;
-                        if (files_read === files_to_read) {
+                        if ((files_read === files_to_read) && (target.sdlEventHandlerDropDrop === drop_handler)) {
                             _Emscripten_SendDragCompleteEvent(data);
                         }
                     }
@@ -1344,14 +1349,14 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                     _Emscripten_SendDragCompleteEvent(data);
                 }
             };
-            target.addEventListener("drop", SDL3.eventHandlerDropDrop);
+            target.addEventListener("drop", target.sdlEventHandlerDropDrop);
 
-            SDL3.eventHandlerDropDragend = function(event) {
+            target.sdlEventHandlerDropDragend = function(event) {
                 event.preventDefault();
                 _Emscripten_SendDragCompleteEvent(data);
             };
-            target.addEventListener("dragend", SDL3.eventHandlerDropDragend);
-            target.addEventListener("dragleave", SDL3.eventHandlerDropDragend);
+            target.addEventListener("dragend", target.sdlEventHandlerDropDragend);
+            target.addEventListener("dragleave", target.sdlEventHandlerDropDragend);
         }
     }, data, data->canvas_id, sizeof (Emscripten_DropEvent));
 }
@@ -1362,9 +1367,9 @@ static void Emscripten_unset_drag_event_callbacks(SDL_WindowData *data)
         var target = document.querySelector(UTF8ToString($0));
         if (target) {
             var SDL3 = Module['SDL3'];
-            target.removeEventListener("dragleave", SDL3.eventHandlerDropDragend);
-            target.removeEventListener("dragend", SDL3.eventHandlerDropDragend);
-            target.removeEventListener("drop", SDL3.eventHandlerDropDrop);
+            target.removeEventListener("dragleave", target.sdlEventHandlerDropDragend);
+            target.removeEventListener("dragend", target.sdlEventHandlerDropDragend);
+            target.removeEventListener("drop", target.sdlEventHandlerDropDrop);
             SDL3.drop_count = undefined;
 
             function recursive_remove(dirpath) {
@@ -1386,10 +1391,10 @@ static void Emscripten_unset_drag_event_callbacks(SDL_WindowData *data)
             // the app might have removed these files already, so ignore exceptions here, too.
             try { recursive_remove("/tmp/filedrop"); } catch (e) {}
 
-            target.removeEventListener("dragover", SDL3.eventHandlerDropDragover);
-            SDL3.eventHandlerDropDragover = undefined;
-            SDL3.eventHandlerDropDrop = undefined;
-            SDL3.eventHandlerDropDragend = undefined;
+            target.removeEventListener("dragover", target.sdlEventHandlerDropDragover);
+            target.sdlEventHandlerDropDragover = undefined;
+            target.sdlEventHandlerDropDrop = undefined;
+            target.sdlEventHandlerDropDragend = undefined;
         }
     }, data->canvas_id);
 }

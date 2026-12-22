@@ -513,10 +513,36 @@ async function destroyWindowAfterFileDrop() {
     destroy('removal by the app');
 }
 
+async function destroyWindowDuringFileDrop() {
+    const page = new DropPage('wasm32');
+
+    page.createWindow();
+    page.dropFiles('a.txt', 'unreadable');
+    page.dropFiles('unreadable');
+    page.destroyWindow();
+    page.finishReading();
+    check('events without a window', page.takeEvents(), []);
+    check('files without a window', page.globals.FS.names('/tmp'), []);
+
+    // The files were not dropped on the window that uses the canvas now
+    page.createWindow();
+    page.dropFiles('a.txt', 'b.txt');
+    page.destroyWindow();
+    page.createWindow();
+    page.finishReading();
+    check('events of the next window', page.takeEvents(), []);
+    page.dropFiles('c.txt');
+    page.finishReading();
+    check('events of the next window', page.takeEvents(), ['file /tmp/filedrop/0/c.txt', 'complete']);
+    page.destroyWindow();
+    check('allocated strings', page.heap.allocations.size, 1);
+}
+
 const CASES = {
     close_audio_context: closeAudioContext,
     close_microphone: closeMicrophone,
     destroy_window_after_file_drop: destroyWindowAfterFileDrop,
+    destroy_window_during_file_drop: destroyWindowDuringFileDrop,
     drop_complete_after_files: dropCompleteAfterFiles,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
 };
