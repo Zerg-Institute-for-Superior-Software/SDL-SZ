@@ -292,15 +292,10 @@ static int SDLCALL filesystem_testGlobQuestionMark(void *arg)
     return TEST_COMPLETED;
 }
 
-static void CheckGlobAll(const char *path, const char **expected, int expected_count)
+static void CheckFiles(const char *path, char **files, int count, const char **expected, int expected_count)
 {
-    int count = -1;
     int i, j;
-    char **files = SDL_GlobDirectory(path, NULL, 0, &count);
-    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobDirectory(\"%s\", NULL) succeeded: %s", path, files ? "" : SDL_GetError());
-    if (!files) {
-        return;
-    }
+
     SDLTest_AssertCheck(count == expected_count, "Verify count for \"%s\", expected %d, got %d", path, expected_count, count);
     for (i = 0; i < expected_count; ++i) {
         int found = 0;
@@ -311,7 +306,17 @@ static void CheckGlobAll(const char *path, const char **expected, int expected_c
         }
         SDLTest_AssertCheck(found == 1, "Verify \"%s\" was found once in \"%s\", got %d", expected[i], path, found);
     }
-    SDL_free(files);
+}
+
+static void CheckGlobAll(const char *path, const char **expected, int expected_count)
+{
+    int count = -1;
+    char **files = SDL_GlobDirectory(path, NULL, 0, &count);
+    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobDirectory(\"%s\", NULL) succeeded: %s", path, files ? "" : SDL_GetError());
+    if (files) {
+        CheckFiles(path, files, count, expected, expected_count);
+        SDL_free(files);
+    }
 }
 
 /**
@@ -360,6 +365,74 @@ static int SDLCALL filesystem_testGlobLinkCycle(void *arg)
     CheckGlob(tree, "loop/f*.txt", 0, "loop/file.txt");
     CheckGlob(tree, "sub/up/file.txt", 0, "sub/up/file.txt");
 
+    return TEST_COMPLETED;
+}
+
+/* Checks everything below a directory in a storage. Returns false if the number of files is wrong. */
+static bool CheckGlobStorage(SDL_Storage *storage, const char *path, const char **expected, int expected_count)
+{
+    int count = -1;
+    char **files = SDL_GlobStorageDirectory(storage, path, NULL, 0, &count);
+    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobStorageDirectory(\"%s\", NULL) succeeded: %s", path, files ? "" : SDL_GetError());
+    if (files) {
+        CheckFiles(path, files, count, expected, expected_count);
+        SDL_free(files);
+    }
+    return count == expected_count;
+}
+
+/**
+ * A storage must not follow a link to a parent directory forever, either
+ */
+static int SDLCALL filesystem_testGlobStorageLinkCycle(void *arg)
+{
+    static const char *no_cycle[] = { "tree", "tree/file.txt", "tree/sub", "tree/sub/file.txt" };
+    static const char *one_cycle[] = { "tree", "tree/file.txt", "tree/sub", "tree/sub/file.txt", "tree/loop" };
+    static const char *two_cycles[] = { "tree", "tree/file.txt", "tree/sub", "tree/sub/file.txt", "tree/loop", "tree/sub/top" };
+    static const char *subdirectory[] = { "file.txt", "top", "top/tree", "top/tree/file.txt", "top/tree/loop", "top/tree/sub" };
+    SDL_Storage *storage;
+    char *file;
+
+    SDL_CreateDirectory(FILESYSTEM_TEST_ROOT "/tree/sub");
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/file.txt", "1", 1);
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/sub/file.txt", "1", 1);
+
+    storage = SDL_OpenFileStorage(FILESYSTEM_TEST_ROOT);
+    SDLTest_AssertCheck(storage != NULL, "Verify SDL_OpenFileStorage(\"%s\") succeeded: %s", FILESYSTEM_TEST_ROOT, storage ? "" : SDL_GetError());
+    if (!storage) {
+        return TEST_ABORTED;
+    }
+
+    CheckGlobStorage(storage, "", no_cycle, SDL_arraysize(no_cycle));
+
+    if (!CreateLink(".", FILESYSTEM_TEST_ROOT "/tree/loop", true)) {
+        SDL_CloseStorage(storage);
+        return TEST_SKIPPED;
+    }
+
+    /* Two of these links would take forever if they were followed, so stop here if one is */
+    if (!CheckGlobStorage(storage, "", one_cycle, SDL_arraysize(one_cycle))) {
+        SDL_CloseStorage(storage);
+        return TEST_ABORTED;
+    }
+
+    /* This one leads to the root of the storage. A glob that starts below the root goes there once. */
+    if (CreateLink("../..", FILESYSTEM_TEST_ROOT "/tree/sub/top", true)) {
+        CheckGlobStorage(storage, "", two_cycles, SDL_arraysize(two_cycles));
+        CheckGlobStorage(storage, "tree/sub", subdirectory, SDL_arraysize(subdirectory));
+    }
+
+    /* A pattern has a limited depth, so it can go through any link */
+    {
+        int count = -1;
+        char **files = SDL_GlobStorageDirectory(storage, "tree", "loop/f*.txt", 0, &count);
+        SDLTest_AssertCheck(files && count == 1, "Verify count for \"loop/f*.txt\", expected 1, got %d", count);
+        file = (files && count == 1) ? files[0] : NULL;
+        SDLTest_AssertCheck(file && SDL_strcmp(file, "loop/file.txt") == 0, "Verify result for \"loop/f*.txt\", expected \"loop/file.txt\", got \"%s\"", file ? file : "");
+        SDL_free(files);
+    }
+
+    SDL_CloseStorage(storage);
     return TEST_COMPLETED;
 }
 
@@ -470,10 +543,15 @@ static const SDLTest_TestCaseReference filesystemTestGlobLinkCycle = {
     filesystem_testGlobLinkCycle, "filesystem_testGlobLinkCycle", "Test globbing directories with links to their parents", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestGlobStorageLinkCycle = {
+    filesystem_testGlobStorageLinkCycle, "filesystem_testGlobStorageLinkCycle", "Test globbing a storage with links to parent directories", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
     &filesystemTestGlobCaseInsensitivePath,
     &filesystemTestGlobLinkCycle,
+    &filesystemTestGlobStorageLinkCycle,
     &filesystemTestGlobQuestionMark,
     &filesystemTestGlobOutOfMemory,
     NULL

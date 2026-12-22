@@ -327,6 +327,14 @@ static char *CaseFoldUtf8String(const char *fname)
 }
 
 
+// The directories that we are currently inside of, starting with the innermost one.
+typedef struct GlobParentDirectory
+{
+    Uint64 device;
+    Uint64 inode;
+    const struct GlobParentDirectory *next;
+} GlobParentDirectory;
+
 typedef struct GlobDirCallbackData
 {
     bool (*matcher)(const char *pattern, const char *str, bool *matched_to_dir);
@@ -335,10 +343,14 @@ typedef struct GlobDirCallbackData
     SDL_GlobFlags flags;
     SDL_GlobEnumeratorFunc enumerator;
     SDL_GlobGetPathInfoFunc getpathinfo;
+    SDL_GlobGetDirectoryIDFunc getdirectoryid;
     void *fsuserdata;
+    const GlobParentDirectory *parents;
     size_t basedirlen;
     SDL_IOStream *string_stream;
 } GlobDirCallbackData;
+
+static bool EnumerateGlobDirectory(GlobDirCallbackData *data, const char *path);
 
 static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const char *dirname, const char *fname)
 {
@@ -388,7 +400,7 @@ static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const
         SDL_PathInfo info;
         if (data->getpathinfo(fullpath, &info, data->fsuserdata) && (info.type == SDL_PATHTYPE_DIRECTORY)) {
             //SDL_Log("GlobDirectoryCallback: Descending into subdir '%s'", fname);
-            if (!data->enumerator(fullpath, GlobDirectoryCallback, data, data->fsuserdata)) {
+            if (!EnumerateGlobDirectory(data, fullpath)) {
                 result = SDL_ENUM_FAILURE;
             }
         }
@@ -399,7 +411,29 @@ static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const
     return result;
 }
 
-char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count, SDL_GlobEnumeratorFunc enumerator, SDL_GlobGetPathInfoFunc getpathinfo, void *userdata)
+static bool EnumerateGlobDirectory(GlobDirCallbackData *data, const char *path)
+{
+    GlobParentDirectory current;
+
+    // a pattern can't match anything deeper than the number of its path separators, so it never goes in circles forever.
+    if (data->pattern || !data->getdirectoryid || !data->getdirectoryid(path, &current.device, &current.inode, data->fsuserdata)) {
+        return data->enumerator(path, GlobDirectoryCallback, data, data->fsuserdata);
+    }
+
+    for (const GlobParentDirectory *i = data->parents; i; i = i->next) {
+        if ((i->inode == current.inode) && (i->device == current.device)) {
+            return true;  // this is a link to a directory that we are inside of, following it would never end.
+        }
+    }
+
+    current.next = data->parents;
+    data->parents = &current;
+    const bool result = data->enumerator(path, GlobDirectoryCallback, data, data->fsuserdata);
+    data->parents = current.next;
+    return result;
+}
+
+char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count, SDL_GlobEnumeratorFunc enumerator, SDL_GlobGetPathInfoFunc getpathinfo, SDL_GlobGetDirectoryIDFunc getdirectoryid, void *userdata)
 {
     int dummycount;
     if (!count) {
@@ -474,6 +508,7 @@ char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_Glob
     data.flags = flags;
     data.enumerator = enumerator;
     data.getpathinfo = getpathinfo;
+    data.getdirectoryid = getdirectoryid;
     data.fsuserdata = userdata;
 
     data.basedirlen = 0;
@@ -486,7 +521,7 @@ char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_Glob
     }
 
     char **result = NULL;
-    if (data.enumerator(path, GlobDirectoryCallback, &data, data.fsuserdata)) {
+    if (EnumerateGlobDirectory(&data, path)) {
         const size_t streamlen = (size_t) SDL_GetIOSize(data.string_stream);
         const size_t buflen = streamlen + ((data.num_entries + 1) * sizeof (char *));  // +1 for NULL terminator at end of array.
         result = (char **) SDL_malloc(buflen);
@@ -519,52 +554,24 @@ static bool GlobDirectoryGetPathInfo(const char *path, SDL_PathInfo *info, void 
     return SDL_GetPathInfo(path, info);
 }
 
-#ifdef HAVE_DIRECTORY_ID
-// The directories that we are currently inside of, starting with the innermost one.
-typedef struct GlobParentDirectory
-{
-    Uint64 device;
-    Uint64 inode;
-    const struct GlobParentDirectory *next;
-} GlobParentDirectory;
-#endif
-
 static bool GlobDirectoryEnumerator(const char *path, SDL_EnumerateDirectoryCallback cb, void *cbuserdata, void *userdata)
 {
-    #ifdef HAVE_DIRECTORY_ID
-    const GlobParentDirectory **parents = (const GlobParentDirectory **) userdata;
-    GlobParentDirectory current;
-    if (parents && SDL_SYS_GetDirectoryID(path, &current.device, &current.inode)) {
-        for (const GlobParentDirectory *i = *parents; i; i = i->next) {
-            if ((i->inode == current.inode) && (i->device == current.device)) {
-                return true;  // this is a link to a directory that we are inside of, following it would never end.
-            }
-        }
-
-        current.next = *parents;
-        *parents = &current;
-        const bool result = SDL_EnumerateDirectory(path, cb, cbuserdata);
-        *parents = current.next;
-        return result;
-    }
-    #endif
-
     return SDL_EnumerateDirectory(path, cb, cbuserdata);
 }
 
+#ifdef HAVE_DIRECTORY_ID
+static bool GlobDirectoryGetID(const char *path, Uint64 *device, Uint64 *inode, void *userdata)
+{
+    return SDL_SYS_GetDirectoryID(path, device, inode);
+}
+#else
+#define GlobDirectoryGetID NULL
+#endif
+
 char **SDL_GlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count)
 {
-    void *userdata = NULL;
-
-    #ifdef HAVE_DIRECTORY_ID
-    const GlobParentDirectory *parents = NULL;
-    if (!pattern) {  // a pattern can't match anything deeper than the number of its path separators.
-        userdata = (void *) &parents;
-    }
-    #endif
-
     //SDL_Log("SDL_GlobDirectory('%s', '%s') ...", path, pattern);
-    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobDirectoryEnumerator, GlobDirectoryGetPathInfo, userdata);
+    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobDirectoryEnumerator, GlobDirectoryGetPathInfo, GlobDirectoryGetID, NULL);
 }
 
 

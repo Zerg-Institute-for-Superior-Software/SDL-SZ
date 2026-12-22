@@ -22,6 +22,7 @@
 #include "SDL_internal.h"
 
 #include "../SDL_sysstorage.h"
+#include "../../filesystem/SDL_sysfilesystem.h"
 
 
 static char *GENERIC_INTERNAL_CreateFullPath(const char *base, const char *relative)
@@ -87,6 +88,23 @@ static bool GENERIC_EnumerateStorageDirectory(void *userdata, const char *path, 
 
         SDL_free(fullpath);
     }
+    return result;
+}
+
+bool GENERIC_GetStorageDirectoryID(const SDL_StorageInterface *iface, void *userdata, const char *path, Uint64 *device, Uint64 *inode)
+{
+    bool result = false;
+
+#ifdef HAVE_DIRECTORY_ID
+    if (iface->enumerate == GENERIC_EnumerateStorageDirectory) {
+        char *fullpath = GENERIC_INTERNAL_CreateFullPath((char *)userdata, path);
+        if (fullpath) {
+            result = SDL_SYS_GetDirectoryID(fullpath, device, inode);
+
+            SDL_free(fullpath);
+        }
+    }
+#endif
     return result;
 }
 

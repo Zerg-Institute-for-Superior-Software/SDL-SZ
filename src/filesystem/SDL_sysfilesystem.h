@@ -45,7 +45,9 @@ extern bool SDL_SYS_GetDirectoryID(const char *path, Uint64 *device, Uint64 *ino
 
 typedef bool (*SDL_GlobEnumeratorFunc)(const char *path, SDL_EnumerateDirectoryCallback cb, void *cbuserdata, void *userdata);
 typedef bool (*SDL_GlobGetPathInfoFunc)(const char *path, SDL_PathInfo *info, void *userdata);
-extern char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count, SDL_GlobEnumeratorFunc enumerator, SDL_GlobGetPathInfoFunc getpathinfo, void *userdata);
+typedef bool (*SDL_GlobGetDirectoryIDFunc)(const char *path, Uint64 *device, Uint64 *inode, void *userdata);
+// `getdirectoryid` works like SDL_SYS_GetDirectoryID(), and is NULL if there is no way to tell that two paths lead to the same directory.
+extern char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count, SDL_GlobEnumeratorFunc enumerator, SDL_GlobGetPathInfoFunc getpathinfo, SDL_GlobGetDirectoryIDFunc getdirectoryid, void *userdata);
 
 #endif
 
