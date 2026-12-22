@@ -1585,6 +1585,59 @@ static int SDLCALL iostrm_testFileSizeAfterWrite(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a failed seek doesn't change the position
+ *
+ * \sa SDL_SeekIO
+ * \sa SDL_ReadIO
+ */
+static int SDLCALL iostrm_testFilePositionAfterSeekFailure(void *arg)
+{
+    static const struct { Sint64 offset; int whence; } seeks[] = {
+        { -1, SDL_IO_SEEK_SET },
+        { -100, SDL_IO_SEEK_CUR },
+        { -3000, SDL_IO_SEEK_END },
+        { 0, 99 }
+    };
+    static Uint8 data[2000];
+    Uint8 buffer[4];
+    SDL_IOStream *rw;
+    Sint64 result;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(data); ++i) {
+        data[i] = (Uint8)(i % 251);
+    }
+    SDLTest_AssertCheck(SDL_SaveFile(IOStreamWriteTestFilename, data, sizeof(data)), "Create a file with %d bytes", (int)sizeof(data));
+
+    for (i = 0; i < SDL_arraysize(seeks); ++i) {
+        rw = SDL_IOFromFile(IOStreamWriteTestFilename, "rb");
+        SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+        if (rw == NULL) {
+            return TEST_ABORTED;
+        }
+        result = (Sint64)SDL_ReadIO(rw, buffer, sizeof(buffer));
+        SDLTest_AssertCheck(result == 4, "Verify result of reading 4 bytes, got: %" SDL_PRIs64, result);
+
+        result = SDL_SeekIO(rw, seeks[i].offset, (SDL_IOWhence)seeks[i].whence);
+        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, seeks[i].whence, result);
+
+        result = (Sint64)SDL_ReadIO(rw, buffer, sizeof(buffer));
+        SDLTest_AssertCheck(result == 4, "Verify result of reading 4 bytes, got: %" SDL_PRIs64, result);
+        SDLTest_AssertCheck(buffer[0] == data[4], "Verify the next byte, expected: %d, got: %d", data[4], buffer[0]);
+        result = SDL_TellIO(rw);
+        SDLTest_AssertCheck(result == 8, "Verify the position, expected: 8, got: %" SDL_PRIs64, result);
+
+        result = SDL_SeekIO(rw, 100, SDL_IO_SEEK_CUR);
+        SDLTest_AssertCheck(result == 108, "Verify result of a good seek, expected: 108, got: %" SDL_PRIs64, result);
+        result = (Sint64)SDL_ReadIO(rw, buffer, sizeof(buffer));
+        SDLTest_AssertCheck(result == 4 && buffer[0] == data[108], "Verify the next byte, expected: %d, got: %d", data[108], buffer[0]);
+        SDL_CloseIO(rw);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1684,6 +1737,10 @@ static const SDLTest_TestCaseReference iostrmTestFileSizeAfterWrite = {
     iostrm_testFileSizeAfterWrite, "iostrm_testFileSizeAfterWrite", "Tests the size of a file that is being written", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestFilePositionAfterSeekFailure = {
+    iostrm_testFilePositionAfterSeekFailure, "iostrm_testFilePositionAfterSeekFailure", "Tests that a failed seek doesn't change the position", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
@@ -1692,6 +1749,7 @@ static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
     &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError, &iostrmTestMemNull,
     &iostrmTestFileReadAtEnd, &iostrmTestFileSeekFailure, &iostrmTestFileSizeAfterWrite,
+    &iostrmTestFilePositionAfterSeekFailure,
     NULL
 };
 

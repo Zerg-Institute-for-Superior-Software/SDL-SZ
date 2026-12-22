@@ -245,7 +245,6 @@ static Sint64 SDLCALL windows_file_seek(void *userdata, Sint64 offset, SDL_IOWhe
     if ((whence == SDL_IO_SEEK_CUR) && (iodata->left)) {
         offset -= iodata->left;
     }
-    iodata->left = 0;
 
     switch (whence) {
     case SDL_IO_SEEK_SET:
@@ -267,6 +266,7 @@ static Sint64 SDLCALL windows_file_seek(void *userdata, Sint64 offset, SDL_IOWhe
         WIN_SetError("Error seeking in datastream");
         return -1;
     }
+    iodata->left = 0;
     return windowsoffset.QuadPart;
 }
 
