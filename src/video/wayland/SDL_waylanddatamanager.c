@@ -272,6 +272,10 @@ static ssize_t ReadPipe(int fd, void **buffer, size_t *total_length, Sint64 time
         }
 
         if (!output_buffer) {
+            // Incomplete data is of no use to the caller.
+            SDL_free(*buffer);
+            *buffer = NULL;
+            *total_length = 0;
             bytes_read = -1;
         } else {
             SDL_memcpy((Uint8 *)output_buffer + pos, temp, bytes_read);

@@ -17,12 +17,15 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "../../testautomation_memory.h"
 #include "compositor.h"
 #include "regression.h"
 
 /* Optional protocols, compiled into SDL */
 extern const struct wl_interface wl_data_device_manager_interface;
 extern const struct wl_interface wl_data_offer_interface;
+extern const struct wl_interface zwp_primary_selection_device_manager_v1_interface;
+extern const struct wl_interface zwp_primary_selection_offer_v1_interface;
 
 static struct wl_display *get_display(void)
 {
@@ -316,10 +319,81 @@ static void drop_without_file_portal(void)
     stop_video();
 }
 
+/* The clipboard and the primary selection of another client don't fit into the memory. */
+static void selection_out_of_memory(void)
+{
+    static const char type[] = "text/plain;charset=utf-8";
+    static char text[6000];
+    struct wl_resource *offer;
+    bool failed;
+    int i;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddGlobal(&zwp_primary_selection_device_manager_v1_interface, 1);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+
+    SDL_memset(text, 'x', sizeof(text) - 1);
+    LockCompositor();
+    offered_type = type;
+    offered_data = text;
+    offered_size = sizeof(text) - 1;
+    SetRequestHook(send_offered_data);
+    SendEvent(FindObject("wl_data_device", 0), "selection", create_offer(type));
+    offer = CreateServerObject(&zwp_primary_selection_offer_v1_interface, 1);
+    SendEvent(FindObject("zwp_primary_selection_device_v1", 0), "data_offer", offer);
+    SendEvent(offer, "offer", type);
+    SendEvent(FindObject("zwp_primary_selection_device_v1", 0), "selection", offer);
+    UnlockCompositor();
+    settle();
+
+    i = 0;
+    do {
+        size_t size = 0;
+        void *data;
+
+        SDL_ClearError();
+        FailAllocation(i++);
+        data = SDL_GetClipboardData(type, &size);
+        failed = RestoreAllocations();
+        if (failed) {
+            CHECK(data == NULL);
+            CHECK_INT(size, 0);
+            CHECK(SDL_GetError()[0] != '\0');
+        } else {
+            CHECK_INT(size, sizeof(text) - 1);
+            CHECK(data && SDL_memcmp(data, text, sizeof(text)) == 0);
+        }
+        SDL_free(data);
+    } while (failed);
+    CHECK(i > 2);
+
+    i = 0;
+    do {
+        char *data;
+
+        SDL_ClearError();
+        FailAllocation(i++);
+        data = SDL_GetPrimarySelectionText();
+        failed = RestoreAllocations();
+        if (failed) {
+            CHECK(data && data[0] == '\0');
+            CHECK(SDL_GetError()[0] != '\0');
+        } else {
+            CHECK(data && SDL_strcmp(data, text) == 0);
+        }
+        SDL_free(data);
+    } while (failed);
+    CHECK(i > 2);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
     { "drop_without_file_portal", drop_without_file_portal },
+    { "selection_out_of_memory", selection_out_of_memory },
     { NULL, NULL }
 };
 
