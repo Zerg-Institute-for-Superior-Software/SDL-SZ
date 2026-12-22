@@ -568,6 +568,28 @@ static int SDLCALL stdlib_swprintf(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_swprintf with a buffer that has no room at all
+ */
+static int SDLCALL stdlib_swprintfZeroLength(void *arg)
+{
+    wchar_t text[4] = { L'A', L'B', L'C', L'\0' };
+    int result;
+
+    result = SDL_swprintf(text, 0, L"%d", 123);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"%%d\", 123) with buffer size 0");
+    SDLTest_AssertCheck(SDL_wcscmp(text, L"ABC") == 0, "Check that the text didn't change, expected: 'ABC', got: '%S'", text);
+    SDLTest_AssertCheck(result == 3, "Check result value, expected: 3, got: %d", result);
+
+    result = SDL_swprintf(text, 1, L"%d", 123);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"%%d\", 123) with buffer size 1");
+    SDLTest_AssertCheck(text[0] == L'\0', "Check that the text is empty, first character: %d", (int)text[0]);
+    SDLTest_AssertCheck(SDL_wcscmp(text + 1, L"BC") == 0, "Check that nothing else changed, expected: 'BC', got: '%S'", text + 1);
+    SDLTest_AssertCheck(result == 3, "Check result value, expected: 3, got: %d", result);
+
+    return TEST_COMPLETED;
+}
+
 #if defined(HAVE_WFORMAT) || defined(HAVE_WFORMAT_EXTRA_ARGS)
 #pragma GCC diagnostic pop
 #endif
@@ -1500,6 +1522,10 @@ static const SDLTest_TestCaseReference stdlibTest_swprintf = {
     stdlib_swprintf, "stdlib_swprintf", "Call to SDL_swprintf", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_swprintfZeroLength = {
+    stdlib_swprintfZeroLength, "stdlib_swprintfZeroLength", "Call to SDL_swprintf with a buffer size of zero", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference stdlibTest_getsetenv = {
     stdlib_getsetenv, "stdlib_getsetenv", "Call to SDL_GetEnvironmentVariable and SDL_SetEnvironmentVariable", TEST_ENABLED
 };
@@ -1543,6 +1569,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strstr,
     &stdlibTest_snprintf,
     &stdlibTest_swprintf,
+    &stdlibTest_swprintfZeroLength,
     &stdlibTest_getsetenv,
     &stdlibTest_sscanf,
     &stdlibTest_aligned_alloc,
