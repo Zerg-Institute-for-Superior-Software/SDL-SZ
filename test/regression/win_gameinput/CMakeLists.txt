@@ -9,4 +9,5 @@ add_sdl_regression_test(win_gameinput
         raw_reports_are_released
         guitar_pickup_selector
         unplug_while_removing
+        raw_scancode_of_released_keys
 )

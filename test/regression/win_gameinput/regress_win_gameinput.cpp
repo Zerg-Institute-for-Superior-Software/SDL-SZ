@@ -17,6 +17,7 @@
 #include "core/windows/SDL_gameinput.h"
 #include "video/windows/SDL_windowsvideo.h"
 extern "C" {
+#include "events/SDL_keyboard_c.h"
 #include "joystick/usb_ids.h"
 }
 
@@ -55,6 +56,11 @@ struct FakeReport : public IGameInputRawDeviceReport
 
 static FakeReport fake_report;
 
+#define MAX_KEYS 6
+
+static uint32_t fake_scancodes[MAX_KEYS];
+static uint32_t fake_num_keys;
+
 struct FakeReading : public IGameInputReading
 {
     FAKE_IUNKNOWN
@@ -69,7 +75,15 @@ struct FakeReading : public IGameInputReading
     IFACEMETHOD_(uint32_t, GetControllerSwitchCount)() UNEXPECTED
     IFACEMETHOD_(uint32_t, GetControllerSwitchState)(uint32_t, GameInputSwitchPosition *) UNEXPECTED
     IFACEMETHOD_(uint32_t, GetKeyCount)() UNEXPECTED
-    IFACEMETHOD_(uint32_t, GetKeyState)(uint32_t, GameInputKeyState *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetKeyState)(uint32_t count, GameInputKeyState *keys)
+    {
+        CHECK_INT(count, MAX_KEYS);
+        for (uint32_t i = 0; i < count; ++i) {
+            SDL_zero(keys[i]);
+            keys[i].scanCode = (i < fake_num_keys) ? fake_scancodes[i] : 0xBAD;
+        }
+        return fake_num_keys;
+    }
     IFACEMETHOD_(bool, GetMouseState)(GameInputMouseState *) UNEXPECTED
     IFACEMETHOD_(bool, GetSensorsState)(GameInputSensorsState *) UNEXPECTED
     IFACEMETHOD_(bool, GetArcadeStickState)(GameInputArcadeStickState *) UNEXPECTED
@@ -128,7 +142,12 @@ struct FakeDevice : public IGameInputDevice
     IFACEMETHOD_(uint32_t, GetDisplayName)(uint32_t, char *) { return 0; }
     IFACEMETHOD_(uint32_t, GetPnpPath)(uint32_t size, char *path) { return (uint32_t)SDL_strlcpy(path, "fake", size) + 1; }
     IFACEMETHOD_(bool, GetXInputDeviceIndex)(uint32_t *) { return false; }
-    IFACEMETHOD_(bool, GetKeyboardInfo)(GameInputKeyboardInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, GetKeyboardInfo)(GameInputKeyboardInfo *info)
+    {
+        SDL_zerop(info);
+        info->maxSimultaneousKeys = MAX_KEYS;
+        return true;
+    }
     IFACEMETHOD_(bool, GetMouseInfo)(GameInputMouseInfo *) UNEXPECTED
     IFACEMETHOD_(bool, GetSensorsInfo)(GameInputSensorsInfo *) UNEXPECTED
     IFACEMETHOD_(uint32_t, GetControllerAxisCount)() UNEXPECTED
@@ -389,12 +408,76 @@ static void unplug_while_removing(void)
     SDL_Quit();
 }
 
+static void raw_scancode_of_released_keys(void)
+{
+    static const struct
+    {
+        int raw;
+        SDL_Scancode scancode;
+        int up;
+        int down;
+    } keys[] = {
+        { 0x1e, SDL_SCANCODE_A, 1, 0 },
+        { 0x1c, SDL_SCANCODE_RETURN, 1, 0 },
+        { 0xe01d, SDL_SCANCODE_RCTRL, 1, 0 },
+        { 0xe05c, SDL_SCANCODE_RGUI, 1, 0 },
+        { 0, SDL_SCANCODE_KP_00, 1, 0 }, /* Windows has no scancode for this one */
+        { 0x2a, SDL_SCANCODE_LSHIFT, 0, 1 },
+        { 0xe04d, SDL_SCANCODE_RIGHT, 0, 1 }
+    };
+    int up[SDL_arraysize(keys)] = { 0 };
+    int down[SDL_arraysize(keys)] = { 0 };
+    SDL_Window *window;
+    SDL_Event event;
+    size_t i;
+
+    AddDevice(GameInputKindKeyboard, 0x1234, 1);
+    video_data.raw_keyboard_enabled = true;
+    InitRawInput();
+    window = SDL_CreateWindow("test", 64, 64, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_SetKeyboardFocus(window));
+
+    /* These were pressed before GameInput took over, and only two are in its first reading */
+    for (i = 0; i < SDL_arraysize(keys); ++i) {
+        CHECK(SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, keys[i].raw, keys[i].scancode, true));
+    }
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    fake_scancodes[0] = 0x2a;
+    fake_scancodes[1] = 0xe04d;
+    fake_num_keys = 2;
+    WIN_UpdateGameInput(&video);
+
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) == 1) {
+        for (i = 0; i < SDL_arraysize(keys); ++i) {
+            if (event.key.scancode == keys[i].scancode) {
+                CHECK_INT(event.key.raw, keys[i].raw);
+                if (event.key.down) {
+                    ++down[i];
+                } else {
+                    ++up[i];
+                }
+            }
+        }
+    }
+    for (i = 0; i < SDL_arraysize(keys); ++i) {
+        CHECK_INT(up[i], keys[i].up);
+        CHECK_INT(down[i], keys[i].down);
+    }
+
+    WIN_QuitGameInput(&video);
+    CheckAllReleased();
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "raw_reports_are_released", raw_reports_are_released },
         { "guitar_pickup_selector", guitar_pickup_selector },
         { "unplug_while_removing", unplug_while_removing },
+        { "raw_scancode_of_released_keys", raw_scancode_of_released_keys },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
