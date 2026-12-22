@@ -74,7 +74,7 @@ static void check_pixels(void)
     CHECK(SDL_FlushRenderer(renderer));
     for (y = 0; y < size.iHeight; ++y) {
         for (x = 0; x < size.iWidth; ++x) {
-            const Uint16 pixel = *gRenderer->GetCurrentBitmap()->FakePixel(x, y);
+            const Uint16 pixel = *gRenderer->GetCurrentBitmap()->FakePixel(x, y) & 0x0FFF; /* the other bits aren't used */
             if (pixel != expected[y][x] && wrong++ == 0) {
                 printf("pixel %d,%d is 0x%04x, expected 0x%04x\n", x, y, pixel, expected[y][x]);
             }
@@ -276,6 +276,55 @@ static void color_mod(void)
             check_color_mod(formats[i], 0.5f, 0.75f, 0.25f, flips[j]);
             check_color_mod(formats[i], 2.0f, 4.0f, 3.0f, flips[j]);
         }
+    }
+    SDL_Quit();
+}
+
+/* What counts is the state that a texture has when it is drawn, not the one it has when SDL runs the queued commands */
+static void texture_state_changes(void)
+{
+    static const SDL_FlipMode flips[] = { SDL_FLIP_NONE, SDL_FLIP_HORIZONTAL };
+    static Uint16 pixels[16 * 16];
+    SDL_FRect dstrects[4];
+    SDL_Texture *texture;
+    int i;
+
+    /* The upper half is transparent */
+    for (i = 0; i < (int)SDL_arraysize(pixels); ++i) {
+        pixels[i] = (i < 8 * 16) ? 0x0F8F : 0xFFFF;
+    }
+    for (i = 0; i < (int)SDL_arraysize(dstrects); ++i) {
+        dstrects[i].x = 10.0f + i * 40.0f;
+        dstrects[i].y = 20.0f;
+        dstrects[i].w = 16.0f;
+        dstrects[i].h = 16.0f;
+    }
+
+    create_renderer();
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB4444, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    REQUIRE(texture != NULL);
+    CHECK(SDL_UpdateTexture(texture, NULL, pixels, 16 * sizeof(Uint16)));
+
+    for (i = 0; i < (int)SDL_arraysize(flips); ++i) {
+        printf("flip %d\n", (int)flips[i]);
+        clear();
+
+        CHECK(SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND));
+        CHECK(SDL_SetTextureColorModFloat(texture, 1.0f, 0.0f, 0.0f));
+        CHECK(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrects[0], 0.0, NULL, flips[i]));
+        CHECK(SDL_SetTextureColorModFloat(texture, 0.0f, 1.0f, 0.0f));
+        CHECK(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrects[1], 0.0, NULL, flips[i]));
+        CHECK(SDL_SetTextureColorModFloat(texture, 1.0f, 1.0f, 1.0f));
+        CHECK(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrects[2], 0.0, NULL, flips[i]));
+        CHECK(SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE));
+        CHECK(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrects[3], 0.0, NULL, flips[i]));
+
+        expect_rect(10, 28, 16, 8, 0x0F00);
+        expect_rect(50, 28, 16, 8, 0x00F0);
+        expect_rect(90, 28, 16, 8, WHITE);
+        expect_rect(130, 20, 16, 8, 0x0F8F);
+        expect_rect(130, 28, 16, 8, WHITE);
+        check_pixels();
     }
     SDL_Quit();
 }
@@ -511,6 +560,7 @@ static const RegressionCase cases[] = {
     { "read_pixels", read_pixels },
     { "connected_lines", connected_lines },
     { "color_mod", color_mod },
+    { "texture_state_changes", texture_state_changes },
     { "triangles_off_screen", triangles_off_screen },
     { "clip_rect", clip_rect },
     { "clip_direct_drawing", clip_direct_drawing },

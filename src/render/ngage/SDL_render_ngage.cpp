@@ -50,14 +50,14 @@ void NGAGE_Clear(const Uint32 color)
     gRenderer->Clear(color);
 }
 
-bool NGAGE_Copy(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Rect *srcrect, SDL_Rect *dstrect)
+bool NGAGE_Copy(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Rect *srcrect, SDL_Rect *dstrect, const SDL_FColor *color, SDL_BlendMode blend)
 {
-    return gRenderer->Copy(renderer, texture, srcrect, dstrect);
+    return gRenderer->Copy(renderer, texture, srcrect, dstrect, color, blend);
 }
 
-bool NGAGE_CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, NGAGE_CopyExData *copydata)
+bool NGAGE_CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, NGAGE_CopyExData *copydata, const SDL_FColor *color, SDL_BlendMode blend)
 {
-    return gRenderer->CopyEx(renderer, texture, copydata);
+    return gRenderer->CopyEx(renderer, texture, copydata, color, blend);
 }
 
 bool NGAGE_CreateTextureData(NGAGE_TextureData *data, const int width, const int height, const int access)
@@ -356,7 +356,7 @@ Uint32 NGAGE_ConvertColor(float r, float g, float b, float a, float color_scale)
 }
 #endif
 
-bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *srcrect, const SDL_Rect *dstrect)
+bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *srcrect, const SDL_Rect *dstrect, const SDL_FColor *color, SDL_BlendMode blend)
 {
     if (!texture) {
         return false;
@@ -367,7 +367,6 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
         return false;
     }
 
-    SDL_FColor *c = &texture->color;
     const int bytes_per_pixel = 2;
 
     int sw = srcrect->w;
@@ -376,13 +375,11 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
     // Fast path: render target texture with no color mod.
     // BitBlt directly from its bitmap — DataAddress() is unreliable
     // for bitmaps that have been drawn into via a CFbsBitGc.
-    bool no_color_mod = (c->a == 1.f && c->r == 1.f && c->g == 1.f && c->b == 1.f);
+    bool no_color_mod = (color->a == 1.f && color->r == 1.f && color->g == 1.f && color->b == 1.f);
     float sx, sy;
     SDL_GetRenderScale(renderer, &sx, &sy);
     bool no_scale = (sx == 1.f && sy == 1.f);
 
-    SDL_BlendMode blend;
-    SDL_GetTextureBlendMode(texture, &blend);
     bool no_color_key = (blend != SDL_BLENDMODE_BLEND);
 
     if (phdata->gc && no_color_mod && no_scale && no_color_key) {
@@ -466,7 +463,7 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
     void *dest = iPixelBufferB;
 
     if (!no_color_mod) {
-        ApplyColorMod(dest, source, src_pitch, sw, sh, texture->color);
+        ApplyColorMod(dest, source, src_pitch, sw, sh, *color);
         void *tmp = source;
         source = dest;
         dest = tmp;
@@ -516,14 +513,13 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
     return true;
 }
 
-bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE_CopyExData *copydata)
+bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE_CopyExData *copydata, const SDL_FColor *color, SDL_BlendMode blend)
 {
     NGAGE_TextureData *phdata = (NGAGE_TextureData *)texture->internal;
     if (!phdata || !phdata->bitmap) {
         return false;
     }
 
-    SDL_FColor *c = &texture->color;
     const int bytes_per_pixel = 2;
 
     int sw = copydata->srcrect.w;
@@ -605,8 +601,8 @@ bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE
         dest = tmp;
     }
 
-    if (c->a != 1.f || c->r != 1.f || c->g != 1.f || c->b != 1.f) {
-        ApplyColorMod(dest, source, src_pitch, sw, sh, texture->color);
+    if (color->a != 1.f || color->r != 1.f || color->g != 1.f || color->b != 1.f) {
+        ApplyColorMod(dest, source, src_pitch, sw, sh, *color);
         void *tmp = source;
         source = dest;
         dest = tmp;
@@ -615,8 +611,6 @@ bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE
     // Copy the final result into the scratch bitmap and blit from there.
     // The source texture is never modified.
     {
-        SDL_BlendMode blend;
-        SDL_GetTextureBlendMode(texture, &blend);
         bool has_color_key = (blend == SDL_BLENDMODE_BLEND);
 
         TUint16 *scratch_pixels = (TUint16 *)iScratchBitmap->DataAddress();

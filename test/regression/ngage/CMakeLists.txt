@@ -43,6 +43,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             read_pixels
             connected_lines
             color_mod
+            texture_state_changes
             triangles_off_screen
             clip_rect
             clip_direct_drawing

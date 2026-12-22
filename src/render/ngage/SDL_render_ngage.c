@@ -477,7 +477,7 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
                 dstrect->y += phdata->viewport->y;
             }
 
-            NGAGE_Copy(renderer, texture, srcrect, dstrect);
+            NGAGE_Copy(renderer, texture, srcrect, dstrect, &cmd->data.draw.color, cmd->data.draw.blend);
             break;
         }
 
@@ -492,7 +492,7 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
                 copydata->dstrect.y += phdata->viewport->y;
             }
 
-            NGAGE_CopyEx(renderer, texture, copydata);
+            NGAGE_CopyEx(renderer, texture, copydata, &cmd->data.draw.color, cmd->data.draw.blend);
             break;
         }
 
