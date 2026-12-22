@@ -1371,7 +1371,8 @@ bool SDL_BlitSurfaceUncheckedScaled(SDL_Surface *src, const SDL_Rect *srcrect, S
         if (!(src->map.info.flags & complex_copy_flags) &&
             src->format == dst->format &&
             (!SDL_ISPIXELFORMAT_INDEXED(src->format) ||
-             (SDL_BITSPERPIXEL(src->format) == 8 && SDL_IsSamePalette(src->palette, dst->palette))) &&
+             // Without a palette the indices are copied, see SDL_MapSurface()
+             (SDL_BITSPERPIXEL(src->format) == 8 && (!src->palette || !dst->palette || SDL_IsSamePalette(src->palette, dst->palette)))) &&
             SDL_BYTESPERPIXEL(src->format) <= 4) {
             return SDL_StretchSurface(src, srcrect, dst, dstrect, SDL_SCALEMODE_NEAREST);
         } else if (SDL_BITSPERPIXEL(src->format) < 8) {

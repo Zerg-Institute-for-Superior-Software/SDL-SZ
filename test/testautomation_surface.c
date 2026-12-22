@@ -9345,6 +9345,61 @@ static int SDLCALL surface_testScale(void *arg)
 }
 
 /**
+ * Tests scaling surfaces that have palette indices, but no palette
+ */
+static int SDLCALL surface_testScaleWithoutPalette(void *arg)
+{
+    const Uint8 image[4] = { 1, 2, 3, 200 };
+    SDL_Surface *src, *dst, *scaled;
+    int i, x;
+
+    for (i = 0; i < 4; ++i) {
+        const bool src_palette = (i & 1) != 0;
+        const bool dst_palette = (i & 2) != 0;
+
+        src = SDL_CreateSurface(4, 1, SDL_PIXELFORMAT_INDEX8);
+        dst = SDL_CreateSurface(8, 1, SDL_PIXELFORMAT_INDEX8);
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create surfaces, source palette: %d, destination palette: %d", src_palette, dst_palette);
+        if (!src || !dst) {
+            return TEST_ABORTED;
+        }
+        SDL_memcpy(src->pixels, image, sizeof(image));
+        if (src_palette) {
+            DitherPalette(SDL_CreateSurfacePalette(src));
+        }
+        if (dst_palette) {
+            DitherPalette(SDL_CreateSurfacePalette(dst));
+        }
+
+        /* This is how the blit works without scaling */
+        CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+        SDLTest_AssertCheck(SDL_memcmp(dst->pixels, image, sizeof(image)) == 0, "SDL_BlitSurface() should copy the indices");
+
+        CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, NULL, SDL_SCALEMODE_NEAREST));
+        for (x = 0; x < dst->w; ++x) {
+            const int actual = ((Uint8 *)dst->pixels)[x];
+            SDLTest_AssertCheck(actual == image[x / 2], "SDL_BlitSurfaceScaled(), index at %d, expected: %d, got: %d", x, image[x / 2], actual);
+        }
+
+        scaled = SDL_ScaleSurface(src, 8, 1, SDL_SCALEMODE_NEAREST);
+        SDLTest_AssertCheck(scaled != NULL, "SDL_ScaleSurface()");
+        if (scaled) {
+            SDLTest_AssertCheck((SDL_GetSurfacePalette(scaled) != NULL) == src_palette, "The scaled surface should have a palette if the original has one");
+            for (x = 0; x < scaled->w; ++x) {
+                const int actual = ((Uint8 *)scaled->pixels)[x];
+                SDLTest_AssertCheck(actual == image[x / 2], "SDL_ScaleSurface(), index at %d, expected: %d, got: %d", x, image[x / 2], actual);
+            }
+            SDL_DestroySurface(scaled);
+        }
+
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that a colorkey still works after scaling
  */
 static int SDLCALL surface_testScaleColorkey(void *arg)
@@ -11204,6 +11259,10 @@ static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestScaleWithoutPalette = {
+    surface_testScaleWithoutPalette, "surface_testScaleWithoutPalette", "Tests scaling surfaces with palette indices, but without a palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScaleColorkey = {
     surface_testScaleColorkey, "surface_testScaleColorkey", "Test scaling surfaces with a colorkey.", TEST_ENABLED
 };
@@ -11397,6 +11456,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestClearSurface,
     &surfaceTestPremultiplyAlpha,
     &surfaceTestScale,
+    &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,
     &surfaceTestScaleNULLPixels,
     &surfaceTestScaleHugeSize,
