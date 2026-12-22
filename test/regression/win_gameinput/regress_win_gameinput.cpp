@@ -289,10 +289,34 @@ static void raw_reports_are_released(void)
     CheckReports(USB_PRODUCT_MADCATZ_XB1_DRUM_KIT);
 }
 
+static void guitar_pickup_selector(void)
+{
+    static const Sint16 positions[] = { -26880, -13568, -1792, 11008, 24576 };
+    SDL_Joystick *joystick = OpenInstrument(USB_PRODUCT_MADCATZ_XB1_STRATOCASTER_GUITAR);
+
+    fake_report.size = 12;
+    for (size_t i = 0; i < SDL_arraysize(positions); ++i) {
+        fake_report.data[4] = (Uint8)(i << 4);
+        SDL_UpdateJoysticks();
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), positions[i]);
+
+        /* The report has room for more positions than there are */
+        for (size_t invalid = SDL_arraysize(positions); invalid < 16; ++invalid) {
+            fake_report.data[4] = (Uint8)(invalid << 4);
+            SDL_UpdateJoysticks();
+            CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), positions[i]);
+        }
+    }
+
+    SDL_CloseJoystick(joystick);
+    SDL_Quit();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "raw_reports_are_released", raw_reports_are_released },
+        { "guitar_pickup_selector", guitar_pickup_selector },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

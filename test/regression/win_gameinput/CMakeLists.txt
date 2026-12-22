@@ -7,4 +7,5 @@ add_sdl_regression_test(win_gameinput
     SOURCES regress_win_gameinput.cpp
     CASES
         raw_reports_are_released
+        guitar_pickup_selector
 )

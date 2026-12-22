@@ -968,7 +968,10 @@ static void GAMEINPUT_GuitarUpdate(SDL_Joystick *joystick, IGameInputReading *re
             SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (rawData[6]) ? 32767 : -32768);
             // Align pickup selector mappings with PS3 instruments
             static const Sint16 effects_mappings[] = {-26880, -13568, -1792, 11008, 24576};
-            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[rawData[4] >> 4]);
+            Uint8 effect = rawData[4] >> 4;
+            if (effect < SDL_arraysize(effects_mappings)) {
+                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[effect]);
+            }
         }
     }
 #endif // GAMEINPUT_API_VERSION >= 4
