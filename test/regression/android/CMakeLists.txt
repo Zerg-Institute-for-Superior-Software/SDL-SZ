@@ -18,6 +18,12 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+add_android_regression_test(core
+    SOURCES regress_android_core.c
+    CASES
+        open_file_descriptor
+)
+
 if(SDL_HAPTIC)
     add_android_regression_test(haptic
         SOURCES regress_android_haptic.c

@@ -3300,17 +3300,24 @@ int Android_JNI_OpenFileDescriptor(const char *uri, const char *mode)
         contentResolverMode = modeupdate ? "rw" : "wa";
     }
 
+    struct LocalReferenceHolder refs = LocalReferenceHolder_Setup(SDL_FUNCTION);
     JNIEnv *env = Android_JNI_GetEnv();
+    if (!LocalReferenceHolder_Init(&refs, env)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return -1;
+    }
+
     jstring jstringUri = (*env)->NewStringUTF(env, uri);
     jstring jstringMode = (*env)->NewStringUTF(env, contentResolverMode);
     jint fd = (*env)->CallStaticIntMethod(env, mActivityClass, midOpenFileDescriptor, jstringUri, jstringMode);
-    (*env)->DeleteLocalRef(env, jstringUri);
-    (*env)->DeleteLocalRef(env, jstringMode);
 
-    if (fd == -1) {
+    if (Android_JNI_ExceptionOccurred(false)) {
+        fd = -1;
+    } else if (fd == -1) {
         SDL_SetError("Unspecified error in JNI");
     }
 
+    LocalReferenceHolder_Cleanup(&refs);
     return fd;
 }
 
