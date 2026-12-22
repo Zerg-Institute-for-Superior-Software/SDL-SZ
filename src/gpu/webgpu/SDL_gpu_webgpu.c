@@ -4009,17 +4009,20 @@ static SDL_GPUComputePipeline *WEBGPU_CreateComputePipeline(SDL_GPURenderer *dev
     // Like with the render pipeline, we can't be sure that the pointers we've been given in createInfo won't be freed before pipeline creation.
     // So, we'll copy their data and hopefully remember to free them when we're done :P
 
-    char *code = NULL;
+    Uint8 *code = NULL;
     char *entrypoint = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
 
-    code = SDL_strdup((char *)createInfo->code);
+    code = SDL_malloc(createInfo->code_size);
+    if (code != NULL) {
+        SDL_memcpy(code, createInfo->code, createInfo->code_size);
+    }
     entrypoint = SDL_strdup((char *)createInfo->entrypoint);
 
     SDL_CopyProperties(createInfo->props, props);
 
     pipeline->createInfo = *createInfo;
-    pipeline->createInfo.code = (Uint8 *)code;
+    pipeline->createInfo.code = code;
     pipeline->createInfo.entrypoint = entrypoint;
     pipeline->createInfo.props = props;
 

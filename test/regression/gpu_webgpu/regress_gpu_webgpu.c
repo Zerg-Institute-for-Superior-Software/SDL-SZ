@@ -406,15 +406,14 @@ static void render_to_3d_mip_level(void)
 }
 
 /* A pipeline that writes to a texture */
-static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device)
+static SDL_GPUComputePipeline *CreateComputePipelineFromCode(SDL_GPUDevice *device, const void *code, size_t code_size)
 {
-    static const Uint8 code[] = "fn main() {}";
     SDL_GPUComputePipelineCreateInfo info;
     SDL_GPUComputePipeline *pipeline;
 
     SDL_zero(info);
-    info.code = code;
-    info.code_size = sizeof(code) - 1;
+    info.code = (const Uint8 *)code;
+    info.code_size = code_size;
     info.entrypoint = "main";
     info.format = SDL_GPU_SHADERFORMAT_WGSL;
     info.num_readwrite_storage_textures = 1;
@@ -422,6 +421,67 @@ static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device)
     pipeline = SDL_CreateGPUComputePipeline(device, &info);
     REQUIRE(pipeline != NULL);
     return pipeline;
+}
+
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device)
+{
+    static const char code[] = "fn main() {}";
+
+    return CreateComputePipelineFromCode(device, code, sizeof(code) - 1);
+}
+
+/* The shader gets exactly the code that the app passes */
+static void TestComputeShaderCode(const char *code, size_t code_size)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUStorageTextureReadWriteBinding binding;
+    SDL_GPUComputePass *pass;
+    WGPUShaderModule module;
+    char *copy = (char *)SDL_malloc(code_size);
+
+    REQUIRE(copy != NULL);
+    SDL_memcpy(copy, code, code_size);
+    pipeline = CreateComputePipelineFromCode(device, copy, code_size);
+    SDL_memset(copy, 0xEE, code_size);
+    SDL_free(copy);
+
+    SDL_zero(binding);
+    binding.texture = texture;
+    pass = SDL_BeginGPUComputePass(cmd, &binding, 1, NULL, 0);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    REQUIRE(fake.num_draws == 1);
+    module = fake.draws[0].compute_pipeline->module;
+    REQUIRE(module->code_size == code_size);
+    CHECK(SDL_memcmp(module->code, code, code_size) == 0);
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+static void compute_shader_code(void)
+{
+    static const char code[] =
+        "// \0 is not the end of the code, because its size says where that is.\n"
+        "@group(1) @binding(0) var image: texture_storage_2d<rgba8unorm, write>;\n"
+        "@compute @workgroup_size(1) fn main() { textureStore(image, vec2(0, 0), vec4(1.0)); }\n";
+
+    TestComputeShaderCode(code, sizeof(code) - 1);
+}
+
+static void compute_shader_unterminated(void)
+{
+    static const char code[] = "@compute @workgroup_size(1) fn main() {}";
+
+    TestComputeShaderCode(code, sizeof(code) - 1);
 }
 
 static void TestComputeMipLevel(SDL_GPUTextureType type, Uint32 num_written_layers)
@@ -1811,6 +1871,8 @@ static const RegressionCase cases[] = {
     { "reclaim_after_submission", reclaim_after_submission },
     { "unfinished_work", unfinished_work },
     { "released_sampler", released_sampler },
+    { "compute_shader_code", compute_shader_code },
+    { "compute_shader_unterminated", compute_shader_unterminated },
     { NULL, NULL }
 };
 

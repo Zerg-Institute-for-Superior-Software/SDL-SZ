@@ -37,4 +37,6 @@ add_sdl_regression_test(gpu_webgpu
         reclaim_after_submission
         unfinished_work
         released_sampler
+        compute_shader_code
+        compute_shader_unterminated
 )
