@@ -1070,6 +1070,23 @@ static void layout_revision_with_new_first_item(void)
     destroy_tray(tray);
 }
 
+static void entries_without_count(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *first = add_entry(menu, "First", SDL_TRAYENTRY_BUTTON);
+    SDL_TrayEntry *second = add_entry(menu, "Second", SDL_TRAYENTRY_BUTTON);
+    const SDL_TrayEntry **entries = SDL_GetTrayEntries(menu, NULL);
+
+    REQUIRE(entries != NULL);
+    CHECK(entries[0] == first);
+    CHECK(entries[1] == second);
+    CHECK(entries[2] == NULL);
+    check_entries(menu, 2, "First Second ");
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1087,6 +1104,7 @@ static const RegressionCase cases[] = {
     { "layout_of_one_item", layout_of_one_item },
     { "layout_revision", layout_revision },
     { "layout_revision_with_new_first_item", layout_revision_with_new_first_item },
+    { "entries_without_count", entries_without_count },
     { NULL, NULL }
 };
 

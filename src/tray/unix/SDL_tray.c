@@ -170,14 +170,15 @@ SDL_TrayMenu *SDL_GetTraySubmenu(SDL_TrayEntry *entry)
 
 const SDL_TrayEntry **SDL_GetTrayEntries(SDL_TrayMenu *menu, int *count)
 {
+    int num_entries;
+
     CHECK_PARAM (!menu) {
         SDL_InvalidParamError("menu");
         return NULL;
     }
 
-    CHECK_PARAM (!count) {
-        SDL_InvalidParamError("count");
-        return NULL;
+    if (!count) {
+        count = &num_entries;
     }
 
     return (const SDL_TrayEntry **)menu->parent_tray->driver->GetTrayEntries(menu, count);

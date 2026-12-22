@@ -30,4 +30,5 @@ add_sdl_regression_test(dbus/tray
         layout_of_one_item
         layout_revision
         layout_revision_with_new_first_item
+        entries_without_count
 )
