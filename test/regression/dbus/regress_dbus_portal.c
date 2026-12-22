@@ -166,9 +166,67 @@ static void camera_malformed_response(void)
     SDL_Quit();
 }
 
+/* Count the errors that SDL got from the bus and hasn't freed. */
+static int error_count;
+
+static DBusMessage *count_error(DBusConnection *connection, DBusMessage *call, int timeout, DBusError *error)
+{
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(connection, call, timeout, error);
+
+    if (dbus_error_is_set(error)) {
+        ++error_count;
+    }
+    return reply;
+}
+
+static void count_freed_error(DBusError *error)
+{
+    if (dbus_error_is_set(error)) {
+        --error_count;
+    }
+    dbus_error_free(error);
+}
+
+static bool refuse_portal_call(DBusConnection *service, DBusMessage *call)
+{
+    DBusMessage *reply = dbus_message_new_error(call, "org.freedesktop.portal.Error.Failed", "There is no camera");
+
+    dbus_connection_send(service, reply, NULL);
+    dbus_message_unref(reply);
+    return true;
+}
+
+/* PipeWire can be used without the portal if there is none, for example in a container. */
+static void camera_without_portal(void)
+{
+    SDL_DBusContext *ctx = SDL_DBus_GetContext();
+
+    REQUIRE(ctx != NULL);
+    ctx->connection_send_with_reply_and_block = count_error;
+    ctx->error_free = count_freed_error;
+
+    CHECK_INT(request_camera(RESPONSE_GRANTED), -2);
+    CHECK_INT(error_count, 0);
+
+    REQUIRE(StartTestService(PORTAL_NAME, handle_portal_call));
+    check_camera_granted();
+    StopTestService();
+    CHECK_INT(request_camera(RESPONSE_GRANTED), -2);
+    CHECK_INT(error_count, 0);
+
+    /* This isn't a missing portal */
+    REQUIRE(StartTestService(PORTAL_NAME, refuse_portal_call));
+    CHECK_INT(request_camera(RESPONSE_GRANTED), -1);
+    CHECK(SDL_strstr(SDL_GetError(), "There is no camera") != NULL);
+    CHECK_INT(error_count, 0);
+    StopTestService();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "camera_access", camera_access },
     { "camera_malformed_response", camera_malformed_response },
+    { "camera_without_portal", camera_without_portal },
     { NULL, NULL }
 };
 

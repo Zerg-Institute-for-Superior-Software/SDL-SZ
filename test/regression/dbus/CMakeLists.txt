@@ -47,6 +47,7 @@ add_sdl_regression_test(dbus/portal
     CASES
         camera_access
         camera_malformed_response
+        camera_without_portal
 )
 
 add_sdl_regression_test(dbus/fcitx

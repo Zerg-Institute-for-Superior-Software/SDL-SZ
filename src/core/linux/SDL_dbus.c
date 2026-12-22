@@ -975,7 +975,10 @@ int SDL_DBus_CameraPortalRequestAccess(void)
         }
         dbus.message_unref(reply);
     } else {
-        if (dbus.error_has_name(&err, DBUS_ERROR_NAME_HAS_NO_OWNER)) {
+        // The bus tries to start a service that isn't running, so a missing one is reported as unknown
+        if (dbus.error_has_name(&err, DBUS_ERROR_SERVICE_UNKNOWN) ||
+            dbus.error_has_name(&err, DBUS_ERROR_NAME_HAS_NO_OWNER)) {
+            dbus.error_free(&err);
             return -2;
         }
         goto failed;
