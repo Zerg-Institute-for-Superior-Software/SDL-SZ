@@ -7,3 +7,9 @@ add_sdl_regression_test(gamepad
     CASES
         hidapi_sdl2_mapping
 )
+
+add_sdl_regression_test(gamepad/xinput
+    SOURCES regress_gamepad_xinput.c
+    CASES
+        mapping_priority
+)

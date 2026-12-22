@@ -3017,6 +3017,14 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
     }
 #endif
 
+#ifdef SDL_JOYSTICK_XINPUT
+    // Only overwrite the mapping if the priority is the same or higher.
+    if (is_xinput_mapping && s_pXInputMapping && s_pXInputMapping->priority > priority) {
+        result = 0;
+        goto done;
+    }
+#endif
+
     // The default and XInput mappings have to be set before the changes are evaluated
     PushMappingChangeTracking();
 
@@ -3034,10 +3042,12 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
         }
 #ifdef SDL_JOYSTICK_XINPUT
         else if (is_xinput_mapping) {
+            // This one has no GUID, so it's always added as a new mapping
+            existing = (s_pXInputMapping != NULL);
             s_pXInputMapping = pGamepadMapping;
         }
 #endif
-        result = 1;
+        result = existing ? 0 : 1;
     }
 
     PopMappingChangeTracking();
