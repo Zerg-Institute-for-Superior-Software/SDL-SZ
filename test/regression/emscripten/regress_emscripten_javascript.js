@@ -38,22 +38,31 @@ class Page {
         this.SDL3 = this.globals.Module.SDL3;
     }
 
-    // Runs the JavaScript of a C function. If the function has more than one block, "text" selects the
-    // one that contains it. "values" has the values of the C expressions that are passed to JavaScript.
-    run(name, values, text = '') {
-        const blocks = BLOCKS[this.platform].filter((b) => b.function === name && b.code.includes(text));
-        if (blocks.length !== 1) {
-            throw new Error(`${name} has ${blocks.length} blocks with "${text}"`);
+    // The blocks of JavaScript in a C function
+    blocks(name) {
+        const blocks = BLOCKS[this.platform].filter((block) => block.function === name);
+        if (blocks.length === 0) {
+            throw new Error(`${name} has no JavaScript`);
         }
+        return blocks;
+    }
+
+    // Runs a block of JavaScript. "values" has the values of the C expressions that are passed to it.
+    runBlock(block, values) {
         const args = {};
-        blocks[0].arguments.forEach((expression, i) => {
+        block.arguments.forEach((expression, i) => {
             if (!(expression in values)) {
                 throw new Error(`The value of "${expression}" is missing`);
             }
             args[`$${i}`] = values[expression];
         });
         const scope = { ...this.globals, ...args };
-        return new Function(...Object.keys(scope), blocks[0].code)(...Object.values(scope));
+        return new Function(...Object.keys(scope), block.code)(...Object.values(scope));
+    }
+
+    // Runs all JavaScript of a C function
+    run(name, values) {
+        this.blocks(name).forEach((block) => this.runBlock(block, values));
     }
 }
 
@@ -117,8 +126,11 @@ class AudioPage extends Page {
             'SDL_PlaybackAudioThreadIterate': 100,
             'SDL_RecordingAudioThreadIterate': 200,
         };
-        this.run('EMSCRIPTENAUDIO_OpenDevice', values, 'new AudioContext()');
-        this.run('EMSCRIPTENAUDIO_OpenDevice', values, recording ? 'getUserMedia(' : "['createScriptProcessor']");
+        // If a block is only about the other kind of device, the C code doesn't run it
+        const [used, unused] = recording ? ['audio_recording', 'audio_playback'] : ['audio_playback', 'audio_recording'];
+        this.blocks('EMSCRIPTENAUDIO_OpenDevice')
+            .filter((block) => block.code.includes(used) || !block.code.includes(unused))
+            .forEach((block) => this.runBlock(block, values));
     }
 
     close(recording) {
@@ -131,6 +143,33 @@ class AudioPage extends Page {
         this.prompts.shift()(stream);
         await runPromises();
         return stream;
+    }
+}
+
+async function closeAudioContext() {
+    const page = new AudioPage();
+
+    for (const recording of [false, true]) {
+        page.open(recording);
+        const context = page.SDL3.audioContext;
+        check('context of an open device', context.state, 'running');
+        page.close(recording);
+        check('context after closing the only device', context.state, 'closed');
+    }
+
+    for (const recording of [false, true]) {
+        page.open(true);
+        const context = page.SDL3.audioContext;
+        page.open(false);
+        check('both devices use the same context', page.SDL3.audioContext === context, true);
+        page.close(recording);
+        check('context of the other device', context.state, 'running');
+        page.open(recording);
+        check('context after opening the device again', page.SDL3.audioContext === context, true);
+        page.close(!recording);
+        check('context of the other device', context.state, 'running');
+        page.close(recording);
+        check('context after closing both devices', context.state, 'closed');
     }
 }
 
@@ -180,6 +219,7 @@ async function microphoneAllowedAfterClose() {
 }
 
 const CASES = {
+    close_audio_context: closeAudioContext,
     close_microphone: closeMicrophone,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
 };

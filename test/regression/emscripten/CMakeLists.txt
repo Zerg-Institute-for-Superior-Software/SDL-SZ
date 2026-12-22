@@ -34,6 +34,7 @@ add_sdl_regression_script(emscripten/javascript
         "REGRESSION_INCLUDE_DIRS=$<JOIN:$<TARGET_PROPERTY:SDL3-static,INCLUDE_DIRECTORIES>,:>"
         "REGRESSION_NODEJS=${NODEJS_EXECUTABLE}"
     CASES
+        close_audio_context
         close_microphone
         microphone_allowed_after_close
 )

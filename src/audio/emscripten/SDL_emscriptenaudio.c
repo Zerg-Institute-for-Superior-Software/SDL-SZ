@@ -147,13 +147,6 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
     // create context
     const bool result = MAIN_THREAD_EM_ASM_INT({
         var SDL3 = Module['SDL3'];
-        if (typeof(SDL3.audio_playback) === 'undefined') {
-            SDL3.audio_playback = {};
-        }
-        if (typeof(SDL3.audio_recording) === 'undefined') {
-            SDL3.audio_recording = {};
-        }
-
         if (!SDL3.audioContext) {
             if (typeof(AudioContext) !== 'undefined') {
                 SDL3.audioContext = new AudioContext();
@@ -180,6 +173,16 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
     if (!device->hidden) {
         return false;
     }
+
+    // Closing the device removes this again, and closes the audio context if there is none left
+    MAIN_THREAD_EM_ASM({
+        var SDL3 = Module['SDL3'];
+        if ($0) {
+            SDL3.audio_recording = {};
+        } else {
+            SDL3.audio_playback = {};
+        }
+    }, device->recording);
 
     // limit to native freq
     device->spec.freq = MAIN_THREAD_EM_ASM_INT({ return Module['SDL3'].audioContext.sampleRate; });
