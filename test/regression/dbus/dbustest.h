@@ -55,6 +55,39 @@ static void HookDBus(void)
     test_dbus->message_unref = CountMessageUnref;
 }
 
+static DBusMessage *signal_to_send;
+
+/* Lets the service send a signal. SDL has received it when this returns, and handles it in the next SDL_PumpEvents().
+ * This takes over the reference to the message. */
+static void SendSignalToSDL(const char *service_name, DBusMessage *signal)
+{
+    DBusMessage *call = dbus_message_new_method_call(service_name, "/test", "test.Service", "SendSignal");
+    DBusMessage *reply;
+
+    signal_to_send = signal;
+    reply = dbus_connection_send_with_reply_and_block(test_dbus->session_conn, call, 10000, NULL);
+    REQUIRE(reply != NULL);
+    dbus_message_unref(reply);
+    dbus_message_unref(call);
+}
+
+/* The handler of the service calls this for calls that it doesn't know. */
+static bool HandleSendSignal(DBusConnection *service, DBusMessage *call)
+{
+    DBusMessage *reply;
+
+    if (!dbus_message_is_method_call(call, "test.Service", "SendSignal")) {
+        return false;
+    }
+    /* The bus keeps the order of the messages, so the signal arrives before the reply */
+    dbus_connection_send(service, signal_to_send, NULL);
+    dbus_message_unref(signal_to_send);
+    reply = dbus_message_new_method_return(call);
+    dbus_connection_send(service, reply, NULL);
+    dbus_message_unref(reply);
+    return true;
+}
+
 /* Looks for an entry of a dictionary with the type a{sv} and enters its value. */
 static bool FindDictValue(DBusMessageIter *dict, const char *key, DBusMessageIter *value)
 {

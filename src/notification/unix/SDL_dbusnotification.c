@@ -807,7 +807,7 @@ static DBusHandlerResult PortalNotificationFilter(DBusConnection *conn, DBusMess
         if (SDL_strncmp(str, SDL_NOTIFICATION_PREAMBLE, sizeof(SDL_NOTIFICATION_PREAMBLE) - 1) != 0) {
             goto not_our_signal;
         }
-        const Uint32 id = (Uint32)SDL_strtoul(str + sizeof(SDL_NOTIFICATION_PREAMBLE), NULL, 10);
+        const Uint32 id = (Uint32)SDL_strtoul(str + sizeof(SDL_NOTIFICATION_PREAMBLE) - 1, NULL, 10);
         if (!id) {
             goto not_our_signal;
         }

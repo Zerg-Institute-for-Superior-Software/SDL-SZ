@@ -18,4 +18,5 @@ add_sdl_regression_test(unixnotification
         core_without_message
         portal_without_message
         portal_refuses
+        portal_action
 )

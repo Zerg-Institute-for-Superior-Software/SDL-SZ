@@ -36,6 +36,7 @@ typedef struct Request
     char title[64];
     bool has_body;
     char body[64];
+    char target[64]; /* the portal has to send this back */
 } Request;
 
 static Request request;
@@ -88,7 +89,7 @@ static bool handle_core_call(DBusConnection *service, DBusMessage *call)
         }
         dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
     } else {
-        return false;
+        return HandleSendSignal(service, call);
     }
     dbus_connection_send(service, reply, NULL);
     dbus_message_unref(reply);
@@ -97,7 +98,7 @@ static bool handle_core_call(DBusConnection *service, DBusMessage *call)
 
 static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
 {
-    DBusMessageIter iter, value;
+    DBusMessageIter iter, value, target;
     DBusMessage *reply;
 
     if (dbus_message_is_method_call(call, DBUS_INTERFACE_PROPERTIES, "Get")) {
@@ -120,9 +121,13 @@ static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
         if (request.has_body) {
             copy_string(&value, request.body, sizeof(request.body));
         }
+        REQUIRE(FindDictValue(&iter, "default-action-target", &value));
+        REQUIRE(dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_VARIANT);
+        dbus_message_iter_recurse(&value, &target);
+        copy_string(&target, request.target, sizeof(request.target));
         reply = new_reply(call);
     } else {
-        return false;
+        return HandleSendSignal(service, call);
     }
     dbus_connection_send(service, reply, NULL);
     dbus_message_unref(reply);
@@ -141,6 +146,65 @@ static void stop(void)
     CHECK_INT(held_messages, 0);
     SDL_Quit();
     StopTestService();
+}
+
+/* Shows a notification that has this ID, or a new one if it is 0. */
+static SDL_NotificationID show_with_id(SDL_NotificationID id)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_NotificationID result;
+
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_TITLE_STRING, "Title");
+    SDL_SetNumberProperty(props, SDL_PROP_NOTIFICATION_REPLACES_NUMBER, id);
+    result = SDL_ShowNotificationWithProperties(props);
+    SDL_DestroyProperties(props);
+    return result;
+}
+
+/* The user clicks on the notification that the portal got last */
+static void invoke_portal_action(const char *action)
+{
+    DBusMessage *signal = dbus_message_new_signal(NOTIFICATION_PORTAL_PATH, NOTIFICATION_PORTAL_INTERFACE, "ActionInvoked");
+    DBusMessageIter iter, parameters, parameter, target;
+    const char *string = request.id;
+
+    dbus_message_iter_init_append(signal, &iter);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &string);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &action);
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "v", &parameters);
+
+    dbus_message_iter_open_container(&parameters, DBUS_TYPE_VARIANT, "v", &parameter);
+    dbus_message_iter_open_container(&parameter, DBUS_TYPE_VARIANT, "s", &target);
+    string = request.target;
+    dbus_message_iter_append_basic(&target, DBUS_TYPE_STRING, &string);
+    dbus_message_iter_close_container(&parameter, &target);
+    dbus_message_iter_close_container(&parameters, &parameter);
+
+    dbus_message_iter_close_container(&iter, &parameters);
+    SendSignalToSDL(NOTIFICATION_PORTAL_NODE, signal);
+}
+
+typedef struct ActionEvents
+{
+    int count;
+    SDL_NotificationID which; /* of the last event */
+    char action[64];
+} ActionEvents;
+
+static ActionEvents get_action_events(void)
+{
+    ActionEvents events;
+    SDL_Event event;
+
+    SDL_zero(events);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_NOTIFICATION_ACTION_INVOKED) {
+            ++events.count;
+            events.which = event.notification.which;
+            SDL_strlcpy(events.action, event.notification.action_id, sizeof(events.action));
+        }
+    }
+    return events;
 }
 
 /* The message is optional */
@@ -195,10 +259,40 @@ static void portal_refuses(void)
     stop();
 }
 
+static void portal_action(void)
+{
+    static const SDL_NotificationID ids[] = { 7, 42, 1000, 1234567890, 4294967295u, 0 };
+    ActionEvents events;
+    int i;
+
+    start(NOTIFICATION_PORTAL_NODE, handle_portal_call);
+
+    for (i = 0; i < (int)SDL_arraysize(ids); ++i) {
+        const SDL_NotificationID id = show_with_id(ids[i]);
+        CHECK(id != 0);
+        if (ids[i]) {
+            CHECK_INT(id, ids[i]);
+        }
+        invoke_portal_action("reply");
+        events = get_action_events();
+        CHECK_INT(events.count, 1);
+        CHECK_INT(events.which, id);
+        CHECK(SDL_strcmp(events.action, "reply") == 0);
+    }
+
+    /* This isn't an ID of SDL */
+    SDL_strlcpy(request.id, SDL_NOTIFICATION_PREAMBLE, sizeof(request.id));
+    invoke_portal_action("reply");
+    CHECK_INT(get_action_events().count, 0);
+
+    stop();
+}
+
 static const RegressionCase cases[] = {
     { "core_without_message", core_without_message },
     { "portal_without_message", portal_without_message },
     { "portal_refuses", portal_refuses },
+    { "portal_action", portal_action },
     { NULL, NULL }
 };
 
