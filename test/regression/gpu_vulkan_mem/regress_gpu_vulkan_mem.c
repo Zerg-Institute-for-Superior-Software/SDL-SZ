@@ -17,6 +17,8 @@
 
 #include "fake_vulkan.h"
 
+#include "gpu/SDL_sysgpu.h"
+
 #define MEBIBYTE (1024 * 1024)
 
 /* An empty SPIR-V module */
@@ -503,7 +505,7 @@ static void textures_created_during_defragmentation(void)
 }
 
 /* What a shader reads from a uniform buffer of the last dispatch */
-static Uint32 GetUniformData(Uint32 slot)
+static const Uint8 *GetUniformMemory(Uint32 slot, VkDeviceSize size)
 {
     const FakeObject *set = fake.bound_sets[2];
     const FakeObject *buffer;
@@ -513,8 +515,13 @@ static Uint32 GetUniformData(Uint32 slot)
     buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(set->buffer_infos[slot].buffer));
     REQUIRE(buffer != NULL && buffer->bound_memory != NULL && buffer->bound_memory->memory != NULL);
     offset = set->buffer_infos[slot].offset + dynamic_offsets[slot];
-    REQUIRE(offset + sizeof(Uint32) <= buffer->size);
-    return *(const Uint32 *)((const Uint8 *)buffer->bound_memory->memory + buffer->memory_offset + offset);
+    REQUIRE(offset + size <= buffer->size);
+    return (const Uint8 *)buffer->bound_memory->memory + buffer->memory_offset + offset;
+}
+
+static Uint32 GetUniformData(Uint32 slot)
+{
+    return *(const Uint32 *)GetUniformMemory(slot, sizeof(Uint32));
 }
 
 /* Data that was pushed to a command buffer stays there, whatever happens until the command buffer is submitted */
@@ -585,10 +592,71 @@ static void uniform_data_during_defragmentation(void)
     }
 }
 
+/* Data that doesn't fit into a uniform buffer is an error, and doesn't change the data of any slot */
+static void large_uniform_data(void)
+{
+    static const Uint32 bad_lengths[] = { UNIFORM_BUFFER_SIZE + 1, UNIFORM_BUFFER_SIZE + 8192, SDL_MAX_UINT32 };
+    static Uint8 large_data[UNIFORM_BUFFER_SIZE + 8192];
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipelineCreateInfo bindings;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUComputePass *compute_pass;
+    const Uint32 data[] = { 0x11111111, 0x22222222, 0x33333333, 0x44444444 };
+    Uint32 i, slot;
+
+    SDL_memset(large_data, 0xDD, sizeof(large_data));
+    SDL_zero(bindings);
+    bindings.num_uniform_buffers = SDL_arraysize(data);
+    pipeline = CreateComputePipeline(device, &bindings);
+    command_buffer = AcquireCommandBuffer(device);
+    for (slot = 0; slot < SDL_arraysize(data); ++slot) {
+        SDL_PushGPUComputeUniformData(command_buffer, slot, &data[slot], sizeof(data[slot]));
+    }
+    compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+    SDL_BindGPUComputePipeline(compute_pass, pipeline);
+
+    for (i = 0; i < SDL_arraysize(bad_lengths); ++i) {
+        SDL_ClearError();
+        SDL_PushGPUComputeUniformData(command_buffer, 1, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUVertexUniformData(command_buffer, 1, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUFragmentUniformData(command_buffer, 1, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+        for (slot = 0; slot < SDL_arraysize(data); ++slot) {
+            CHECK_INT(GetUniformData(slot), data[slot]);
+        }
+    }
+
+    /* The whole buffer can be used */
+    SDL_ClearError();
+    SDL_PushGPUComputeUniformData(command_buffer, 1, large_data, UNIFORM_BUFFER_SIZE);
+    CHECK(*SDL_GetError() == '\0');
+    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    CHECK(SDL_memcmp(GetUniformMemory(1, UNIFORM_BUFFER_SIZE), large_data, UNIFORM_BUFFER_SIZE) == 0);
+    for (slot = 0; slot < SDL_arraysize(data); ++slot) {
+        if (slot != 1) {
+            CHECK_INT(GetUniformData(slot), data[slot]);
+        }
+    }
+    CHECK_INT(fake.num_dispatches, SDL_arraysize(bad_lengths) + 1);
+
+    SDL_EndGPUComputePass(compute_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "uniform_data_during_defragmentation", uniform_data_during_defragmentation },
+    { "large_uniform_data", large_uniform_data },
     { NULL, NULL }
 };
 

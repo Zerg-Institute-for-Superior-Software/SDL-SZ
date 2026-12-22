@@ -8422,12 +8422,18 @@ static void VULKAN_INTERNAL_PushUniformData(
     const void *data,
     Uint32 length)
 {
+    VulkanRenderer *renderer = commandBuffer->renderer;
     Uint32 blockSize =
         VULKAN_INTERNAL_NextHighestAlignment32(
             length,
-            commandBuffer->renderer->minUBOAlignment);
+            renderer->minUBOAlignment);
 
     VulkanUniformBuffer *uniformBuffer;
+
+    if (length > UNIFORM_BUFFER_SIZE) {
+        SET_STRING_ERROR("Uniform data is too large!");
+        return;
+    }
 
     if (uniformBufferStage == VULKAN_UNIFORM_BUFFER_STAGE_VERTEX) {
         if (commandBuffer->vertexUniformBuffers[slotIndex] == NULL) {

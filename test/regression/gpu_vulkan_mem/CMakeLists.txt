@@ -5,4 +5,5 @@ add_sdl_regression_test(gpu_vulkan_mem
         buffers_created_during_defragmentation
         textures_created_during_defragmentation
         uniform_data_during_defragmentation
+        large_uniform_data
 )
