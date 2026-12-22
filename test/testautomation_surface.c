@@ -10220,6 +10220,169 @@ static int SDLCALL surface_testPremultiplyAlpha(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helpers for surfaces with other data in front of the pixels and after them, to see whether that was changed
+ */
+#define SURFACE_GUARD_SIZE 1024
+
+typedef struct
+{
+    SDL_Surface *surface;
+    Uint8 *buffer;
+    size_t size; /* The size of the pixels */
+    Uint8 guard; /* The value of the other data */
+} GuardedSurface;
+
+static bool CreateGuardedSurface(GuardedSurface *guarded, int w, int h, SDL_PixelFormat format)
+{
+    const int pitch = (w * SDL_BITSPERPIXEL(format) + 7) / 8;
+
+    guarded->surface = NULL;
+    guarded->size = (size_t)pitch * h;
+    guarded->guard = (Uint8)(0xA0 + w); /* Not the same for surfaces that are copied to each other */
+    guarded->buffer = (Uint8 *)SDL_malloc(guarded->size + 2 * SURFACE_GUARD_SIZE);
+    if (guarded->buffer) {
+        SDL_memset(guarded->buffer, guarded->guard, guarded->size + 2 * SURFACE_GUARD_SIZE);
+        guarded->surface = SDL_CreateSurfaceFrom(w, h, format, guarded->buffer + SURFACE_GUARD_SIZE, pitch);
+    }
+    SDLTest_AssertCheck(guarded->surface != NULL, "Create a %dx%d %s surface", w, h, SDL_GetPixelFormatName(format));
+    return guarded->surface != NULL;
+}
+
+static void DestroyGuardedSurface(GuardedSurface *guarded)
+{
+    size_t i;
+
+    if (guarded->surface) {
+        for (i = 0; i < SURFACE_GUARD_SIZE; ++i) {
+            if (guarded->buffer[i] != guarded->guard || guarded->buffer[SURFACE_GUARD_SIZE + guarded->size + i] != guarded->guard) {
+                break;
+            }
+        }
+        SDLTest_AssertCheck(i == SURFACE_GUARD_SIZE, "The memory around the pixels of the %s surface should not change", SDL_GetPixelFormatName(guarded->surface->format));
+    }
+    SDL_DestroySurface(guarded->surface);
+    SDL_free(guarded->buffer);
+}
+
+/**
+ * Tests SDL_StretchSurface() with all sizes of pixels
+ */
+static int SDLCALL surface_testStretchNearestPixelSizes(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_RGB332, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_RGB48, SDL_PIXELFORMAT_BGR48_FLOAT, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_ARGB64_FLOAT,
+        SDL_PIXELFORMAT_RGB96_FLOAT, SDL_PIXELFORMAT_RGBA128_FLOAT
+    };
+    const struct {
+        SDL_Rect src;
+        SDL_Rect dst;
+    } rects[] = {
+        { { 0, 0, 4, 3 }, { 0, 0, 8, 6 } },
+        { { 1, 1, 3, 2 }, { 1, 2, 6, 4 } },
+        { { 0, 1, 4, 2 }, { 5, 3, 2, 1 } },
+    };
+    const Uint8 unused = 0xEE;
+    GuardedSurface src, dst;
+    Uint8 expected[8 * 6 * 16];
+    size_t i;
+    int j, k, x, y;
+
+    for (j = 0; j < SDL_arraysize(formats); ++j) {
+        const int bpp = SDL_BYTESPERPIXEL(formats[j]);
+
+        for (k = 0; k < SDL_arraysize(rects); ++k) {
+            const SDL_Rect *srcrect = &rects[k].src;
+            const SDL_Rect *dstrect = &rects[k].dst;
+
+            if (CreateGuardedSurface(&src, 4, 3, formats[j]) && CreateGuardedSurface(&dst, 8, 6, formats[j])) {
+                Uint8 *src_pixels = (Uint8 *)src.surface->pixels;
+
+                /* All bytes are different */
+                for (i = 0; i < src.size; ++i) {
+                    src_pixels[i] = (Uint8)i;
+                }
+                SDL_memset(dst.surface->pixels, unused, dst.size);
+
+                SDL_memset(expected, unused, sizeof(expected));
+                for (y = 0; y < dstrect->h; ++y) {
+                    for (x = 0; x < dstrect->w; ++x) {
+                        /* The pixel at the center of the destination pixel */
+                        const int src_x = srcrect->x + (2 * x + 1) * srcrect->w / (2 * dstrect->w);
+                        const int src_y = srcrect->y + (2 * y + 1) * srcrect->h / (2 * dstrect->h);
+                        SDL_memcpy(&expected[((dstrect->y + y) * 8 + dstrect->x + x) * bpp], &src_pixels[(src_y * 4 + src_x) * bpp], bpp);
+                    }
+                }
+
+                CHECK_FUNC(SDL_StretchSurface, (src.surface, srcrect, dst.surface, dstrect, SDL_SCALEMODE_NEAREST));
+                for (i = 0; i < dst.size; ++i) {
+                    if (((Uint8 *)dst.surface->pixels)[i] != expected[i]) {
+                        break;
+                    }
+                }
+                SDLTest_AssertCheck(i == dst.size, "Stretch %s from %dx%d to %dx%d, first wrong byte, expected: none, got: %d of %d", SDL_GetPixelFormatName(formats[j]),
+                                    srcrect->w, srcrect->h, dstrect->w, dstrect->h, (int)i, (int)dst.size);
+                DestroyGuardedSurface(&dst);
+            }
+            DestroyGuardedSurface(&src);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests SDL_StretchSurface() with less than 8 bits per pixel, this can work or fail
+ */
+static int SDLCALL surface_testStretchBitmap(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX1LSB, SDL_PIXELFORMAT_INDEX1MSB, SDL_PIXELFORMAT_INDEX2LSB, SDL_PIXELFORMAT_INDEX2MSB,
+        SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB
+    };
+    const SDL_ScaleMode modes[] = {
+        SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR, SDL_SCALEMODE_PIXELART
+    };
+    const int w = 32, h = 4;
+    GuardedSurface src, dst;
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            if (CreateGuardedSurface(&src, w, h, formats[i]) && CreateGuardedSurface(&dst, 2 * w, 2 * h, formats[i])) {
+                bool ok;
+
+                SDL_memset(src.surface->pixels, 0x35, src.size);
+                DitherPalette(SDL_CreateSurfacePalette(src.surface));
+                CHECK_FUNC(SDL_SetSurfacePalette, (dst.surface, SDL_GetSurfacePalette(src.surface)));
+
+                ok = SDL_StretchSurface(src.surface, NULL, dst.surface, NULL, modes[j]);
+                SDLTest_AssertPass("Stretch %s with scale mode %d returned %s", SDL_GetPixelFormatName(formats[i]), modes[j], ok ? "true" : "false");
+                if (ok && modes[j] == SDL_SCALEMODE_NEAREST) {
+                    int wrong = 0;
+
+                    for (y = 0; y < 2 * h; ++y) {
+                        for (x = 0; x < 2 * w; ++x) {
+                            SDL_Color expected, actual;
+
+                            CHECK_FUNC(SDL_ReadSurfacePixel, (src.surface, x / 2, y / 2, &expected.r, &expected.g, &expected.b, &expected.a));
+                            CHECK_FUNC(SDL_ReadSurfacePixel, (dst.surface, x, y, &actual.r, &actual.g, &actual.b, &actual.a));
+                            if (actual.r != expected.r || actual.g != expected.g || actual.b != expected.b || actual.a != expected.a) {
+                                ++wrong;
+                            }
+                        }
+                    }
+                    SDLTest_AssertCheck(wrong == 0, "Wrong pixels, expected: 0, got: %d", wrong);
+                }
+                DestroyGuardedSurface(&dst);
+            }
+            DestroyGuardedSurface(&src);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
 
 static int SDLCALL surface_testScale(void *arg)
 {
@@ -12239,6 +12402,14 @@ static const SDLTest_TestCaseReference surfaceTestPremultiplyAlpha = {
     surface_testPremultiplyAlpha, "surface_testPremultiplyAlpha", "Test alpha premultiply operations.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestStretchNearestPixelSizes = {
+    surface_testStretchNearestPixelSizes, "surface_testStretchNearestPixelSizes", "Test stretching surfaces with 1 to 16 bytes per pixel.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference surfaceTestStretchBitmap = {
+    surface_testStretchBitmap, "surface_testStretchBitmap", "Test stretching surfaces with less than 8 bits per pixel.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -12451,6 +12622,8 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestPalettization,
     &surfaceTestClearSurface,
     &surfaceTestPremultiplyAlpha,
+    &surfaceTestStretchNearestPixelSizes,
+    &surfaceTestStretchBitmap,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

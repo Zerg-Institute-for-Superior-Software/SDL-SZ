@@ -142,6 +142,8 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
         if (!SDL_CanLinearStretchFormat(src->format)) {
             return SDL_SetError("Wrong format");
         }
+    } else if (SDL_BITSPERPIXEL(src->format) < 8) {
+        return SDL_SetError("Wrong format");
     }
 
     // Lock the destination if it's in hardware
@@ -979,6 +981,22 @@ static bool scale_mat_nearest_4(const Uint32 *src_ptr, int src_w, int src_h, int
     return true;
 }
 
+static bool scale_mat_nearest_n(const Uint32 *src_ptr, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch, Uint32 bpp)
+{
+    SDL_SCALE_NEAREST__START
+    for (i = 0; i < dst_h; i++) {
+        SDL_SCALE_NEAREST__HEIGHT
+        while (n--) {
+            srcx = bpp * (posx >> 16);
+            posx += incx;
+            SDL_memcpy((Uint8 *)dst, (const Uint8 *)src_h0 + srcx, bpp);
+            dst = (Uint32 *)((Uint8 *)dst + bpp);
+        }
+        dst = (Uint32 *)((Uint8 *)dst + dst_gap);
+    }
+    return true;
+}
+
 bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *s, const SDL_Rect *srcrect, SDL_Surface *d, const SDL_Rect *dstrect)
 {
     int src_w = srcrect->w;
@@ -998,7 +1016,9 @@ bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *s, const SDL_Rect *srcrect,
         return scale_mat_nearest_3(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
     } else if (bpp == 2) {
         return scale_mat_nearest_2(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
-    } else {
+    } else if (bpp == 1) {
         return scale_mat_nearest_1(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
+    } else {
+        return scale_mat_nearest_n(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch, bpp);
     }
 }
