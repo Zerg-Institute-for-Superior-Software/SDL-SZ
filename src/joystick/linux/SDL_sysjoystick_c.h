@@ -58,10 +58,10 @@ struct joystick_hwdata
     } *hats;
 
     // Support for the Linux 2.4 unified input interface
-    Uint8 key_map[KEY_MAX];
-    Uint8 abs_map[ABS_MAX];
-    bool has_key[KEY_MAX];
-    bool has_abs[ABS_MAX];
+    Uint8 key_map[KEY_CNT];
+    Uint8 abs_map[ABS_CNT];
+    bool has_key[KEY_CNT];
+    bool has_abs[ABS_CNT];
     bool has_accelerometer;
     bool has_gyro;
 
@@ -81,7 +81,7 @@ struct joystick_hwdata
         int minimum;
         int maximum;
         float scale;
-    } abs_correct[ABS_MAX];
+    } abs_correct[ABS_CNT];
 
     float accelerometer_scale[3];
     float gyro_scale[3];

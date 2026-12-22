@@ -1202,7 +1202,7 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
         (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) >= 0)) {
 
         // Get the number of buttons, axes, and other thingamajigs
-        for (i = BTN_JOYSTICK; i < KEY_MAX; ++i) {
+        for (i = BTN_JOYSTICK; i < KEY_CNT; ++i) {
             if (test_bit(i, keybit)) {
 #ifdef DEBUG_INPUT_EVENTS
                 SDL_Log("Joystick has button: 0x%x", i);
@@ -1260,7 +1260,7 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
                 ++joystick->nhats;
             }
         }
-        for (i = 0; i < ABS_MAX; ++i) {
+        for (i = 0; i < ABS_CNT; ++i) {
             // Skip digital hats
             if (i >= ABS_HAT0X && i <= ABS_HAT3Y && joystick->hwdata->has_hat[(i - ABS_HAT0X) / 2]) {
                 continue;
@@ -1769,7 +1769,7 @@ static void PollAllValues(Uint64 timestamp, SDL_Joystick *joystick)
     SDL_AssertJoysticksLocked();
 
     // Poll all axis
-    for (i = ABS_X; i < ABS_MAX; i++) {
+    for (i = ABS_X; i < ABS_CNT; i++) {
         // We don't need to test for digital hats here, they won't have has_abs[] set
         if (joystick->hwdata->has_abs[i]) {
             if (ioctl(joystick->hwdata->fd, EVIOCGABS(i), &absinfo) >= 0) {
@@ -1803,7 +1803,7 @@ static void PollAllValues(Uint64 timestamp, SDL_Joystick *joystick)
     // Poll all buttons
     SDL_zeroa(keyinfo);
     if (ioctl(joystick->hwdata->fd, EVIOCGKEY(sizeof(keyinfo)), keyinfo) >= 0) {
-        for (i = 0; i < KEY_MAX; i++) {
+        for (i = 0; i < KEY_CNT; i++) {
             if (joystick->hwdata->has_key[i]) {
                 bool down = test_bit(i, keyinfo);
 #ifdef DEBUG_INPUT_EVENTS

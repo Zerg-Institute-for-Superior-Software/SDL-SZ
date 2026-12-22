@@ -32,6 +32,11 @@
 #include "core/linux/SDL_evdev_capabilities.h"
 #include "core/linux/SDL_udev.h"
 
+#ifndef input_event_sec
+#define input_event_sec  time.tv_sec
+#define input_event_usec time.tv_usec
+#endif
+
 #define MAX_DEVICES 2
 #define FIRST_FD    1000
 
@@ -320,6 +325,21 @@ static FakeDevice *PlugGamepad(void)
     return device;
 }
 
+static FakeDevice *PlugClassicJoystick(void)
+{
+    FakeDevice *device = PlugDevice(0, 0, "Classic stick");
+
+    device->num_buttons = 2;
+    device->button_map[0] = BTN_TRIGGER;
+    device->button_map[1] = BTN_THUMB;
+    device->num_axes = 4;
+    device->axis_map[0] = ABS_X;
+    device->axis_map[1] = ABS_Y;
+    device->axis_map[2] = ABS_HAT0X;
+    device->axis_map[3] = ABS_HAT0Y;
+    return device;
+}
+
 static void InitJoysticks(void)
 {
     SDL_JoystickID *joysticks;
@@ -347,10 +367,75 @@ static void QuitJoysticks(void)
     CHECK_INT(num_foreign_closes, 0);
 }
 
+static SDL_Joystick *OpenJoystick(void)
+{
+    SDL_Joystick *joystick;
+
+    InitJoysticks();
+    joystick = SDL_OpenJoystick(joystick_id);
+    REQUIRE(joystick != NULL);
+    SDL_UpdateJoysticks();
+    return joystick;
+}
+
 static void CloseJoystick(SDL_Joystick *joystick)
 {
     SDL_CloseJoystick(joystick);
     QuitJoysticks();
+}
+
+static void QueueData(FakeDevice *device, const void *data, size_t size)
+{
+    REQUIRE(device->queue_size + size <= sizeof(device->queue));
+    memcpy(device->queue + device->queue_size, data, size);
+    device->queue_size += size;
+}
+
+static void QueueEvent(FakeDevice *device, int type, int code, int value)
+{
+    struct input_event event;
+    struct timespec now;
+
+    REQUIRE(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+    memset(&event, 0, sizeof(event));
+    event.input_event_sec = now.tv_sec;
+    event.input_event_usec = now.tv_nsec / 1000;
+    event.type = (Uint16)type;
+    event.code = (Uint16)code;
+    event.value = value;
+    QueueData(device, &event, sizeof(event));
+}
+
+static void QueueClassicEvent(FakeDevice *device, int type, int number, int value)
+{
+    struct js_event event;
+
+    memset(&event, 0, sizeof(event));
+    event.type = (Uint8)type;
+    event.number = (Uint8)number;
+    event.value = (Sint16)value;
+    QueueData(device, &event, sizeof(event));
+}
+
+static void SendEvent(FakeDevice *device, int type, int code, int value)
+{
+    QueueEvent(device, type, code, value);
+    QueueEvent(device, EV_SYN, SYN_REPORT, 0);
+    SDL_UpdateJoysticks();
+}
+
+/* The index of the only button that is pressed, or -1 */
+static int PressedButton(SDL_Joystick *joystick)
+{
+    int i, pressed = -1;
+
+    for (i = 0; i < SDL_GetNumJoystickButtons(joystick); ++i) {
+        if (SDL_GetJoystickButton(joystick, i)) {
+            CHECK_INT(pressed, -1);
+            pressed = i;
+        }
+    }
+    return pressed;
 }
 
 static void mapping_check_without_device(void)
@@ -399,9 +484,79 @@ static void mapping_check_out_of_memory(void)
     QuitJoysticks();
 }
 
+static void last_button_and_axis(void)
+{
+    FakeDevice *device = PlugDevice(0, SDL_UDEV_DEVICE_JOYSTICK, "Button box");
+    SDL_Joystick *joystick;
+    int i;
+
+    /* The codes that the kernel uses for 80 buttons */
+    for (i = 0; i < 16; ++i) {
+        device->has_key[BTN_JOYSTICK + i] = true;
+    }
+    for (i = BTN_TRIGGER_HAPPY; i <= KEY_MAX; ++i) {
+        device->has_key[i] = true;
+    }
+    AddAxis(device, ABS_X, -32768, 32767, 0);
+    AddAxis(device, ABS_MAX, -32768, 32767, 0);
+
+    joystick = OpenJoystick();
+    CHECK_INT(SDL_GetNumJoystickButtons(joystick), 80);
+    CHECK_INT(SDL_GetNumJoystickAxes(joystick), 2);
+
+    SendEvent(device, EV_KEY, KEY_MAX - 1, 1);
+    CHECK_INT(PressedButton(joystick), 78);
+    SendEvent(device, EV_KEY, KEY_MAX - 1, 0);
+    SendEvent(device, EV_KEY, KEY_MAX, 1);
+    CHECK_INT(PressedButton(joystick), 79);
+    SendEvent(device, EV_KEY, KEY_MAX, 0);
+    CHECK_INT(PressedButton(joystick), -1);
+
+    SendEvent(device, EV_ABS, ABS_MAX, 20000);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 0), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 1), 20000);
+
+    /* The state is read again after events were lost */
+    device->key_down[KEY_MAX] = true;
+    device->abs[ABS_MAX].value = -20000;
+    SendEvent(device, EV_SYN, SYN_DROPPED, 0);
+    CHECK_INT(PressedButton(joystick), 79);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 1), -20000);
+    CloseJoystick(joystick);
+}
+
+static void last_button_and_axis_classic(void)
+{
+    FakeDevice *device = PlugClassicJoystick();
+    SDL_Joystick *joystick;
+
+    device->button_map[2] = KEY_MAX;
+    device->num_buttons = 3;
+    device->axis_map[4] = ABS_MAX;
+    device->num_axes = 5;
+
+    joystick = OpenJoystick();
+    CHECK_INT(SDL_GetNumJoystickButtons(joystick), 3);
+    CHECK_INT(SDL_GetNumJoystickAxes(joystick), 3);
+
+    QueueClassicEvent(device, JS_EVENT_BUTTON, 2, 1);
+    SDL_UpdateJoysticks();
+    CHECK_INT(PressedButton(joystick), 2);
+
+    QueueClassicEvent(device, JS_EVENT_AXIS, 0, 0);
+    QueueClassicEvent(device, JS_EVENT_AXIS, 4, 0);
+    QueueClassicEvent(device, JS_EVENT_AXIS, 4, 20000);
+    SDL_UpdateJoysticks();
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 0), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 2), 20000);
+    CloseJoystick(joystick);
+}
+
 static const RegressionCase cases[] = {
     { "mapping_check_without_device", mapping_check_without_device },
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
+    { "last_button_and_axis", last_button_and_axis },
+    { "last_button_and_axis_classic", last_button_and_axis_classic },
     { NULL, NULL }
 };
 
