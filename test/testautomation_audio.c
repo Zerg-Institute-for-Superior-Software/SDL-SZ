@@ -2386,6 +2386,92 @@ static int SDLCALL audio_putWhileDestroying(void *arg)
 }
 
 /**
+ * Check that streams can be read to any address
+ *
+ * \sa SDL_GetAudioStreamData
+ */
+static int SDLCALL audio_readToUnalignedBuffer(void *arg)
+{
+    static const struct
+    {
+        const char *name;
+        SDL_AudioSpec input;
+        SDL_AudioSpec output;
+        float gain;
+        bool swap; /* swap the channels of the output */
+    } tests[] = {
+        { "copy", { SDL_AUDIO_F32, 2, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 1.0f, false },
+        { "gain", { SDL_AUDIO_F32, 2, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 0.5f, false },
+        { "channel map", { SDL_AUDIO_F32, 2, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 1.0f, true },
+        { "16-bit channel map", { SDL_AUDIO_S16, 2, 48000 }, { SDL_AUDIO_S16, 2, 48000 }, 1.0f, true },
+        { "mono to stereo", { SDL_AUDIO_F32, 1, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 1.0f, false },
+        { "5.1 to stereo", { SDL_AUDIO_F32, 6, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 1.0f, false },
+        { "resample", { SDL_AUDIO_F32, 2, 44100 }, { SDL_AUDIO_F32, 2, 48000 }, 1.0f, false }
+    };
+    static const int swapped[] = { 1, 0 };
+    enum { INPUT_SAMPLES = 4800, MAX_OUTPUT = 40000 };
+    Sint16 *input16;
+    float *input32;
+    Uint8 *expected, *output;
+    int i, offset;
+
+    input16 = (Sint16 *)SDL_malloc(INPUT_SAMPLES * sizeof(*input16));
+    input32 = (float *)SDL_malloc(INPUT_SAMPLES * sizeof(*input32));
+    expected = (Uint8 *)SDL_malloc(MAX_OUTPUT);
+    output = (Uint8 *)SDL_malloc(MAX_OUTPUT);
+    SDLTest_AssertCheck(input16 && input32 && expected && output, "Allocating the buffers should succeed");
+    for (i = 0; i < INPUT_SAMPLES; ++i) {
+        input16[i] = (Sint16)((i * 73) % 20000 - 10000);
+        input32[i] = input16[i] / 32768.0f;
+    }
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const int sample_size = SDL_AUDIO_BYTESIZE(tests[i].output.format);
+        const int input_len = INPUT_SAMPLES * SDL_AUDIO_BYTESIZE(tests[i].input.format);
+        int expected_len = 0;
+
+        SDLTest_Log("Test: %s", tests[i].name);
+
+        /* the first pass is for an aligned buffer */
+        for (offset = 0; offset < sample_size; ++offset) {
+            Uint8 *dst = (offset == 0) ? expected : output;
+            SDL_AudioStream *stream;
+            bool result;
+            int len;
+
+            stream = SDL_CreateAudioStream(&tests[i].input, &tests[i].output);
+            SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+            SDL_SetAudioStreamGain(stream, tests[i].gain);
+            if (tests[i].swap) {
+                SDL_SetAudioStreamOutputChannelMap(stream, swapped, SDL_arraysize(swapped));
+            }
+            result = SDL_PutAudioStreamData(stream, (tests[i].input.format == SDL_AUDIO_S16) ? (const void *)input16 : (const void *)input32, input_len);
+            SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamData() should succeed");
+            SDL_FlushAudioStream(stream);
+
+            SDL_memset(dst, 0xEE, MAX_OUTPUT);
+            len = SDL_GetAudioStreamData(stream, dst + offset, MAX_OUTPUT - offset);
+            if (offset == 0) {
+                expected_len = len;
+                SDLTest_AssertCheck(len > 1024 && len < MAX_OUTPUT - sample_size, "SDL_GetAudioStreamData() should return all of the data, got %d bytes", len);
+            } else {
+                SDLTest_AssertCheck(len == expected_len, "With an offset of %d, SDL_GetAudioStreamData() should return %d bytes, got %d", offset, expected_len, len);
+                SDLTest_AssertCheck(SDL_memcmp(output + offset, expected, expected_len) == 0, "The data should be the same");
+                SDLTest_AssertCheck(output[offset - 1] == 0xEE && output[offset + expected_len] == 0xEE, "Nothing should be written outside of the buffer");
+            }
+            SDL_DestroyAudioStream(stream);
+        }
+    }
+
+    SDL_free(input16);
+    SDL_free(input32);
+    SDL_free(expected);
+    SDL_free(output);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -4736,6 +4822,10 @@ static const SDLTest_TestCaseReference audioTestPutWhileDestroying = {
     audio_putWhileDestroying, "audio_putWhileDestroying", "Destroy a stream with a callback that adds more data.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestReadToUnalignedBuffer = {
+    audio_readToUnalignedBuffer, "audio_readToUnalignedBuffer", "Read converted audio to unaligned addresses.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4866,6 +4956,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetCallbackAdditionalAmount,
     &audioTestCreateStreamOutOfMemory,
     &audioTestPutWhileDestroying,
+    &audioTestReadToUnalignedBuffer,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

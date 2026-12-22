@@ -1490,6 +1490,15 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
         output_frames = SDL_min(output_frames, chunk_size);
         output_frames = (int) SDL_min(output_frames, available_frames);
 
+        // The app can give us any address, but the converters need one that is aligned to the size of a sample.
+        Uint32 aligned_buffer[256];
+        void *dst = &buf[total];
+        const bool unaligned = ((uintptr_t)dst % SDL_AUDIO_BYTESIZE(stream->dst_spec.format)) != 0;
+        if (unaligned) {
+            dst = aligned_buffer;
+            output_frames = SDL_min(output_frames, (int)sizeof(aligned_buffer) / dst_frame_size);
+        }
+
         const Sint64 resample_rate = GetAudioStreamResampleRate(stream, stream->input_spec.freq, stream->resample_offset);
         if (resample_rate) {
             Sint64 resample_offset = stream->resample_offset;
@@ -1497,11 +1506,14 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
             output_frames = (int) SDL_clamp(max_output_frames, 1, output_frames);
         }
 
-        if (!GetAudioStreamDataInternal(stream, &buf[total], output_frames, gain)) {
+        if (!GetAudioStreamDataInternal(stream, dst, output_frames, gain)) {
             total = total ? total : -1;
             break;
         }
 
+        if (unaligned) {
+            SDL_memcpy(&buf[total], dst, output_frames * dst_frame_size);
+        }
         total += output_frames * dst_frame_size;
     }
 
