@@ -80,7 +80,7 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
         info->src_h = srcrect->h;
         info->src_pitch = src->pitch;
         info->src_skip =
-            info->src_pitch - info->src_w * info->src_fmt->bytes_per_pixel;
+            info->src_pitch - (info->leading_skip + info->src_w) * info->src_fmt->bytes_per_pixel;
         info->dst = (Uint8 *)dst->pixels +
                     dstrect->y * dst->pitch +
                     dstrect->x * info->dst_fmt->bytes_per_pixel;
