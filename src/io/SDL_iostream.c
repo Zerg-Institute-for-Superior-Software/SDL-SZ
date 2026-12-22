@@ -1527,7 +1527,7 @@ bool SDL_SaveFile_IO(SDL_IOStream *src, const void *data, size_t datasize, bool 
 
     if (datasize > 0) {
         while (size_total < datasize) {
-            size_written = SDL_WriteIO(src, ((const char *) data) + size_written, datasize - size_written);
+            size_written = SDL_WriteIO(src, ((const char *) data) + size_total, datasize - size_total);
 
             if (size_written <= 0) {
                 if (SDL_GetIOStatus(src) == SDL_IO_STATUS_NOT_READY) {

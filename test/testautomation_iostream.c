@@ -868,6 +868,89 @@ static int SDLCALL iostrm_testFileWriteReadEndian(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A stream that keeps what is written to it and that can be told to take the data in small pieces */
+typedef struct
+{
+    Uint8 data[64];
+    size_t size;         /* how much was written, also counts what doesn't fit into data */
+    size_t max_write;    /* the most that one write takes, 0 for no limit */
+    int not_ready_every; /* every n-th write takes nothing, 0 for never */
+    int num_writes;
+} TestSink;
+
+static size_t SDLCALL TestSinkWrite(void *userdata, const void *ptr, size_t size, SDL_IOStatus *status)
+{
+    TestSink *sink = (TestSink *)userdata;
+    size_t bytes = size;
+
+    ++sink->num_writes;
+    if (sink->not_ready_every && (sink->num_writes % sink->not_ready_every) == 0) {
+        *status = SDL_IO_STATUS_NOT_READY;
+        return 0;
+    }
+    if (sink->max_write && bytes > sink->max_write) {
+        bytes = sink->max_write;
+        *status = SDL_IO_STATUS_NOT_READY;
+    }
+    if (sink->size < sizeof(sink->data)) {
+        SDL_memcpy(sink->data + sink->size, ptr, SDL_min(bytes, sizeof(sink->data) - sink->size));
+    }
+    sink->size += bytes;
+    return bytes;
+}
+
+static SDL_IOStream *OpenTestSink(TestSink *sink)
+{
+    SDL_IOStreamInterface iface;
+    SDL_IOStream *stream;
+
+    SDL_INIT_INTERFACE(&iface);
+    iface.write = TestSinkWrite;
+    stream = SDL_OpenIO(&iface, sink);
+    SDLTest_AssertCheck(stream != NULL, "Verify that SDL_OpenIO() does not return NULL");
+    return stream;
+}
+
+/**
+ * Tests saving to a stream that doesn't take all of the data at once.
+ *
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFilePartialWrites(void *arg)
+{
+    static const struct
+    {
+        size_t max_write;
+        int not_ready_every;
+    } tests[] = {
+        { 0, 0 }, { 13, 0 }, { 10, 0 }, { 1, 0 }, { 10, 2 }, { 10, 3 }
+    };
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+        TestSink sink;
+        SDL_IOStream *stream;
+        bool result;
+
+        SDL_zero(sink);
+        sink.max_write = tests[i].max_write;
+        sink.not_ready_every = tests[i].not_ready_every;
+        stream = OpenTestSink(&sink);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDLTest_AssertPass("Saving to a stream that takes %d bytes at once and isn't ready every %d writes", (int)tests[i].max_write, tests[i].not_ready_every);
+        result = SDL_SaveFile_IO(stream, IOStreamAlphabetString, size, true);
+        SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveFile_IO, expected true, got %s", result ? "true" : "false");
+        SDLTest_AssertCheck(sink.size == size, "Verify number of saved bytes, expected %d, got %d", (int)size, (int)sink.size);
+        SDLTest_AssertCheck(SDL_memcmp(sink.data, IOStreamAlphabetString, size) == 0, "Verify saved data, expected '%s', got '%.*s'", IOStreamAlphabetString, (int)SDL_min(sink.size, sizeof(sink.data)), (const char *)sink.data);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -919,10 +1002,16 @@ static const SDLTest_TestCaseReference iostrmTest12 = {
     iostrm_testConstMemEmpty, "iostrm_testConstMemEmpty", "Tests opening empty (const) memory stream", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestSaveFilePartialWrites = {
+    iostrm_testSaveFilePartialWrites, "iostrm_testSaveFilePartialWrites", "Tests saving to a stream that takes the data in pieces", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
-    &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12, NULL
+    &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
+    &iostrmTestSaveFilePartialWrites,
+    NULL
 };
 
 /* IOStream test suite (global) */
