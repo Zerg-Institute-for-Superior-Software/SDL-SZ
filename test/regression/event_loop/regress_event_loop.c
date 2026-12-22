@@ -72,8 +72,125 @@ static void notification_action_id(void)
     SDL_Quit();
 }
 
+/* The dummy video driver can't wait for events. This adds a wait that calls on_wait() instead of
+   blocking, where a test does what happens in the meantime. */
+static SDL_VideoDevice *video;
+static void (*on_wait)(int count);
+static int num_waits;
+static SDL_Window *woken_window;
+
+static int WaitEventTimeoutHook(SDL_VideoDevice *_this, Sint64 timeoutNS)
+{
+    CHECK(_this == video);
+    on_wait(++num_waits);
+    return 1;
+}
+
+static void SendWakeupEventHook(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    CHECK(_this == video);
+    woken_window = window;
+}
+
+static void InitWaitingVideo(void (*hook)(int count))
+{
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        SKIP("no dummy video driver");
+    }
+    video = SDL_GetVideoDevice();
+    video->WaitEventTimeout = WaitEventTimeoutHook;
+    video->SendWakeupEvent = SendWakeupEventHook;
+    on_wait = hook;
+    num_waits = 0;
+}
+
+static SDL_Window *CreateHiddenWindow(void)
+{
+    SDL_Window *window = SDL_CreateWindow("event_loop", 64, 64, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    return window;
+}
+
+static void RunThread(SDL_ThreadFunction function, void *userdata)
+{
+    SDL_Thread *thread = SDL_CreateThread(function, "event_loop", userdata);
+    REQUIRE(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+}
+
+static int SDLCALL PushUserEvent(void *userdata)
+{
+    SDL_Event event;
+
+    SDL_zero(event);
+    event.type = SDL_EVENT_USER;
+    CHECK(SDL_PushEvent(&event));
+    return 0;
+}
+
+static SDL_Window *windows[2];
+
+static void SDLCALL DestroyWindows(void *userdata)
+{
+    const int count = *(int *)userdata;
+
+    for (int i = 0; i < count; ++i) {
+        SDL_DestroyWindow(windows[i]);
+    }
+    SDL_FlushEvents(SDL_EVENT_WINDOW_FIRST, SDL_EVENT_WINDOW_LAST);
+}
+
+static int SDLCALL DestroyWindowsOnMainThread(void *userdata)
+{
+    CHECK(SDL_RunOnMainThread(DestroyWindows, userdata, false));
+    return 0;
+}
+
+static int num_windows_to_destroy;
+
+static void DestroyWindowsThenPush(int count)
+{
+    if (count == 1) {
+        RunThread(DestroyWindowsOnMainThread, &num_windows_to_destroy);
+    } else {
+        woken_window = NULL;
+        RunThread(PushUserEvent, NULL);
+    }
+}
+
+static void wait_window_destroyed_by_callback(void)
+{
+    SDL_Window *main_window;
+    SDL_Event event;
+
+    InitWaitingVideo(DestroyWindowsThenPush);
+
+    /* The wait goes on with the window that is left */
+    main_window = CreateHiddenWindow();
+    windows[0] = CreateHiddenWindow();
+    windows[1] = main_window;
+    num_windows_to_destroy = 1;
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    CHECK(SDL_WaitEvent(&event));
+    CHECK_INT(event.type, SDL_EVENT_USER);
+    CHECK_INT(num_waits, 2);
+    CHECK(woken_window == main_window);
+
+    /* Without any window nothing can end the wait, so it has to poll */
+    windows[0] = CreateHiddenWindow();
+    num_windows_to_destroy = 2;
+    num_waits = 0;
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    CHECK(!SDL_WaitEventTimeout(&event, 50));
+    CHECK_INT(num_waits, 1);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
+    { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
     { NULL, NULL }
 };
 

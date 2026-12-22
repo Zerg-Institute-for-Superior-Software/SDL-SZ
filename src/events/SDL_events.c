@@ -1673,7 +1673,18 @@ static bool SDL_HasMainThreadCallbacks(void)
     return result;
 }
 
-static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Window *wakeup_window, SDL_Event *event, Uint64 start, Sint64 timeoutNS)
+static SDL_Window *SDL_find_active_window(SDL_VideoDevice *_this)
+{
+    SDL_Window *window;
+    for (window = _this->windows; window; window = window->next) {
+        if (!window->is_destroying) {
+            return window;
+        }
+    }
+    return NULL;
+}
+
+static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Event *event, Uint64 start, Sint64 timeoutNS)
 {
     Sint64 loop_timeoutNS = timeoutNS;
     Sint64 poll_intervalNS = SDL_events_get_polling_interval();
@@ -1713,6 +1724,12 @@ static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Window *wakeu
                 loop_timeoutNS = poll_intervalNS;
             }
         }
+        // Look if a window is available to send the wakeup event.
+        // Pumping events runs callbacks, which may have destroyed the window of the previous wait.
+        SDL_Window *wakeup_window = SDL_find_active_window(_this);
+        if (!wakeup_window) {
+            return -1;
+        }
         SDL_SetAtomicPointer(&_this->wakeup_window, wakeup_window);
         // Check again before waiting: another thread might have added an event
         // or a main thread callback before wakeup_window was set
@@ -1734,17 +1751,6 @@ static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Window *wakeu
           to let SDL_PeepEvents pick it up .*/
     }
     return 0;
-}
-
-static SDL_Window *SDL_find_active_window(SDL_VideoDevice *_this)
-{
-    SDL_Window *window;
-    for (window = _this->windows; window; window = window->next) {
-        if (!window->is_destroying) {
-            return window;
-        }
-    }
-    return NULL;
 }
 
 #endif // !SDL_PLATFORM_ANDROID
@@ -1850,19 +1856,15 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
 #else
     SDL_VideoDevice *_this = SDL_GetVideoDevice();
     if (_this && _this->WaitEventTimeout && _this->SendWakeupEvent) {
-        // Look if a shown window is available to send the wakeup event.
-        SDL_Window *wakeup_window = SDL_find_active_window(_this);
-        if (wakeup_window) {
-            result = SDL_WaitEventTimeout_Device(_this, wakeup_window, event, start, timeoutNS);
-            if (result > 0) {
-                return true;
-            } else if (result == 0) {
-                return false;
-            } else {
-                /* There may be implementation-defined conditions where the backend cannot
-                 * reliably wait for the next event. If that happens, fall back to polling.
-                 */
-            }
+        result = SDL_WaitEventTimeout_Device(_this, event, start, timeoutNS);
+        if (result > 0) {
+            return true;
+        } else if (result == 0) {
+            return false;
+        } else {
+            /* There may be implementation-defined conditions where the backend cannot
+             * reliably wait for the next event. If that happens, fall back to polling.
+             */
         }
     }
 
