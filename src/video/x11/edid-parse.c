@@ -561,7 +561,7 @@ decode_edid (const uchar *edid, size_t size)
     int num_blocks = (size / EDID_PAGE_SIZE);
     MonitorInfo *info;
 
-    if ((size % EDID_PAGE_SIZE) != 0) {
+    if (num_blocks < 1 || (size % EDID_PAGE_SIZE) != 0) {
 	return NULL;
     }
 
