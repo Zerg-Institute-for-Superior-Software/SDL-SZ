@@ -29,6 +29,13 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    /* Runs until the end of its input */
+    if (strcmp(mode, "wait") == 0) {
+        while (getchar() != EOF) {
+        }
+        return 0;
+    }
+
     /* Says that it is running and stays for a while */
     if (strcmp(mode, "sleep") == 0) {
         printf("ready\n");

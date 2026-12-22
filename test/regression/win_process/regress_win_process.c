@@ -13,6 +13,25 @@
 #include "SDL_internal.h"
 #include "core/windows/SDL_windows.h"
 
+/* Lets a test do something at the point where SDL creates the process */
+static void (*create_process_hook)(void);
+
+static BOOL WINAPI CreateProcessWithHook(LPCWSTR application, LPWSTR cmdline, LPSECURITY_ATTRIBUTES process_attributes,
+                                         LPSECURITY_ATTRIBUTES thread_attributes, BOOL inherit_handles, DWORD flags,
+                                         LPVOID environment, LPCWSTR directory, LPSTARTUPINFOW startup_info,
+                                         LPPROCESS_INFORMATION info)
+{
+    if (create_process_hook) {
+        create_process_hook();
+    }
+    return CreateProcessW(application, cmdline, process_attributes, thread_attributes, inherit_handles, flags,
+                          environment, directory, startup_info, info);
+}
+
+#define CreateProcessW CreateProcessWithHook
+#include "process/windows/SDL_windowsprocess.c"
+#undef CreateProcessW
+
 #include "regression.h"
 
 static const char *GetChildPath(void)
@@ -280,6 +299,65 @@ static void batch_trailing_dots(void)
     CHECK(SDL_RemovePath(paths[0]));
 }
 
+static SDL_ThreadID first_thread;
+static SDL_Semaphore *first_has_pipes;
+static SDL_Semaphore *second_is_created;
+
+/* Holds the first process back until the second one exists, or until it's clear that the second one has to wait */
+static void WaitForSecondProcess(void)
+{
+    if (SDL_GetCurrentThreadID() == first_thread) {
+        SDL_SignalSemaphore(first_has_pipes);
+        SDL_WaitSemaphoreTimeout(second_is_created, 1000);
+    }
+}
+
+static int SDLCALL CreateSecondProcess(void *userdata)
+{
+    const char *args[] = { GetChildPath(), "wait", NULL };
+
+    SDL_WaitSemaphore(first_has_pipes);
+    *(SDL_Process **)userdata = SDL_CreateProcess(args, true);
+    SDL_SignalSemaphore(second_is_created);
+    return 0;
+}
+
+static void inherited_pipes(void)
+{
+    const char *args[] = { GetChildPath(), "print", "hello", NULL };
+    char output[64];
+    SDL_Process *first = NULL;
+    SDL_Process *second = NULL;
+    SDL_Thread *thread;
+
+    first_thread = SDL_GetCurrentThreadID();
+    first_has_pipes = SDL_CreateSemaphore(0);
+    second_is_created = SDL_CreateSemaphore(0);
+    thread = SDL_CreateThread(CreateSecondProcess, "second", &second);
+    REQUIRE(first_has_pipes && second_is_created && thread);
+
+    create_process_hook = WaitForSecondProcess;
+    first = SDL_CreateProcess(args, true);
+    SDL_WaitThread(thread, NULL);
+    create_process_hook = NULL;
+    REQUIRE(first && second);
+
+    /* The output of the first process ends when that process does, whatever the second one is doing */
+    CHECK(WaitForExit(first, 10000));
+    CHECK(ReadOutput(first, NULL, output, sizeof(output), 2000));
+    CHECK(SDL_strcmp(output, "[hello]\r\n") == 0);
+    CHECK(!SDL_WaitProcess(second, false, NULL));
+
+    /* The second process waits for the end of its input */
+    CHECK(SDL_CloseIO(SDL_GetProcessInput(second)));
+    CHECK(WaitForExit(second, 10000));
+
+    SDL_DestroyProcess(first);
+    SDL_DestroyProcess(second);
+    SDL_DestroySemaphore(first_has_pipes);
+    SDL_DestroySemaphore(second_is_created);
+}
+
 /* A console event goes to every process of a console, so this part runs in a console of its own. */
 static int StopConsoleChild(void)
 {
@@ -339,6 +417,7 @@ static const RegressionCase cases[] = {
     { "batch_quotes", batch_quotes },
     { "batch_separators", batch_separators },
     { "batch_trailing_dots", batch_trailing_dots },
+    { "inherited_pipes", inherited_pipes },
     { NULL, NULL }
 };
 

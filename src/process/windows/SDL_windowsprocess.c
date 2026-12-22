@@ -29,6 +29,11 @@
 #define READ_END 0
 #define WRITE_END 1
 
+// The handles for the standard I/O of a new process are inheritable until it is created. Without a lock, a process that
+// another thread creates in the meantime would get them too and keep pipes open that the application waits for.
+static SDL_InitState create_process_init;
+static CRITICAL_SECTION create_process_lock;
+
 struct SDL_ProcessData {
     PROCESS_INFORMATION process_information;
 };
@@ -332,6 +337,12 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     security_attributes.bInheritHandle = TRUE;
     security_attributes.lpSecurityDescriptor = NULL;
 
+    if (SDL_ShouldInit(&create_process_init)) {
+        InitializeCriticalSection(&create_process_lock);
+        SDL_SetInitialized(&create_process_init, true);
+    }
+    EnterCriticalSection(&create_process_lock);
+
     if (cmdline) {
         createprocess_cmdline = WIN_UTF8ToString(cmdline);
         if (!createprocess_cmdline) {
@@ -566,6 +577,7 @@ done:
             CloseHandle(stderr_pipe[READ_END]);
         }
     }
+    LeaveCriticalSection(&create_process_lock);
     return result;
 }
 
