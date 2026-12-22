@@ -214,7 +214,67 @@ static void old_folder_location(void)
     check_old_folder_location(NULL, L"");
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int allocations_until_failure;
+
+static bool fail_this_allocation(void)
+{
+    return (allocations_until_failure > 0 && --allocations_until_failure == 0);
+}
+
+static void *SDLCALL failing_malloc(size_t size)
+{
+    return fail_this_allocation() ? NULL : original_malloc(size);
+}
+
+static void *SDLCALL failing_calloc(size_t nmemb, size_t size)
+{
+    return fail_this_allocation() ? NULL : original_calloc(nmemb, size);
+}
+
+static void *SDLCALL failing_realloc(void *mem, size_t size)
+{
+    return fail_this_allocation() ? NULL : original_realloc(mem, size);
+}
+
+static void use_failing_allocator(void)
+{
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(failing_malloc, failing_calloc, failing_realloc, original_free));
+
+    /* The first error of a thread allocates memory that stays */
+    SDL_SetError("Test");
+}
+
+static void filters_out_of_memory(void)
+{
+    static const SDL_DialogFileFilter filters[] = {
+        { "Text files", "txt;md" },
+        { "All files", "*" }
+    };
+    wchar_t *list = NULL;
+    int i;
+
+    use_failing_allocator();
+
+    /* Let each allocation fail once */
+    for (i = 1; i < 100 && !list; ++i) {
+        allocations_until_failure = i;
+        list = win_get_filters(filters, SDL_arraysize(filters));
+        CHECK((list == NULL) == (allocations_until_failure == 0));
+        allocations_until_failure = 0;
+    }
+    CHECK(i > 5);
+    REQUIRE(list != NULL);
+    CHECK(SDL_wcscmp(list, L"Text files") == 0);
+    SDL_free(list);
+}
+
 static const RegressionCase cases[] = {
+    { "filters_out_of_memory", filters_out_of_memory },
     { "forward_slashes", forward_slashes },
     { "old_folder_location", old_folder_location },
     { NULL, NULL }

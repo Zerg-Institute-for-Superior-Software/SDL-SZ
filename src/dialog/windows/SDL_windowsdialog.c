@@ -441,6 +441,9 @@ int getFilterIndex(int as_reported_by_windows)
 char *clear_filt_names(const char *filt)
 {
     char *cleared = SDL_strdup(filt);
+    if (!cleared) {
+        return NULL;
+    }
 
     for (char *c = cleared; *c; c++) {
         /* 0x01 bytes are used as temporary replacement for the various 0x00
