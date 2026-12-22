@@ -260,6 +260,7 @@ static struct spa_hook hotplug_registry_listener;
 static struct spa_hook hotplug_core_listener;
 static struct spa_list hotplug_pending_list;
 static struct spa_list hotplug_io_list;
+static SDL_Mutex *hotplug_io_list_lock;  // only the hotplug thread changes the list. Don't take other locks while holding this.
 static int hotplug_init_seq_val;
 static bool hotplug_init_complete;
 static bool hotplug_events_enabled;
@@ -303,7 +304,9 @@ static bool io_list_check_add(struct io_node *node)
     }
 
     // Add to the list if the node doesn't already exist
+    SDL_LockMutex(hotplug_io_list_lock);
     spa_list_append(&hotplug_io_list, &node->link);
+    SDL_UnlockMutex(hotplug_io_list_lock);
 
     if (hotplug_events_enabled) {
         SDL_AudioDevice *device = AddPipewireAudioDevice(node);
@@ -323,7 +326,9 @@ static void io_list_remove(Uint32 id)
     // Find and remove the node from the list
     spa_list_for_each_safe (n, temp, &hotplug_io_list, link) {
         if (n->id == id) {
+            SDL_LockMutex(hotplug_io_list_lock);
             spa_list_remove(&n->link);
+            SDL_UnlockMutex(hotplug_io_list_lock);
 
             if (hotplug_events_enabled) {
                 SDL_AudioDevice *device = SDL_FindPhysicalAudioDeviceByHandle(PW_ID_TO_HANDLE(id));
@@ -818,6 +823,11 @@ static bool hotplug_loop_init(void)
     spa_list_init(&hotplug_pending_list);
     spa_list_init(&hotplug_io_list);
 
+    hotplug_io_list_lock = SDL_CreateMutex();
+    if (!hotplug_io_list_lock) {
+        return false;
+    }
+
     hotplug_loop = PIPEWIRE_pw_thread_loop_new("SDLPwAudioPlug", NULL);
     if (!hotplug_loop) {
         return SDL_SetError("Pipewire: Failed to create hotplug detection loop (%i)", errno);
@@ -894,6 +904,9 @@ static void hotplug_loop_destroy(void)
         PIPEWIRE_pw_thread_loop_destroy(hotplug_loop);
         hotplug_loop = NULL;
     }
+
+    SDL_DestroyMutex(hotplug_io_list_lock);
+    hotplug_io_list_lock = NULL;
 }
 
 static void PIPEWIRE_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevice **default_recording)
@@ -1306,12 +1319,13 @@ static bool PIPEWIRE_OpenDevice(SDL_AudioDevice *device)
     //PIPEWIRE_pw_properties_set(props, PW_KEY_NODE_DONT_RECONNECT, "true");  // Requesting a specific device, don't migrate to new default hardware.
 
     if (node_id != PW_ID_ANY) {
-        PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
+        // This thread holds the device lock, and the hotplug thread waits for device locks with its loop locked. So don't lock the loop here.
+        SDL_LockMutex(hotplug_io_list_lock);
         const struct io_node *node = io_list_get_by_id(node_id);
         if (node) {
             PIPEWIRE_pw_properties_set(props, PW_KEY_TARGET_OBJECT, node->path);
         }
-        PIPEWIRE_pw_thread_loop_unlock(hotplug_loop);
+        SDL_UnlockMutex(hotplug_io_list_lock);
     }
 
     // add this early so it will do its initial trigger when we aren't setup--skipping the attempt to update the name--since we're already explicitly setting it here.
