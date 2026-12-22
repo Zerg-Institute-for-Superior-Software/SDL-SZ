@@ -59,6 +59,9 @@ static int PutLength(Uint8 *bytes, Uint64 length)
     return size;
 }
 
+/* The number of zeros that SendGIPPacket() adds after the data */
+static int packet_padding;
+
 /* Sends a GIP packet, with an offset (or for the first fragment the total length) if it's a fragment.
  * The length may be wrong, size is what the packet really carries. */
 static void SendGIPPacket(Uint8 type, unsigned int flags, Uint64 length, Uint64 offset, const void *data, int size)
@@ -70,11 +73,11 @@ static void SendGIPPacket(Uint8 type, unsigned int flags, Uint64 length, Uint64 
     if (flags & GIP_FLAG_FRAGMENT) {
         header += PutLength(&packet[header], offset);
     }
-    REQUIRE(header + size <= (int)sizeof(packet));
+    REQUIRE(header + size + packet_padding <= (int)sizeof(packet));
     if (size > 0) {
         SDL_memcpy(&packet[header], data, size);
     }
-    FakeHid_QueuePacket(packet, header + size);
+    FakeHid_QueuePacket(packet, header + size + packet_padding);
 }
 
 /* Sends a GIP message in one packet, with any encoding of its length */
@@ -980,6 +983,31 @@ static void gip_early_end_marker(void)
     CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 19999);
 }
 
+static void gip_padded_packets(void)
+{
+    static const GIPController controller = {
+        0x045e, 0x02ea, 1, 0, "Windows.Xbox.Input.Gamepad",
+        { &GUID_IController, &GUID_IGamepad, &GUID_IConsoleFunctionMap_InputReport }
+    };
+    const int share = 11; /* After the buttons of an Xbox One controller */
+    SDL_Joystick *joystick;
+    Uint8 report[44] = { 0 };
+
+    /* All packets are longer than their messages */
+    packet_padding = 4;
+    joystick = OpenGIPController(&controller);
+    REQUIRE(SDL_GetNumJoystickButtons(joystick) == share + 1);
+
+    /* The button is 18 bytes before the end of the report */
+    report[30] = 1;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(!SDL_GetJoystickButton(joystick, share));
+    report[26] = 1;
+    report[30] = 0;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(SDL_GetJoystickButton(joystick, share));
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -1222,6 +1250,7 @@ static const RegressionCase cases[] = {
     { "gip_overlong_length", gip_overlong_length },
     { "gip_retries_per_message", gip_retries_per_message },
     { "gip_early_end_marker", gip_early_end_marker },
+    { "gip_padded_packets", gip_padded_packets },
     { NULL, NULL }
 };
 

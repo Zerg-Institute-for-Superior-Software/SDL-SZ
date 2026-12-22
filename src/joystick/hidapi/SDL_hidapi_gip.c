@@ -2708,7 +2708,8 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
             header.length, num_bytes - offset);
         return;
     } else {
-        num_bytes -= offset;
+        /* There can be padding after the message */
+        num_bytes = (int) header.length;
         bytes += offset;
         fragment_offset = header.length;
         ok = GIP_HandleMessage(attachment, &header, bytes, num_bytes);
