@@ -35,6 +35,8 @@ static struct
     int command_length;
     int sample_rate;        /* As set by command 0x41 */
     int time_constant;      /* As set by command 0x40 */
+    int dma_writes[256];    /* The number of writes for the ports of the DMA controllers */
+    int other_writes;       /* Writes to ports that don't belong to anything */
     bool playing;
 } card;
 
@@ -119,7 +121,19 @@ void outportb(unsigned short port, unsigned char data)
     case CARD_PORT + 0xC:
         write_dsp(data);
         break;
+    case CARD_PORT + 0x4:
+    case CARD_PORT + 0x5:
+    case PIC1_COMMAND:
+    case PIC1_DATA:
+    case PIC2_COMMAND:
+    case PIC2_DATA:
+        break;
     default:
+        if (port <= 0x0F || (port >= 0x80 && port <= 0x8F) || (port >= 0xC0 && port <= 0xDF)) {
+            ++card.dma_writes[port];
+        } else {
+            ++card.other_writes;
+        }
         break;
     }
 }
@@ -273,9 +287,61 @@ static void missing_dma_channel(void)
     }
 }
 
+static void invalid_blaster_values(void)
+{
+    static const struct
+    {
+        int version;
+        const char *blaster;
+        int ports[7];           /* The DMA registers that must be used, none if this can't be opened */
+    } tests[] = {
+        /* 16-bit audio needs one of the DMA channels 5 to 7 */
+        { 4, "A220 I5 D1 H9", { 0 } },
+        { 4, "A220 I5 D1 H8", { 0 } },
+        { 4, "A220 I5 D1 H4", { 0 } },
+        { 4, "A220 I5 D1 H1", { 0 } },
+        { 4, "A220 I5 D1 H5", { 0xD4, 0xD6, 0xD8, 0x8B, 0xC4, 0xC6 } },
+        { 4, "A220 I5 D1 H6", { 0xD4, 0xD6, 0xD8, 0x89, 0xC8, 0xCA } },
+        { 4, "A220 I5 D1 H7", { 0xD4, 0xD6, 0xD8, 0x8A, 0xCC, 0xCE } },
+        /* 8-bit audio needs one of the DMA channels 0 to 3 */
+        { 3, "A220 I5 D4 H5", { 0 } },
+        { 3, "A220 I5 D5 H5", { 0 } },
+        { 3, "A220 I5 D1 H5", { 0x0A, 0x0B, 0x0C, 0x83, 0x02, 0x03 } },
+        { 3, "A220 I5 D3 H5", { 0x0A, 0x0B, 0x0C, 0x82, 0x06, 0x07 } },
+        /* The interrupts are 0 to 15, and 0 is the timer */
+        { 4, "A220 I16 D1 H5", { 0 } },
+        { 4, "A220 I0 D1 H5", { 0 } },
+        { 4, "A220 I15 D1 H5", { 0xD4, 0xD6, 0xD8, 0x8B, 0xC4, 0xC6 } },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const bool valid = (tests[i].ports[0] != 0);
+        SDL_AudioDeviceID device = 0;
+
+        printf("DSP %d, BLASTER=%s\n", tests[i].version, tests[i].blaster);
+        init_audio(tests[i].version, 5, tests[i].blaster);
+        if (SDL_Init(SDL_INIT_AUDIO)) {
+            device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        }
+        CHECK_INT(device != 0, valid);
+        CHECK_INT(card.playing, valid);
+        CHECK_INT(card.other_writes, 0);
+        for (j = 0; j < SDL_arraysize(tests[i].ports) && tests[i].ports[j]; ++j) {
+            CHECK(card.dma_writes[tests[i].ports[j]] > 0);
+            card.dma_writes[tests[i].ports[j]] = 0;
+        }
+        for (j = 0; j < SDL_arraysize(card.dma_writes); ++j) {
+            CHECK_INT(card.dma_writes[j], 0);
+        }
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "close_without_interrupts", close_without_interrupts },
     { "missing_dma_channel", missing_dma_channel },
+    { "invalid_blaster_values", invalid_blaster_values },
     { NULL, NULL }
 };
 

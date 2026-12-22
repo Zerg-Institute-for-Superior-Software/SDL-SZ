@@ -562,15 +562,21 @@ static bool IsSoundBlasterPresent(void)
             break;
 
         case 'I': // IRQ
-            soundblaster_irq = num;
+            if (num >= 1 && num <= 15) {
+                soundblaster_irq = num;
+            }
             break;
 
         case 'D': // DMA channel
-            soundblaster_dma_channel = num;
+            if (num <= 3) {
+                soundblaster_dma_channel = num;
+            }
             break;
 
         case 'H': // High DMA channel
-            soundblaster_highdma_channel = num;
+            if (num >= 5 && num <= 7) {
+                soundblaster_highdma_channel = num;
+            }
             break;
 
         // don't care about these.

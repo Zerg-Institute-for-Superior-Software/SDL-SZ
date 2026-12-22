@@ -21,6 +21,7 @@ if(SDL_DUMMYAUDIO)
         CASES
             close_without_interrupts
             missing_dma_channel
+            invalid_blaster_values
     )
 endif()
 
