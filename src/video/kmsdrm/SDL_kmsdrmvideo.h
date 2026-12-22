@@ -132,7 +132,7 @@ struct SDL_DisplayData
     KMSDRM_crtc crtc;
     KMSDRM_connector connector;
 
-    drmModeModeInfo mode;
+    drmModeModeInfo mode; // The mode set by the window that was shown last. It's zero if the TTY buffer is shown.
     drmModeModeInfo original_mode;
     drmModeModeInfo fullscreen_mode;
 
@@ -169,6 +169,7 @@ struct SDL_WindowData
     struct gbm_surface *gs;
     struct gbm_bo *bo;
     struct gbm_bo *next_bo;
+    drmModeModeInfo mode; // The surfaces have the size of this mode.
 
     bool waiting_for_flip;
     bool double_buffer;

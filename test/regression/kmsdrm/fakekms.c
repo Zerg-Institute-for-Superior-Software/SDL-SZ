@@ -743,6 +743,9 @@ int drmModePageFlip(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t flags, vo
     if (crtcs[display].mode.hdisplay > fb->width || crtcs[display].mode.vdisplay > fb->height) {
         return -ENOSPC;
     }
+    if (crtcs[display].fb_id == CONSOLE_FB_ID) {
+        return -EINVAL; /* "Page flip is not allowed to change frame buffer format", the console has no alpha channel */
+    }
     if (Fails(&fakekms.failing_commits)) {
         return -EBUSY;
     }

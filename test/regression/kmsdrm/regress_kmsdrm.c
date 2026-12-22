@@ -1054,6 +1054,79 @@ static void vulkan_planes_in_use(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* Draws a frame that has to fill the display in the video mode of its window */
+static void CheckFrameOfSize(SDL_Window *window, int w, int h)
+{
+    CHECK(ShowFrame(window, 0));
+    CHECK_INT(fakekms.screens[0].w, w);
+    CHECK_INT(fakekms.screens[0].h, h);
+    CHECK_INT(fakekms.screens[0].picture_w, w);
+    CHECK_INT(fakekms.screens[0].picture_h, h);
+}
+
+/* Each window has its own video mode, no matter which windows were created or shown after it. */
+static void windows_of_different_sizes(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window, *second;
+        SDL_GLContext context;
+
+        Init((SwapMethod)method);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CheckFrameOfSize(window, 640, 480);
+
+        second = SDL_CreateWindow("", 1280, 720, SDL_WINDOW_OPENGL);
+        REQUIRE(second != NULL);
+        CheckFrameOfSize(window, 640, 480);
+        CheckFrameOfSize(window, 640, 480);
+
+        CHECK(SDL_GL_MakeCurrent(second, context));
+        CheckFrameOfSize(second, 1280, 720);
+        CheckFrameOfSize(second, 1280, 720);
+        CHECK(SDL_GL_MakeCurrent(window, context));
+        CheckFrameOfSize(window, 640, 480);
+        CheckFrameOfSize(window, 640, 480);
+
+        /* The size of the second window is new for the first one. */
+        CHECK(SDL_SetWindowSize(window, 1280, 720));
+        CheckFrameOfSize(window, 1280, 720);
+        CHECK(SDL_SetWindowSize(window, 640, 480));
+        CheckFrameOfSize(window, 640, 480);
+
+        /* The console has its own mode too, which returns with the end of a visible window. */
+        CHECK(SDL_GL_MakeCurrent(second, context));
+        CheckFrameOfSize(second, 1280, 720);
+        SDL_DestroyWindow(second);
+        CHECK_INT(fakekms.screens[0].w, FAKEKMS_CONSOLE_W);
+        CHECK(SDL_GL_MakeCurrent(window, context));
+        CheckFrameOfSize(window, 640, 480);
+        CheckFrameOfSize(window, 640, 480);
+
+        /* That's also right if the window has the mode of the console. */
+        CHECK(SDL_SetWindowSize(window, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H));
+        CheckFrameOfSize(window, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H);
+        second = SDL_CreateWindow("", FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H, SDL_WINDOW_OPENGL);
+        REQUIRE(second != NULL);
+        CHECK(SDL_GL_MakeCurrent(second, context));
+        CheckFrameOfSize(second, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H);
+        SDL_DestroyWindow(second);
+        CHECK_INT(fakekms.screens[0].frame, 0);
+        CHECK(SDL_GL_MakeCurrent(window, context));
+        CheckFrameOfSize(window, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H);
+        CheckFrameOfSize(window, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H);
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        CHECK_INT(fakekms.num_blobs, 0);
+        CheckCardIsUnused();
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1076,6 +1149,7 @@ int main(int argc, char *argv[])
         { "vulkan_displays", vulkan_displays },
         { "vulkan_planes", vulkan_planes },
         { "vulkan_planes_in_use", vulkan_planes_in_use },
+        { "windows_of_different_sizes", windows_of_different_sizes },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

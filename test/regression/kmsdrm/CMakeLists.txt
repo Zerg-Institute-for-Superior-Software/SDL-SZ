@@ -27,6 +27,7 @@ add_sdl_regression_test(kmsdrm
         vulkan_displays
         vulkan_planes
         vulkan_planes_in_use
+        windows_of_different_sizes
 )
 
 # Don't show warnings about the headers of the libraries.

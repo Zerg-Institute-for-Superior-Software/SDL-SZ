@@ -1736,6 +1736,10 @@ static void KMSDRM_DestroySurfaces(SDL_VideoDevice *_this, SDL_Window *window)
         if (ret) {
             SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO, "Could not restore CRTC");
         }
+
+        /* Other windows have to set their mode again, even if it's the original one:
+           a page flip from the TTY buffer fails if it has another format. */
+        SDL_zero(dispdata->mode);
     }
 
     /***************************/
@@ -1903,12 +1907,12 @@ bool KMSDRM_CreateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
 
            FIXME: How do we do that now? Can we get a better idea at the higher level?
          */
-        KMSDRM_GetModeToSet(window, &dispdata->mode);
+        KMSDRM_GetModeToSet(window, &windata->mode);
 
-        windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, dispdata->mode.hdisplay, dispdata->mode.vdisplay, surface_fmt, surface_flags);
+        windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, windata->mode.hdisplay, windata->mode.vdisplay, surface_fmt, surface_flags);
         if (!windata->gs && errno == ENOSYS) {
             // Try again without the scanout flags, needed on NVIDIA drivers
-            windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, dispdata->mode.hdisplay, dispdata->mode.vdisplay, surface_fmt, 0);
+            windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, windata->mode.hdisplay, windata->mode.vdisplay, surface_fmt, 0);
         }
         if (!windata->gs) {
             SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "KMSDRM: gbm_surface_create(GBM_FORMAT_%s) failed.", gbm_formats[i].name);
@@ -1947,7 +1951,7 @@ bool KMSDRM_CreateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
 
         result = true;
 
-        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, dispdata->mode.hdisplay, dispdata->mode.vdisplay);
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, windata->mode.hdisplay, windata->mode.vdisplay);
 
         break;
     }
@@ -1969,11 +1973,10 @@ bool KMSDRM_CreateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
 bool KMSDRM_UpdateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_WindowData *windata = window->internal;
-    SDL_DisplayData *dispdata = SDL_GetDisplayDriverDataForWindow(window);
     drmModeModeInfo mode;
 
     KMSDRM_GetModeToSet(window, &mode);
-    if (windata->gs && SDL_memcmp(&mode, &dispdata->mode, sizeof(mode)) == 0) {
+    if (windata->gs && SDL_memcmp(&mode, &windata->mode, sizeof(mode)) == 0) {
         windata->egl_surface_dirty = false;
         return false;
     }
