@@ -3340,20 +3340,21 @@ static void remove_all_pens_callback(SDL_PenID instance_id, void *handle, void *
 
     Wayland_DestroyCursorState(&sdltool->cursor_state);
     zwp_tablet_tool_v2_destroy(sdltool->wltool);
+    WAYLAND_wl_list_remove(&sdltool->link);
     SDL_free(sdltool);
 }
 
 static void DestroyTablet(Wayland_Seat *seat, bool shutting_down)
 {
-    if (!shutting_down) {
-        Wayland_PenTool *tool, *temp;
-        wl_list_for_each_safe (tool, temp, &seat->tablet.tool_list, link) {
-            // Remove all tools for this seat, sending PROXIMITY_OUT events.
-            tablet_tool_handle_removed(tool, tool->wltool);
-        }
-    } else {
-        // Shutting down, just delete everything.
+    if (shutting_down) {
+        // Shutting down, just delete everything. The tools that SDL doesn't know as pens are still there after this.
         SDL_RemoveAllPenDevices(remove_all_pens_callback, NULL);
+    }
+
+    Wayland_PenTool *tool, *temp;
+    wl_list_for_each_safe (tool, temp, &seat->tablet.tool_list, link) {
+        // Remove all tools for this seat, sending PROXIMITY_OUT events.
+        tablet_tool_handle_removed(tool, tool->wltool);
     }
 
     Wayland_Tablet *tablet, *temp_tablet;

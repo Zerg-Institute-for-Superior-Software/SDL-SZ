@@ -1019,6 +1019,102 @@ static void tablet_with_buttons(void)
     stop_video();
 }
 
+/* An allocator that counts the blocks in use */
+static SDL_malloc_func block_malloc;
+static SDL_calloc_func block_calloc;
+static SDL_realloc_func block_realloc;
+static SDL_free_func block_free;
+static SDL_AtomicInt num_blocks;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *mem = block_malloc(size);
+
+    SDL_AddAtomicInt(&num_blocks, mem ? 1 : 0);
+    return mem;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *mem = block_calloc(count, size);
+
+    SDL_AddAtomicInt(&num_blocks, mem ? 1 : 0);
+    return mem;
+}
+
+static void *SDLCALL counting_realloc(void *mem, size_t size)
+{
+    void *result = block_realloc(mem, size);
+
+    SDL_AddAtomicInt(&num_blocks, (result && !mem) ? 1 : 0);
+    return result;
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    SDL_AddAtomicInt(&num_blocks, mem ? -1 : 0);
+    block_free(mem);
+}
+
+static void add_tablet_tool(int seat, uint32_t type)
+{
+    struct wl_resource *tool;
+
+    LockCompositor();
+    tool = CreateServerObject(&zwp_tablet_tool_v2_interface, 1);
+    SendEvent(FindObject("zwp_tablet_seat_v2", seat), "tool_added", tool);
+    SendEvent(tool, "type", type);
+    SendEvent(tool, "done");
+    UnlockCompositor();
+}
+
+/* Quits while tools are there and returns how many blocks of memory are left. */
+static int quit_with_tools(int num_pens, int num_other_tools)
+{
+    int num_clients = 1;
+    int i;
+
+    start_video();
+    for (i = 0; i < num_pens; ++i) {
+        add_tablet_tool(i & 1, 0x140); /* A pen */
+    }
+    for (i = 0; i < num_other_tools; ++i) {
+        add_tablet_tool(i & 1, 0x146); /* A mouse, which works only on the tablet */
+    }
+    settle();
+    LockCompositor();
+    CHECK_INT(CountObjects("zwp_tablet_tool_v2"), num_pens + num_other_tools);
+    UnlockCompositor();
+    CHECK_INT(wl_display_get_error(get_display()), 0);
+    SDL_Quit();
+
+    while (num_clients > 0) {
+        SDL_Delay(1);
+        LockCompositor();
+        num_clients = CountObjects("wl_compositor");
+        UnlockCompositor();
+    }
+    return SDL_GetAtomicInt(&num_blocks);
+}
+
+static void quit_with_tablet_tools(void)
+{
+    int expected;
+
+    SDL_GetMemoryFunctions(&block_malloc, &block_calloc, &block_realloc, &block_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    AddGlobal(&zwp_tablet_manager_v2_interface, 1);
+    AddSeat("seat0", 0, 8);
+    AddSeat("seat1", 0, 8);
+    quit_with_tools(0, 0);
+    expected = quit_with_tools(0, 0);
+    CHECK_INT(quit_with_tools(3, 0), expected);
+    CHECK_INT(quit_with_tools(0, 1), expected);
+    CHECK_INT(quit_with_tools(4, 5), expected);
+    StopCompositor();
+}
+
 /* Sends both events of a key at once and returns the number of KEY_DOWN events. */
 static int press_and_release_key(uint32_t press_time, uint32_t release_time)
 {
@@ -1629,6 +1725,7 @@ static const RegressionCase cases[] = {
     { "destroy_window_during_pen_stroke", destroy_window_during_pen_stroke },
     { "remove_tablet", remove_tablet },
     { "tablet_with_buttons", tablet_with_buttons },
+    { "quit_with_tablet_tools", quit_with_tablet_tools },
     { "key_release_older_than_press", key_release_older_than_press },
     { "key_repeat_due_before_wait", key_repeat_due_before_wait },
     { "shift_before_dead_key_release", shift_before_dead_key_release },
