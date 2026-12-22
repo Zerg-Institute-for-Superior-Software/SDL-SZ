@@ -54,8 +54,33 @@ static void insert_at_start(void)
     SDL_ListClear(&list);
 }
 
+/* Inserts an entry at every position of lists with 0 to 6 entries */
+static void insert_at_position(void)
+{
+    int count, pos, i;
+
+    for (count = 0; count <= 6; ++count) {
+        for (pos = 0; pos <= count; ++pos) {
+            SDL_ListNode *list = NULL;
+            char expected[MAX_ENTRIES + 1];
+
+            for (i = 0; i < count; ++i) {
+                CHECK(SDL_ListInsertAtPosition(&list, -1, &entries[i]));
+                expected[i < pos ? i : i + 1] = entries[i];
+            }
+            expected[pos] = 'h';
+            expected[count + 1] = '\0';
+
+            CHECK(SDL_ListInsertAtPosition(&list, pos, &entries[7]));
+            CheckList(list, expected);
+            SDL_ListClear(&list);
+        }
+    }
+}
+
 static const RegressionCase cases[] = {
     { "insert_at_start", insert_at_start },
+    { "insert_at_position", insert_at_position },
     { NULL, NULL }
 };
 
