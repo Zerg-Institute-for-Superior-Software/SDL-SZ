@@ -80,6 +80,7 @@ bool RISCOS_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window, 
     error = _kernel_swi(OS_SpriteOp, &regs, &regs);
     if (error) {
         SDL_free(internal->fb_area);
+        internal->fb_area = NULL;
         return SDL_SetError("Unable to create sprite: %s (%i)", error->errmess, error->errnum);
     }
 
