@@ -40,4 +40,5 @@ add_sdl_regression_test(wayland_window
         client_side_decorations
         icon_with_equal_sizes
         surface_of_huge_window
+        output_without_size
 )

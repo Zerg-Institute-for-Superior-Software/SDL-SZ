@@ -779,6 +779,29 @@ static void surface_of_huge_window(void)
     stop_video();
 }
 
+/* An output can have no mode, for example when it's disabled. */
+static void output_without_size(void)
+{
+    SDL_DisplayMode **modes;
+    int count = 0;
+
+    alarm(10); /* Ends the test if SDL_Init() doesn't return */
+    AddOutput("TEST-2", OUTPUT_WIDTH, 0, 0, 0, 1);
+    AddGlobal(&wp_viewporter_interface, 1); /* With this, SDL adds modes that the output doesn't have */
+    start_video();
+    alarm(0);
+
+    modes = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &count);
+    CHECK(count > 5 && modes[0]->w == OUTPUT_WIDTH && modes[count - 1]->w == 640);
+    SDL_free(modes);
+
+    CHECK(get_second_display() != 0);
+    modes = SDL_GetFullscreenDisplayModes(get_second_display(), &count);
+    CHECK(count <= 1);
+    SDL_free(modes);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -800,6 +823,7 @@ static const RegressionCase cases[] = {
     { "client_side_decorations", client_side_decorations },
     { "icon_with_equal_sizes", icon_with_equal_sizes },
     { "surface_of_huge_window", surface_of_huge_window },
+    { "output_without_size", output_without_size },
     { NULL, NULL }
 };
 

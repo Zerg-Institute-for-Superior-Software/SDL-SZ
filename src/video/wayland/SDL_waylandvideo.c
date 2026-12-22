@@ -951,6 +951,10 @@ static void AddEmulatedModes(SDL_DisplayData *dispdata, int native_width, int na
         { 640, 480 }
     };
 
+    if (native_width <= 0 || native_height <= 0) {
+        return; // The output has no current mode, and thus no aspect ratio.
+    }
+
     const bool rot_90 = native_width < native_height; // Reverse width/height for portrait displays.
 
     /* Generate smaller variants of the native mode for ultra-wide, high-density, and very high resolution
