@@ -10,4 +10,5 @@ add_sdl_regression_test(x11toolkit
         fribidi_frees_buffers
         no_xrandr_library
         other_video_driver
+        shared_memory_failure
 )

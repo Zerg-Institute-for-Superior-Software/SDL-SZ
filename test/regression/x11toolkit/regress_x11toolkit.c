@@ -17,6 +17,70 @@
  */
 #include "SDL_internal.h"
 
+#include "video/x11/SDL_x11dyn.h"
+
+#ifndef NO_SHARED_MEMORY
+#include <errno.h>
+
+/* The toolkit calls these instead of the real ones, so that they can fail and leaks can be seen */
+static bool shmget_fails;
+static bool shmat_fails;
+static int shm_failures;
+static int shm_segments;
+static int shm_attachments;
+
+static int TestShmget(key_t key, size_t size, int flags)
+{
+    int id;
+
+    if (shmget_fails) {
+        ++shm_failures;
+        errno = ENOSPC;
+        return -1;
+    }
+    id = shmget(key, size, flags);
+    if (id >= 0) {
+        ++shm_segments;
+    }
+    return id;
+}
+
+static void *TestShmat(int id, const void *addr, int flags)
+{
+    void *mem;
+
+    if (shmat_fails) {
+        ++shm_failures;
+        errno = EMFILE;
+        return (void *)-1;
+    }
+    mem = shmat(id, addr, flags);
+    if (mem != (void *)-1) {
+        ++shm_attachments;
+    }
+    return mem;
+}
+
+static int TestShmdt(const void *addr)
+{
+    --shm_attachments;
+    return shmdt(addr);
+}
+
+static int TestShmctl(int id, int command, struct shmid_ds *buf)
+{
+    if (command == IPC_RMID) {
+        --shm_segments;
+    }
+    return shmctl(id, command, buf);
+}
+
+#define shmget TestShmget
+#define shmat  TestShmat
+#define shmdt  TestShmdt
+#define shmctl TestShmctl
+#endif /* NO_SHARED_MEMORY */
+
 #include "video/x11/SDL_x11toolkit.c"
 
 #include "regression.h"
@@ -200,6 +264,59 @@ static void RememberPosition(SDL_ToolkitWindowX11 *window)
     box_rect.y = window->window_y;
     box_rect.w = window->window_width;
     box_rect.h = window->window_height;
+}
+
+static void Repaint(SDL_ToolkitWindowX11 *window)
+{
+    XEvent event;
+
+    SDL_zero(event);
+    event.type = Expose;
+    event.xexpose.width = window->window_width;
+    event.xexpose.height = window->window_height;
+    SendToBox(&event);
+}
+
+static void SetScale(const char *scale)
+{
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_X11_SCALING_FACTOR, scale, SDL_HINT_OVERRIDE);
+}
+
+/* A step that checks that something has been drawn in the four quarters of the box */
+static void CheckContent(SDL_ToolkitWindowX11 *window)
+{
+    XWindowAttributes attributes;
+    XImage *image;
+    Window root;
+    unsigned long background;
+    int found[4] = { 0, 0, 0, 0 };
+    int x, y;
+
+    /* The content can only be read if all of the window is on the screen */
+    X11_XGetWindowAttributes(window->display, window->window, &attributes);
+    X11_XTranslateCoordinates(window->display, window->window, RootWindow(window->display, window->screen), 0, 0, &x, &y, &root);
+    CHECK_INT(attributes.width, window->window_width);
+    CHECK_INT(attributes.height, window->window_height);
+    if (attributes.map_state != IsViewable || x < 0 || y < 0 ||
+        x + attributes.width > DisplayWidth(window->display, window->screen) ||
+        y + attributes.height > DisplayHeight(window->display, window->screen)) {
+        return;
+    }
+
+    image = X11_XGetImage(window->display, window->window, 0, 0, attributes.width, attributes.height, AllPlanes, ZPixmap);
+    REQUIRE(image != NULL);
+    background = XGetPixel(image, 0, 0);
+    for (y = 0; y < attributes.height; ++y) {
+        for (x = 0; x < attributes.width; ++x) {
+            if (XGetPixel(image, x, y) != background) {
+                ++found[(y >= attributes.height / 2) * 2 + (x >= attributes.width / 2)];
+            }
+        }
+    }
+    XDestroyImage(image);
+    for (x = 0; x < SDL_arraysize(found); ++x) {
+        CHECK(found[x] > 0);
+    }
 }
 
 static void PressTab(SDL_ToolkitWindowX11 *window)
@@ -459,12 +576,77 @@ static void other_video_driver(void)
     SDL_Quit();
 }
 
+#ifndef NO_SHARED_MEMORY
+
+static SDL_DYNX11FN_XShmAttach real_XShmAttach;
+
+/* The server can't attach the segment, for example because the application runs in its own IPC namespace */
+static Status FailingShmAttach(Display *display, XShmSegmentInfo *info)
+{
+    XShmSegmentInfo bad_info = *info;
+
+    ++shm_failures;
+    bad_info.shmid = -1;
+    return real_XShmAttach(display, &bad_info);
+}
+
+static void ShowScaledBoxWithoutSharedMemory(void)
+{
+    static const UserStep steps[] = { Repaint, CheckContent, NULL };
+    static const SDL_MessageBoxButtonData button = { 0, 1, "A button that is wider than the message" };
+    SDL_MessageBoxData data;
+
+    SetScale("1.5");
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "The message fills the upper half";
+    data.numbuttons = 1;
+    data.buttons = &button;
+
+    shm_failures = 0;
+    CHECK(ShowBox(&data, NULL, steps));
+    if (!shm_failures) {
+        SKIP("the X server doesn't support shared memory");
+    }
+    CHECK_INT(shm_failures, 1);
+    CHECK_INT(shm_attachments, 0);
+    CHECK_INT(shm_segments, 0);
+}
+
+static void shared_memory_failure(void)
+{
+    NeedXServer();
+
+    real_XShmAttach = X11_XShmAttach;
+    X11_XShmAttach = FailingShmAttach;
+    ShowScaledBoxWithoutSharedMemory();
+    X11_XShmAttach = real_XShmAttach;
+
+    shmat_fails = true;
+    ShowScaledBoxWithoutSharedMemory();
+    shmat_fails = false;
+
+    shmget_fails = true;
+    ShowScaledBoxWithoutSharedMemory();
+    shmget_fails = false;
+}
+
+#else
+
+static void shared_memory_failure(void)
+{
+    SKIP("SDL was built without shared memory");
+}
+
+#endif /* NO_SHARED_MEMORY */
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
     { "fribidi_frees_buffers", fribidi_frees_buffers },
     { "no_xrandr_library", no_xrandr_library },
     { "other_video_driver", other_video_driver },
+    { "shared_memory_failure", shared_memory_failure },
     { NULL, NULL }
 };
 
