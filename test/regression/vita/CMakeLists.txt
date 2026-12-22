@@ -89,6 +89,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
         DEFINITIONS SDL_VIDEO_RENDER_VITA_GXM=1
         CASES
             blend_modes
+            many_vertices
             nv12_partial_update
     )
     # The renderer casts pointers to unsigned int and back, fakegxm.c gives it memory where that works

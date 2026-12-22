@@ -219,8 +219,61 @@ static void blend_modes(void)
     quit();
 }
 
+/* There are more vertices than 16-bit indices, but not too many for the memory of a frame. Every pixel is drawn once. */
+static void many_vertices(void)
+{
+    enum { NUM_POINTS = SCREEN_W * 84, NUM_LINE_POINTS = SCREEN_W * 42, RECTS_W = 500, NUM_RECTS = RECTS_W * 28 };
+    static SDL_FPoint points[NUM_POINTS];
+    static SDL_FRect rects[NUM_RECTS];
+    static const SDL_Color white = { 255, 255, 255, 255 };
+    static const SDL_Color black = { 0, 0, 0, 255 };
+    SDL_Renderer *renderer;
+    int i, mode;
+
+    for (i = 0; i < NUM_POINTS; ++i) {
+        const int x = i % SCREEN_W;
+        const int y = i / SCREEN_W;
+
+        points[i].x = ((y % 2) ? (SCREEN_W - 1 - x) : x) + 0.5f;
+        points[i].y = y + 0.5f;
+    }
+    for (i = 0; i < NUM_RECTS; ++i) {
+        rects[i].x = (float)(i % RECTS_W);
+        rects[i].y = (float)(i / RECTS_W);
+        rects[i].w = 1.0f;
+        rects[i].h = 1.0f;
+    }
+
+    SDL_SetHint(SDL_HINT_RENDER_LINE_METHOD, "2"); /* those of the renderer */
+    renderer = create_renderer();
+    for (mode = 0; mode < 3; ++mode) {
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255));
+        if (mode == 0) {
+            printf("points\n");
+            CHECK(SDL_RenderPoints(renderer, points, NUM_POINTS));
+            CHECK(SDL_FlushRenderer(renderer));
+            check_rect(0, 0, SCREEN_W, NUM_POINTS / SCREEN_W, white, black);
+        } else if (mode == 1) {
+            printf("lines\n");
+            CHECK(SDL_RenderLines(renderer, points, NUM_LINE_POINTS));
+            CHECK(SDL_FlushRenderer(renderer));
+            check_rect(0, 0, SCREEN_W, NUM_LINE_POINTS / SCREEN_W, white, black);
+        } else {
+            printf("rectangles\n");
+            CHECK(SDL_RenderFillRects(renderer, rects, NUM_RECTS));
+            CHECK(SDL_FlushRenderer(renderer));
+            check_rect(0, 0, RECTS_W, NUM_RECTS / RECTS_W, white, black);
+        }
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
+    { "many_vertices", many_vertices },
     { "nv12_partial_update", nv12_partial_update },
     { NULL, NULL }
 };

@@ -1112,6 +1112,8 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
             ret = SetDrawState(data, cmd);
 
             if (ret) {
+                const size_t stride = thistexture ? sizeof(texture_vertex) : sizeof(color_vertex);
+                const Uint8 *stream = (const Uint8 *)cmd->data.draw.first;
                 int op = SCE_GXM_PRIMITIVE_TRIANGLES;
 
                 if (thiscmdtype == SDL_RENDERCMD_DRAW_POINTS) {
@@ -1122,6 +1124,12 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
                     op = SCE_GXM_PRIMITIVE_LINES;
                 }
 
+                while (count > VITA_GXM_MAX_DRAW_COUNT) {
+                    sceGxmDraw(data->gxm_context, op, SCE_GXM_INDEX_FORMAT_U16, data->linearIndices, VITA_GXM_MAX_DRAW_COUNT);
+                    count -= VITA_GXM_MAX_DRAW_COUNT;
+                    stream += VITA_GXM_MAX_DRAW_COUNT * stride;
+                    sceGxmSetVertexStream(data->gxm_context, 0, stream);
+                }
                 sceGxmDraw(data->gxm_context, op, SCE_GXM_INDEX_FORMAT_U16, data->linearIndices, count);
 
                 if (thiscmdtype == SDL_RENDERCMD_DRAW_POINTS || thiscmdtype == SDL_RENDERCMD_DRAW_LINES) {
