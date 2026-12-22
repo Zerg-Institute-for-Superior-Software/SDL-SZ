@@ -6308,6 +6308,55 @@ static int SDLCALL render_testSoftwareRotatedFlip(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a window always knows its renderer, even if an allocation failed while the renderer was created
+ *
+ * \sa SDL_CreateRendererWithProperties
+ * \sa SDL_GetRenderer
+ */
+static int SDLCALL render_testGetRendererWithoutMemory(void *arg)
+{
+    SDL_Window *test_window;
+    SDL_Renderer *test_renderer;
+    SDL_PropertiesID props;
+    bool failed;
+    int i = 0;
+
+    test_window = SDL_CreateWindow("render_testGetRendererWithoutMemory", 64, 48, SDL_WINDOW_HIDDEN);
+    SDLTest_AssertCheck(test_window != NULL, "Verify SDL_CreateWindow() result");
+    if (!test_window) {
+        return TEST_ABORTED;
+    }
+    if (!SDL_GetWindowSurface(test_window) || SDL_GetRenderer(test_window)) {
+        SDLTest_Log("Skipping test: the window surface needs an accelerated renderer");
+        SDL_DestroyWindow(test_window);
+        return TEST_SKIPPED;
+    }
+    SDL_DestroyWindowSurface(test_window);
+    props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, test_window);
+    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_SOFTWARE_RENDERER);
+
+    do {
+        FailAllocation(i);
+        test_renderer = SDL_CreateRendererWithProperties(props);
+        failed = RestoreAllocations();
+        SDLTest_AssertCheck(SDL_GetRenderer(test_window) == test_renderer, "Verify that SDL_GetRenderer() returns the %s if allocation %d %s",
+                            test_renderer ? "new renderer" : "value NULL", i, failed ? "failed" : "didn't fail");
+        SDL_DestroyRenderer(test_renderer);
+        ++i;
+    } while (failed && i < 1000);
+
+    SDLTest_AssertCheck(!failed, "Verify that SDL_CreateRendererWithProperties() was called without a failing allocation");
+    SDLTest_AssertCheck(test_renderer != NULL, "Verify that there is a renderer if no allocation fails");
+    SDLTest_AssertCheck(SDL_GetRenderer(test_window) == NULL, "Verify that SDL_GetRenderer() returns NULL after the renderer was destroyed");
+
+    SDL_DestroyProperties(props);
+    SDL_DestroyWindow(test_window);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -6575,6 +6624,10 @@ static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGetRendererWithoutMemory = {
+    render_testGetRendererWithoutMemory, "render_testGetRendererWithoutMemory", "Tests that a window knows its renderer after a failed allocation", TEST_ENABLED
+};
+
 /* Sequence of Render test cases */
 static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetNumRenderDrivers,
@@ -6643,6 +6696,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestTriangleTexelEdges,
     &renderTestSoftwareRotatedFlip,
     &renderTestSoftware,
+    &renderTestGetRendererWithoutMemory,
     NULL
 };
 

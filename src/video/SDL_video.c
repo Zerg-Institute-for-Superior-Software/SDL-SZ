@@ -4667,9 +4667,12 @@ bool SDL_AddWindowRenderer(SDL_Window *window, SDL_Renderer *renderer)
     }
 
     window->renderers = renderers;
-    window->renderers[window->num_renderers++] = renderer;
 
-    SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_RENDERER_POINTER, renderer);
+    if (!SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_RENDERER_POINTER, renderer)) {
+        return false;
+    }
+
+    window->renderers[window->num_renderers++] = renderer;
     return true;
 }
 
