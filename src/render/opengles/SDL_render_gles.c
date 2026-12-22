@@ -386,6 +386,7 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
                              texture_h, 0, format, textype, NULL);
 
     SetTextureScaleMode(renderdata, data->textype, texture->format, texture->scaleMode);
+    SetTextureAddressMode(renderdata, data->textype, data->texture_address_mode_u, data->texture_address_mode_v);
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET) {
         renderdata->glGenFramebuffersOES(1, &data->fbo);

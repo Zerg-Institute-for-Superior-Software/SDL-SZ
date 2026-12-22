@@ -1387,6 +1387,44 @@ static void repeat_non_power_of_two(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckRepeatedTextures);
 }
 
+static void CheckTextureEdges(void)
+{
+    static const SDL_ScaleMode scale_modes[] = { SDL_SCALEMODE_LINEAR, SDL_SCALEMODE_NEAREST };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, x, y;
+
+    for (i = 0; i < SDL_arraysize(scale_modes); ++i) {
+        /* The first two columns and rows are red, the others blue */
+        SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 4, 4);
+        Uint8 pixels[4][4][4];
+
+        REQUIRE(texture != NULL);
+        SDL_zeroa(pixels);
+        for (y = 0; y < 4; ++y) {
+            for (x = 0; x < 4; ++x) {
+                pixels[y][x][(x < 2 && y < 2) ? 0 : 2] = 255;
+                pixels[y][x][3] = 255;
+            }
+        }
+        REQUIRE(SDL_UpdateTexture(texture, NULL, pixels, sizeof(pixels[0])));
+        REQUIRE(SDL_SetTextureScaleMode(texture, scale_modes[i]));
+        REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+        CHECK_PIXEL(renderer, 0, 0, 0xff0000);
+        CHECK_PIXEL(renderer, 0, 12, 0xff0000);
+        CHECK_PIXEL(renderer, 12, 0, 0xff0000);
+        CHECK_PIXEL(renderer, OUTPUT_SIZE - 1, 12, 0x0000ff);
+        CHECK_PIXEL(renderer, 12, OUTPUT_SIZE - 1, 0x0000ff);
+        SDL_DestroyTexture(texture);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The opposite edge was mixed into the edges of a scaled texture */
+static void edges_of_scaled_texture(void)
+{
+    RunWithDrivers(SOFTWARE | ALL_GL, CheckTextureEdges);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1406,6 +1444,7 @@ int main(int argc, char *argv[])
         { "external_texture_on_target", external_texture_on_target },
         { "yuv_matrix_for_size", yuv_matrix_for_size },
         { "repeat_non_power_of_two", repeat_non_power_of_two },
+        { "edges_of_scaled_texture", edges_of_scaled_texture },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
