@@ -531,12 +531,89 @@ static void lock_part_of_updated_texture(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckLockAfterUpdate);
 }
 
+/* New memory contains this while the pixels are read */
+#define OLD_MEMORY 0xa5
+
+static bool dirty_memory;
+static SDL_malloc_func real_malloc;
+
+static void *SDLCALL DirtyMalloc(size_t size)
+{
+    void *mem = real_malloc(size);
+    if (mem && dirty_memory) {
+        SDL_memset(mem, OLD_MEMORY, size);
+    }
+    return mem;
+}
+
+/* Reads a viewport that is twice as large as the output, which is filled with green */
+static void CheckReadOutside(SDL_Renderer *renderer, int output_size)
+{
+    const SDL_Rect viewport = { 0, 0, 2 * output_size, 2 * output_size };
+    SDL_Surface *surface;
+    int x, y;
+    int num_leaked = 0;
+
+    Clear(renderer, 0x00ff00);
+    REQUIRE(SDL_SetRenderViewport(renderer, &viewport));
+    dirty_memory = true;
+    surface = SDL_RenderReadPixels(renderer, NULL);
+    dirty_memory = false;
+    REQUIRE(surface != NULL);
+    REQUIRE(surface->w >= output_size && surface->h >= output_size);
+
+    for (y = 0; y < surface->h; ++y) {
+        for (x = 0; x < surface->w; ++x) {
+            Uint8 r, g, b, a;
+
+            REQUIRE(SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, &a));
+            if (x < output_size && y < output_size) {
+                if (r != 0 || g != 255 || b != 0) {
+                    CHECK(!"the pixels of the output are green");
+                    x = surface->w;
+                    y = surface->h;
+                }
+            } else if (r == OLD_MEMORY || g == OLD_MEMORY || b == OLD_MEMORY) {
+                ++num_leaked;
+            }
+        }
+    }
+    CHECK_INT(num_leaked, 0);
+    SDL_DestroySurface(surface);
+}
+
+static void CheckReadPixels(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 32, 32);
+
+    REQUIRE(target != NULL);
+    CheckReadOutside(renderer, OUTPUT_SIZE);
+    REQUIRE(SDL_SetRenderTarget(renderer, target));
+    CheckReadOutside(renderer, 32);
+    DestroyRenderer(renderer);
+}
+
+/* glReadPixels() doesn't change the memory of pixels that are outside the window, for example with SDL_LOGICAL_PRESENTATION_OVERSCAN */
+static void read_pixels_outside_output(void)
+{
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+
+    SDL_GetMemoryFunctions(&real_malloc, &calloc_func, &realloc_func, &free_func);
+    REQUIRE(SDL_SetMemoryFunctions(DirtyMalloc, calloc_func, realloc_func, free_func));
+    RunWithDrivers(ALL_GL, CheckReadPixels);
+    REQUIRE(SDL_SetMemoryFunctions(real_malloc, calloc_func, realloc_func, free_func));
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "failed_texture_creation", failed_texture_creation },
         { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
         { "lock_part_of_updated_texture", lock_part_of_updated_texture },
+        { "read_pixels_outside_output", read_pixels_outside_output },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

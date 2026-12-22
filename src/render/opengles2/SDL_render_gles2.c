@@ -2253,7 +2253,8 @@ static SDL_Surface *GLES2_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
     SDL_PixelFormat format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_RGBA32;
     SDL_Surface *surface;
 
-    surface = SDL_CreateSurfaceUninitialized(rect->w, rect->h, format);
+    // glReadPixels() doesn't write pixels that are outside of the framebuffer
+    surface = SDL_CreateSurfaceZeroed(rect->w, rect->h, format);
     if (!surface) {
         return NULL;
     }

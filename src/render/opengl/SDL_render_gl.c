@@ -1641,7 +1641,8 @@ static SDL_Surface *GL_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *
         return NULL;
     }
 
-    surface = SDL_CreateSurfaceUninitialized(rect->w, rect->h, format);
+    // glReadPixels() doesn't write pixels that are outside of the framebuffer
+    surface = SDL_CreateSurfaceZeroed(rect->w, rect->h, format);
     if (!surface) {
         return NULL;
     }
