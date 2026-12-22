@@ -8,4 +8,5 @@ add_sdl_regression_test(gpu_vulkan_no_alloca
         failed_wait_for_fences
         xr_swapchain_formats
         xr_device_memory
+        xr_swapchain_memory
 )

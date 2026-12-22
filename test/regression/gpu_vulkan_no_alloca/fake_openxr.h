@@ -31,6 +31,7 @@ static struct
 
     /* What the runtime has seen */
     int libraries_loaded;
+    FakeObject *swapchain_images[3];
 } fake_xr;
 
 static XRAPI_ATTR XrResult XRAPI_CALL fake_xrEnumerateApiLayerProperties(uint32_t capacity, uint32_t *count, XrApiLayerProperties *properties)
@@ -77,6 +78,37 @@ static XRAPI_ATTR XrResult XRAPI_CALL fake_xrEnumerateSwapchainFormats(XrSession
     return XR_SUCCESS;
 }
 
+static XRAPI_ATTR XrResult XRAPI_CALL fake_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *info, XrSwapchain *swapchain)
+{
+    size_t i;
+    for (i = 0; i < SDL_arraysize(fake_xr.swapchain_images); ++i) {
+        fake_xr.swapchain_images[i] = FakeCreate(VK_OBJECT_TYPE_IMAGE);
+    }
+    *swapchain = (XrSwapchain)(uintptr_t)&fake_xr;
+    return XR_SUCCESS;
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL fake_xrEnumerateSwapchainImages(XrSwapchain swapchain, uint32_t capacity, uint32_t *count, XrSwapchainImageBaseHeader *base_headers)
+{
+    XrSwapchainImageVulkan2KHR *images = (XrSwapchainImageVulkan2KHR *)base_headers;
+    Uint32 i;
+    for (i = 0; i < capacity; ++i) {
+        images[i].image = (VkImage)(uintptr_t)fake_xr.swapchain_images[i];
+    }
+    *count = SDL_arraysize(fake_xr.swapchain_images);
+    return XR_SUCCESS;
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL fake_xrDestroySwapchain(XrSwapchain swapchain)
+{
+    size_t i;
+    for (i = 0; i < SDL_arraysize(fake_xr.swapchain_images); ++i) {
+        FakeDestroy(VK_OBJECT_TYPE_IMAGE, (uintptr_t)fake_xr.swapchain_images[i]);
+        fake_xr.swapchain_images[i] = NULL;
+    }
+    return XR_SUCCESS;
+}
+
 static XRAPI_ATTR XrResult XRAPI_CALL fake_xrGetVulkanGraphicsRequirements2KHR(XrInstance instance, XrSystemId system, XrGraphicsRequirementsVulkan2KHR *requirements)
 {
     requirements->minApiVersionSupported = XR_MAKE_VERSION(1, 0, 0);
@@ -118,21 +150,21 @@ static XRAPI_ATTR XrResult XRAPI_CALL fake_xrGetInstanceProcAddr(XrInstance inst
     } functions[] = {
 #define FAKE_FUNCTION(name) { #name, (PFN_xrVoidFunction)fake_##name }
         FAKE_FUNCTION(xrCreateInstance),
+        FAKE_FUNCTION(xrCreateSwapchain),
         FAKE_FUNCTION(xrCreateVulkanDeviceKHR),
         FAKE_FUNCTION(xrCreateVulkanInstanceKHR),
         FAKE_FUNCTION(xrDestroyInstance),
+        FAKE_FUNCTION(xrDestroySwapchain),
         FAKE_FUNCTION(xrEnumerateApiLayerProperties),
         FAKE_FUNCTION(xrEnumerateInstanceExtensionProperties),
         FAKE_FUNCTION(xrEnumerateSwapchainFormats),
+        FAKE_FUNCTION(xrEnumerateSwapchainImages),
         FAKE_FUNCTION(xrGetInstanceProcAddr),
         FAKE_FUNCTION(xrGetSystem),
         FAKE_FUNCTION(xrGetVulkanGraphicsDevice2KHR),
         FAKE_FUNCTION(xrGetVulkanGraphicsRequirements2KHR),
 #undef FAKE_FUNCTION
         { "xrCreateSession", (PFN_xrVoidFunction)fake_xrUnsupported },
-        { "xrCreateSwapchain", (PFN_xrVoidFunction)fake_xrUnsupported },
-        { "xrDestroySwapchain", (PFN_xrVoidFunction)fake_xrUnsupported },
-        { "xrEnumerateSwapchainImages", (PFN_xrVoidFunction)fake_xrUnsupported },
     };
     size_t i;
 

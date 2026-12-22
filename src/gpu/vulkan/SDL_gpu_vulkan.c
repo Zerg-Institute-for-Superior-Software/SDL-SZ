@@ -14569,6 +14569,7 @@ static XrResult VULKAN_DestroyXRSwapchain(
         VULKAN_INTERNAL_DestroyTexture(renderer, container->activeTexture);
 
         // Free the container now that it's unused
+        SDL_free(container->textures);
         SDL_free(container);
     }
 
