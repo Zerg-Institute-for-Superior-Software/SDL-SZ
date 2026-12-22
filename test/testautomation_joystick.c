@@ -622,6 +622,50 @@ static int SDLCALL joystick_testMissingAxes(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Mappings with axis and button numbers that are too large.
+ */
+static int SDLCALL joystick_testMappingHugeNumbers(void *arg)
+{
+    static const SDL_GamepadButton ignored_buttons[] = {
+        SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_GUIDE
+    };
+    SDL_JoystickID device_id = 0;
+    SDL_Gamepad *gamepad;
+    SDL_GamepadBinding **bindings;
+    int i, count = 0;
+
+    /* On most systems 4294967295 is -1 and 4294967296 is 0 when they are stored in an int */
+    gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678,
+                                            "*,Huge numbers,a:b0,b:b4294967295,x:a4294967295,y:b4294967296,back:b4294966296,guide:b99999999999999999999,"
+                                            "start:b255,lefttrigger:a4294967295,righttrigger:a5,", &device_id);
+    SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with huge numbers in the mapping");
+    if (gamepad) {
+        bindings = SDL_GetGamepadBindings(gamepad, &count);
+        SDLTest_AssertCheck(bindings != NULL, "SDL_GetGamepadBindings()");
+        for (i = 0; bindings && i < count; ++i) {
+            const bool is_axis = (bindings[i]->input_type == SDL_GAMEPAD_BINDTYPE_AXIS);
+            const int number = is_axis ? bindings[i]->input.axis.axis : bindings[i]->input.button;
+            SDLTest_AssertCheck(number >= 0 && number <= 255, "Binding %d uses joystick %s %d (expected 0 to 255)", i, is_axis ? "axis" : "button", number);
+        }
+        SDL_free(bindings);
+
+        for (i = 0; i < (int)SDL_arraysize(ignored_buttons); ++i) {
+            const char *name = SDL_GetGamepadStringForButton(ignored_buttons[i]);
+            SDLTest_AssertCheck(!SDL_GamepadHasButton(gamepad, ignored_buttons[i]), "Button \"%s\" should not be bound", name);
+            SDLTest_AssertCheck(!SDL_GetGamepadButton(gamepad, ignored_buttons[i]), "Button \"%s\" should not be pressed", name);
+        }
+        SDLTest_AssertCheck(!SDL_GamepadHasAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), "The left trigger should not be bound");
+
+        SDLTest_AssertCheck(SDL_GamepadHasButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH), "Button \"a\" should be bound");
+        SDLTest_AssertCheck(SDL_GamepadHasButton(gamepad, SDL_GAMEPAD_BUTTON_START), "Button \"start\" should be bound");
+        SDLTest_AssertCheck(SDL_GamepadHasAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), "The right trigger should be bound");
+    }
+    CloseVirtualGamepad(gamepad, device_id);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -641,6 +685,10 @@ static const SDLTest_TestCaseReference joystickTest5 = {
     joystick_testGamepadMappingForCraftedGUID, "joystick_testGamepadMappingForCraftedGUID", "Test gamepad types and button labels in generated driver mappings", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference joystickTestMappingHugeNumbers = {
+    joystick_testMappingHugeNumbers, "joystick_testMappingHugeNumbers", "Test mappings with axis and button numbers that are too large", TEST_ENABLED
+};
+
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTest1,
@@ -648,6 +696,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTest3,
     &joystickTest4,
     &joystickTest5,
+    &joystickTestMappingHugeNumbers,
     NULL
 };
 

@@ -1921,6 +1921,19 @@ const char *SDL_GetGamepadStringForButton(SDL_GamepadButton button)
 }
 
 /*
+ * read an axis or button number, which has to fit into the Uint8 that is used for them in joystick events
+ */
+static bool SDL_PrivateParseGamepadInputNumber(const char *string, int *number)
+{
+    const long value = SDL_strtol(string, NULL, 10);
+    if (value < 0 || value > SDL_MAX_UINT8) {
+        return false;
+    }
+    *number = (int)value;
+    return true;
+}
+
+/*
  * given a gamepad button name and a joystick name update our mapping structure with it
  */
 static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szGameButton, const char *szJoystickButton)
@@ -1990,7 +2003,9 @@ static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szG
 
     if (szJoystickButton[0] == 'a' && SDL_isdigit((unsigned char)szJoystickButton[1])) {
         bind.input_type = SDL_GAMEPAD_BINDTYPE_AXIS;
-        bind.input.axis.axis = SDL_atoi(&szJoystickButton[1]);
+        if (!SDL_PrivateParseGamepadInputNumber(&szJoystickButton[1], &bind.input.axis.axis)) {
+            return false;
+        }
         if (half_axis_input == '+') {
             bind.input.axis.axis_min = 0;
             bind.input.axis.axis_max = SDL_JOYSTICK_AXIS_MAX;
@@ -2008,7 +2023,9 @@ static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szG
         }
     } else if (szJoystickButton[0] == 'b' && SDL_isdigit((unsigned char)szJoystickButton[1])) {
         bind.input_type = SDL_GAMEPAD_BINDTYPE_BUTTON;
-        bind.input.button = SDL_atoi(&szJoystickButton[1]);
+        if (!SDL_PrivateParseGamepadInputNumber(&szJoystickButton[1], &bind.input.button)) {
+            return false;
+        }
     } else if (szJoystickButton[0] == 'h' && SDL_isdigit((unsigned char)szJoystickButton[1]) &&
                szJoystickButton[2] == '.' && SDL_isdigit((unsigned char)szJoystickButton[3])) {
         int hat = SDL_atoi(&szJoystickButton[1]);
