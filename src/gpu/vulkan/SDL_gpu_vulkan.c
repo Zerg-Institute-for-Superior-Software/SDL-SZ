@@ -801,11 +801,15 @@ typedef struct GraphicsPipelineResourceLayoutHashTableKey
     Uint32 vertexSamplerCount;
     Uint32 vertexStorageTextureCount;
     Uint32 vertexStorageBufferCount;
+    Uint32 vertexWriteStorageTextureCount;
+    Uint32 vertexWriteStorageBufferCount;
     Uint32 vertexUniformBufferCount;
 
     Uint32 fragmentSamplerCount;
     Uint32 fragmentStorageTextureCount;
     Uint32 fragmentStorageBufferCount;
+    Uint32 fragmentWriteStorageTextureCount;
+    Uint32 fragmentWriteStorageBufferCount;
     Uint32 fragmentUniformBufferCount;
 } GraphicsPipelineResourceLayoutHashTableKey;
 
@@ -3508,10 +3512,14 @@ static Uint32 SDLCALL VULKAN_INTERNAL_GraphicsPipelineResourceLayoutHashFunction
     result = result * hashFactor + hashTableKey->vertexSamplerCount;
     result = result * hashFactor + hashTableKey->vertexStorageBufferCount;
     result = result * hashFactor + hashTableKey->vertexStorageTextureCount;
+    result = result * hashFactor + hashTableKey->vertexWriteStorageBufferCount;
+    result = result * hashFactor + hashTableKey->vertexWriteStorageTextureCount;
     result = result * hashFactor + hashTableKey->vertexUniformBufferCount;
     result = result * hashFactor + hashTableKey->fragmentSamplerCount;
     result = result * hashFactor + hashTableKey->fragmentStorageBufferCount;
     result = result * hashFactor + hashTableKey->fragmentStorageTextureCount;
+    result = result * hashFactor + hashTableKey->fragmentWriteStorageBufferCount;
+    result = result * hashFactor + hashTableKey->fragmentWriteStorageTextureCount;
     result = result * hashFactor + hashTableKey->fragmentUniformBufferCount;
     return result;
 }
@@ -4081,10 +4089,14 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
     key.vertexSamplerCount = vertexShader->numSamplers;
     key.vertexStorageTextureCount = vertexShader->numReadonlyStorageTextures;
     key.vertexStorageBufferCount = vertexShader->numReadonlyStorageBuffers;
+    key.vertexWriteStorageTextureCount = vertexShader->numReadWriteStorageTextures;
+    key.vertexWriteStorageBufferCount = vertexShader->numReadWriteStorageBuffers;
     key.vertexUniformBufferCount = vertexShader->numUniformBuffers;
     key.fragmentSamplerCount = fragmentShader->numSamplers;
     key.fragmentStorageTextureCount = fragmentShader->numReadonlyStorageTextures;
     key.fragmentStorageBufferCount = fragmentShader->numReadonlyStorageBuffers;
+    key.fragmentWriteStorageTextureCount = fragmentShader->numReadWriteStorageTextures;
+    key.fragmentWriteStorageBufferCount = fragmentShader->numReadWriteStorageBuffers;
     key.fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
 
     SDL_LockMutex(renderer->graphicsPipelineLayoutFetchLock);

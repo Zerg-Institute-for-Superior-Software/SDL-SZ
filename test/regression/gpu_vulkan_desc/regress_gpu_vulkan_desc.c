@@ -295,8 +295,43 @@ static void shader_binding_order(void)
     SDL_Quit();
 }
 
+/* Pipelines share a layout, but only if their shaders have the same bindings */
+static void pipelines_with_different_write_bindings(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUShaderCreateInfo2 bindings[2]; /* vertex shader, fragment shader */
+    SDL_GPUGraphicsPipeline *pipeline;
+    const FakeObject *created;
+    Uint32 kind, count;
+
+    for (kind = 0; kind < 4; ++kind) {
+        const Uint32 shader = kind / 2;
+        for (count = 1; count <= 3; ++count) {
+            SDL_zeroa(bindings);
+            bindings[0].stage = SDL_GPU_SHADERSTAGE_VERTEX;
+            bindings[1].stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+            if (kind % 2) {
+                bindings[shader].num_readwrite_storage_textures = count;
+            } else {
+                bindings[shader].num_readwrite_storage_buffers = count;
+            }
+            pipeline = CreatePipeline(device, &bindings[0], &bindings[1]);
+            created = FakeLast(VK_OBJECT_TYPE_PIPELINE);
+            CHECK_INT(created->num_sets, 4);
+            CHECK_INT(created->set_layouts[0]->num_bindings, (shader == 0) ? count : 0);
+            CHECK_INT(created->set_layouts[2]->num_bindings, (shader == 1) ? count : 0);
+            SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+        }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
+    { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
     { NULL, NULL }
 };
 
