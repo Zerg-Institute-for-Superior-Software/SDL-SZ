@@ -1526,6 +1526,65 @@ static int SDLCALL iostrm_testFileSeekFailure(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests the size of a file that is being written
+ *
+ * \sa SDL_GetIOSize
+ */
+static int SDLCALL iostrm_testFileSizeAfterWrite(void *arg)
+{
+    /* The position for each write, its size, and the size of the file afterwards */
+    static const int writes[][3] = {
+        { 0, 10, 10 },
+        { 10, 5, 15 },
+        { 0, 10, 15 },
+        { 0, 16, 16 },
+        { 16, 1020, 1036 },
+        { 1036, 3000, 4036 },
+        { 4036, 1, 4037 }
+    };
+    static Uint8 data[3000];
+    SDL_IOStream *rw;
+    Sint64 result;
+    int i;
+
+    rw = SDL_IOFromFile(IOStreamWriteTestFilename, "w+b");
+    SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+    if (rw == NULL) {
+        return TEST_ABORTED;
+    }
+    result = SDL_GetIOSize(rw);
+    SDLTest_AssertCheck(result == 0, "Verify size of a new file, expected: 0, got: %" SDL_PRIs64, result);
+
+    for (i = 0; i < SDL_arraysize(writes); ++i) {
+        const int position = writes[i][0];
+        const int size = writes[i][1];
+        const int expected = writes[i][2];
+
+        SDL_SeekIO(rw, position, SDL_IO_SEEK_SET);
+        result = (Sint64)SDL_WriteIO(rw, data, size);
+        SDLTest_AssertCheck(result == size, "Verify result of writing %d bytes at %d, got: %" SDL_PRIs64, size, position, result);
+        result = SDL_GetIOSize(rw);
+        SDLTest_AssertCheck(result == expected, "Verify size of the file, expected: %d, got: %" SDL_PRIs64, expected, result);
+        result = SDL_TellIO(rw);
+        SDLTest_AssertCheck(result == position + size, "Verify position in the file, expected: %d, got: %" SDL_PRIs64, position + size, result);
+    }
+    SDL_CloseIO(rw);
+
+    rw = SDL_IOFromFile(IOStreamWriteTestFilename, "ab");
+    SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+    if (rw == NULL) {
+        return TEST_ABORTED;
+    }
+    result = (Sint64)SDL_WriteIO(rw, data, 10);
+    SDLTest_AssertCheck(result == 10, "Verify result of appending 10 bytes, got: %" SDL_PRIs64, result);
+    result = SDL_GetIOSize(rw);
+    SDLTest_AssertCheck(result == 4047, "Verify size of the file, expected: 4047, got: %" SDL_PRIs64, result);
+    SDL_CloseIO(rw);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1621,6 +1680,10 @@ static const SDLTest_TestCaseReference iostrmTestFileSeekFailure = {
     iostrm_testFileSeekFailure, "iostrm_testFileSeekFailure", "Tests that a failed seek is reported", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestFileSizeAfterWrite = {
+    iostrm_testFileSizeAfterWrite, "iostrm_testFileSizeAfterWrite", "Tests the size of a file that is being written", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
@@ -1628,7 +1691,7 @@ static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
     &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
     &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError, &iostrmTestMemNull,
-    &iostrmTestFileReadAtEnd, &iostrmTestFileSeekFailure,
+    &iostrmTestFileReadAtEnd, &iostrmTestFileSeekFailure, &iostrmTestFileSizeAfterWrite,
     NULL
 };
 

@@ -219,6 +219,10 @@ static Sint64 SDLCALL windows_file_size(void *userdata)
     IOStreamWindowsData *iodata = (IOStreamWindowsData *) userdata;
     LARGE_INTEGER size;
 
+    if (!windows_flush_write_buffer(iodata, NULL)) {
+        return -1;
+    }
+
     if (!GetFileSizeEx(iodata->h, &size)) {
         WIN_SetError("windows_file_size");
         return -1;
