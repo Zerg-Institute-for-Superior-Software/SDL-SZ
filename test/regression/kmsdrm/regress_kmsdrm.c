@@ -987,6 +987,38 @@ static void vulkan_displays(void)
     CHECK_INT(num_overflows, 0);
 }
 
+/* A plane is good if it supports opaque surfaces, no matter what else it supports. */
+static void vulkan_planes(void)
+{
+    const int opaque = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
+    const int global = VK_DISPLAY_PLANE_ALPHA_GLOBAL_BIT_KHR;
+    const int per_pixel = VK_DISPLAY_PLANE_ALPHA_PER_PIXEL_BIT_KHR;
+    SDL_Window *window;
+
+    Init(SWAP_DOUBLE_BUFFERED);
+    window = CreateWindow(SDL_WINDOW_VULKAN);
+
+    CHECK(CreateVulkanSurface(window));
+    CHECK_INT(fakekms.vulkan_surface_plane, 0);
+
+    fakekms.vulkan_planes[0].supported_alpha = opaque | per_pixel;
+    CHECK(CreateVulkanSurface(window));
+    CHECK_INT(fakekms.vulkan_surface_plane, 0);
+
+    fakekms.vulkan_planes[0].supported_alpha = global | per_pixel;
+    CHECK(!CreateVulkanSurface(window));
+
+    fakekms.num_vulkan_planes = 2;
+    fakekms.vulkan_planes[1].display = -1;
+    fakekms.vulkan_planes[1].supported_alpha = opaque | global | per_pixel;
+    CHECK(CreateVulkanSurface(window));
+    CHECK_INT(fakekms.vulkan_surface_plane, 1);
+
+    SDL_DestroyWindow(window);
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1007,6 +1039,7 @@ int main(int argc, char *argv[])
         { "mode_blobs_are_destroyed", mode_blobs_are_destroyed },
         { "hidden_cursor", hidden_cursor },
         { "vulkan_displays", vulkan_displays },
+        { "vulkan_planes", vulkan_planes },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

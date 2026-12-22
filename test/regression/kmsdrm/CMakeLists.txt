@@ -25,6 +25,7 @@ add_sdl_regression_test(kmsdrm
         mode_blobs_are_destroyed
         hidden_cursor
         vulkan_displays
+        vulkan_planes
 )
 
 # Don't show warnings about the headers of the libraries.

@@ -471,8 +471,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
         }
 
         // Want a plane that supports the alpha mode we have chosen.
+        SDL_zero(plane_caps);
         vkGetDisplayPlaneCapabilitiesKHR(gpu, display_mode, i, &plane_caps);
-        if (plane_caps.supportedAlpha == alpha_mode) {
+        if (plane_caps.supportedAlpha & alpha_mode) {
             // Yep, this plane is alright.
             _plane = i;
             break;
