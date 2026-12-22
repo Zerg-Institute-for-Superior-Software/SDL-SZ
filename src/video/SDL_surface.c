@@ -1955,12 +1955,35 @@ bool SDL_FlipSurface(SDL_Surface *surface, SDL_FlipMode flip)
     return result;
 }
 
+static bool SDL_CopyColorPropertiesToSurface(SDL_PropertiesID props, SDL_Surface *surface)
+{
+    static const char * const float_names[] = {
+        SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT,
+        SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT
+    };
+
+    for (int i = 0; i < SDL_arraysize(float_names); ++i) {
+        if (SDL_HasProperty(props, float_names[i]) &&
+            !SDL_SetFloatProperty(SDL_GetSurfaceProperties(surface), float_names[i], SDL_GetFloatProperty(props, float_names[i], 0.0f))) {
+            return false;
+        }
+    }
+
+    const char *tonemap_operator = SDL_GetStringProperty(props, SDL_PROP_SURFACE_TONEMAP_OPERATOR_STRING, NULL);
+    if (tonemap_operator &&
+        !SDL_SetStringProperty(SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_TONEMAP_OPERATOR_STRING, tonemap_operator)) {
+        return false;
+    }
+    return true;
+}
+
 SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL_Rect *rect, SDL_PixelFormat format, SDL_Palette *palette, SDL_Colorspace colorspace, SDL_PropertiesID props)
 {
     SDL_Palette *temp_palette = NULL;
     SDL_Surface *convert = NULL;
     SDL_Colorspace src_colorspace;
     SDL_PropertiesID src_properties;
+    SDL_PropertiesID color_props;
     Uint32 copy_flags;
     SDL_Color copy_color;
     SDL_Rect bounds;
@@ -2034,6 +2057,21 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
         colorspace = src_colorspace;
     }
     SDL_SetSurfaceColorspace(convert, colorspace);
+
+    // The blit needs the color properties of the new surface
+    color_props = props;
+    if (colorspace != src_colorspace) {
+        if (props == src_properties) {
+            // These are for the original colorspace, the white point can have another unit in the new one
+            color_props = 0;
+        }
+    } else if (SDL_BYTESPERPIXEL(surface->format) <= 4 && SDL_BYTESPERPIXEL(format) <= 4) {
+        // The blit doesn't adjust the colors in this case, so the original properties still apply
+        color_props = 0;
+    }
+    if (!SDL_CopyColorPropertiesToSurface(color_props, convert)) {
+        goto error;
+    }
 
     if (SDL_ISPIXELFORMAT_FOURCC(format) || SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         if (surface->format == SDL_PIXELFORMAT_MJPG && format == SDL_PIXELFORMAT_MJPG) {
@@ -2209,7 +2247,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
             tmp->map.info.flags &= ~SDL_COPY_COLORKEY;
 
             // Conversion of the colorkey
-            tmp2 = SDL_ConvertSurfaceAndColorspace(tmp, format, palette, colorspace, props);
+            tmp2 = SDL_ConvertSurfaceAndColorspace(tmp, format, palette, colorspace, color_props);
             if (!tmp2) {
                 SDL_DestroySurface(tmp);
                 goto error;
@@ -2268,6 +2306,11 @@ end:
 
         // Make sure the new surface doesn't reference an old SDL2 surface.
         SDL_ClearProperty(SDL_GetSurfaceProperties(convert), "sdl2-compat.surface2");
+
+        // The requested color properties replace the ones of the original surface
+        if (!SDL_CopyColorPropertiesToSurface(color_props, convert)) {
+            goto error;
+        }
     }
 
     // We're ready to go!

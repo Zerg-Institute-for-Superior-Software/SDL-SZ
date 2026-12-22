@@ -1731,6 +1731,122 @@ static int SDLCALL surface_testConvertPaletteAllocationFailure(void *arg)
 }
 
 /**
+ *  Tests converting surfaces with additional color properties.
+ */
+static int SDLCALL surface_testConvertColorProperties(void *arg)
+{
+    /* The green value of a white pixel in SDL_COLORSPACE_HDR10 (SMPTE ST 2084) with 10 bits */
+    const struct {
+        float white_point;  /* in nits, 0 for the default of 203 */
+        int expected;
+    } tests[] = {
+        { 0.0f, 594 },
+        { 100.0f, 520 },
+        { 203.0f, 594 }
+    };
+    const float float_pixel[4] = { 0.5f, 0.25f, 1.5f, 1.0f };
+    SDL_Surface *white, *dst, *surface, *linear;
+    SDL_PropertiesID props;
+    Uint32 white_pixel = 0xFFFFFFFF;
+    Uint32 pixel, key;
+    float r, g, b, a, value;
+    int i, green;
+
+    white = SDL_CreateSurfaceFrom(1, 1, SDL_PIXELFORMAT_XRGB8888, &white_pixel, sizeof(white_pixel));
+    SDLTest_AssertCheck(white != NULL, "SDL_CreateSurfaceFrom()");
+    if (!white) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (white, true, SDL_MapSurfaceRGB(white, 0xff, 0xff, 0xff)));
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        props = SDL_CreateProperties();
+        if (tests[i].white_point > 0.0f) {
+            CHECK_FUNC(SDL_SetFloatProperty, (props, SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, tests[i].white_point));
+        }
+
+        pixel = 0;
+        CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (1, 1, SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB, 0, &white_pixel, sizeof(white_pixel),
+                                                    SDL_PIXELFORMAT_XRGB2101010, SDL_COLORSPACE_HDR10, props, &pixel, sizeof(pixel)));
+        green = (int)((pixel >> 10) & 0x3FF);
+        SDLTest_AssertCheck(SDL_abs(green - tests[i].expected) <= 1, "Convert pixels with white point %g, expected: %d, got: %d", tests[i].white_point, tests[i].expected, green);
+
+        dst = SDL_ConvertSurfaceAndColorspace(white, SDL_PIXELFORMAT_XRGB2101010, NULL, SDL_COLORSPACE_HDR10, props);
+        SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurfaceAndColorspace()");
+        if (dst) {
+            pixel = *(Uint32 *)dst->pixels;
+            green = (int)((pixel >> 10) & 0x3FF);
+            SDLTest_AssertCheck(SDL_abs(green - tests[i].expected) <= 1, "Convert surface with white point %g, expected: %d, got: %d", tests[i].white_point, tests[i].expected, green);
+            value = SDL_GetFloatProperty(SDL_GetSurfaceProperties(dst), SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, 0.0f);
+            SDLTest_AssertCheck(value == tests[i].white_point, "White point of the converted surface, expected: %g, got: %g", tests[i].white_point, value);
+            key = 0;
+            CHECK_FUNC(SDL_GetSurfaceColorKey, (dst, &key));
+            SDLTest_AssertCheck(((key ^ pixel) & 0x3FFFFFFF) == 0, "The colorkey should match the pixel, got: 0x%.8" SDL_PRIx32 " and 0x%.8" SDL_PRIx32, key, pixel);
+            SDL_DestroySurface(dst);
+        }
+        SDL_DestroyProperties(props);
+    }
+    SDL_DestroySurface(white);
+
+    /* A copy has the same pixels and properties */
+    surface = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA128_FLOAT);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+    SDL_memcpy(surface->pixels, float_pixel, sizeof(float_pixel));
+    CHECK_FUNC(SDL_SetFloatProperty, (SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, 2.0f));
+    dst = SDL_DuplicateSurface(surface);
+    SDLTest_AssertCheck(dst != NULL, "SDL_DuplicateSurface()");
+    if (dst) {
+        CHECK_FUNC(SDL_ReadSurfacePixelFloat, (dst, 0, 0, &r, &g, &b, &a));
+        SDLTest_AssertCheck(SDL_fabsf(r - float_pixel[0]) < 0.001f && SDL_fabsf(g - float_pixel[1]) < 0.001f && SDL_fabsf(b - float_pixel[2]) < 0.001f && SDL_fabsf(a - float_pixel[3]) < 0.001f,
+                            "Pixel of the copy, expected: %g,%g,%g,%g, got: %g,%g,%g,%g", float_pixel[0], float_pixel[1], float_pixel[2], float_pixel[3], r, g, b, a);
+        value = SDL_GetFloatProperty(SDL_GetSurfaceProperties(dst), SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, 0.0f);
+        SDLTest_AssertCheck(value == 2.0f, "White point of the copy, expected: 2, got: %g", value);
+        SDL_DestroySurface(dst);
+    }
+    SDL_DestroySurface(surface);
+
+    /* The white point in nits doesn't apply to another colorspace */
+    surface = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_XRGB2101010);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetSurfaceColorspace, (surface, SDL_COLORSPACE_HDR10));
+    CHECK_FUNC(SDL_SetFloatProperty, (SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, 100.0f));
+    *(Uint32 *)surface->pixels = ((Uint32)520 << 20) | ((Uint32)520 << 10) | 520;
+    dst = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA128_FLOAT);
+    SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurface()");
+    if (dst) {
+        const float *pixels = (const float *)dst->pixels;
+        SDLTest_AssertCheck(SDL_fabsf(pixels[1] - 1.0f) < 0.02f, "White in SDL_COLORSPACE_SRGB_LINEAR, expected: 1, got: %g", pixels[1]);
+        SDL_DestroySurface(dst);
+    }
+
+    /* A new white point in the same colorspace doesn't change how the image looks */
+    props = SDL_CreateProperties();
+    CHECK_FUNC(SDL_SetFloatProperty, (props, SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, 200.0f));
+    dst = SDL_ConvertSurfaceAndColorspace(surface, SDL_PIXELFORMAT_XBGR2101010, NULL, SDL_COLORSPACE_HDR10, props);
+    SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurfaceAndColorspace()");
+    if (dst) {
+        linear = SDL_ConvertSurface(dst, SDL_PIXELFORMAT_RGBA128_FLOAT);
+        SDLTest_AssertCheck(linear != NULL, "SDL_ConvertSurface()");
+        if (linear) {
+            const float *pixels = (const float *)linear->pixels;
+            SDLTest_AssertCheck(SDL_fabsf(pixels[1] - 1.0f) < 0.1f, "White after changing the white point, expected: 1, got: %g", pixels[1]);
+            SDL_DestroySurface(linear);
+        }
+        SDL_DestroySurface(dst);
+    }
+    SDL_DestroyProperties(props);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -4833,6 +4949,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertPaletteAllocationFailur
     surface_testConvertPaletteAllocationFailure, "surface_testConvertPaletteAllocationFailure", "Tests that converted surfaces have a palette if memory runs out.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertColorProperties = {
+    surface_testConvertColorProperties, "surface_testConvertColorProperties", "Tests converting surfaces with additional color properties.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitTiledEmptySource = {
     surface_testBlitTiledEmptySource, "surface_testBlitTiledEmptySource", "Tests tiled blitting from an empty surface.", TEST_ENABLED
 };
@@ -5012,6 +5132,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertKeepsPalette,
     &surfaceTestConvertToPaletteOutOfMemory,
     &surfaceTestConvertPaletteAllocationFailure,
+    &surfaceTestConvertColorProperties,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
