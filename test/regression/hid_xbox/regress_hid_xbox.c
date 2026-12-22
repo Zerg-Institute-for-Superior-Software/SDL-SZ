@@ -121,6 +121,7 @@ typedef struct GIPController
     const char *type;
     const GUID *interfaces[4];
     const char *second_type;
+    Uint32 motor_flags; /* The flags of a message for the motors, if there is one */
 } GIPController;
 
 static void SendGIPHello(const GIPController *controller)
@@ -180,7 +181,19 @@ static void SendGIPMetadata(const GIPController *controller)
     metadata[0] = 16; /* The size of this header */
     metadata[2] = 1;  /* Version 1.0 */
     length += 16;
-    length += 1; /* No vendor messages */
+    if (controller->motor_flags) {
+        Uint8 *message = &metadata[length + 1];
+        metadata[length] = 1;
+        message[0] = 15;
+        message[2] = GIP_CMD_DIRECT_MOTOR;
+        message[3] = 9;
+        message[7] = (Uint8)controller->motor_flags;
+        message[8] = (Uint8)(controller->motor_flags >> 8);
+        message[9] = (Uint8)(controller->motor_flags >> 16);
+        message[10] = (Uint8)(controller->motor_flags >> 24);
+        length += 15;
+    }
+    length += 1; /* The number of vendor messages */
     metadata[14] = (Uint8)length;
     metadata[15] = (Uint8)(length >> 8);
     SendGIP(GIP_CMD_METADATA, SYSTEM, metadata, length);
@@ -1034,6 +1047,27 @@ static void gip_long_type_name(void)
     CHECK_INT(SDL_GetJoystickType(joystick), SDL_JOYSTICK_TYPE_GUITAR);
 }
 
+static void gip_high_bits(void)
+{
+    /* The message for the motors has a reserved flag in the highest bit */
+    static const GIPController controller = {
+        0x045e, 0x02ea, 1, 0, "Windows.Xbox.Input.Gamepad", { &GUID_IController, &GUID_IGamepad },
+        NULL, 0x80000000 | GIP_MESSAGE_FLAG_DOWNSTREAM
+    };
+    static const Uint8 south_down[14] = { 0x10 };
+    /* One event, its tag and its address have the highest bit */
+    static const Uint8 status[15] = { 0x80, 3, 0, 0, 1, GIP_EVENT_FAULT, 0, 1, 2, 3, 0x84, 5, 6, 7, 0x88 };
+    static const Uint8 audio[4] = { 0 };
+    SDL_Joystick *joystick = OpenGIPController(&controller);
+
+    CHECK(SDL_GetBooleanProperty(SDL_GetJoystickProperties(joystick), SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN, false));
+
+    SendGIP(GIP_CMD_STATUS_DEVICE, SYSTEM, status, sizeof(status));
+    SendGIP(GIP_AUDIO_DATA, SYSTEM, audio, sizeof(audio));
+    SendGIP(GIP_LL_INPUT_REPORT, 0, south_down, sizeof(south_down));
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -1373,6 +1407,7 @@ static const RegressionCase cases[] = {
     { "xboxone_early_chunk_end", xboxone_early_chunk_end },
     { "xboxone_serial_with_zeros", xboxone_serial_with_zeros },
     { "xboxone_short_bluetooth_reports", xboxone_short_bluetooth_reports },
+    { "gip_high_bits", gip_high_bits },
     { NULL, NULL }
 };
 

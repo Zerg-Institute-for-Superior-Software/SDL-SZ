@@ -621,9 +621,9 @@ static int GIP_EncodeLength(Uint64 length, Uint8 *bytes, int num_bytes)
 static bool GIP_SupportsSystemMessage(GIP_Attachment *attachment, Uint8 command, bool upstream)
 {
     if (upstream) {
-        return attachment->metadata.device.in_system_messages[command >> 5] & (1u << command);
+        return attachment->metadata.device.in_system_messages[command >> 5] & (1u << (command & 0x1F));
     } else {
-        return attachment->metadata.device.out_system_messages[command >> 5] & (1u << command);
+        return attachment->metadata.device.out_system_messages[command >> 5] & (1u << (command & 0x1F));
     }
 }
 
@@ -1001,7 +1001,7 @@ static bool GIP_ParseMessageMetadata(GIP_MessageMetadata *metadata, const Uint8 
     metadata->flags = bytes[7];
     metadata->flags |= bytes[8] << 8;
     metadata->flags |= bytes[9] << 16;
-    metadata->flags |= bytes[10] << 24;
+    metadata->flags |= (Uint32) bytes[10] << 24;
     metadata->period = bytes[11];
     metadata->period |= bytes[12] << 8;
     metadata->persistence_timeout = bytes[13];
@@ -1515,11 +1515,11 @@ static bool GIP_HandleCommandStatusDevice(
                 status.events[i].fault_tag = bytes[i * 10 + 7];
                 status.events[i].fault_tag |= bytes[i * 10 + 8] << 8;
                 status.events[i].fault_tag |= bytes[i * 10 + 9] << 16;
-                status.events[i].fault_tag |= bytes[i * 10 + 10] << 24;
+                status.events[i].fault_tag |= (Uint32) bytes[i * 10 + 10] << 24;
                 status.events[i].fault_tag = bytes[i * 10 + 11];
                 status.events[i].fault_tag |= bytes[i * 10 + 12] << 8;
                 status.events[i].fault_tag |= bytes[i * 10 + 13] << 16;
-                status.events[i].fault_tag |= bytes[i * 10 + 14] << 24;
+                status.events[i].fault_tag |= (Uint32) bytes[i * 10 + 14] << 24;
             }
         }
     }

@@ -39,4 +39,5 @@ add_sdl_regression_test(hid_xbox
         xboxone_early_chunk_end
         xboxone_serial_with_zeros
         xboxone_short_bluetooth_reports
+        gip_high_bits
 )
