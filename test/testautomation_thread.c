@@ -232,6 +232,81 @@ static int SDLCALL thread_tlsDestructorUsesSDL(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int refused;
+} RefusingMemory;
+
+static RefusingMemory refusing_memory;
+
+/* One thread gets no memory. This ends at some point, so that endless attempts to report the error
+   don't overflow the stack. */
+static bool RefuseMemory(void)
+{
+    return SDL_GetCurrentThreadID() == refusing_memory.thread && ++refusing_memory.refused < 100;
+}
+
+static void *SDLCALL RefusingMalloc(size_t size)
+{
+    return RefuseMemory() ? NULL : refusing_memory.malloc_func(size);
+}
+
+static void *SDLCALL RefusingCalloc(size_t nmemb, size_t size)
+{
+    return RefuseMemory() ? NULL : refusing_memory.calloc_func(nmemb, size);
+}
+
+static void *SDLCALL RefusingRealloc(void *mem, size_t size)
+{
+    return RefuseMemory() ? NULL : refusing_memory.realloc_func(mem, size);
+}
+
+typedef struct
+{
+    void *mem;
+    char error[32];
+} OutOfMemoryResults;
+
+static int SDLCALL AllocateWithoutMemory(void *data)
+{
+    OutOfMemoryResults *results = (OutOfMemoryResults *)data;
+
+    /* Like a thread that has not used SDL yet */
+    SDL_CleanupTLS();
+
+    SDL_zero(refusing_memory);
+    refusing_memory.thread = SDL_GetCurrentThreadID();
+    SDL_GetMemoryFunctions(&refusing_memory.malloc_func, &refusing_memory.calloc_func, &refusing_memory.realloc_func, &refusing_memory.free_func);
+    SDL_SetMemoryFunctions(RefusingMalloc, RefusingCalloc, RefusingRealloc, refusing_memory.free_func);
+    results->mem = SDL_malloc(16);
+    SDL_strlcpy(results->error, SDL_GetError(), sizeof(results->error));
+    SDL_SetMemoryFunctions(refusing_memory.malloc_func, refusing_memory.calloc_func, refusing_memory.realloc_func, refusing_memory.free_func);
+    return 0;
+}
+
+/**
+ * Running out of memory in a thread that has no thread-local storage yet
+ */
+static int SDLCALL thread_firstErrorOutOfMemory(void *arg)
+{
+    OutOfMemoryResults results;
+
+    SDL_zero(results);
+    if (!RunInThread(AllocateWithoutMemory, &results)) {
+        return TEST_SKIPPED;
+    }
+    SDLTest_AssertCheck(results.mem == NULL, "Check result of SDL_malloc(), expected: NULL, got: %p", results.mem);
+    SDLTest_AssertCheck(SDL_strcmp(results.error, "Out of memory") == 0, "Check error, expected: 'Out of memory', got: '%s'", results.error);
+    SDLTest_AssertCheck(refusing_memory.refused < 10, "Check number of attempts to get memory, expected: <10, got: %d", refusing_memory.refused);
+    SDL_free(results.mem);
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Thread test cases */
@@ -251,12 +326,17 @@ static const SDLTest_TestCaseReference threadTestTLSDestructorUsesSDL = {
     thread_tlsDestructorUsesSDL, "thread_tlsDestructorUsesSDL", "Use the error message and the thread name in a TLS destructor", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference threadTestFirstErrorOutOfMemory = {
+    thread_firstErrorOutOfMemory, "thread_firstErrorOutOfMemory", "Run out of memory in a thread without thread-local storage", TEST_ENABLED
+};
+
 /* Sequence of Thread test cases */
 static const SDLTest_TestCaseReference *threadTests[] = {
     &threadTestTLSDestroyedValue,
     &threadTestTLSDestructorSetsValue,
     &threadTestTLSDestructorSetsManyValues,
     &threadTestTLSDestructorUsesSDL,
+    &threadTestFirstErrorOutOfMemory,
     NULL
 };
 

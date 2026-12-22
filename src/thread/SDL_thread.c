@@ -54,14 +54,11 @@ void *SDL_GetTLS(SDL_TLSID *id)
     return storage->array[storage_index].data;
 }
 
-bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback destructor)
+// This doesn't set an error if it fails, because SDL_GetErrBuf() needs it to do that
+static bool SDL_SetTLSWithoutError(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback destructor)
 {
     SDL_TLSData *storage;
     int storage_index;
-
-    CHECK_PARAM(id == NULL) {
-        return SDL_InvalidParamError("id");
-    }
 
     /* Make sure TLS is initialized.
      * There's a race condition here if you are calling this from non-SDL threads
@@ -97,9 +94,16 @@ bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback dest
         unsigned int i, oldlimit, newlimit;
         SDL_TLSData *new_storage;
 
+        /* Get the original memory functions for the storage, like for the error buffer that
+         * is stored in it. They work even if the ones of the app have no memory left.
+         */
+        SDL_realloc_func realloc_func;
+        SDL_free_func free_func;
+        SDL_GetOriginalMemoryFunctions(NULL, NULL, &realloc_func, &free_func);
+
         oldlimit = storage ? storage->limit : 0;
         newlimit = (storage_index + TLS_ALLOC_CHUNKSIZE);
-        new_storage = (SDL_TLSData *)SDL_realloc(storage, sizeof(*storage) + newlimit * sizeof(storage->array[0]));
+        new_storage = (SDL_TLSData *)realloc_func(storage, sizeof(*storage) + newlimit * sizeof(storage->array[0]));
         if (!new_storage) {
             return false;
         }
@@ -110,7 +114,7 @@ bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback dest
             storage->array[i].destructor = NULL;
         }
         if (!SDL_SYS_SetTLSData(storage)) {
-            SDL_free(storage);
+            free_func(storage);
             return false;
         }
         SDL_AtomicIncRef(&SDL_tls_allocated);
@@ -118,6 +122,18 @@ bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback dest
 
     storage->array[storage_index].data = SDL_const_cast(void *, value);
     storage->array[storage_index].destructor = destructor;
+    return true;
+}
+
+bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback destructor)
+{
+    CHECK_PARAM(id == NULL) {
+        return SDL_InvalidParamError("id");
+    }
+
+    if (!SDL_SetTLSWithoutError(id, value, destructor)) {
+        return SDL_OutOfMemory();
+    }
     return true;
 }
 
@@ -154,8 +170,11 @@ void SDL_CleanupTLS(void)
 
     // Cleanup the storage for the current thread
     if (storage) {
+        SDL_free_func free_func;
+        SDL_GetOriginalMemoryFunctions(NULL, NULL, NULL, &free_func);
+
         SDL_SYS_SetTLSData(NULL);
-        SDL_free(storage);
+        free_func(storage);
         (void)SDL_AtomicDecRef(&SDL_tls_allocated);
     }
 }
@@ -187,12 +206,16 @@ typedef struct SDL_TLSEntry
 } SDL_TLSEntry;
 
 static SDL_Mutex *SDL_generic_TLS_mutex;
+static bool SDL_generic_TLS_creating_mutex;
 static SDL_TLSEntry *SDL_generic_TLS;
 
 void SDL_Generic_InitTLSData(void)
 {
-    if (!SDL_generic_TLS_mutex) {
+    if (!SDL_generic_TLS_mutex && !SDL_generic_TLS_creating_mutex) {
+        // If this fails it sets an error, and that needs thread-local storage
+        SDL_generic_TLS_creating_mutex = true;
         SDL_generic_TLS_mutex = SDL_CreateMutex();
+        SDL_generic_TLS_creating_mutex = false;
     }
 }
 
@@ -220,6 +243,15 @@ bool SDL_Generic_SetTLSData(SDL_TLSData *data)
     SDL_TLSEntry *prev, *entry;
     bool result = true;
 
+    if (SDL_generic_TLS_creating_mutex) {
+        // Don't store an error buffer here, the caller may be about to store another one
+        return false;
+    }
+
+    SDL_malloc_func malloc_func;
+    SDL_free_func free_func;
+    SDL_GetOriginalMemoryFunctions(&malloc_func, NULL, NULL, &free_func);
+
     SDL_LockMutex(SDL_generic_TLS_mutex);
     prev = NULL;
     for (entry = SDL_generic_TLS; entry; entry = entry->next) {
@@ -232,14 +264,14 @@ bool SDL_Generic_SetTLSData(SDL_TLSData *data)
                 } else {
                     SDL_generic_TLS = entry->next;
                 }
-                SDL_free(entry);
+                free_func(entry);
             }
             break;
         }
         prev = entry;
     }
     if (!entry && data) {
-        entry = (SDL_TLSEntry *)SDL_malloc(sizeof(*entry));
+        entry = (SDL_TLSEntry *)malloc_func(sizeof(*entry));
         if (entry) {
             entry->thread = thread;
             entry->storage = data;
@@ -261,11 +293,14 @@ void SDL_Generic_QuitTLSData(void)
     // This should have been cleaned up by the time we get here
     SDL_assert(!SDL_generic_TLS);
     if (SDL_generic_TLS) {
+        SDL_free_func free_func;
+        SDL_GetOriginalMemoryFunctions(NULL, NULL, NULL, &free_func);
+
         SDL_LockMutex(SDL_generic_TLS_mutex);
         for (entry = SDL_generic_TLS; entry; ) {
             SDL_TLSEntry *next = entry->next;
-            SDL_free(entry->storage);
-            SDL_free(entry);
+            free_func(entry->storage);
+            free_func(entry);
             entry = next;
         }
         SDL_generic_TLS = NULL;
@@ -334,7 +369,10 @@ SDL_error *SDL_GetErrBuf(bool create)
         SDL_zerop(errbuf);
         errbuf->realloc_func = realloc_func;
         errbuf->free_func = free_func;
-        SDL_SetTLS(&tls_errbuf, errbuf, SDL_FreeErrBuf);
+        if (!SDL_SetTLSWithoutError(&tls_errbuf, errbuf, SDL_FreeErrBuf)) {
+            free_func(errbuf);
+            return SDL_GetStaticErrBuf();
+        }
     }
     return errbuf;
 #endif // SDL_THREADS_DISABLED

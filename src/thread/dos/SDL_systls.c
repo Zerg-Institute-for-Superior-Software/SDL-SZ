@@ -50,7 +50,7 @@ bool SDL_SYS_SetTLSData(SDL_TLSData *data)
 {
     int tid = DOS_GetCurrentThreadID();
     if (tid < 1 || tid > DOS_MAX_THREADS) {
-        return SDL_SetError("Invalid thread ID for TLS");
+        return false;
     }
     tls_data[tid - 1] = data;
     return true;

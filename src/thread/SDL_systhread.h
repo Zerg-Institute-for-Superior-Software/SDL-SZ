@@ -61,6 +61,7 @@ extern void SDL_SYS_InitTLSData(void);
 extern SDL_TLSData *SDL_SYS_GetTLSData(void);
 
 // Set the thread local storage for this thread
+// Return false if this fails. Do NOT call SDL_SetError in this case, as the error message is stored there.
 extern bool SDL_SYS_SetTLSData(SDL_TLSData *data);
 
 // Quit the global TLS data
