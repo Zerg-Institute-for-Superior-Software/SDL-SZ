@@ -127,17 +127,23 @@ bool SDL_TimeToDateTime(SDL_Time ticks, SDL_DateTime *dt, bool localTime)
         return SDL_InvalidParamError("dt");
     }
 
+    // Round towards the past, the remainders must not be negative for times before 1970.
+    Sint64 seconds = SDL_NS_TO_SECONDS(ticks);
     int rem_ns = (int)(ticks % SDL_NS_PER_SECOND);
     if (rem_ns < 0) {
-        // Prevent rounding errors if the remaining nanoseconds are less than one unit of system time.
-        ticks -= SDL_NS_PER_SECOND;
+        --seconds;
         rem_ns += SDL_NS_PER_SECOND;
     }
 
-    const int days = (int)(SDL_NS_TO_SECONDS(ticks) / SDL_SECONDS_PER_DAY);
+    int days = (int)(seconds / SDL_SECONDS_PER_DAY);
+    int rem = (int)(seconds % SDL_SECONDS_PER_DAY);
+    if (rem < 0) {
+        --days;
+        rem += SDL_SECONDS_PER_DAY;
+    }
+
     civil_from_days(days, &dt->year, &dt->month, &dt->day);
 
-    int rem = (int)(SDL_NS_TO_SECONDS(ticks) - (days * SDL_SECONDS_PER_DAY));
     dt->hour = rem / (60 * 60);
     rem -= dt->hour * 60 * 60;
     dt->minute = rem / 60;

@@ -32,3 +32,12 @@ if(SDL_SENSOR)
             data
     )
 endif()
+
+add_n3ds_regression_test(time
+    SOURCES
+        regress_n3ds_time.c
+        "${SDL3_SOURCE_DIR}/src/time/n3ds/SDL_systime.c"
+    DEFINITIONS SDL_TIME_N3DS=1
+    CASES
+        to_date_time
+)

@@ -19,10 +19,35 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+typedef Uint8 u8;
 typedef Sint16 s16;
+typedef Uint64 u64;
 typedef Sint32 Result;
 
-#define R_FAILED(result) ((result) < 0)
+#define R_SUCCEEDED(result) ((result) >= 0)
+#define R_FAILED(result)    ((result) < 0)
+
+/* The system settings and the clock */
+
+#define CFG_LANGUAGE_EN 1
+
+static inline Result cfguInit(void) { return 0; }
+static inline void cfguExit(void) {}
+
+static inline Result CFGU_GetSystemLanguage(u8 *language)
+{
+    *language = CFG_LANGUAGE_EN;
+    return 0;
+}
+
+static inline Result CFGU_GetRegionCanadaUSA(u8 *value)
+{
+    *value = 0;
+    return 0;
+}
+
+/* In milliseconds since 1900, this is January 1, 2000 */
+static inline u64 osGetTime(void) { return SDL_UINT64_C(3155673600000); }
 
 /* The user's input */
 
