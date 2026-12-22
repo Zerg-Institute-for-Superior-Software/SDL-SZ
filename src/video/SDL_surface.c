@@ -2185,7 +2185,8 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
             int converted_colorkey = 0;
 
             // Create a dummy surface to get the colorkey converted
-            tmp = SDL_CreateSurfaceUninitialized(1, 1, surface->format);
+            // SDL_FillSurfaceRect() doesn't support all indexed formats, but the index means the same in all of them
+            tmp = SDL_CreateSurfaceUninitialized(1, 1, SDL_ISPIXELFORMAT_INDEXED(surface->format) ? SDL_PIXELFORMAT_INDEX8 : surface->format);
             if (!tmp) {
                 goto error;
             }
