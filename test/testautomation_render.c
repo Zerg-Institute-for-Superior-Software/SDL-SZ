@@ -6568,6 +6568,36 @@ static int SDLCALL render_testReadPixelsOutsideOutput(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that SDL_FlushRenderer() fails for renderers that can't be used
+ *
+ * \sa SDL_FlushRenderer
+ */
+static int SDLCALL render_testFlushInvalidRenderer(void *arg)
+{
+    SDL_Window *software_window;
+    SDL_Renderer *software = createWindowRenderer(64, 48, &software_window);
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+
+    /* The renderer still has to be destroyed, but all other functions return an error */
+    SDL_DestroyWindow(software_window);
+    SDL_ClearError();
+    SDLTest_AssertCheck(!SDL_RenderClear(software) && *SDL_GetError(), "Verify that SDL_RenderClear() fails after the window was destroyed: %s", SDL_GetError());
+    SDL_ClearError();
+    SDLTest_AssertCheck(!SDL_FlushRenderer(software) && *SDL_GetError(), "Verify that SDL_FlushRenderer() fails after the window was destroyed: %s", SDL_GetError());
+    SDL_DestroyRenderer(software);
+
+    SDL_ClearError();
+    SDLTest_AssertCheck(!SDL_FlushRenderer(NULL) && *SDL_GetError(), "Verify that SDL_FlushRenderer() fails for NULL: %s", SDL_GetError());
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -6835,6 +6865,10 @@ static const SDLTest_TestCaseReference renderTestReadPixelsOutsideOutput = {
     render_testReadPixelsOutsideOutput, "render_testReadPixelsOutsideOutput", "Tests SDL_RenderReadPixels with a viewport that isn't inside of the output", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestFlushInvalidRenderer = {
+    render_testFlushInvalidRenderer, "render_testFlushInvalidRenderer", "Tests SDL_FlushRenderer with renderers that can't be used", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -6915,6 +6949,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestTriangleTexelEdges,
     &renderTestSoftwareRotatedFlip,
     &renderTestReadPixelsOutsideOutput,
+    &renderTestFlushInvalidRenderer,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

@@ -385,6 +385,8 @@ static bool FlushRenderCommandsIfGPURenderStateNeeded(SDL_GPURenderState *state)
 
 bool SDL_FlushRenderer(SDL_Renderer *renderer)
 {
+    CHECK_RENDERER_MAGIC(renderer, false);
+
     if (!FlushRenderCommands(renderer)) {
         return false;
     }
