@@ -11,4 +11,5 @@ add_sdl_regression_test(x11keyboard
         preedit_after_input_method_quit
         preedit_insert_text
         preedit_delete_text
+        preedit_text_with_less_feedback
 )

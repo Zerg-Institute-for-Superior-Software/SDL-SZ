@@ -704,7 +704,9 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
         SDL_assert(!text->encoding_is_wchar);
 
         // The text length isn't calculated as directed by the spec, recalculate it now
+        size_t feedback_count = text->feedback ? text->length : 0;
         text->length = SDL_utf8strlen(text->string.multi_byte);
+        feedback_count = SDL_min(feedback_count, text->length);
 
         size_t string_size = SDL_strlen(text->string.multi_byte);
         size_t size = string_size + 1;
@@ -733,11 +735,10 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
             if (pre_size > 0) {
                 SDL_memcpy(&feedback[0], data->preedit_feedback, pre_size * sizeof(*feedback));
             }
-            if (text->feedback) {
-                SDL_memcpy(&feedback[pre_size], text->feedback, text->length * sizeof(*feedback));
-            } else {
-                SDL_memset(&feedback[pre_size], 0, text->length * sizeof(*feedback));
+            if (feedback_count > 0) {
+                SDL_memcpy(&feedback[pre_size], text->feedback, feedback_count * sizeof(*feedback));
             }
+            SDL_memset(&feedback[pre_size + feedback_count], 0, (text->length - feedback_count) * sizeof(*feedback));
             if (post_size > 0) {
                 SDL_memcpy(&feedback[pre_size + text->length], &data->preedit_feedback[pre_size], post_size * sizeof(*feedback));
             }

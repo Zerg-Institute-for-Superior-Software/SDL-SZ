@@ -208,6 +208,25 @@ static void preedit_delete_text(void)
     EndComposition();
 }
 
+/* Xlib passes on as many items as the input method sends. */
+static void preedit_text_with_less_feedback(void)
+{
+    /* What comes after the first item isn't part of the array */
+    const XIMFeedback underline[] = { XIMUnderline, XIMReverse, XIMReverse };
+    const XIMFeedback reverse[] = { XIMReverse, XIMReverse, XIMReverse };
+
+    StartComposition();
+    DrawText(0, 0, 3, "abc", underline, 1);
+    CHECK_EDITING("abc", 3, 0);
+    DrawText(0, 3, 3, HIRAGANA_A HIRAGANA_I HIRAGANA_U, reverse, 1);
+    CHECK_EDITING(HIRAGANA_A HIRAGANA_I HIRAGANA_U, 0, 1);
+
+    /* More items than characters */
+    DrawText(1, 1, 3, "d", reverse, 3);
+    CHECK_EDITING(HIRAGANA_A "d" HIRAGANA_U, 0, 2);
+    EndComposition();
+}
+
 static const RegressionCase cases[] = {
     { "preedit_empty_text", preedit_empty_text },
     { "preedit_highlight_only", preedit_highlight_only },
@@ -215,6 +234,7 @@ static const RegressionCase cases[] = {
     { "preedit_after_input_method_quit", preedit_after_input_method_quit },
     { "preedit_insert_text", preedit_insert_text },
     { "preedit_delete_text", preedit_delete_text },
+    { "preedit_text_with_less_feedback", preedit_text_with_less_feedback },
     { NULL, NULL }
 };
 
