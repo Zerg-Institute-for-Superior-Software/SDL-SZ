@@ -1365,8 +1365,16 @@ static DBusHandlerResult MenuHandleEvent(SDL_DBusContext *ctx, SDL_ListNode *men
     Uint32 id;
 
     ctx->message_iter_init(msg, &args);
+    if (ctx->message_iter_get_arg_type(&args) != DBUS_TYPE_INT32) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+
     ctx->message_iter_get_basic(&args, &id);
     ctx->message_iter_next(&args);
+    if (ctx->message_iter_get_arg_type(&args) != DBUS_TYPE_STRING) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+
     ctx->message_iter_get_basic(&args, &event_id);
 
     item = NULL;

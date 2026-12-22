@@ -25,6 +25,7 @@
 
 #define WATCHER_NAME   "org.kde.StatusNotifierWatcher"
 #define ITEM_PATH      "/StatusNotifierItem"
+#define ITEM_INTERFACE "org.kde.StatusNotifierItem"
 #define MENU_PATH      "/StatusNotifierItem/menu"
 #define MENU_INTERFACE "com.canonical.dbusmenu"
 
@@ -283,6 +284,36 @@ static int find_item(const Layout *layout, const char *label)
     return -1;
 }
 
+/* Appends the ID, name, data and time of an event */
+static void append_click(DBusMessageIter *iter, dbus_int32_t id)
+{
+    const char *name = "clicked";
+    const dbus_int32_t data = 0;
+    const dbus_uint32_t timestamp = 0;
+    DBusMessageIter variant;
+
+    dbus_message_iter_append_basic(iter, DBUS_TYPE_INT32, &id);
+    dbus_message_iter_append_basic(iter, DBUS_TYPE_STRING, &name);
+    dbus_message_iter_open_container(iter, DBUS_TYPE_VARIANT, "i", &variant);
+    dbus_message_iter_append_basic(&variant, DBUS_TYPE_INT32, &data);
+    dbus_message_iter_close_container(iter, &variant);
+    dbus_message_iter_append_basic(iter, DBUS_TYPE_UINT32, &timestamp);
+}
+
+/* The user selects a menu item */
+static void click_item(dbus_int32_t id)
+{
+    DBusMessage *call = new_call(MENU_PATH, MENU_INTERFACE, "Event");
+    DBusMessage *reply;
+    DBusMessageIter iter;
+
+    dbus_message_iter_init_append(call, &iter);
+    append_click(&iter, id);
+    reply = send_call(call);
+    CHECK(!is_error(reply));
+    dbus_message_unref(reply);
+}
+
 /* The application */
 
 static SDL_Tray *create_tray(void)
@@ -312,6 +343,12 @@ static SDL_TrayEntry *add_entry(SDL_TrayMenu *menu, const char *label, SDL_TrayE
     SDL_TrayEntry *entry = SDL_InsertTrayEntryAt(menu, -1, label, flags);
     REQUIRE(entry != NULL);
     return entry;
+}
+
+static void SDLCALL count_click(void *userdata, SDL_TrayEntry *entry)
+{
+    (void)entry;
+    ++*(int *)userdata;
 }
 
 static void remove_first_submenu_entry(void)
@@ -440,10 +477,100 @@ static void quit_with_tray_and_notification(void)
     StopTestService();
 }
 
+/* Calls a method with an argument for each character of the signature. The integers are no valid pointers. */
+static DBusMessage *call_with_signature(const char *path, const char *interface_name, const char *method, const char *signature, const char *text)
+{
+    const dbus_int32_t number = 1;
+    const dbus_int64_t large_number = 1;
+    DBusMessage *call = new_call(path, interface_name, method);
+
+    for (; *signature; ++signature) {
+        const void *value = (*signature == DBUS_TYPE_STRING) ? (const void *)&text : (*signature == DBUS_TYPE_INT64) ? (const void *)&large_number : (const void *)&number;
+        REQUIRE(dbus_message_append_args(call, *signature, value, DBUS_TYPE_INVALID));
+    }
+    return send_call(call);
+}
+
+static void check_wrong_signatures(const char *path, const char *interface_name, const char *method, const char *text, const char *const *signatures)
+{
+    for (; *signatures; ++signatures) {
+        DBusMessage *reply = call_with_signature(path, interface_name, method, *signatures, text);
+        CHECK(is_error(reply));
+        if (!is_error(reply)) {
+            printf("%s accepted the signature '%s'\n", method, *signatures);
+        }
+        dbus_message_unref(reply);
+    }
+}
+
+/* Every program on the bus can call these methods, and libdbus doesn't check the arguments of a call */
+static void event_with_wrong_types(void)
+{
+    static const char *const signatures[] = { "", "i", "s", "ii", "si", "xs", "ix", NULL };
+    SDL_Tray *tray = create_tray();
+    SDL_TrayEntry *entry = add_entry(SDL_GetTrayMenu(tray), "Entry", SDL_TRAYENTRY_BUTTON);
+    Layout layout;
+    int clicks = 0;
+
+    SDL_SetTrayEntryCallback(entry, count_click, &clicks);
+    REQUIRE(get_layout(0, &layout));
+    CHECK_INT(layout.items[1].id, 1);
+
+    check_wrong_signatures(MENU_PATH, MENU_INTERFACE, "Event", "clicked", signatures);
+    CHECK_INT(clicks, 0);
+    click_item(1);
+    CHECK_INT(clicks, 1);
+
+    destroy_tray(tray);
+}
+
+static void item_get_with_wrong_types(void)
+{
+    static const char *const signatures[] = { "", "s", "i", "si", "ii", "sx", NULL };
+    SDL_Tray *tray = create_tray();
+    DBusMessage *call, *reply;
+    DBusMessageIter iter, value;
+    const char *interface_name = ITEM_INTERFACE;
+    const char *property = "Category";
+    char category[32];
+
+    check_wrong_signatures(ITEM_PATH, DBUS_INTERFACE_PROPERTIES, "Get", "Category", signatures);
+
+    call = new_call(ITEM_PATH, DBUS_INTERFACE_PROPERTIES, "Get");
+    dbus_message_append_args(call, DBUS_TYPE_STRING, &interface_name, DBUS_TYPE_STRING, &property, DBUS_TYPE_INVALID);
+    reply = send_call(call);
+    REQUIRE(dbus_message_has_signature(reply, "v"));
+    dbus_message_iter_init(reply, &iter);
+    dbus_message_iter_recurse(&iter, &value);
+    read_string(&value, category, sizeof(category));
+    CHECK(SDL_strcmp(category, "ApplicationStatus") == 0);
+    dbus_message_unref(reply);
+
+    destroy_tray(tray);
+}
+
+static void item_get_all_with_wrong_types(void)
+{
+    static const char *const signatures[] = { "", "i", "x", NULL };
+    SDL_Tray *tray = create_tray();
+    DBusMessage *reply;
+
+    check_wrong_signatures(ITEM_PATH, DBUS_INTERFACE_PROPERTIES, "GetAll", ITEM_INTERFACE, signatures);
+
+    reply = call_with_signature(ITEM_PATH, DBUS_INTERFACE_PROPERTIES, "GetAll", "s", ITEM_INTERFACE);
+    CHECK(dbus_message_has_signature(reply, "a{sv}"));
+    dbus_message_unref(reply);
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
     { "quit_with_tray_and_notification", quit_with_tray_and_notification },
+    { "event_with_wrong_types", event_with_wrong_types },
+    { "item_get_with_wrong_types", item_get_with_wrong_types },
+    { "item_get_all_with_wrong_types", item_get_all_with_wrong_types },
     { NULL, NULL }
 };
 

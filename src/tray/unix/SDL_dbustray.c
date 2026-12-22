@@ -216,6 +216,9 @@ static DBusHandlerResult TrayHandleGetAllProps(SDL_Tray *tray, SDL_TrayDBus *tra
 
     empty = "";
     driver->dbus->message_iter_init(msg, &iter);
+    if (driver->dbus->message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
     driver->dbus->message_iter_get_basic(&iter, &interface);
     reply = driver->dbus->message_new_method_return(msg);
     driver->dbus->message_iter_init_append(reply, &iter);
@@ -356,8 +359,14 @@ static DBusHandlerResult TrayHandleGetProp(SDL_Tray *tray, SDL_TrayDBus *tray_db
 
     empty = "";
     driver->dbus->message_iter_init(msg, &iter);
+    if (driver->dbus->message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
     driver->dbus->message_iter_get_basic(&iter, &interface);
     driver->dbus->message_iter_next(&iter);
+    if (driver->dbus->message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
     driver->dbus->message_iter_get_basic(&iter, &property);
 
     reply = driver->dbus->message_new_method_return(msg);

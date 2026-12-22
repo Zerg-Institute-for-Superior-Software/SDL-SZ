@@ -17,4 +17,7 @@ add_sdl_regression_test(dbus/tray
         remove_first_submenu_entry
         notification_outlives_tray
         quit_with_tray_and_notification
+        event_with_wrong_types
+        item_get_with_wrong_types
+        item_get_all_with_wrong_types
 )
