@@ -445,6 +445,10 @@ static BOOL CALLBACK EnumDevObjectsCallback(LPCDIDEVICEOBJECTINSTANCE pDeviceObj
     input_t *in = &joystick->hwdata->Inputs[joystick->hwdata->NumInputs];
 
     if (pDeviceObject->dwType & DIDFT_BUTTON) {
+        // DIJOYSTATE2.rgbButtons only has room for 128 buttons, ignore any beyond that.
+        if (joystick->nbuttons >= 128) {
+            return DIENUM_CONTINUE;
+        }
         in->type = BUTTON;
         in->num = (Uint8)joystick->nbuttons;
         in->ofs = DIJOFS_BUTTON(in->num);

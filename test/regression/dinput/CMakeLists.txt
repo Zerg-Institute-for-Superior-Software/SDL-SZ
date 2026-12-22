@@ -10,4 +10,5 @@ add_sdl_regression_test(dinput
         open_haptic_next_to_hidapi
         effects_are_released
         more_than_two_sliders
+        more_than_128_buttons
 )

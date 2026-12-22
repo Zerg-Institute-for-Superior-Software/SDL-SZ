@@ -176,10 +176,60 @@ static void more_than_two_sliders(void)
     SDL_Quit();
 }
 
+static int CountPressedButtons(SDL_Joystick *joystick)
+{
+    int i, count = 0;
+
+    for (i = 0; i < SDL_GetNumJoystickButtons(joystick); ++i) {
+        if (SDL_GetJoystickButton(joystick, i)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+static void CheckButtons(int expected)
+{
+    SDL_Joystick *joystick = OpenWheel();
+
+    CHECK_INT(SDL_GetNumJoystickButtons(joystick), expected);
+    CHECK_INT(SDL_GetNumJoystickAxes(joystick), 2);
+    SDL_UpdateJoysticks();  /* The first update is always done without the buffered data */
+    CHECK_INT(CountPressedButtons(joystick), 0);
+
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_BUTTON(expected - 1), 0x80);
+    FakeDInput_SetValue(&fake_wheel, FIELD_OFFSET(DIJOYSTATE2, lVX), 0x80);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickButton(joystick, expected - 1));
+    CHECK_INT(CountPressedButtons(joystick), 1);
+
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_BUTTON(expected - 1), 0);
+    FakeDInput_SetValue(&fake_wheel, FIELD_OFFSET(DIJOYSTATE2, lVX), 0);
+    SDL_UpdateJoysticks();
+    CHECK_INT(CountPressedButtons(joystick), 0);
+    SDL_CloseJoystick(joystick);
+}
+
+/* DIJOYSTATE2 has 128 buttons, and the velocity of the axes after them */
+static void more_than_128_buttons(void)
+{
+    InitJoysticks(SDL_INIT_JOYSTICK);
+    for (fake_wheel.num_buttons = 127; fake_wheel.num_buttons <= 129; ++fake_wheel.num_buttons) {
+        const int expected = SDL_min(fake_wheel.num_buttons, 128);
+
+        fake_wheel.polled = false;
+        CheckButtons(expected);
+        fake_wheel.polled = true;
+        CheckButtons(expected);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "open_haptic_next_to_hidapi", open_haptic_next_to_hidapi },
     { "effects_are_released", effects_are_released },
     { "more_than_two_sliders", more_than_two_sliders },
+    { "more_than_128_buttons", more_than_128_buttons },
     { NULL, NULL }
 };
 
