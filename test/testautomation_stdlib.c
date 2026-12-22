@@ -1755,6 +1755,69 @@ static int SDLCALL stdlib_StepUTF8Maximum(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_StepBackUTF8 with valid and invalid strings
+ */
+static int SDLCALL stdlib_StepBackUTF8(void *arg)
+{
+    const Uint32 invalid = SDL_INVALID_UNICODE_CODEPOINT;
+    const struct {
+        const char *text;
+        Uint32 codepoints[7];
+    } inputs[] = {
+        { "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80", { 'a', 0xE9, 0x20AC, 0x1F600 } },
+        { "a\x80", { 'a', invalid } },
+        { "\xC3\xA9\x80", { 0xE9, invalid } },
+        { "\xF0\x9F\x98\x80\x80\x80", { 0x1F600, invalid, invalid } },
+        { "\x80\x80\x80\x80\x80\x80", { invalid, invalid, invalid, invalid, invalid, invalid } },
+        { "ab\xF0\x9F\x98", { 'a', 'b', invalid, invalid, invalid } },
+        { "\xE2\x82z", { invalid, invalid, 'z' } },
+        { "\xC0\x80", { invalid, invalid } },
+        { "\xED\xA0\x80", { invalid, invalid, invalid } }
+    };
+    const char with_null[] = { 'a', '\0', '\x80' };
+    const char *ptr;
+    Uint32 codepoint;
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *text = inputs[i].text;
+        size_t offsets[SDL_arraysize(inputs[i].codepoints)];
+        int count = 0;
+        int j;
+
+        /* Going forward gives the same codepoints and says where they are */
+        ptr = text;
+        while (inputs[i].codepoints[count]) {
+            offsets[count] = ptr - text;
+            codepoint = SDL_StepUTF8(&ptr, NULL);
+            SDLTest_AssertCheck(codepoint == inputs[i].codepoints[count], "Check SDL_StepUTF8() for input %d, expected: 0x%X, got: 0x%X",
+                                (int)i, (unsigned int)inputs[i].codepoints[count], (unsigned int)codepoint);
+            ++count;
+        }
+        SDLTest_AssertCheck(*ptr == '\0', "Check that this is the end of the text");
+
+        ptr = text + SDL_strlen(text);
+        for (j = count - 1; j >= 0; --j) {
+            codepoint = SDL_StepBackUTF8(text, &ptr);
+            SDLTest_AssertCheck(codepoint == inputs[i].codepoints[j], "Check SDL_StepBackUTF8() for input %d, expected: 0x%X, got: 0x%X",
+                                (int)i, (unsigned int)inputs[i].codepoints[j], (unsigned int)codepoint);
+            SDLTest_AssertCheck(ptr == text + offsets[j], "Check offset, expected: %d, got: %d", (int)offsets[j], (int)(ptr - text));
+        }
+
+        codepoint = SDL_StepBackUTF8(text, &ptr);
+        SDLTest_AssertCheck(codepoint == 0, "Check SDL_StepBackUTF8() at the start of the text, expected: 0, got: 0x%X", (unsigned int)codepoint);
+        SDLTest_AssertCheck(ptr == text, "Check that the pointer didn't change");
+    }
+
+    ptr = with_null + sizeof(with_null);
+    codepoint = SDL_StepBackUTF8(with_null, &ptr);
+    SDLTest_AssertCheck(codepoint == invalid, "Check invalid byte after a null character, expected: 0x%X, got: 0x%X", (unsigned int)invalid, (unsigned int)codepoint);
+    SDLTest_AssertCheck(ptr == with_null + 2, "Check offset, expected: 2, got: %d", (int)(ptr - with_null));
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -1838,6 +1901,10 @@ static const SDLTest_TestCaseReference stdlibTest_StepUTF8Maximum = {
     stdlib_StepUTF8Maximum, "stdlib_StepUTF8Maximum", "Call to SDL_StepUTF8 with codepoints around the largest one", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_StepBackUTF8 = {
+    stdlib_StepBackUTF8, "stdlib_StepBackUTF8", "Call to SDL_StepBackUTF8 with valid and invalid strings", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -1860,6 +1927,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_itoaSmallestNumber,
     &stdlibTest_utf8strlcpy,
     &stdlibTest_StepUTF8Maximum,
+    &stdlibTest_StepBackUTF8,
     NULL
 };
 

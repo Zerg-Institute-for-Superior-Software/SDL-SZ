@@ -274,17 +274,23 @@ Uint32 SDL_StepBackUTF8(const char *start, const char **pstr)
     }
 
     // Step back over the previous UTF-8 character
-    const char *str = *pstr;
+    const char *end = *pstr;
+    const char *str = end;
     do {
         if (str == start) {
             break;
         }
         --str;
-    } while ((*str & 0xC0) == 0x80);
+    } while (((*str & 0xC0) == 0x80) && ((end - str) < 4));  // 4 == max codepoint size.
 
-    size_t length = (*pstr - str);
+    size_t length = (end - str);
     *pstr = str;
-    return StepUTF8(&str, length);
+    const Uint32 result = StepUTF8(&str, length);
+    if ((length > 1) && (str != end)) {  // The last byte isn't part of a valid sequence.
+        *pstr = end - 1;
+        return SDL_INVALID_UNICODE_CODEPOINT;
+    }
+    return result;
 }
 
 #if (SDL_SIZEOF_WCHAR_T == 2)
