@@ -1314,6 +1314,11 @@ static void failed_memory_allocation(void)
     FailToAllocate("vkAllocateMemory");
 }
 
+static void failed_memory_mapping(void)
+{
+    FailToAllocate("vkMapMemory");
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1327,6 +1332,7 @@ static const RegressionCase cases[] = {
     { "cycled_blit", cycled_blit },
     { "blit_during_defragmentation", blit_during_defragmentation },
     { "failed_memory_allocation", failed_memory_allocation },
+    { "failed_memory_mapping", failed_memory_mapping },
     { NULL, NULL }
 };
 

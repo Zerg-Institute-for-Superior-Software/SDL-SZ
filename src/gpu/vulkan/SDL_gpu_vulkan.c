@@ -2007,6 +2007,12 @@ static Uint8 VULKAN_INTERNAL_AllocateMemory(
             VK_WHOLE_SIZE,
             0,
             (void **)&allocation->mapPointer);
+        if (result != VK_SUCCESS) {
+            VULKAN_INTERNAL_DeallocateMemory(
+                renderer,
+                allocator,
+                allocator->allocationCount - 1);
+        }
         CHECK_VULKAN_ERROR_AND_RETURN(result, vkMapMemory, 0);
     } else {
         allocation->mapPointer = NULL;
