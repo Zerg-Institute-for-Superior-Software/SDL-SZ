@@ -188,6 +188,38 @@ static int SDLCALL log_testHint(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that resetting SDL_HINT_LOGGING restores the default priorities
+ */
+static int SDLCALL log_testResetHint(void *arg)
+{
+    int count;
+
+    SDL_SetHint(SDL_HINT_LOGGING, "critical");
+    SDLTest_AssertPass("SDL_SetHint(SDL_HINT_LOGGING, \"critical\")");
+    EnableTestLog(&count);
+    SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_INFO, "test");
+    DisableTestLog();
+    SDLTest_AssertPass("SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_INFO, \"test\")");
+    SDLTest_AssertCheck(count == 0, "Check result value, expected: 0, got: %d", count);
+
+    SDL_ResetHint(SDL_HINT_LOGGING);
+    SDLTest_AssertPass("SDL_ResetHint(SDL_HINT_LOGGING)");
+    EnableTestLog(&count);
+    SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_INFO, "test");
+    DisableTestLog();
+    SDLTest_AssertPass("SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_INFO, \"test\")");
+    SDLTest_AssertCheck(count == 1, "Check result value, expected: 1, got: %d", count);
+
+    EnableTestLog(&count);
+    SDL_LogMessage(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_WARN, "test");
+    DisableTestLog();
+    SDLTest_AssertPass("SDL_LogMessage(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_WARN, \"test\")");
+    SDLTest_AssertCheck(count == 0, "Check result value, expected: 0, got: %d", count);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Log test cases */
@@ -195,9 +227,13 @@ static const SDLTest_TestCaseReference logTestHint = {
     log_testHint, "log_testHint", "Check SDL_HINT_LOGGING functionality", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference logTestResetHint = {
+    log_testResetHint, "log_testResetHint", "Check that resetting SDL_HINT_LOGGING restores the default priorities", TEST_ENABLED
+};
+
 /* Sequence of Log test cases */
 static const SDLTest_TestCaseReference *logTests[] = {
-    &logTestHint, NULL
+    &logTestHint, &logTestResetHint, NULL
 };
 
 /* Timer test suite (global) */

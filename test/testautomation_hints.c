@@ -271,6 +271,68 @@ static int SDLCALL hints_setHint(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that SDL_GetHint() returns the new value in a callback
+ */
+typedef struct {
+    int calls;
+    char newValue[16];
+    char currentValue[16];
+} HintQueryContext;
+
+static void SDLCALL hints_testHintQueried(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    HintQueryContext *context = (HintQueryContext *)userdata;
+    const char *value = SDL_GetHint(name);
+
+    ++context->calls;
+    SDL_strlcpy(context->newValue, hint ? hint : "NULL", sizeof(context->newValue));
+    SDL_strlcpy(context->currentValue, value ? value : "NULL", sizeof(context->currentValue));
+}
+
+static void hints_checkQuery(HintQueryContext *context, const char *expected)
+{
+    SDLTest_AssertCheck(context->calls == 1, "Callback was called %d times, expected 1", context->calls);
+    SDLTest_AssertCheck(SDL_strcmp(context->newValue, expected) == 0,
+        "Callback was called with \"%s\", expected \"%s\"", context->newValue, expected);
+    SDLTest_AssertCheck(SDL_strcmp(context->currentValue, expected) == 0,
+        "SDL_GetHint() returned \"%s\" in the callback, expected \"%s\"", context->currentValue, expected);
+    SDL_zerop(context);
+}
+
+static int SDLCALL hints_testCallbackGetHint(void *arg)
+{
+    const char *testHint = "SDL_AUTOMATED_TEST_QUERY_HINT";
+    HintQueryContext context;
+
+    SDL_zero(context);
+    SDL_AddHintCallback(testHint, hints_testHintQueried, &context);
+    SDLTest_AssertPass("Call to SDL_AddHintCallback()");
+    hints_checkQuery(&context, "NULL");
+
+    SDL_SetHint(testHint, "value");
+    SDLTest_AssertPass("Call to SDL_SetHint(\"value\")");
+    hints_checkQuery(&context, "value");
+
+    SDL_ResetHint(testHint);
+    SDLTest_AssertPass("Call to SDL_ResetHint()");
+    hints_checkQuery(&context, "NULL");
+
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), testHint, "environment", true);
+    SDL_SetHintWithPriority(testHint, "override", SDL_HINT_OVERRIDE);
+    SDLTest_AssertPass("Call to SDL_SetHintWithPriority(\"override\", SDL_HINT_OVERRIDE) with an environment variable");
+    hints_checkQuery(&context, "override");
+
+    SDL_ResetHint(testHint);
+    SDLTest_AssertPass("Call to SDL_ResetHint() with an environment variable");
+    hints_checkQuery(&context, "environment");
+
+    SDL_RemoveHintCallback(testHint, hints_testHintQueried, &context);
+    SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), testHint);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Hints test cases */
@@ -282,10 +344,15 @@ static const SDLTest_TestCaseReference hintsSetHint = {
     hints_setHint, "hints_setHint", "Call to SDL_SetHint", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference hintsTestCallbackGetHint = {
+    hints_testCallbackGetHint, "hints_testCallbackGetHint", "Call to SDL_GetHint from a callback", TEST_ENABLED
+};
+
 /* Sequence of Hints test cases */
 static const SDLTest_TestCaseReference *hintsTests[] = {
     &hintsGetHint,
     &hintsSetHint,
+    &hintsTestCallbackGetHint,
     NULL
 };
 
