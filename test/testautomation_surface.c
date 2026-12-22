@@ -4721,6 +4721,79 @@ static int SDLCALL surface_testLoadPNGSmallPalette(void *arg)
 }
 
 /**
+ * Tests that the data after an image in a stream can be read after loading the image
+ */
+static int SDLCALL surface_testLoadPNGStreamPosition(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_MJPG
+    };
+    static const JPEGLayout layout = { 20, 10, 3, { 2, 1, 1 }, { 2, 1, 1 } };
+    /* The loader reads small blocks, so the amount of data after the image matters */
+    static const int trailer_sizes[] = { 0, 1, 60, 1000 };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        SDL_Surface *surface = NULL;
+
+        if (formats[i] != SDL_PIXELFORMAT_MJPG) {
+            surface = SDL_CreateSurface(20, 10, formats[i]);
+            SDLTest_AssertCheck(surface != NULL, "Verify %s surface is not NULL", name);
+            if (surface == NULL) {
+                return TEST_ABORTED;
+            }
+            if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+                SDL_CreateSurfacePalette(surface);
+            }
+        }
+
+        for (j = 0; j < SDL_arraysize(trailer_sizes); ++j) {
+            SDL_IOStream *stream = SDL_IOFromDynamicMem();
+            Sint64 ends[2];
+            int wrong_bytes = 0;
+
+            /* Something else, two images, and more data */
+            SDL_WriteU32LE(stream, 0x12345678);
+            for (k = 0; k < SDL_arraysize(ends); ++k) {
+                if (surface != NULL) {
+                    CHECK_FUNC(SDL_SavePNG_IO, (surface, stream, false));
+                } else {
+                    const int size = WriteJPEG(&layout, jpeg_buffer, sizeof(jpeg_buffer));
+                    SDL_WriteIO(stream, jpeg_buffer, size);
+                }
+                ends[k] = SDL_TellIO(stream);
+            }
+            for (k = 0; k < trailer_sizes[j]; ++k) {
+                SDL_WriteU8(stream, (Uint8)(k + 1));
+            }
+
+            SDL_SeekIO(stream, 4, SDL_IO_SEEK_SET);
+            for (k = 0; k < SDL_arraysize(ends); ++k) {
+                SDL_Surface *loaded = (surface != NULL) ? SDL_LoadPNG_IO(stream, false) : SDL_LoadJPG_IO(stream, false);
+                const Sint64 position = SDL_TellIO(stream);
+                SDLTest_AssertCheck(loaded != NULL, "Verify that %s image %d can be loaded, %s", name, k, SDL_GetError());
+                SDLTest_AssertCheck(position == ends[k], "Verify position in the stream after %s image %d with %d bytes after both images, expected: %" SDL_PRIs64 ", got: %" SDL_PRIs64,
+                                    name, k, trailer_sizes[j], ends[k], position);
+                SDL_DestroySurface(loaded);
+            }
+            for (k = 0; k < trailer_sizes[j]; ++k) {
+                Uint8 value = 0;
+                if (!SDL_ReadU8(stream, &value) || value != (Uint8)(k + 1)) {
+                    ++wrong_bytes;
+                }
+            }
+            SDLTest_AssertCheck(wrong_bytes == 0, "Verify %d bytes after the %s images, expected: 0 wrong bytes, got: %d", trailer_sizes[j], name, wrong_bytes);
+            SDL_CloseIO(stream);
+        }
+
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7559,6 +7632,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadPNGSmallPalette = {
     surface_testLoadPNGSmallPalette, "surface_testLoadPNGSmallPalette", "Tests loading PNG files with a palette that has less than 256 colors.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadPNGStreamPosition = {
+    surface_testLoadPNGStreamPosition, "surface_testLoadPNGStreamPosition", "Tests that the data after an image in a stream can be read after loading the image.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7862,6 +7939,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadJPGReadError,
     &surfaceTestSavePNGWriteError,
     &surfaceTestLoadPNGSmallPalette,
+    &surfaceTestLoadPNGStreamPosition,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

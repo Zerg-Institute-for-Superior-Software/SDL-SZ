@@ -1665,9 +1665,12 @@ STBIDEF stbi_uc *stbi_load_from_memory_with_palette(stbi_uc const *buffer, int l
 
 STBIDEF stbi_uc *stbi_load_from_callbacks_with_palette(stbi_io_callbacks const *clbk, void *user, int *x, int *y, unsigned int *palette_buffer, int palette_buffer_len)
 {
+    stbi_uc *result;
     stbi__context s;
     stbi__start_callbacks(&s, (stbi_io_callbacks *)clbk, user);
-    return stbi__load_indexed(&s, x, y, palette_buffer, palette_buffer_len);
+    result = stbi__load_indexed(&s, x, y, palette_buffer, palette_buffer_len);
+    stbi__stop(&s);
+    return result;
 }
 
 #ifndef STBI_NO_GIF
@@ -5660,10 +5663,6 @@ static int stbi__parse_png_file(stbi__png *z, int scan, int req_comp, unsigned i
             STBI_FREE(z->expanded); z->expanded = NULL;
             // end of PNG chunk, read and skip CRC
             stbi__get32be(s);
-            if (s->io.skip && s->img_buffer_end > s->img_buffer) {
-               // rewind the additional bytes that have been read to the buffer
-               (s->io.skip)(s->io_user_data, (int)(s->img_buffer - s->img_buffer_end));
-            }
             return 1;
          }
 
