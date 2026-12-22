@@ -5471,7 +5471,7 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             const float *xy0_, *xy1_, *uv0_, *uv1_;
             const SDL_FColor *col0_ = (const SDL_FColor *)((const char *)color + k0 * color_stride);
             SDL_FColor fill_color = *col0_;
-            SDL_BlendMode fill_blend = SDL_BLENDMODE_BLEND;
+            SDL_BlendMode fill_blend = blendMode;
             bool is_fill = !texture;
 
             xy0_ = (const float *)((const char *)xy + A * xy_stride);

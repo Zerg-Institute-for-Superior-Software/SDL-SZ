@@ -2526,6 +2526,79 @@ static int SDLCALL render_testGeometrySingleTexel(void *arg)
 }
 
 /**
+ * Check the color of a pixel, which can be off by 2 because of rounding
+ */
+static void checkBlendedPixel(SDL_Surface *surface, int x, int y, int r, int g, int b, const char *what)
+{
+    Uint8 actual_r = 0, actual_g = 0, actual_b = 0, actual_a = 0;
+
+    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &actual_r, &actual_g, &actual_b, &actual_a))
+    SDLTest_AssertCheck(SDL_abs(actual_r - r) <= 2 && SDL_abs(actual_g - g) <= 2 && SDL_abs(actual_b - b) <= 2,
+                        "Validate %s, expected: %d,%d,%d, got: %d,%d,%d", what, r, g, b, actual_r, actual_g, actual_b);
+}
+
+/**
+ * Tests that geometry without a texture uses the draw blend mode
+ */
+static int SDLCALL render_testGeometryBlendMode(void *arg)
+{
+    /* The color is 255,128,0 with an alpha of 128, the background is 100,60,200 */
+    static const struct
+    {
+        const char *name;
+        SDL_BlendMode mode;
+        int r, g, b;
+    } tests[] = {
+        { "SDL_BLENDMODE_NONE", SDL_BLENDMODE_NONE, 255, 128, 0 },
+        { "SDL_BLENDMODE_BLEND", SDL_BLENDMODE_BLEND, 178, 94, 100 },
+        { "SDL_BLENDMODE_ADD", SDL_BLENDMODE_ADD, 228, 124, 200 },
+        { "SDL_BLENDMODE_MOD", SDL_BLENDMODE_MOD, 100, 30, 0 }
+    };
+    /* A rectangle on the left, and a triangle on the right with its right angle at the bottom left */
+    static const int indices[9] = { 0, 1, 2, 0, 2, 3, 4, 5, 6 };
+    SDL_Vertex vertices[8];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    int i;
+
+    software = createSurfaceRenderer(16, 8, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    setRectangle(&vertices[0], 0.0f, 0.0f, 8.0f, 8.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    setRectangle(&vertices[4], 8.0f, 0.0f, 8.0f, 8.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    vertices[5] = vertices[7];
+    for (i = 0; i < 8; ++i) {
+        vertices[i].color.g = 128 / 255.0f;
+        vertices[i].color.b = 0.0f;
+        vertices[i].color.a = 128 / 255.0f;
+    }
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_BlendMode mode = SDL_BLENDMODE_INVALID;
+
+        SDLTest_AssertPass("Drawing with %s", tests[i].name);
+        CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, tests[i].mode))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 100, 60, 200, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderGeometry, (software, NULL, vertices, 8, indices, 9))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        checkBlendedPixel(surface, 4, 4, tests[i].r, tests[i].g, tests[i].b, "a rectangle");
+        checkBlendedPixel(surface, 10, 6, tests[i].r, tests[i].g, tests[i].b, "a triangle after a rectangle");
+        checkBlendedPixel(surface, 14, 1, 100, 60, 200, "the background");
+
+        CHECK_FUNC(SDL_GetRenderDrawBlendMode, (software, &mode))
+        SDLTest_AssertCheck(mode == tests[i].mode, "Validate the draw blend mode afterwards, expected: %" SDL_PRIu32 ", got: %" SDL_PRIu32, tests[i].mode, mode);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -2990,6 +3063,10 @@ static const SDLTest_TestCaseReference renderTestGeometrySingleTexel = {
     render_testGeometrySingleTexel, "render_testGeometrySingleTexel", "Tests geometry with UVs that select a single texel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryBlendMode = {
+    render_testGeometryBlendMode, "render_testGeometryBlendMode", "Tests blend modes of geometry without a texture", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -3036,6 +3113,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGeometryRotatedUV,
     &renderTestGeometryTexelEdges,
     &renderTestGeometrySingleTexel,
+    &renderTestGeometryBlendMode,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,
