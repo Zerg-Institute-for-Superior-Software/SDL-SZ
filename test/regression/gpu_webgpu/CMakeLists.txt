@@ -42,4 +42,5 @@ add_sdl_regression_test(gpu_webgpu
         leaked_properties
         guaranteed_formats
         sample_formats
+        sample_unfilterable_formats
 )

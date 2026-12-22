@@ -639,6 +639,8 @@ static WGPUTextureSampleType WebGPUTextureFormatToSampleType(WGPUTextureFormat f
     case WGPUTextureFormat_Depth32Float:
         // Note that since we moved Float32Filterable to the needed features array, we'll always assume that float32 is filterable.
         return WGPUTextureSampleType_UnfilterableFloat;
+    case WGPUTextureFormat_R32Float:
+    case WGPUTextureFormat_RG32Float:
     case WGPUTextureFormat_RGBA32Float:
         return supportsFloat32Unfilterable ? WGPUTextureSampleType_Float : WGPUTextureSampleType_UnfilterableFloat;
     default:

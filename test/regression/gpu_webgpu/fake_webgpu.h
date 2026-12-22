@@ -1199,7 +1199,19 @@ static bool FakeLayoutsAreEqual(WGPUBindGroupLayout a, WGPUBindGroupLayout b)
     return true;
 }
 
-static void FakeCheckBinding(const WGPUBindGroupLayoutEntry *layout, const WGPUBindGroupEntry *entry)
+static bool FakeFormatIsFilterable(WGPUDevice device, WGPUTextureFormat format)
+{
+    switch (format) {
+    case WGPUTextureFormat_R32Float:
+    case WGPUTextureFormat_RG32Float:
+    case WGPUTextureFormat_RGBA32Float:
+        return FakeDeviceHasFeature(device, WGPUFeatureName_Float32Filterable);
+    default:
+        return !FakeGetFormat(format).depth;
+    }
+}
+
+static void FakeCheckBinding(WGPUDevice device, const WGPUBindGroupLayoutEntry *layout, const WGPUBindGroupEntry *entry)
 {
     const unsigned int binding = (unsigned int)entry->binding;
 
@@ -1222,8 +1234,7 @@ static void FakeCheckBinding(const WGPUBindGroupLayoutEntry *layout, const WGPUB
             FakeCheck((view->usage & WGPUTextureUsage_TextureBinding) != 0, "the texture of binding %u can't be sampled", binding);
             FakeCheck(view->dimension == layout->texture.viewDimension, "the view of binding %u has the wrong dimension", binding);
             FakeCheck((texture->sampleCount > 1) == (layout->texture.multisampled != 0), "the texture of binding %u has the wrong sample count", binding);
-            FakeCheck(!FakeGetFormat(texture->format).depth || layout->texture.sampleType == WGPUTextureSampleType_UnfilterableFloat || layout->texture.sampleType == WGPUTextureSampleType_Depth,
-                       "the depth texture of binding %u can't be filtered", binding);
+            FakeCheck(layout->texture.sampleType != WGPUTextureSampleType_Float || FakeFormatIsFilterable(device, texture->format), "the texture of binding %u can't be filtered", binding);
         } else {
             FakeCheck((view->usage & WGPUTextureUsage_StorageBinding) != 0, "the texture of binding %u is no storage texture", binding);
             FakeCheck(view->dimension == layout->storageTexture.viewDimension, "the view of binding %u has the wrong dimension", binding);
@@ -1256,7 +1267,7 @@ WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice device, const WGPUBindGroupDe
             }
         }
         if (FakeCheck(layout != NULL, "binding %u is not in the layout", (unsigned int)entry->binding)) {
-            FakeCheckBinding(layout, entry);
+            FakeCheckBinding(device, layout, entry);
         }
         if (entry->buffer) {
             FakeKeep(group, entry->buffer);

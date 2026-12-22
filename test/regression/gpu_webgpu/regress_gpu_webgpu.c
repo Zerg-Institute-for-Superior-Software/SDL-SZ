@@ -2011,6 +2011,17 @@ static void sample_formats(void)
     TestSampledFormats(sampler_formats, SDL_arraysize(sampler_formats));
 }
 
+/* WebGPU can only filter these with an optional feature, but they can always be sampled */
+static void sample_unfilterable_formats(void)
+{
+    static const SDL_GPUTextureFormat formats[] = {
+        SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT, SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT
+    };
+
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_Float32Filterable);
+    TestSampledFormats(formats, SDL_arraysize(formats));
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2053,6 +2064,7 @@ static const RegressionCase cases[] = {
     { "leaked_properties", leaked_properties },
     { "guaranteed_formats", guaranteed_formats },
     { "sample_formats", sample_formats },
+    { "sample_unfilterable_formats", sample_unfilterable_formats },
     { NULL, NULL }
 };
 
