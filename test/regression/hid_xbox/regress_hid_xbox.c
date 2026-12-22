@@ -301,10 +301,82 @@ static void gip_truncated_fragment(void)
     CHECK(serial != NULL && SDL_strcmp(serial, "ABCDEFGHIJKL") == 0);
 }
 
+static SDL_AtomicInt num_blocks;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *mem = malloc(size);
+    if (mem) {
+        SDL_AddAtomicInt(&num_blocks, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = calloc(nmemb, size);
+    if (mem) {
+        SDL_AddAtomicInt(&num_blocks, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingRealloc(void *old, size_t size)
+{
+    void *mem = realloc(old, size);
+    if (mem && !old) {
+        SDL_AddAtomicInt(&num_blocks, 1);
+    }
+    return mem;
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_blocks, -1);
+        free(mem);
+    }
+}
+
+static void gip_unfinished_messages(void)
+{
+    static const Uint8 data[16] = { 0 };
+    const unsigned int flags = GIP_FLAG_FRAGMENT;
+    SDL_Joystick *joystick;
+    int i, before = 0;
+
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+    joystick = OpenGIPController(&xbox_one_s);
+
+    for (i = 0; i < 4; ++i) {
+        /* The rest of the message doesn't come within a second */
+        SendGIPPacket(GIP_CMD_EXTENDED, SYSTEM | flags | GIP_FLAG_INIT_FRAG, 4, 16, data, 4);
+        SDL_UpdateJoysticks();
+        fake_ticks += 1001;
+        SDL_UpdateJoysticks();
+        if (i == 0) {
+            before = SDL_GetAtomicInt(&num_blocks);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_blocks), before);
+    }
+
+    /* A new message replaces the unfinished one, also if it has the type 0 */
+    for (i = 0; i < 4; ++i) {
+        SendGIPPacket(GIP_CMD_DEVICE_CAPABILITIES, flags | GIP_FLAG_INIT_FRAG, 4, 16, data, 4);
+    }
+    SendGIPPacket(GIP_CMD_DEVICE_CAPABILITIES, flags, 12, 4, &data[4], 12);
+    SendGIPPacket(GIP_CMD_DEVICE_CAPABILITIES, flags, 0, 16, NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK_INT(SDL_GetAtomicInt(&num_blocks), before);
+
+    CheckGIPSerial(joystick, "0123456789ABCD");
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
     { "gip_truncated_fragment", gip_truncated_fragment },
+    { "gip_unfinished_messages", gip_unfinished_messages },
     { NULL, NULL }
 };
 

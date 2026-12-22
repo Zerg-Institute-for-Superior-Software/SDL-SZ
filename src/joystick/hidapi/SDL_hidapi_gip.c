@@ -2589,18 +2589,14 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
     if (is_fragment) {
         if (header.flags & GIP_FLAG_INIT_FRAG) {
             Uint64 total_length;
-            if (attachment->fragment_message) {
-                /*
-                 * Reset fragment buffer if we get a new initial
-                 * fragment before finishing the last message.
-                 * TODO: Is this the correct behavior?
-                 */
-                if (attachment->fragment_data) {
-                    SDL_free(attachment->fragment_data);
-                    attachment->fragment_data = NULL;
-                }
-                attachment->fragment_message = 0;
-            }
+            /*
+             * Reset fragment buffer if we get a new initial
+             * fragment before finishing the last message.
+             * TODO: Is this the correct behavior?
+             */
+            SDL_free(attachment->fragment_data);
+            attachment->fragment_data = NULL;
+            attachment->fragment_message = 0;
             offset += GIP_DecodeLength(&total_length, &bytes[offset], num_bytes - offset);
             if (total_length > MAX_MESSAGE_LENGTH) {
                 return;
@@ -3007,6 +3003,8 @@ static bool HIDAPI_DriverGIP_UpdateDevice(SDL_HIDAPI_Device *device)
         }
         if (attachment->fragment_message && timestamp >= attachment->fragment_timer + 1000) {
             SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "GIP: Reliable message transfer failed");
+            SDL_free(attachment->fragment_data);
+            attachment->fragment_data = NULL;
             attachment->fragment_message = 0;
         }
         if (!perform_reset &&

@@ -9,4 +9,5 @@ add_sdl_regression_test(hid_xbox
         gip_rejected_first_fragment
         gip_huge_length
         gip_truncated_fragment
+        gip_unfinished_messages
 )
