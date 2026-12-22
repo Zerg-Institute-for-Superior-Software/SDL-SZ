@@ -320,10 +320,95 @@ static void flush_close_from_two_threads(void)
     }
 }
 
+/* The flush of a file isn't a result, but it must not hide the results that are ready */
+static void results_after_flush(void)
+{
+    const char *name = "regress_asyncio_flush.tmp";
+    SDL_AsyncIOQueue *queue = CreateQueue();
+    LibUringAsyncIOQueueData *data = (LibUringAsyncIOQueueData *)queue->userdata;
+    SDL_AsyncIO *flushed;
+    SDL_AsyncIO *file;
+    SDL_AsyncIOOutcome outcome;
+    char buffer[8];
+
+    REQUIRE(SDL_SaveFile(name, "12345678", 8));
+    flushed = SDL_AsyncIOFromFile(name, "r+");
+    file = SDL_AsyncIOFromFile(name, "r");
+    REQUIRE(flushed && file);
+
+    CHECK(SDL_CloseAsyncIO(flushed, true, queue, &flushed));
+    while (io_uring_cq_ready(&data->ring) < 2) {
+        SDL_DelayNS(1000);
+    }
+    CHECK(SDL_ReadAsyncIO(file, buffer, 0, sizeof(buffer), queue, &file));
+    while (io_uring_cq_ready(&data->ring) < 3) {
+        SDL_DelayNS(1000);
+    }
+
+    SDL_zero(outcome);
+    CHECK(SDL_GetAsyncIOResult(queue, &outcome));
+    CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_CLOSE);
+    CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+    CHECK(outcome.userdata == &flushed);
+    SDL_zero(outcome);
+    CHECK(SDL_GetAsyncIOResult(queue, &outcome));
+    CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_READ);
+    CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+    CHECK_INT(outcome.bytes_transferred, 8);
+    CHECK(outcome.userdata == &file);
+    CHECK(!SDL_GetAsyncIOResult(queue, &outcome));
+
+    CHECK(SDL_CloseAsyncIO(file, false, queue, NULL));
+    SDL_DestroyAsyncIOQueue(queue);
+    SDL_RemovePath(name);
+    SDL_Quit();
+}
+
+static SDL_AtomicInt num_woken;
+
+static int SDLCALL WaitForSignal(void *userdata)
+{
+    SDL_AsyncIOOutcome outcome;
+    if (SDL_WaitAsyncIOResult((SDL_AsyncIOQueue *)userdata, &outcome, -1)) {
+        return 1;
+    }
+    SDL_AddAtomicInt(&num_woken, 1);
+    return 0;
+}
+
+/* SDL_SignalAsyncIOQueue() wakes up all threads that are waiting, not only the first one that gets the lock */
+static void signal_all_threads(void)
+{
+    SDL_AsyncIOQueue *queue = CreateQueue();
+    LibUringAsyncIOQueueData *data = (LibUringAsyncIOQueueData *)queue->userdata;
+    SDL_Thread *threads[4];
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(threads); ++i) {
+        threads[i] = SDL_CreateThread(WaitForSignal, "wait", queue);
+        REQUIRE(threads[i] != NULL);
+    }
+    while (SDL_GetAtomicInt(&data->num_waiting) < (int)SDL_arraysize(threads)) {
+        SDL_DelayNS(1000);
+    }
+    SDL_Delay(20);  /* they count themselves before they wait */
+    SDL_SignalAsyncIOQueue(queue);
+    for (i = 0; i < (int)SDL_arraysize(threads); ++i) {
+        int result = -1;
+        SDL_WaitThread(threads[i], &result);
+        CHECK_INT(result, 0);
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_woken), SDL_arraysize(threads));
+    SDL_DestroyAsyncIOQueue(queue);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "flush_close_from_two_threads", flush_close_from_two_threads },
     { "large_transfers", large_transfers },
     { "read_from_ended_thread", read_from_ended_thread },
+    { "results_after_flush", results_after_flush },
+    { "signal_all_threads", signal_all_threads },
     { NULL, NULL }
 };
 

@@ -306,18 +306,23 @@ static SDL_AsyncIOTask *liburing_asyncioqueue_get_results(void *userdata)
     // have to hold a lock because otherwise two threads will get the same cqe until we mark it "seen". Copy and mark it right away, then process further.
     // This keeps the lock while processing, because the two cqes of a flushing close share a task, and another thread might get the second one.
     SDL_LockMutex(queuedata->cqe_lock);
-    struct io_uring_cqe *cqe = NULL;
-    const int rc = liburing.io_uring_peek_cqe(&queuedata->ring, &cqe);
-    if (rc != 0) {
-        SDL_assert(rc == -EAGAIN);  // should only fail because nothing is available at the moment.
-        SDL_UnlockMutex(queuedata->cqe_lock);
-        return NULL;
-    }
+    SDL_AsyncIOTask *task = NULL;
+    while (!task) {
+        struct io_uring_cqe *cqe = NULL;
+        const int rc = liburing.io_uring_peek_cqe(&queuedata->ring, &cqe);
+        if (rc != 0) {
+            SDL_assert(rc == -EAGAIN);  // should only fail because nothing is available at the moment.
+            break;
+        }
 
-    struct io_uring_cqe cqe_copy;
-    SDL_copyp(&cqe_copy, cqe);  // this is only a few bytes.
-    liburing.io_uring_cqe_seen(&queuedata->ring, cqe);  // let io_uring use this slot again.
-    SDL_AsyncIOTask *task = ProcessCQE(queuedata, &cqe_copy);
+        struct io_uring_cqe cqe_copy;
+        SDL_copyp(&cqe_copy, cqe);  // this is only a few bytes.
+        liburing.io_uring_cqe_seen(&queuedata->ring, cqe);  // let io_uring use this slot again.
+        if (!io_uring_cqe_get_data(&cqe_copy)) {
+            break;  // a wakeup message. There is one for each waiting thread, so don't take the next one, too.
+        }
+        task = ProcessCQE(queuedata, &cqe_copy);  // if this is NULL, only a part of a task was finished, so look for other results.
+    }
     SDL_UnlockMutex(queuedata->cqe_lock);
 
     return task;

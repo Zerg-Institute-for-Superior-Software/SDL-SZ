@@ -18,5 +18,7 @@ if(HAVE_LIBURING_H)
             flush_close_from_two_threads
             large_transfers
             read_from_ended_thread
+            results_after_flush
+            signal_all_threads
     )
 endif()
