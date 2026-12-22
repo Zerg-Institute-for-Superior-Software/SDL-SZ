@@ -1087,6 +1087,46 @@ static void entries_without_count(void)
     destroy_tray(tray);
 }
 
+static void check_position_error(SDL_TrayMenu *menu, int pos)
+{
+    SDL_ClearError();
+    CHECK(SDL_InsertTrayEntryAt(menu, pos, "Wrong", SDL_TRAYENTRY_BUTTON) == NULL);
+    CHECK(SDL_strstr(SDL_GetError(), "pos") != NULL);
+}
+
+static void insert_position_out_of_bounds(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayMenu *submenu;
+    Layout layout;
+
+    check_position_error(menu, 1);
+    check_position_error(menu, -2);
+    check_entries(menu, 0, "");
+
+    add_entry(menu, "First", SDL_TRAYENTRY_BUTTON);
+    check_position_error(menu, 2);
+    check_position_error(menu, SDL_MAX_SINT32);
+    check_position_error(menu, -2);
+    check_position_error(menu, SDL_MIN_SINT32);
+    check_entries(menu, 1, "First ");
+
+    /* The end of the menu, and a position in it */
+    CHECK(SDL_InsertTrayEntryAt(menu, 1, "Third", SDL_TRAYENTRY_SUBMENU) != NULL);
+    check_entries(menu, 2, "First Third ");
+    CHECK(SDL_InsertTrayEntryAt(menu, 1, "Second", SDL_TRAYENTRY_BUTTON) != NULL);
+    check_position_error(menu, 4);
+    submenu = SDL_CreateTraySubmenu((SDL_TrayEntry *)check_entries(menu, 3, "First Second Third ")[2]);
+    REQUIRE(submenu != NULL);
+    check_position_error(submenu, 1);
+
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, 0, "First Second Third ");
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1105,6 +1145,7 @@ static const RegressionCase cases[] = {
     { "layout_revision", layout_revision },
     { "layout_revision_with_new_first_item", layout_revision_with_new_first_item },
     { "entries_without_count", entries_without_count },
+    { "insert_position_out_of_bounds", insert_position_out_of_bounds },
     { NULL, NULL }
 };
 

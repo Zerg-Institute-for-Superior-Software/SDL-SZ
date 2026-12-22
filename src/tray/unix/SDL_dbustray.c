@@ -1073,6 +1073,11 @@ SDL_TrayEntry *InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *label,
     tray_dbus = (SDL_TrayDBus *)tray->internal;
     driver = (SDL_TrayDriverDBus *)tray->driver->internal;
 
+    CHECK_PARAM (pos < -1 || pos > SDL_ListCountEntries(&menu_dbus->menu)) {
+        SDL_InvalidParamError("pos");
+        return NULL;
+    }
+
     entry_dbus = SDL_malloc(sizeof(SDL_TrayEntryDBus));
     if (!entry_dbus) {
         SDL_SetError("Unable to create tray entry: allocation failure!");
