@@ -7,4 +7,5 @@ add_sdl_regression_test(gpu_vulkan_mem
         uniform_data_during_defragmentation
         large_uniform_data
         compute_storage_textures_bound_again
+        sampled_textures_in_compute_pass
 )

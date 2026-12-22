@@ -133,6 +133,23 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_bu
     }
 }
 
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdBeginRenderPass(VkCommandBuffer command_buffer, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
+{
+    Uint32 i;
+
+    fake_vkCmdBeginRenderPass(command_buffer, info, contents);
+    for (i = 0; fake.framebuffer && i < fake.framebuffer->num_attachments; ++i) {
+        TrackImageViewUse(fake.framebuffer->attachments[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, true, "vkCmdBeginRenderPass");
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdDraw(VkCommandBuffer command_buffer, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance)
+{
+    fake_vkCmdDraw(command_buffer, num_vertices, num_instances, first_vertex, first_instance);
+    TrackDescriptorSet(fake.bound_sets[0], VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, false, "vkCmdDraw");
+    TrackDescriptorSet(fake.bound_sets[2], VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, false, "vkCmdDraw");
+}
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdDispatch(VkCommandBuffer command_buffer, uint32_t x, uint32_t y, uint32_t z)
 {
     fake_vkCmdDispatch(command_buffer, x, y, z);
@@ -161,10 +178,12 @@ static PFN_vkVoidFunction GetFunction(const char *name)
 #define TEST_FUNCTION(name) { #name, (PFN_vkVoidFunction)test_##name }
         TEST_FUNCTION(vkBindBufferMemory),
         TEST_FUNCTION(vkBindImageMemory),
+        TEST_FUNCTION(vkCmdBeginRenderPass),
         TEST_FUNCTION(vkCmdBindDescriptorSets),
         TEST_FUNCTION(vkCmdCopyBuffer),
         TEST_FUNCTION(vkCmdCopyImage),
         TEST_FUNCTION(vkCmdDispatch),
+        TEST_FUNCTION(vkCmdDraw),
         TEST_FUNCTION(vkCmdPipelineBarrier),
         TEST_FUNCTION(vkCreateBuffer),
         TEST_FUNCTION(vkCreateImage),
@@ -771,12 +790,141 @@ static void compute_storage_textures_bound_again(void)
     DestroyDevice(device);
 }
 
+/* Creates a pipeline whose shaders both have one sampler */
+static SDL_GPUGraphicsPipeline *CreateSamplingPipeline(SDL_GPUDevice *device)
+{
+    SDL_GPUShader *shaders[2];
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(shaders); ++i) {
+        SDL_GPUShaderCreateInfo shader_info;
+        SDL_zero(shader_info);
+        shader_info.code = (const Uint8 *)spirv_code;
+        shader_info.code_size = sizeof(spirv_code);
+        shader_info.entrypoint = "main";
+        shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+        shader_info.stage = i ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
+        shader_info.num_samplers = 1;
+        shaders[i] = SDL_CreateGPUShader(device, &shader_info);
+        REQUIRE(shaders[i] != NULL);
+    }
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(info);
+    info.vertex_shader = shaders[0];
+    info.fragment_shader = shaders[1];
+    info.target_info.color_target_descriptions = &target;
+    info.target_info.num_color_targets = 1;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+    for (i = 0; i < SDL_arraysize(shaders); ++i) {
+        SDL_ReleaseGPUShader(device, shaders[i]);
+    }
+    return pipeline;
+}
+
+static SDL_GPURenderPass *BeginRenderPass(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture)
+{
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *render_pass;
+
+    SDL_zero(target);
+    target.texture = texture;
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    render_pass = SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL);
+    REQUIRE(render_pass != NULL);
+    return render_pass;
+}
+
+/* A compute shader can sample a texture that was just written, and the next write waits for it */
+static void sampled_textures_in_compute_pass(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipelineCreateInfo bindings;
+    SDL_GPUComputePipeline *compute_pipeline;
+    SDL_GPUGraphicsPipeline *graphics_pipeline = CreateSamplingPipeline(device);
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUTextureSamplerBinding sampled;
+    SDL_GPUTexture *source = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    int written_by, sampled_by;
+
+    SDL_zero(bindings);
+    bindings.num_samplers = 1;
+    compute_pipeline = CreateComputePipeline(device, &bindings);
+    SDL_zero(sampler_info);
+    SDL_zero(sampled);
+    sampled.sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(sampled.sampler != NULL);
+
+    for (written_by = 0; written_by < 3; ++written_by) {
+        for (sampled_by = 0; sampled_by < 3; ++sampled_by) {
+            SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+            const int num_errors = fake.num_errors;
+            int i;
+
+            sampled.texture = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+            for (i = 0; i < 2; ++i) {
+                if (written_by == 1) {
+                    SDL_GPUCopyPass *copy_pass = SDL_BeginGPUCopyPass(command_buffer);
+                    SDL_GPUTextureLocation from, to;
+                    SDL_zero(from);
+                    from.texture = source;
+                    SDL_zero(to);
+                    to.texture = sampled.texture;
+                    SDL_CopyGPUTextureToTexture(copy_pass, &from, &to, 4, 4, 1, false);
+                    SDL_EndGPUCopyPass(copy_pass);
+                } else if (written_by == 2) {
+                    SDL_EndGPURenderPass(BeginRenderPass(command_buffer, sampled.texture));
+                }
+
+                if (sampled_by != 1) {
+                    SDL_GPUComputePass *compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+                    SDL_BindGPUComputePipeline(compute_pass, compute_pipeline);
+                    SDL_BindGPUComputeSamplers(compute_pass, 0, &sampled, 1);
+                    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+                    SDL_EndGPUComputePass(compute_pass);
+                }
+                if (sampled_by != 0) {
+                    SDL_GPURenderPass *render_pass = BeginRenderPass(command_buffer, target);
+                    SDL_BindGPUGraphicsPipeline(render_pass, graphics_pipeline);
+                    SDL_BindGPUVertexSamplers(render_pass, 0, &sampled, 1);
+                    SDL_BindGPUFragmentSamplers(render_pass, 0, &sampled, 1);
+                    SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+                    SDL_EndGPURenderPass(render_pass);
+                }
+            }
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+            SDL_ReleaseGPUTexture(device, sampled.texture);
+            if (fake.num_errors != num_errors) {
+                printf("when it is %s, and then sampled by %s\n",
+                       written_by == 0 ? "created" : (written_by == 1 ? "copied" : "rendered"),
+                       sampled_by == 0 ? "a compute shader" : (sampled_by == 1 ? "a draw" : "both"));
+            }
+        }
+    }
+    CHECK_INT(fake.num_dispatches, 3 * 2 * 2);
+    CHECK_INT(fake.num_draws, 3 * 2 * 2);
+
+    SDL_ReleaseGPUTexture(device, source);
+    SDL_ReleaseGPUTexture(device, target);
+    SDL_ReleaseGPUSampler(device, sampled.sampler);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+    SDL_ReleaseGPUGraphicsPipeline(device, graphics_pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "uniform_data_during_defragmentation", uniform_data_during_defragmentation },
     { "large_uniform_data", large_uniform_data },
     { "compute_storage_textures_bound_again", compute_storage_textures_bound_again },
+    { "sampled_textures_in_compute_pass", sampled_textures_in_compute_pass },
     { NULL, NULL }
 };
 
