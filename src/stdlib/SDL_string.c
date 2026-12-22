@@ -1580,6 +1580,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
             int radix = 10;
             enum
             {
+                DO_CHAR,
                 DO_SHORT,
                 DO_INT,
                 DO_LONG,
@@ -1636,10 +1637,8 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     suppress = true;
                     break;
                 case 'h':
-                    if (inttype == DO_INT) {
-                        inttype = DO_SHORT;
-                    } else if (inttype > DO_SHORT) {
-                        ++inttype;
+                    if (inttype > DO_CHAR && inttype <= DO_INT) {
+                        --inttype;
                     }
                     break;
                 case 'l':
@@ -1696,6 +1695,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         text += advance;
                         if (advance && !suppress) {
                             switch (inttype) {
+                            case DO_CHAR:
+                            {
+                                signed char *valuep = va_arg(ap, signed char *);
+                                *valuep = (signed char)value;
+                            } break;
                             case DO_SHORT:
                             {
                                 short *valuep = va_arg(ap, short *);
@@ -1757,6 +1761,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         text += advance;
                         if (advance && !suppress) {
                             switch (inttype) {
+                            case DO_CHAR:
+                            {
+                                signed char *valuep = va_arg(ap, signed char *);
+                                *valuep = (signed char)value;
+                            } break;
                             case DO_SHORT:
                             {
                                 short *valuep = va_arg(ap, short *);
@@ -1838,6 +1847,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     break;
                 case 'n':
                     switch (inttype) {
+                    case DO_CHAR:
+                    {
+                        signed char *valuep = va_arg(ap, signed char *);
+                        *valuep = (signed char)(text - start);
+                    } break;
                     case DO_SHORT:
                     {
                         short *valuep = va_arg(ap, short *);

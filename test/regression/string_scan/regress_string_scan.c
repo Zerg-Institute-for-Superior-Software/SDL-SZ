@@ -187,9 +187,41 @@ static void mismatch_ends_scan(void)
     CHECK_INT(b, 480);
 }
 
+static void char_size(void)
+{
+    static const char *formats[] = { "%hhd", "%hhi", "%hhu", "%hhx", "%hhX", "%hho", "%*d%hhn" };
+    Uint8 color[4] = { 0, 0, 0, 0xEE };
+    signed char number[2] = { 0, 0x55 };
+    short short_number[2] = { 0, 0x5555 };
+    size_t i;
+
+    CHECK_INT(scan("10ff7f", "%2hhx%2hhx%2hhx", &color[0], &color[1], &color[2]), 3);
+    CHECK_INT(color[0], 0x10);
+    CHECK_INT(color[1], 0xff);
+    CHECK_INT(color[2], 0x7f);
+    CHECK_INT(color[3], 0xEE);
+
+    CHECK_INT(scan("-5", "%hhd", &number[0]), 1);
+    CHECK_INT(number[0], -5);
+    CHECK_INT(number[1], 0x55);
+
+    /* The number is 1 in all of these, and so is its length */
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        number[0] = 0;
+        CHECK_INT(scan("1", formats[i], &number[0]), (formats[i][1] == '*') ? 0 : 1);
+        CHECK_INT(number[0], 1);
+        CHECK_INT(number[1], 0x55);
+    }
+
+    CHECK_INT(scan("-300", "%hd", &short_number[0]), 1);
+    CHECK_INT(short_number[0], -300);
+    CHECK_INT(short_number[1], 0x5555);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
+    { "char_size", char_size },
     { NULL, NULL }
 };
 

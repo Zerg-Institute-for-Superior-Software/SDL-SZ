@@ -3,4 +3,5 @@ add_sdl_regression_test(string_scan
     CASES
         end_of_text
         mismatch_ends_scan
+        char_size
 )
