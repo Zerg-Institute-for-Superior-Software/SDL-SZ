@@ -65,6 +65,55 @@ static void QuitAudio(void)
     CHECK_INT(checked_memory.num_overflows, 0);
 }
 
+static void PlugInHeadset(void)
+{
+    static const FakeALSACard card = { "Headset", "USB Headset", 1, 1, 1 };
+
+    fakealsa.cards[1] = card;
+}
+
+/* This is what the driver does when udev reports a change. */
+static void ScanCards(void)
+{
+    ALSA_HotplugIteration(NULL, NULL);
+    SDL_PumpEvents();
+}
+
+/* Finds the devices of a sound card. Returns how many there are, and the id of the last one. */
+static int FindDevices(bool recording, const char *card_name, SDL_AudioDeviceID *devid)
+{
+    SDL_AudioDeviceID *devices = recording ? SDL_GetAudioRecordingDevices(NULL) : SDL_GetAudioPlaybackDevices(NULL);
+    int result = 0;
+    int i;
+
+    for (i = 0; devices && devices[i]; i++) {
+        const char *name = SDL_GetAudioDeviceName(devices[i]);
+        if (name && SDL_strncmp(name, card_name, SDL_strlen(card_name)) == 0) {
+            result++;
+            if (devid) {
+                *devid = devices[i];
+            }
+        }
+    }
+    SDL_free(devices);
+    return result;
+}
+
+static int CountRemovedEvents(SDL_AudioDeviceID devid)
+{
+    SDL_Event events[32];
+    const int num_events = SDL_PeepEvents(events, SDL_arraysize(events), SDL_PEEKEVENT, SDL_EVENT_AUDIO_DEVICE_REMOVED, SDL_EVENT_AUDIO_DEVICE_REMOVED);
+    int result = 0;
+    int i;
+
+    for (i = 0; i < num_events; i++) {
+        if (events[i].adevice.which == devid) {
+            result++;
+        }
+    }
+    return result;
+}
+
 static SDL_AudioStream *BindStream(SDL_AudioDeviceID devid, int channels)
 {
     const SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, 48000 };
@@ -193,6 +242,99 @@ static void suspend(void)
     QuitAudio();
 }
 
+static void card_unplugged_during_scan(void)
+{
+    static const struct {
+        FakeALSACall failing_call;
+        int num_calls_until_failure;
+    } tests[] = {
+        { FAKEALSA_CARD_INFO, 0 },
+        { FAKEALSA_PCM_NEXT_DEVICE, 0 },
+        { FAKEALSA_PCM_INFO, 0 }, /* playback */
+        { FAKEALSA_PCM_INFO, 1 }, /* recording */
+        { FAKEALSA_PCM_NEXT_DEVICE, 1 }
+    };
+    static const FakeALSACard monitor_card = { "HDMI", "Monitor", 1, 1, 0 };
+    static const float frame[2] = { 0.25f, -0.5f };
+    SDL_AudioDeviceID playback = 0;
+    SDL_AudioDeviceID recording = 0;
+    SDL_AudioDeviceID monitor = 0;
+    SDL_AudioDeviceID logical;
+    SDL_AudioStream *stream;
+    int i;
+
+    /* The headset will be between these two. */
+    SetupCards();
+    fakealsa.cards[2] = monitor_card;
+    InitAudio();
+    REQUIRE(FindDevices(false, "Built-in", &playback) == 1);
+    REQUIRE(FindDevices(true, "Built-in", &recording) == 1);
+    REQUIRE(FindDevices(false, "Monitor", &monitor) == 1);
+    logical = SDL_OpenAudioDevice(playback, NULL);
+    REQUIRE(logical != 0);
+    stream = BindStream(logical, 2);
+
+    for (i = 0; i < SDL_arraysize(tests); i++) {
+        SDL_AudioDeviceID usb_playback = 0;
+        SDL_AudioDeviceID usb_recording = 0;
+        float played[FAKEALSA_MAX_CHANNELS] = { 0.0f };
+
+        printf("test %d\n", i);
+        PlugInHeadset();
+        ScanCards();
+        REQUIRE(FindDevices(false, "USB Headset", &usb_playback) == 1);
+        REQUIRE(FindDevices(true, "USB Headset", &usb_recording) == 1);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+        fakealsa.failing_card = 1;
+        fakealsa.failing_call = tests[i].failing_call;
+        fakealsa.num_calls_until_failure = tests[i].num_calls_until_failure;
+        ScanCards();
+        REQUIRE(fakealsa.failing_call == FAKEALSA_NONE);
+        CHECK_INT(fakealsa.num_open_ctls, 0);
+
+        /* The kernel reports each part of the card, so there is another scan. */
+        ScanCards();
+        CHECK_INT(FindDevices(false, "USB Headset", NULL), 0);
+        CHECK_INT(FindDevices(true, "USB Headset", NULL), 0);
+        CHECK_INT(CountRemovedEvents(usb_playback), 1);
+        CHECK_INT(CountRemovedEvents(usb_recording), 1);
+
+        /* The other cards are still the same, and still play. */
+        CHECK_INT(CountRemovedEvents(playback), 0);
+        CHECK_INT(CountRemovedEvents(recording), 0);
+        CHECK_INT(CountRemovedEvents(monitor), 0);
+        REQUIRE(CountRemovedEvents(logical) == 0);
+        CHECK_INT(FindDevices(false, "Built-in", NULL), 1);
+        CHECK_INT(FindDevices(true, "Built-in", NULL), 1);
+        CHECK_INT(FindDevices(false, "Monitor", NULL), 1);
+        CHECK(PlayFrame(logical, stream, frame, 2, played));
+        CHECK(FramesEqual(played, frame, 2));
+    }
+
+    SDL_DestroyAudioStream(stream);
+    SDL_CloseAudioDevice(logical);
+    QuitAudio();
+}
+
+static void card_list_fails(void)
+{
+    SetupCards();
+    InitAudio();
+
+    /* There is nothing left to close for the cards that were scanned before. */
+    fakealsa.failing_call = FAKEALSA_CARD_NEXT;
+    ScanCards();
+    REQUIRE(fakealsa.failing_call == FAKEALSA_NONE);
+    CHECK_INT(fakealsa.num_open_ctls, 0);
+    CHECK_INT(fakealsa.num_errors, 0);
+
+    ScanCards();
+    CHECK_INT(FindDevices(false, "Built-in", NULL), 1);
+    CHECK_INT(FindDevices(true, "Built-in", NULL), 1);
+    QuitAudio();
+}
+
 static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void *userdata)
 {
     printf("%s:%d: assertion failed: %s\n", data->filename, data->linenum, data->condition);
@@ -203,6 +345,8 @@ static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void 
 
 static const RegressionCase cases[] = {
     { "suspend", suspend },
+    { "card_unplugged_during_scan", card_unplugged_during_scan },
+    { "card_list_fails", card_list_fails },
     { NULL, NULL }
 };
 

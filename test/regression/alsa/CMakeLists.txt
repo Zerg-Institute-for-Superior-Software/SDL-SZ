@@ -8,4 +8,6 @@ add_sdl_regression_test(alsa
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}"
     CASES
         suspend
+        card_unplugged_during_scan
+        card_list_fails
 )

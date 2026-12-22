@@ -1446,27 +1446,18 @@ static void ALSA_HotplugIteration(bool *has_default_output, bool *has_default_re
         }
 
         r = ALSA_snd_ctl_card_info(ctl, ctl_card_info);
-        if (r < 0) {
-            goto failed;
-        }
 
+        // if something fails here, the card was probably unplugged just now. This only skips the rest of that card, the others are fine.
         int dev_idx = -1;
-        while (true) {
+        while (r >= 0) {
             r = ALSA_snd_ctl_pcm_next_device(ctl, &dev_idx);
-            if (r < 0) {
-                goto failed;
-            } else if (dev_idx == -1) {
+            if ((r < 0) || (dev_idx == -1)) {
                 break;
             }
 
             r = hotplug_device_process(ctl, ctl_card_info, dev_idx, SND_PCM_STREAM_PLAYBACK, &unseen, &seen);
-            if (r < 0) {
-                goto failed;
-            }
-
-            r = hotplug_device_process(ctl, ctl_card_info, dev_idx, SND_PCM_STREAM_CAPTURE, &unseen, &seen);
-            if (r < 0) {
-                goto failed;
+            if (r >= 0) {
+                r = hotplug_device_process(ctl, ctl_card_info, dev_idx, SND_PCM_STREAM_CAPTURE, &unseen, &seen);
             }
         }
         ALSA_snd_ctl_close(ctl);
@@ -1489,10 +1480,6 @@ static void ALSA_HotplugIteration(bool *has_default_output, bool *has_default_re
     return;
 
 failed:
-    if (ctl) {
-        ALSA_snd_ctl_close(ctl);
-    }
-
     // remove the unseen
     while (unseen) {
         SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByHandle(unseen));
