@@ -6474,6 +6474,100 @@ static int SDLCALL render_testSoftware10BitColors(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helper: Read all pixels of the viewport, and check the size of the surface and that it has one color, given as 0xRRGGBB
+ */
+static void checkReadPixels(SDL_Renderer *target, int expected_w, int expected_h, Uint32 color, const char *what)
+{
+    SDL_Surface *pixels = SDL_RenderReadPixels(target, NULL);
+
+    SDLTest_AssertCheck(pixels != NULL, "Verify SDL_RenderReadPixels() result with %s: %s", what, pixels ? "success" : SDL_GetError());
+    if (pixels) {
+        const int count = countPixels(pixels, 0, 0, pixels->w, pixels->h, color);
+        SDLTest_AssertCheck(pixels->w == expected_w && pixels->h == expected_h, "Validate the size of the pixels with %s, expected: %dx%d, got: %dx%d",
+                            what, expected_w, expected_h, pixels->w, pixels->h);
+        SDLTest_AssertCheck(count == pixels->w * pixels->h, "Validate the number of pixels with the color %.6x with %s, expected: %d, got: %d",
+                            (unsigned int)color, what, pixels->w * pixels->h, count);
+        SDL_DestroySurface(pixels);
+    }
+}
+
+/**
+ * Tests that SDL_RenderReadPixels() only reads the part of the viewport that is inside of the output
+ *
+ * \sa SDL_RenderReadPixels
+ */
+static int SDLCALL render_testReadPixelsOutsideOutput(void *arg)
+{
+    const SDL_Rect larger = { 0, 0, 64, 300 };
+    const SDL_Rect negative = { -10, -20, 50, 50 };
+    const SDL_Rect corner = { 60, 40, 50, 50 };
+    const SDL_Rect outside = { 64, 0, 16, 16 };
+    const SDL_Rect inside = { 8, 4, 16, 12 };
+    const SDL_Rect everything = { -100, -100, 1000, 1000 };
+    SDL_Surface *surface, *pixels;
+    SDL_Renderer *software = createSurfaceRenderer(64, 48, &surface);
+    SDL_Texture *texture;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+
+    checkReadPixels(software, 64, 48, 0xFF0000, "the default viewport");
+    CHECK_FUNC(SDL_SetRenderViewport, (software, &inside))
+    checkReadPixels(software, 16, 12, 0xFF0000, "a viewport inside of the output");
+    CHECK_FUNC(SDL_SetRenderViewport, (software, &larger))
+    checkReadPixels(software, 64, 48, 0xFF0000, "a viewport that is larger than the output");
+    CHECK_FUNC(SDL_SetRenderViewport, (software, &negative))
+    checkReadPixels(software, 40, 30, 0xFF0000, "a viewport with a negative position");
+    CHECK_FUNC(SDL_SetRenderViewport, (software, &corner))
+    checkReadPixels(software, 4, 8, 0xFF0000, "a viewport at the end of the output");
+
+    /* The area is clipped to the output and to the viewport */
+    pixels = SDL_RenderReadPixels(software, &everything);
+    SDLTest_AssertCheck(pixels != NULL, "Verify SDL_RenderReadPixels() result: %s", pixels ? "success" : SDL_GetError());
+    if (pixels) {
+        SDLTest_AssertCheck(pixels->w == 4 && pixels->h == 8, "Validate the size of the pixels, expected: 4x8, got: %dx%d", pixels->w, pixels->h);
+        SDL_DestroySurface(pixels);
+    }
+
+    CHECK_FUNC(SDL_SetRenderViewport, (software, &outside))
+    SDL_ClearError();
+    pixels = SDL_RenderReadPixels(software, NULL);
+    SDLTest_AssertCheck(pixels == NULL && *SDL_GetError(), "Verify that SDL_RenderReadPixels() fails with a viewport outside of the output");
+    SDL_DestroySurface(pixels);
+    CHECK_FUNC(SDL_SetRenderViewport, (software, NULL))
+
+    /* This makes the viewport larger than the output on purpose */
+    CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 64, 16, SDL_LOGICAL_PRESENTATION_OVERSCAN))
+    checkReadPixels(software, 64, 48, 0xFF0000, "overscan at the sides");
+    CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 16, 64, SDL_LOGICAL_PRESENTATION_OVERSCAN))
+    checkReadPixels(software, 64, 48, 0xFF0000, "overscan at the top and bottom");
+
+    /* The viewport is smaller than the output and doesn't start at its corner */
+    CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 64, 16, SDL_LOGICAL_PRESENTATION_LETTERBOX))
+    checkReadPixels(software, 64, 16, 0xFF0000, "a letterbox");
+    CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED))
+
+    /* The output is the texture, which is larger than the surface in one direction and smaller in the other one */
+    texture = SDL_CreateTexture(software, RENDER_COMPARE_FORMAT, SDL_TEXTUREACCESS_TARGET, 80, 20);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+    CHECK_FUNC(SDL_SetRenderTarget, (software, texture))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    checkReadPixels(software, 80, 20, 0x0000FF, "a render target");
+    CHECK_FUNC(SDL_SetRenderViewport, (software, &everything))
+    checkReadPixels(software, 80, 20, 0x0000FF, "a viewport that is larger than the render target");
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -6737,6 +6831,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareRotatedFlip = {
     render_testSoftwareRotatedFlip, "render_testSoftwareRotatedFlip", "Tests rotated and flipped textures using software renderer", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestReadPixelsOutsideOutput = {
+    render_testReadPixelsOutsideOutput, "render_testReadPixelsOutsideOutput", "Tests SDL_RenderReadPixels with a viewport that isn't inside of the output", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -6816,6 +6914,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestReadPixelsPalette,
     &renderTestTriangleTexelEdges,
     &renderTestSoftwareRotatedFlip,
+    &renderTestReadPixelsOutsideOutput,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

@@ -5829,7 +5829,18 @@ SDL_Surface *SDL_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 
     FlushRenderCommands(renderer); // we need to render before we read the results.
 
-    SDL_Rect real_rect = renderer->view->pixel_viewport;
+    // The viewport can be larger than the output, for example with SDL_LOGICAL_PRESENTATION_OVERSCAN
+    SDL_Rect real_rect = { 0, 0, 0, 0 };
+    if (renderer->target) {
+        real_rect.w = renderer->target->w;
+        real_rect.h = renderer->target->h;
+    } else if (!SDL_GetRenderOutputSize(renderer, &real_rect.w, &real_rect.h)) {
+        return NULL;
+    }
+    if (!SDL_GetRectIntersection(&renderer->view->pixel_viewport, &real_rect, &real_rect)) {
+        SDL_SetError("The current viewport is outside of the output");
+        return NULL;
+    }
 
     if (rect) {
         if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
