@@ -9046,6 +9046,68 @@ static int SDLCALL surface_testConvertColorkeyNULLPixels(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that the palette for a conversion doesn't change anything if the new format has no palette
+ */
+static int SDLCALL surface_testConvertUnusedPalette(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB4444
+    };
+    const SDL_Color colors[] = { { 0x00, 0x00, 0x00, 0xff }, { 0xff, 0x00, 0xff, 0xff }, { 0x00, 0xff, 0x00, 0xff } };
+    SDL_Surface *surface, *expected, *dst;
+    SDL_Palette *palette, *white_palette;
+    Uint32 key, expected_key;
+    int i, j;
+
+    surface = SDL_CreateSurface(3, 1, SDL_PIXELFORMAT_INDEX8);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+    palette = SDL_CreateSurfacePalette(surface);
+    SDLTest_AssertCheck(palette != NULL, "SDL_CreateSurfacePalette()");
+    /* All colors are white after this */
+    white_palette = SDL_CreatePalette(256);
+    SDLTest_AssertCheck(white_palette != NULL, "SDL_CreatePalette()");
+    if (!palette || !white_palette) {
+        SDL_DestroyPalette(white_palette);
+        SDL_DestroySurface(surface);
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+    for (i = 0; i < 3; ++i) {
+        ((Uint8 *)surface->pixels)[i] = (Uint8)i;
+    }
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 1));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        expected = SDL_ConvertSurfaceAndColorspace(surface, formats[i], NULL, SDL_COLORSPACE_SRGB, 0);
+        SDLTest_AssertCheck(expected != NULL, "SDL_ConvertSurfaceAndColorspace(%s)", name);
+        if (!expected) {
+            continue;
+        }
+        for (j = 0; j < 2; ++j) {
+            dst = SDL_ConvertSurfaceAndColorspace(surface, formats[i], j ? white_palette : palette, SDL_COLORSPACE_SRGB, 0);
+            SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurfaceAndColorspace(%s) with %s palette", name, j ? "a white" : "the same");
+            if (!dst) {
+                continue;
+            }
+            key = expected_key = 0;
+            SDL_GetSurfaceColorKey(expected, &expected_key);
+            SDL_GetSurfaceColorKey(dst, &key);
+            SDLTest_AssertCheck(SDL_SurfaceHasColorKey(dst) == SDL_SurfaceHasColorKey(expected) && key == expected_key,
+                                "Colorkey, expected: %d 0x%.8" SDL_PRIx32 ", got: %d 0x%.8" SDL_PRIx32, SDL_SurfaceHasColorKey(expected), expected_key, SDL_SurfaceHasColorKey(dst), key);
+            SDLTest_AssertCheck(SDL_memcmp(dst->pixels, expected->pixels, 3 * SDL_BYTESPERPIXEL(formats[i])) == 0, "The pixels have to be the same as without a palette");
+            SDL_DestroySurface(dst);
+        }
+        SDL_DestroySurface(expected);
+    }
+    SDL_DestroyPalette(white_palette);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9583,6 +9645,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertColorkeyNULLPixels = {
     surface_testConvertColorkeyNULLPixels, "surface_testConvertColorkeyNULLPixels", "Test converting surfaces with a colorkey but without pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertUnusedPalette = {
+    surface_testConvertUnusedPalette, "surface_testConvertUnusedPalette", "Test conversions with a palette for a format that has none.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9700,6 +9766,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestPixelColorspace,
     &surfaceTestRLEPixelAccess,
     &surfaceTestConvertColorkeyNULLPixels,
+    &surfaceTestConvertUnusedPalette,
     &surfaceTest16BitTo32Bit,
     NULL
 };

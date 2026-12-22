@@ -2083,6 +2083,11 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
         rect = &bounds;
     }
 
+    if (!SDL_ISPIXELFORMAT_INDEXED(format)) {
+        // The new surface can't have a palette
+        palette = NULL;
+    }
+
     // Check for empty destination palette! (results in empty image)
     if (palette) {
         int i;
