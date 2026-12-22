@@ -85,9 +85,9 @@ typedef struct WinIoRingAsyncIOQueueData
 
 static void UnloadWinIoRingLibrary(void)
 {
-    if (ioring_library) {
+    if (ioring_handle) {
         SDL_UnloadObject(ioring_handle);
-        ioring_library = NULL;
+        ioring_handle = NULL;
     }
     SDL_zero(ioring);
 }
