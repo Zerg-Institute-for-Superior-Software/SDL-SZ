@@ -60,6 +60,7 @@ static void QuitAudio(void)
     SDL_Quit();
     CHECK_INT(fakealsa.num_open_pcms, 0);
     CHECK_INT(fakealsa.num_open_ctls, 0);
+    CHECK_INT(fakealsa.num_chmap_queries, 0);
     CHECK_INT(fakealsa.num_errors, 0);
     CHECK_INT(checked_memory.num_double_frees, 0);
     CHECK_INT(checked_memory.num_overflows, 0);
@@ -550,6 +551,25 @@ static void channel_map_order(void)
     QuitAudio();
 }
 
+static void channel_map_rejected(void)
+{
+    static const FakeALSAChannelMap map = { SND_CHMAP_TYPE_VAR, 6, { SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_RL, SND_CHMAP_RR, SND_CHMAP_FC, SND_CHMAP_LFE } };
+
+    SetupCards();
+    fakealsa.channel_counts = 1 << 6;
+    fakealsa.channel_maps[0] = &map;
+    InitAudio();
+
+    fakealsa.failing_call = FAKEALSA_SET_CHMAP;
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 6), 0);
+    REQUIRE(fakealsa.failing_call == FAKEALSA_NONE);
+    CHECK_INT(fakealsa.num_chmap_queries, 0);
+
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 6), 6);
+    CHECK_INT(fakealsa.num_chmap_queries, 0);
+    QuitAudio();
+}
+
 static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void *userdata)
 {
     printf("%s:%d: assertion failed: %s\n", data->filename, data->linenum, data->condition);
@@ -567,6 +587,7 @@ static const RegressionCase cases[] = {
     { "unsupported_channel_count", unsupported_channel_count },
     { "unsupported_channel_map", unsupported_channel_map },
     { "channel_map_order", channel_map_order },
+    { "channel_map_rejected", channel_map_rejected },
     { NULL, NULL }
 };
 

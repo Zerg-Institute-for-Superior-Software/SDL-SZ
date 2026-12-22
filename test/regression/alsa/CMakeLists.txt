@@ -16,4 +16,5 @@ add_sdl_regression_test(alsa
         unsupported_channel_count
         unsupported_channel_map
         channel_map_order
+        channel_map_rejected
 )

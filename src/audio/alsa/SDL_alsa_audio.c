@@ -1136,6 +1136,7 @@ static int ALSA_pcm_cfg_hw_chans_n_scan(struct ALSA_pcm_cfg_ctx *ctx, unsigned i
 #else
         status = alsa_chmap_cfg(ctx);
         if (status < 0) {
+            ALSA_snd_pcm_free_chmaps(ctx->chmap_queries);
             return status; // we forward the SDL error
         } else if (status == CHMAP_INSTALLED) {
             return CHANS_N_CONFIGURED; // we are finished here
