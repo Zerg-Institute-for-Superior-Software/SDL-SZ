@@ -27,6 +27,7 @@ extern const struct wl_interface wp_color_manager_v1_interface;
 extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface xdg_activation_v1_interface;
 extern const struct wl_interface xdg_session_manager_v1_interface;
+extern const struct wl_interface xdg_toplevel_icon_manager_v1_interface;
 extern const struct wl_interface zxdg_output_manager_v1_interface;
 
 /* libwayland doesn't free an object that is destroyed while an event with it is in a queue. Objects that wait
@@ -699,6 +700,62 @@ static void client_side_decorations(void)
     stop_video();
 }
 
+/* The sizes of the images in an icon, in the order that the compositor gets them */
+static int icon_sizes[32];
+static int icon_image_count;
+
+static void record_icon_size(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(interface, "xdg_toplevel_icon_v1") == 0 && strcmp(request, "add_buffer") == 0) {
+        struct wl_shm_buffer *buffer = wl_shm_buffer_get((struct wl_resource *)args[0].o);
+        icon_sizes[icon_image_count++] = wl_shm_buffer_get_width(buffer);
+    }
+}
+
+/* SDL sends the images of an icon from the smallest to the largest one. */
+static void check_icon(SDL_Window *window, int count, int different_sizes)
+{
+    SDL_Surface *icon = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_ARGB8888);
+
+    REQUIRE(icon != NULL);
+    for (int i = 1; i < count; ++i) {
+        const int size = 16 * (1 + (different_sizes - 1) - i % different_sizes);
+        SDL_Surface *image = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_ARGB8888);
+
+        REQUIRE(image != NULL);
+        CHECK(SDL_AddSurfaceAlternateImage(icon, image));
+        SDL_DestroySurface(image);
+    }
+
+    icon_image_count = 0;
+    CHECK(SDL_SetWindowIcon(window, icon));
+    SDL_DestroySurface(icon);
+    settle();
+
+    CHECK_INT(icon_image_count, count);
+    for (int i = 1; i < icon_image_count; ++i) {
+        CHECK(icon_sizes[i - 1] <= icon_sizes[i]);
+    }
+}
+
+static void icon_with_equal_sizes(void)
+{
+    SDL_Window *window;
+
+    AddGlobal(&xdg_toplevel_icon_manager_v1_interface, 1);
+    SetRequestHook(record_icon_size);
+    start_video();
+    window = create_window(320, 240);
+
+    check_icon(window, 5, 5);
+    check_icon(window, 12, 1);
+    check_icon(window, 13, 1);
+    check_icon(window, 20, 5);
+    check_icon(window, 31, 2);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -718,6 +775,7 @@ static const RegressionCase cases[] = {
     { "resize_parent_during_recreation", resize_parent_during_recreation },
     { "show_parent_during_recreation", show_parent_during_recreation },
     { "client_side_decorations", client_side_decorations },
+    { "icon_with_equal_sizes", icon_with_equal_sizes },
     { NULL, NULL }
 };
 

@@ -38,4 +38,5 @@ add_sdl_regression_test(wayland_window
         resize_parent_during_recreation
         show_parent_during_recreation
         client_side_decorations
+        icon_with_equal_sizes
 )
