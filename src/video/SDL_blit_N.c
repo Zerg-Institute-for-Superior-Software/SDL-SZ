@@ -3381,8 +3381,8 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
     srcfmt = surface->fmt;
     dstfmt = surface->map.info.dst_fmt;
 
-    // We don't support destinations less than 8-bits
-    if (dstfmt->bits_per_pixel < 8) {
+    // We don't support destinations with a palette, SDL_Blit_Slow() looks up the closest colors
+    if (SDL_ISPIXELFORMAT_INDEXED(dstfmt->format)) {
         return NULL;
     }
 

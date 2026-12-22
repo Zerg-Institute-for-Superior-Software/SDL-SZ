@@ -5646,6 +5646,40 @@ static void CheckBlitToSmallPalette(SDL_PixelFormat format, SDL_BlendMode mode, 
 }
 
 /**
+ * Tests that blitting RGB pixels with a color key to a surface with a palette gives the nearest colors of that palette
+ */
+static int SDLCALL surface_testBlitColorkeyToPalette(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_RGBA8888,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_BGR24,
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_ARGB1555,
+        SDL_PIXELFORMAT_RGB332
+    };
+    static const SDL_Color colors[] = {
+        { 255, 0, 0, 255 },
+        { 0, 0, 255, 255 },
+        { 0, 0, 0, 255 },
+        { 255, 255, 255, 255 },
+        { 255, 0, 0, 255 }
+    };
+    static const Uint8 over_black[] = { 1, 5, 1, 2, 1 };
+    static const Uint8 over_blue[] = { 5, 5, 1, 2, 5 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        CheckBlitToSmallPalette(formats[i], SDL_BLENDMODE_NONE, 255, &colors[0], colors, SDL_arraysize(colors), 1, over_black);
+        CheckBlitToSmallPalette(formats[i], SDL_BLENDMODE_NONE, 255, &colors[0], colors, SDL_arraysize(colors), 5, over_blue);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that blending to a surface with a palette gives the nearest colors of that palette
  */
 static int SDLCALL surface_testBlitBlendToPalette(void *arg)
@@ -9934,6 +9968,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitBlendMul = {
     surface_testBlitBlendMul, "surface_testBlitBlendMul", "Tests blitting routines with mul blending mode.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitColorkeyToPalette = {
+    surface_testBlitColorkeyToPalette, "surface_testBlitColorkeyToPalette", "Tests blitting with a color key to a surface with a palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitBlendToPalette = {
     surface_testBlitBlendToPalette, "surface_testBlitBlendToPalette", "Tests blending to a surface with a palette.", TEST_ENABLED
 };
@@ -10218,6 +10256,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendAddPremultiplied,
     &surfaceTestBlitBlendMod,
     &surfaceTestBlitBlendMul,
+    &surfaceTestBlitColorkeyToPalette,
     &surfaceTestBlitBlendToPalette,
     &surfaceTestBlitBlendColorkeyToPalette,
     &surfaceTestBlitBitmap,
