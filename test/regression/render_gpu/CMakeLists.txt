@@ -5,5 +5,6 @@ add_sdl_regression_test(render_gpu
         custom_shader_address_reused
         planar_texture_properties
         lock_part_of_yuv_texture
+        render_target_formats
         clip_rect_in_viewport
 )

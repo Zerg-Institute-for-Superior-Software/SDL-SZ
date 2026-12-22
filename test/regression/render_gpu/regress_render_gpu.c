@@ -246,6 +246,42 @@ static void lock_part_of_yuv_texture(void)
     DestroyRenderer(renderer);
 }
 
+/* Vulkan can't render to every format that it can sample */
+static void render_target_formats(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ABGR2101010,
+        SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB1555, SDL_PIXELFORMAT_ARGB4444
+    };
+    static const Uint8 pixels[4 * 4 * 8];
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < 2; ++j) {
+            const int errors = fake.num_errors;
+            SDL_Texture *texture = CreateTexture(renderer, formats[i], j ? SDL_TEXTUREACCESS_TARGET : SDL_TEXTUREACCESS_STATIC, 4, 4);
+            CHECK_INT(texture->format, formats[i]);
+            CHECK(SDL_UpdateTexture(texture, NULL, pixels, 4 * SDL_BYTESPERPIXEL(formats[i])));
+            if (j) {
+                CHECK(SDL_SetRenderTarget(renderer, texture));
+                CHECK(SDL_RenderClear(renderer));
+                DrawRect(renderer, NULL, 1.0f, 2.0f);
+                CHECK(SDL_SetRenderTarget(renderer, NULL));
+            }
+            DrawRect(renderer, texture, 1.0f, 2.0f);
+            CHECK(SDL_RenderPresent(renderer));
+            SDL_DestroyTexture(texture);
+            if (fake.num_errors != errors) {
+                printf("%s\n", SDL_GetPixelFormatName(formats[i]));
+            }
+            CHECK_INT(fake.num_errors, errors);
+        }
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static void SetViewport(SDL_Renderer *renderer, int x, int y, int w, int h)
 {
     const SDL_Rect rect = { x, y, w, h };
@@ -340,6 +376,7 @@ static const RegressionCase cases[] = {
     { "custom_shader_address_reused", custom_shader_address_reused },
     { "planar_texture_properties", planar_texture_properties },
     { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
+    { "render_target_formats", render_target_formats },
     { "clip_rect_in_viewport", clip_rect_in_viewport },
     { NULL, NULL }
 };

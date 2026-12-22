@@ -2020,11 +2020,12 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
         }
     }
 
+    // The list doesn't depend on the access, so every format has to work for render targets too
     for (int i = 0; i < SDL_arraysize(supported_formats); i++) {
         if (SDL_GPUTextureSupportsFormat(data->device,
                                          SDL_GetGPUTextureFormatFromPixelFormat(supported_formats[i]),
                                          SDL_GPU_TEXTURETYPE_2D,
-                                         SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
+                                         SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
             SDL_AddSupportedTextureFormat(renderer, supported_formats[i]);
         }
     }
