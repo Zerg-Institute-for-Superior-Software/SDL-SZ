@@ -504,7 +504,8 @@ static Sint16 MS_ADPCM_ProcessNibble(MS_ADPCM_ChannelState *cstate, Sint32 sampl
     Sint32 errordelta;
     Uint32 delta = cstate->delta;
 
-    new_sample = (sample1 * cstate->coeff1 + sample2 * cstate->coeff2) / 256;
+    // The sum of both products can need 33 bits.
+    new_sample = (Sint32)(((Sint64)sample1 * cstate->coeff1 + (Sint64)sample2 * cstate->coeff2) / 256);
     // The nibble is a signed 4-bit error delta.
     errordelta = (Sint32)nybble - (nybble >= 0x08 ? 0x10 : 0);
     new_sample += (Sint32)delta * errordelta;

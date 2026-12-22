@@ -3424,6 +3424,74 @@ static int SDLCALL audio_loadMSADPCMCoefficientIndex(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that the prediction of MS ADPCM is limited to 16 bits for all coefficients and samples
+ *
+ * \sa SDL_LoadWAV_IO
+ */
+static int SDLCALL audio_loadMSADPCMLargePrediction(void *arg)
+{
+    static const struct
+    {
+        Sint16 coeff1, coeff2;
+        Sint16 sample1, sample2;
+        Sint16 expected; /* (sample1 * coeff1 + sample2 * coeff2) / 256, limited to 16 bits */
+    } cases[] = {
+        { 256, 0, -32768, -32768, -32768 },
+        { -128, -64, 1000, -2000, 0 },
+        { -1, 0, 1000, 0, -3 },
+        { -32768, 32767, -32768, -32768, 128 },
+        { -32768, 0, -32768, -32768, 32767 },
+        { -32768, -32768, -32768, -32768, 32767 },
+        { -32768, -32768, 32767, 32767, -32768 },
+        { 32767, 32767, -32768, -32768, -32768 }
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(cases); ++i) {
+        /* bPredictor, iDelta (16), iSamp1, iSamp2, and one byte with nibbles that don't change the prediction */
+        Uint8 data[7 + 1] = { 7, 16, 0 };
+        Uint16 extension[2 + 8 * 2];
+        audio_Wave wave;
+        SDL_AudioSpec spec;
+        Uint8 *output = NULL;
+        Uint32 output_len = 0;
+        bool result;
+
+        data[3] = (Uint8)((Uint16)cases[i].sample1 & 0xff);
+        data[4] = (Uint8)((Uint16)cases[i].sample1 >> 8);
+        data[5] = (Uint8)((Uint16)cases[i].sample2 & 0xff);
+        data[6] = (Uint8)((Uint16)cases[i].sample2 >> 8);
+
+        /* add a pair of coefficients to the ones that all files have */
+        SDL_memcpy(extension, audio_ms_adpcm_extension, sizeof(audio_ms_adpcm_extension));
+        extension[1] = 8;
+        extension[2 + 7 * 2] = (Uint16)cases[i].coeff1;
+        extension[2 + 7 * 2 + 1] = (Uint16)cases[i].coeff2;
+
+        SDL_zero(wave);
+        wave.format = WAVE_FORMAT_MS_ADPCM;
+        wave.channels = 1;
+        wave.block_align = sizeof(data);
+        wave.bits = 4;
+        wave.extension = extension;
+        wave.num_extension = SDL_arraysize(extension);
+        wave.data = data;
+        wave.data_len = sizeof(data);
+
+        result = SDL_LoadWAV_IO(audio_openWave(&wave), true, &spec, &output, &output_len);
+        SDLTest_AssertCheck(result == true && output_len == 4 * sizeof(Sint16), "Loading a file with 4 samples should succeed, got %d bytes", (int)output_len);
+        if (result && output_len == 4 * sizeof(Sint16)) {
+            const int sample = ((const Sint16 *)output)[2];
+            SDLTest_AssertCheck(sample == cases[i].expected, "Samples %d and %d with coefficients %d and %d should be followed by %d, got %d",
+                                cases[i].sample1, cases[i].sample2, cases[i].coeff1, cases[i].coeff2, cases[i].expected, sample);
+        }
+        SDL_free(output);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3597,6 +3665,10 @@ static const SDLTest_TestCaseReference audioTestLoadMSADPCMCoefficientIndex = {
     audio_loadMSADPCMCoefficientIndex, "audio_loadMSADPCMCoefficientIndex", "Load MS ADPCM files with valid and invalid coefficient indices.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadMSADPCMLargePrediction = {
+    audio_loadMSADPCMLargePrediction, "audio_loadMSADPCMLargePrediction", "Load MS ADPCM files with extreme coefficients.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3622,6 +3694,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadTruncatedWave,
     &audioTestLoadIMAADPCMDropFrameInHeader,
     &audioTestLoadMSADPCMCoefficientIndex,
+    &audioTestLoadMSADPCMLargePrediction,
     NULL
 };
 
