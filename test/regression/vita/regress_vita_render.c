@@ -570,6 +570,32 @@ static void no_clip_rect_in_viewport(void)
     quit();
 }
 
+static void clip_rect_in_two_targets(void)
+{
+    static const SDL_Rect clip_rect = { 10, 20, 30, 40 };
+    static const SDL_Color colors[] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 255, 255, 0, 255 } };
+    static const SDL_Color black = { 0, 0, 0, 255 };
+    SDL_Renderer *renderer = create_renderer();
+    SDL_Texture *target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, SCREEN_W, SCREEN_H);
+    int i;
+
+    REQUIRE(target != NULL);
+    for (i = 0; i < 2; ++i) {
+        CHECK(SDL_SetRenderTarget(renderer, i ? NULL : target));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderClipRect(renderer, &clip_rect));
+    }
+    for (i = 0; i < (int)SDL_arraysize(colors); ++i) {
+        printf("%s\n", (i % 2) ? "texture" : "window");
+        CHECK(SDL_SetRenderTarget(renderer, (i % 2) ? target : NULL));
+        fill_everything(renderer, colors[i]);
+        CHECK(SDL_FlushRenderer(renderer));
+        check_rect(10, 20, 30, 40, colors[i], black);
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
@@ -581,6 +607,7 @@ static const RegressionCase cases[] = {
     { "two_viewports", two_viewports },
     { "clip_rect_larger_than_viewport", clip_rect_larger_than_viewport },
     { "no_clip_rect_in_viewport", no_clip_rect_in_viewport },
+    { "clip_rect_in_two_targets", clip_rect_in_two_targets },
     { NULL, NULL }
 };
 

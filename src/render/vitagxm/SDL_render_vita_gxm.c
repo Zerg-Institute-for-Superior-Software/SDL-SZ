@@ -142,6 +142,7 @@ void StartDrawing(SDL_Renderer *renderer)
     data->drawstate.fragment_program = NULL;
     data->drawstate.last_command = -1;
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true; // every target has its own stencil buffer
 
     // reset blend mode
     //    data->currentBlendMode = SDL_BLENDMODE_BLEND;
