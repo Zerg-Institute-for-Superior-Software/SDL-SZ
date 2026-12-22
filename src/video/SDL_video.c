@@ -2069,7 +2069,11 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
         if (commit) {
             SDL_FullscreenResult ret = SDL_FULLSCREEN_SUCCEEDED;
             if (_this->SetWindowFullscreen) {
+                const SDL_DisplayID displayID = display->id;
                 ret = _this->SetWindowFullscreen(_this, window, display, fullscreen);
+
+                // Drivers can handle events in this call, so the display may be gone.
+                display = SDL_GetVideoDisplay(displayID);
             } else {
                 resized = true;
             }
@@ -2081,13 +2085,15 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
                 }
             } else if (ret == SDL_FULLSCREEN_FAILED) {
                 // Leaving fullscreen only restores a display that the window was fullscreen on
-                display->fullscreen_active = false;
-                SDL_SetDisplayModeForDisplay(display, NULL);
+                if (display) {
+                    display->fullscreen_active = false;
+                    SDL_SetDisplayModeForDisplay(display, NULL);
+                }
                 goto error;
             }
         }
 
-        if (window->flags & SDL_WINDOW_FULLSCREEN) {
+        if (display && (window->flags & SDL_WINDOW_FULLSCREEN)) {
             display->fullscreen_window = window;
 
             /* Android may not resize the window to exactly what our fullscreen mode is,
@@ -2137,7 +2143,11 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
             if (_this->SetWindowFullscreen) {
                 SDL_VideoDisplay *full_screen_display = display ? display : SDL_GetVideoDisplayForFullscreenWindow(window);
                 if (full_screen_display) {
+                    const SDL_DisplayID displayID = full_screen_display->id;
                     ret = _this->SetWindowFullscreen(_this, window, full_screen_display, SDL_FULLSCREEN_OP_LEAVE);
+                    if (display) {
+                        display = SDL_GetVideoDisplay(displayID);
+                    }
                 }
             } else {
                 resized = true;
