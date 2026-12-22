@@ -520,6 +520,16 @@ static void GL_DestroyPalette(SDL_Renderer *renderer, SDL_TexturePalette *palett
     }
 }
 
+static bool GL_ChangeTexturePalette(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    GL_RenderData *data = (GL_RenderData *)renderer->internal;
+
+    if (data->drawstate.texture == texture) {
+        data->drawstate.texture = NULL; // bind the new palette with the next draw
+    }
+    return true;
+}
+
 static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
 {
     GL_RenderData *renderdata = (GL_RenderData *)renderer->internal;
@@ -1837,6 +1847,7 @@ static bool GL_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Pr
     renderer->CreatePalette = GL_CreatePalette;
     renderer->UpdatePalette = GL_UpdatePalette;
     renderer->DestroyPalette = GL_DestroyPalette;
+    renderer->ChangeTexturePalette = GL_ChangeTexturePalette;
     renderer->CreateTexture = GL_CreateTexture;
     renderer->UpdateTexture = GL_UpdateTexture;
     renderer->UpdateTextureYUV = GL_UpdateTextureYUV;

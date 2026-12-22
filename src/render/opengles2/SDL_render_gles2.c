@@ -1704,6 +1704,16 @@ static void GLES2_DestroyPalette(SDL_Renderer *renderer, SDL_TexturePalette *pal
     }
 }
 
+static bool GLES2_ChangeTexturePalette(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
+
+    if (data->drawstate.texture == texture) {
+        data->drawstate.texture = NULL; // bind the new palette with the next draw
+    }
+    return true;
+}
+
 static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
 {
     GLES2_RenderData *renderdata = (GLES2_RenderData *)renderer->internal;
@@ -2379,6 +2389,7 @@ static bool GLES2_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
     renderer->CreatePalette = GLES2_CreatePalette;
     renderer->UpdatePalette = GLES2_UpdatePalette;
     renderer->DestroyPalette = GLES2_DestroyPalette;
+    renderer->ChangeTexturePalette = GLES2_ChangeTexturePalette;
     renderer->CreateTexture = GLES2_CreateTexture;
     renderer->UpdateTexture = GLES2_UpdateTexture;
     renderer->UpdateTextureYUV = GLES2_UpdateTextureYUV;

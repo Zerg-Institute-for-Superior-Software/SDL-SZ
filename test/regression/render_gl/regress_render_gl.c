@@ -809,6 +809,41 @@ static void vsync_of_two_renderers(void)
     RunWithDrivers(ALL_GL, CheckVSyncOfTwoRenderers);
 }
 
+static void CheckSwitchedPalette(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Palette *red = CreateSolidPalette(255, 0, 0);
+    SDL_Palette *green = CreateSolidPalette(0, 255, 0);
+    SDL_Texture *red_texture = CreateIndexedTexture(renderer, red);
+    SDL_Texture *green_texture = CreateIndexedTexture(renderer, green);
+    SDL_Texture *texture = CreateIndexedTexture(renderer, red);
+
+    /* Both palettes are up to date after this */
+    REQUIRE(SDL_RenderTexture(renderer, green_texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 5, 5, 0x00ff00);
+    REQUIRE(SDL_RenderTexture(renderer, red_texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+    REQUIRE(SDL_SetTexturePalette(texture, green));
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 5, 5, 0x00ff00);
+    REQUIRE(SDL_SetTexturePalette(texture, red));
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+
+    DestroyRenderer(renderer);
+    SDL_DestroyPalette(red);
+    SDL_DestroyPalette(green);
+}
+
+/* The new palette wasn't bound if the same texture was drawn before and the palette was already uploaded */
+static void switch_to_known_palette(void)
+{
+    RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckSwitchedPalette);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -819,6 +854,7 @@ int main(int argc, char *argv[])
         { "palettes_of_two_renderers", palettes_of_two_renderers },
         { "draw_with_two_renderers", draw_with_two_renderers },
         { "vsync_of_two_renderers", vsync_of_two_renderers },
+        { "switch_to_known_palette", switch_to_known_palette },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
