@@ -7127,6 +7127,56 @@ static int SDLCALL render_testSoftwareSetOutputLogicalSize(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that the viewport is reset if the software renderer gets another surface, also while a texture is the render target
+ *
+ * \sa SDL_SetSoftwareRendererSurface
+ */
+static int SDLCALL render_testSoftwareSetOutputViewport(void *arg)
+{
+    const SDL_Rect custom = { 10, 20, 30, 15 };
+    SDL_Surface *surfaces[2];
+    SDL_Renderer *software = createSurfaceRenderer(64, 48, &surfaces[0]);
+    SDL_Texture *texture;
+    int i;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    surfaces[1] = SDL_CreateSurface(80, 40, RENDER_COMPARE_FORMAT);
+    SDLTest_AssertCheck(surfaces[1] != NULL, "Verify SDL_CreateSurface() result");
+    texture = SDL_CreateTexture(software, RENDER_COMPARE_FORMAT, SDL_TEXTUREACCESS_TARGET, 50, 50);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+
+    /* The texture is the render target in the second pass */
+    for (i = 0; i < 2; ++i) {
+        SDL_Surface *surface = surfaces[1 - i];
+        SDL_Rect viewport = { 0, 0, 0, 0 };
+
+        CHECK_FUNC(SDL_SetRenderViewport, (software, &custom))
+        CHECK_FUNC(SDL_SetRenderTarget, (software, (i == 1) ? texture : NULL))
+        CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, surface))
+        CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+
+        SDLTest_AssertCheck(!SDL_RenderViewportSet(software), "Verify that no viewport is set in pass %d", i);
+        CHECK_FUNC(SDL_GetRenderViewport, (software, &viewport))
+        SDLTest_AssertCheck(viewport.x == 0 && viewport.y == 0 && viewport.w == surface->w && viewport.h == surface->h,
+                            "Validate the viewport in pass %d, expected: 0,0 %dx%d, got: %d,%d %dx%d", i,
+                            surface->w, surface->h, viewport.x, viewport.y, viewport.w, viewport.h);
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+        checkReadPixels(software, surface->w, surface->h, 0xFF0000, "the new surface");
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surfaces[0]);
+    SDL_DestroySurface(surfaces[1]);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7426,6 +7476,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareSetOutputLogicalSize = 
     render_testSoftwareSetOutputLogicalSize, "render_testSoftwareSetOutputLogicalSize", "Tests a logical size with a software renderer that gets another surface or window", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareSetOutputViewport = {
+    render_testSoftwareSetOutputViewport, "render_testSoftwareSetOutputViewport", "Tests the viewport of a software renderer that gets another surface", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7514,6 +7568,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestViewportWithoutOutput,
     &renderTestTargetViewportAfterResize,
     &renderTestSoftwareSetOutputLogicalSize,
+    &renderTestSoftwareSetOutputViewport,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

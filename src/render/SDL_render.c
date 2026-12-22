@@ -1177,6 +1177,8 @@ static bool SDL_UpdateSoftwareRendererOutput(SDL_Renderer *renderer, SDL_Window 
 
     renderer->window = window;
 
+    renderer->main_view.viewport.x = 0;
+    renderer->main_view.viewport.y = 0;
     renderer->main_view.viewport.w = -1;
     renderer->main_view.viewport.h = -1;
     UpdateLogicalPresentation(renderer, &renderer->main_view);
