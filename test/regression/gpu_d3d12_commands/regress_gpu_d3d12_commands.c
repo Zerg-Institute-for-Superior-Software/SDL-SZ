@@ -26,6 +26,17 @@ static void CopyDescriptorsSimple(ID3D12Device *device, UINT count, D3D12_CPU_DE
 #define ID3D12Device_CopyDescriptorsSimple(device, count, destination, source, type) \
     CopyDescriptorsSimple(device, count, destination, source, type)
 
+/* Returned instead of asking for an event when a fence is signaled */
+static HRESULT fence_event_error = S_OK;
+
+static HRESULT SetEventOnCompletion(ID3D12Fence *fence, UINT64 value, HANDLE event)
+{
+    return FAILED(fence_event_error) ? fence_event_error : ID3D12Fence_SetEventOnCompletion(fence, value, event);
+}
+
+#undef ID3D12Fence_SetEventOnCompletion
+#define ID3D12Fence_SetEventOnCompletion(fence, value, event) SetEventOnCompletion(fence, value, event)
+
 #include "gpu/d3d12/SDL_gpu_d3d12.c"
 
 #include "regression.h"
@@ -226,6 +237,29 @@ static void ReadTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 l
     SDL_ReleaseGPUTransferBuffer(device, transfer);
 }
 
+static SDL_GPUFence *SubmitAndAcquireFence(SDL_GPUDevice *device)
+{
+    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(AcquireCommandBuffer(device));
+
+    REQUIRE(fence != NULL);
+    return fence;
+}
+
+/* The GPU doesn't start with anything that is submitted after this until the gate is opened. */
+static ID3D12Fence *CloseGate(void)
+{
+    ID3D12Fence *gate = NULL;
+
+    REQUIRE(SUCCEEDED(ID3D12Device_CreateFence(test_renderer->device, 0, D3D12_FENCE_FLAG_NONE, D3D_GUID(D3D_IID_ID3D12Fence), (void **)&gate)));
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Wait(test_renderer->commandQueue, gate, 1)));
+    return gate;
+}
+
+static void OpenGate(ID3D12Fence *gate)
+{
+    REQUIRE(SUCCEEDED(ID3D12Fence_Signal(gate, 1)));
+}
+
 /* Fills the stack below the caller, so that a function which reads one of its variables too early gets a bad value. */
 static void DirtyStack(void)
 {
@@ -307,8 +341,103 @@ static void compute_pass_with_extra_bindings(void)
     DestroyDevice(device);
 }
 
+typedef struct OtherThread
+{
+    SDL_GPUDevice *device;
+    SDL_Semaphore *done;
+    bool result;
+} OtherThread;
+
+static int SDLCALL SubmitOnOtherThread(void *userdata)
+{
+    OtherThread *data = (OtherThread *)userdata;
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(data->device);
+
+    data->result = commands && SDL_SubmitGPUCommandBuffer(commands) && SDL_WaitForGPUIdle(data->device);
+    SDL_SignalSemaphore(data->done);
+    return 0;
+}
+
+static void CheckDeviceOnOtherThread(SDL_GPUDevice *device)
+{
+    OtherThread data;
+    SDL_Thread *thread;
+
+    data.device = device;
+    data.done = SDL_CreateSemaphore(0);
+    data.result = false;
+    thread = SDL_CreateThread(SubmitOnOtherThread, "submit", &data);
+    REQUIRE(data.done != NULL && thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(data.done, 10000)); /* a thread that hangs still uses the device, so don't go on */
+    SDL_WaitThread(thread, NULL);
+    CHECK(data.result);
+    SDL_DestroySemaphore(data.done);
+}
+
+/* D3D12 only reports a bad command when the command buffer is submitted. */
+static void other_thread_after_failed_submission(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *source = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+    SDL_GPUBuffer *destination = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    SDL_GPUBufferLocation from;
+    SDL_GPUBufferLocation to;
+
+    from.buffer = source;
+    from.offset = 0;
+    to.buffer = destination;
+    to.offset = 0;
+    SDL_CopyGPUBufferToBuffer(pass, &from, &to, 1024 * 1024, false);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(!SDL_SubmitGPUCommandBuffer(commands));
+    CheckDeviceOnOtherThread(device);
+
+    SDL_ReleaseGPUBuffer(device, source);
+    SDL_ReleaseGPUBuffer(device, destination);
+    DestroyDevice(device);
+}
+
+static void other_thread_after_failed_wait(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    ID3D12Fence *gate = CloseGate();
+    SDL_GPUFence *fence = SubmitAndAcquireFence(device);
+
+    fence_event_error = E_OUTOFMEMORY;
+    CHECK(!SDL_WaitForGPUFences(device, true, &fence, 1));
+    fence_event_error = S_OK;
+    OpenGate(gate);
+    CheckDeviceOnOtherThread(device);
+
+    SDL_ReleaseGPUFence(device, fence);
+    ID3D12Fence_Release(gate);
+    DestroyDevice(device);
+}
+
+static void other_thread_after_failed_wait_for_idle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    ID3D12Fence *gate = CloseGate();
+    SDL_GPUFence *fence = SubmitAndAcquireFence(device);
+
+    fence_event_error = E_OUTOFMEMORY;
+    CHECK(!SDL_WaitForGPUIdle(device));
+    fence_event_error = S_OK;
+    OpenGate(gate);
+    CheckDeviceOnOtherThread(device);
+
+    SDL_ReleaseGPUFence(device, fence);
+    ID3D12Fence_Release(gate);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
+    { "other_thread_after_failed_submission", other_thread_after_failed_submission },
+    { "other_thread_after_failed_wait", other_thread_after_failed_wait },
+    { "other_thread_after_failed_wait_for_idle", other_thread_after_failed_wait_for_idle },
     { NULL, NULL }
 };
 

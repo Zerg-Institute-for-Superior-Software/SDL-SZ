@@ -6,4 +6,7 @@ add_sdl_regression_test(gpu_d3d12_commands
     SOURCES regress_gpu_d3d12_commands.c
     CASES
         compute_pass_with_extra_bindings
+        other_thread_after_failed_submission
+        other_thread_after_failed_wait
+        other_thread_after_failed_wait_for_idle
 )

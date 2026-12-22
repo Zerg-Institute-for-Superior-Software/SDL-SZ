@@ -9209,7 +9209,10 @@ static bool D3D12_INTERNAL_Submit(
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     D3D12_INTERNAL_DrainInfoQueueMessages(renderer);
 #endif
-    CHECK_D3D12_ERROR_AND_RETURN("Failed to close command list!", false);
+    if (FAILED(res)) {
+        SDL_UnlockMutex(renderer->submitLock);
+        CHECK_D3D12_ERROR_AND_RETURN("Failed to close command list!", false);
+    }
 
     res = ID3D12GraphicsCommandList_QueryInterface(
         d3d12CommandBuffer->graphicsCommandList,
@@ -9409,7 +9412,10 @@ static bool D3D12_Wait(
                 fence->handle,
                 D3D12_FENCE_SIGNAL_VALUE,
                 fence->event);
-            CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+            if (FAILED(res)) {
+                SDL_UnlockMutex(renderer->submitLock);
+                CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+            }
 
             DWORD waitResult = WaitForSingleObject(fence->event, INFINITE);
             if (waitResult == WAIT_FAILED) {
@@ -9457,7 +9463,10 @@ static bool D3D12_WaitForFences(
             fence->handle,
             D3D12_FENCE_SIGNAL_VALUE,
             fence->event);
-        CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+        if (FAILED(res)) {
+            SDL_UnlockMutex(renderer->submitLock);
+            CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+        }
 
         events[i] = fence->event;
     }
