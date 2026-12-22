@@ -119,7 +119,8 @@ Wayland_SHMPool *Wayland_AllocSHMPool(int size)
     SDL_VideoDevice *vd = SDL_GetVideoDevice();
     SDL_VideoData *data = vd->internal;
 
-    if (size <= 0) {
+    if (size <= 0 || size > SDL_MAX_SINT32 - 15) {
+        SDL_SetError("Invalid SHM pool size");
         return NULL;
     }
 
@@ -157,6 +158,10 @@ struct wl_buffer *Wayland_AllocBufferFromPool(Wayland_SHMPool *shmPool, int widt
     const Uint32 SHM_FMT = WL_SHM_FORMAT_ARGB8888;
 
     if (!shmPool || !width || !height || !data) {
+        return NULL;
+    }
+    if ((Sint64)width * height > (shmPool->shm_pool_size - shmPool->offset) / 4) {
+        SDL_SetError("Buffer doesn't fit in the SHM pool");
         return NULL;
     }
 

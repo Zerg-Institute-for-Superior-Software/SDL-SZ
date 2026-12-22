@@ -207,6 +207,11 @@ bool Wayland_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window,
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
 
+    // The protocol limits the pool with all buffers to the size of a signed 32-bit integer.
+    if ((Sint64)w * h > SDL_MAX_SINT32 / (4 * BUFFER_COUNT)) {
+        return SDL_SetError("The window is too large for a framebuffer");
+    }
+
     Wayland_Framebuffer *framebuffer = SDL_calloc(1, sizeof(Wayland_Framebuffer));
     if (!framebuffer) {
         return false;

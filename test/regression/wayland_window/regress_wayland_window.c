@@ -756,6 +756,29 @@ static void icon_with_equal_sizes(void)
     stop_video();
 }
 
+/* The memory for the frames of a window can't be larger than 2 GB. The size of the first window wraps around to a small one. */
+static void surface_of_huge_window(void)
+{
+    static const SDL_Point sizes[] = { { 20000, 18000 }, { 13400, 13400 } };
+    SDL_Window *window;
+    SDL_Surface *framebuffer;
+
+    start_video();
+    for (int i = 0; i < SDL_arraysize(sizes); ++i) {
+        window = SDL_CreateWindow("test", sizes[i].x, sizes[i].y, SDL_WINDOW_HIDDEN);
+        REQUIRE(window != NULL);
+        SDL_ClearError();
+        CHECK(SDL_GetWindowSurface(window) == NULL);
+        CHECK(*SDL_GetError() != '\0');
+        SDL_DestroyWindow(window);
+    }
+
+    window = create_window(1000, 800);
+    framebuffer = SDL_GetWindowSurface(window);
+    CHECK(framebuffer && framebuffer->w == 1000 && framebuffer->h == 800);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -776,6 +799,7 @@ static const RegressionCase cases[] = {
     { "show_parent_during_recreation", show_parent_during_recreation },
     { "client_side_decorations", client_side_decorations },
     { "icon_with_equal_sizes", icon_with_equal_sizes },
+    { "surface_of_huge_window", surface_of_huge_window },
     { NULL, NULL }
 };
 
