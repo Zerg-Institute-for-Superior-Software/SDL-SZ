@@ -153,6 +153,59 @@ static SDL_Gamepad *OpenGamepad(const FakeHidDevice *device)
     return gamepad;
 }
 
+/* Unplugs a device and plugs it in again before SDL looks at it, for example because the computer
+ * was asleep. The path is the same, like it is on Windows and with libusb. */
+static void Replug(FakeHidDevice *device)
+{
+    FakeHid_Unplug(device);
+    FakeHid_Plug(device);
+}
+
+/* These update the joysticks until something happens. One update may not be enough, because the
+ * Switch driver doesn't read anything while the rumble thread still has something to write. */
+static SDL_JoystickID WaitForJoystick(const char *path)
+{
+    const Uint64 deadline = SDL_GetTicks() + 2000;
+    SDL_JoystickID instance_id;
+
+    for (;;) {
+        SDL_UpdateJoysticks();
+        instance_id = FindJoystick(path);
+        if (instance_id || SDL_GetTicks() >= deadline) {
+            return instance_id;
+        }
+        SDL_Delay(1);
+    }
+}
+
+static bool WaitForDisconnect(SDL_Gamepad *gamepad)
+{
+    const Uint64 deadline = SDL_GetTicks() + 2000;
+
+    while (SDL_GamepadConnected(gamepad)) {
+        if (SDL_GetTicks() >= deadline) {
+            return false;
+        }
+        SDL_Delay(1);
+        SDL_UpdateJoysticks();
+    }
+    return true;
+}
+
+static bool WaitForButton(SDL_Gamepad *gamepad, SDL_GamepadButton button)
+{
+    const Uint64 deadline = SDL_GetTicks() + 2000;
+
+    while (!SDL_GetGamepadButton(gamepad, button)) {
+        if (SDL_GetTicks() >= deadline) {
+            return false;
+        }
+        SDL_Delay(1);
+        SDL_UpdateGamepads();
+    }
+    return true;
+}
+
 /* Waits for something that the rumble thread writes */
 static bool WaitForValue(SDL_AtomicInt *value, int expected)
 {
@@ -207,6 +260,107 @@ static void SetHintWhileJoysticksAreLocked(const char *name, const char *value)
 static bool HasCapability(SDL_Gamepad *gamepad, const char *name)
 {
     return SDL_GetBooleanProperty(SDL_GetGamepadProperties(gamepad), name, false);
+}
+
+/* ---------------------------------------------------------------------------
+ * Devices that come back, in SDL_hidapijoystick.c
+ * ------------------------------------------------------------------------- */
+
+static void reconnect_open_joystick(void)
+{
+    static FakeSwitch pro;
+    SDL_Gamepad *gamepad;
+    SDL_JoystickID old_id, new_id;
+
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    old_id = SDL_GetGamepadID(gamepad);
+
+    Replug(&pro.hid);
+    CHECK(WaitForDisconnect(gamepad));
+    new_id = WaitForJoystick(pro.hid.path);
+    CHECK(new_id != 0 && new_id != old_id);
+    SDL_CloseGamepad(gamepad);
+
+    gamepad = OpenGamepad(&pro.hid);
+    FakeSwitch_SendFullReport(&pro, 0x08, 0x00, 0x00);
+    CHECK(WaitForButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+    SDL_CloseGamepad(gamepad);
+}
+
+static void reconnect_before_opening(void)
+{
+    static FakeSwitch pro;
+    SDL_JoystickID old_id, new_id;
+
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    InitJoysticks();
+    old_id = FindJoystick(pro.hid.path);
+    CHECK(old_id != 0);
+
+    Replug(&pro.hid);
+    CHECK(SDL_OpenGamepad(old_id) == NULL);
+    new_id = WaitForJoystick(pro.hid.path);
+    CHECK(new_id != 0 && new_id != old_id);
+    SDL_CloseGamepad(OpenGamepad(&pro.hid));
+}
+
+static void reconnect_half_of_pair(void)
+{
+    static FakeSwitch left, right;
+    SDL_Gamepad *gamepad;
+    SDL_JoystickID new_id;
+
+    FakeSwitch_Plug(&left, FAKESWITCH_JOYCON_LEFT, true);
+    FakeSwitch_Plug(&right, FAKESWITCH_JOYCON_RIGHT, true);
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(WaitForJoystick(FAKESWITCH_PAIR_PATH));
+    REQUIRE(gamepad != NULL);
+
+    Replug(&left.hid);
+    CHECK(WaitForDisconnect(gamepad));
+    SDL_CloseGamepad(gamepad);
+
+    new_id = WaitForJoystick(FAKESWITCH_PAIR_PATH);
+    CHECK(new_id != 0);
+    CHECK(FindJoystick(left.hid.path) == 0);
+    CHECK(FindJoystick(right.hid.path) == 0);
+    gamepad = SDL_OpenGamepad(new_id);
+    REQUIRE(gamepad != NULL);
+    FakeSwitch_SendFullReport(&left, 0x00, 0x00, 0x02);  /* Up on the left Joy-Con */
+    FakeSwitch_SendFullReport(&right, 0x08, 0x00, 0x00); /* A on the right one */
+    CHECK(WaitForButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP));
+    CHECK(WaitForButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+    SDL_CloseGamepad(gamepad);
+}
+
+static void reconnect_not_after_timeout(void)
+{
+    static FakeSwitch pro;
+    SDL_Gamepad *gamepad;
+    int i;
+
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, true);
+    InitJoysticks();
+    CHECK_INT(pro.hid.num_opens, 1);
+    gamepad = OpenGamepad(&pro.hid);
+    FakeSwitch_SendFullReport(&pro, 0x08, 0x00, 0x00);
+    CHECK(WaitForButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+
+    /* The controller is silent, but the device still works, so SDL waits for the next report */
+    clock_offset += 10000;
+    CHECK(WaitForDisconnect(gamepad));
+    SDL_CloseGamepad(gamepad);
+    for (i = 0; i < 10; ++i) {
+        SDL_UpdateJoysticks();
+        CHECK(FindJoystick(pro.hid.path) == 0);
+        SDL_Delay(1);
+    }
+
+    FakeSwitch_SendFullReport(&pro, 0x00, 0x00, 0x00);
+    CHECK(WaitForJoystick(pro.hid.path) != 0);
+    CHECK_INT(pro.hid.num_opens, 1);
 }
 
 /* ---------------------------------------------------------------------------
@@ -467,6 +621,10 @@ static void NoLibUSB(void)
 #endif /* HAVE_LIBUSB */
 
 static const RegressionCase cases[] = {
+    { "reconnect_open_joystick", reconnect_open_joystick },
+    { "reconnect_before_opening", reconnect_before_opening },
+    { "reconnect_half_of_pair", reconnect_half_of_pair },
+    { "reconnect_not_after_timeout", reconnect_not_after_timeout },
     { "switch_effect_size", switch_effect_size },
     { "switch_player_led_hint", switch_player_led_hint },
     { "switch_enable_sensors_while_idle", switch_enable_sensors_while_idle },

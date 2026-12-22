@@ -1194,7 +1194,7 @@ check_removed:
     while (device) {
         SDL_HIDAPI_Device *next = device->next;
 
-        if (!device->seen ||
+        if (!device->seen || device->lost ||
             ((device->driver || device->children) && device->num_joysticks == 0 && !device->dev)) {
             if (device->parent) {
                 HIDAPI_DelDevice(device);
@@ -1311,6 +1311,18 @@ SDL_GamepadType HIDAPI_GetGamepadTypeFromGUID(SDL_GUID guid)
     return type;
 }
 
+static void HIDAPI_CheckLostDevice(SDL_HIDAPI_Device *device)
+{
+    Uint8 data[USB_PACKET_LENGTH];
+
+    // Drivers also give up on devices that are silent for too long, but those may still work
+    if (device->dev && !device->lost &&
+        SDL_hid_read_timeout(device->dev, data, sizeof(data), 0) < 0) {
+        device->lost = true;
+        SDL_RequestJoystickDeviceUpdate(true);
+    }
+}
+
 void HIDAPI_UpdateDevices(void)
 {
     SDL_HIDAPI_Device *device;
@@ -1326,7 +1338,12 @@ void HIDAPI_UpdateDevices(void)
                 continue;
             }
             if (device->driver) {
-                device->driver->UpdateDevice(device);
+                if (!device->driver->UpdateDevice(device) && device->num_joysticks == 0) {
+                    HIDAPI_CheckLostDevice(device);
+                    for (int i = 0; i < device->num_children; ++i) {
+                        HIDAPI_CheckLostDevice(device->children[i]);
+                    }
+                }
             }
         }
         HIDAPI_FinishUpdatingDevices();

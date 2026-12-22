@@ -41,7 +41,12 @@ typedef struct FakeSwitch
 } FakeSwitch;
 
 /* Product IDs */
-#define FAKESWITCH_PRO 0x2009
+#define FAKESWITCH_JOYCON_LEFT  0x2006
+#define FAKESWITCH_JOYCON_RIGHT 0x2007
+#define FAKESWITCH_PRO          0x2009
+
+/* The path of the device that SDL makes from a left and a right Joy-Con */
+#define FAKESWITCH_PAIR_PATH "nintendo_joycons_combined"
 
 /* Plugs in a new controller */
 extern void FakeSwitch_Plug(FakeSwitch *controller, Uint16 product_id, bool bluetooth);

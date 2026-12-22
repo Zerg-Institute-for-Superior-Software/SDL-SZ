@@ -35,6 +35,8 @@ struct FakeHidDevice
     /* Called for every packet that SDL writes. This happens in the rumble thread too. */
     void (*HandleWrite)(FakeHidDevice *device, const Uint8 *data, int size);
 
+    int num_opens; /* How often SDL has opened the device */
+
     /* The rest belongs to fakehid.c */
     bool plugged;
     int connection; /* A handle only works until the device is unplugged */

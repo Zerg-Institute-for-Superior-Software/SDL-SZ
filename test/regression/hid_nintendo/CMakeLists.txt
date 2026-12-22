@@ -6,6 +6,10 @@ endif()
 add_sdl_regression_test(hid_nintendo
     SOURCES regress_hid_nintendo.c driver_switch.c fakehid.c fakeswitch.c fakeswitch2.c
     CASES
+        reconnect_open_joystick
+        reconnect_before_opening
+        reconnect_half_of_pair
+        reconnect_not_after_timeout
         switch_effect_size
         switch_player_led_hint
         switch_enable_sensors_while_idle

@@ -20,7 +20,7 @@ static void HandleUSBCommand(FakeSwitch *controller, Uint8 command)
     switch (command) {
     case 0x01: /* Status */
         reply[3] = controller->type;
-        reply[4] = 0x06; /* The MAC address, backwards */
+        reply[4] = controller->type; /* The MAC address, backwards */
         reply[5] = 0x05;
         reply[6] = 0x04;
         reply[7] = 0x03;
@@ -60,7 +60,7 @@ static void HandleSubcommand(FakeSwitch *controller, Uint8 subcommand, const Uin
         reply[21] = 0x03;
         reply[22] = 0x04;
         reply[23] = 0x05;
-        reply[24] = 0x06;
+        reply[24] = controller->type;
         break;
     case FAKESWITCH_READ_SPI_FLASH:
         /* The address and size, and then the contents of erased memory. SDL uses its default calibration for that. */
@@ -97,6 +97,16 @@ void FakeSwitch_Plug(FakeSwitch *controller, Uint16 product_id, bool bluetooth)
     controller->hid.bluetooth = bluetooth;
     controller->hid.HandleWrite = HandleWrite;
     switch (product_id) {
+    case FAKESWITCH_JOYCON_LEFT:
+        controller->hid.path = "fake-joycon-left";
+        controller->hid.name = L"Joy-Con (L)";
+        controller->type = 1;
+        break;
+    case FAKESWITCH_JOYCON_RIGHT:
+        controller->hid.path = "fake-joycon-right";
+        controller->hid.name = L"Joy-Con (R)";
+        controller->type = 2;
+        break;
     case FAKESWITCH_PRO:
         controller->hid.path = "fake-switch-pro";
         controller->hid.name = L"Pro Controller";

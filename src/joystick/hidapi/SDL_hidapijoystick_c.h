@@ -115,6 +115,9 @@ typedef struct SDL_HIDAPI_Device
     // This can happen on Windows with Bluetooth devices that have turned off
     bool broken;
 
+    // Used to flag devices whose handle doesn't work anymore, they need to be opened again
+    bool lost;
+
     // Used to flag children whose parent has been removed
     bool orphaned;
 

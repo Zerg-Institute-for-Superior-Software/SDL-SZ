@@ -173,6 +173,7 @@ SDL_hid_device *SDL_hid_open_path(const char *path)
             if (handle) {
                 handle->device = device;
                 handle->connection = device->connection;
+                ++device->num_opens;
             }
             return handle;
         }
