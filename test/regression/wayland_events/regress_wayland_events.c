@@ -338,6 +338,52 @@ static void gestures_without_hold(void)
     stop_video();
 }
 
+/* The user disconnects a touchpad and connects it again. */
+static void gesture_after_pointer_returns(void)
+{
+    static const char *const gestures[] = { "zwp_pointer_gesture_pinch_v1", "zwp_pointer_gesture_hold_v1" };
+    SDL_Window *window;
+    struct wl_resource *surface;
+    int i, j;
+
+    AddGlobal(&zwp_pointer_gestures_v1_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    LockCompositor();
+    SendEvent(FindObject("wl_seat", 0), "capabilities", 0u);
+    UnlockCompositor();
+    settle();
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_pointer"), 0);
+    CHECK_INT(CountObjects(gestures[0]), 0);
+    CHECK_INT(CountObjects(gestures[1]), 0);
+    SendEvent(FindObject("wl_seat", 0), "capabilities", SEAT_POINTER);
+    UnlockCompositor();
+    settle();
+
+    /* The events are for all objects that the client has. */
+    LockCompositor();
+    surface = get_surface(window);
+    pointer_enter(FindObject("wl_pointer", 0), surface, 10.0, 10.0);
+    for (i = 0; i < 2; ++i) {
+        for (j = 0; j < CountObjects(gestures[i]); ++j) {
+            SendEvent(FindObject(gestures[i], j), "begin", NextSerial(), CompositorTime(), surface, 2u);
+        }
+        for (j = 0; j < CountObjects(gestures[i]); ++j) {
+            SendEvent(FindObject(gestures[i], j), "end", NextSerial(), CompositorTime(), 0);
+        }
+    }
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_PINCH_BEGIN), 1);
+    CHECK_INT(take_events(SDL_EVENT_PINCH_END), 1);
+    CHECK_INT(take_events(SDL_EVENT_HOLD_BEGIN), 1);
+    CHECK_INT(take_events(SDL_EVENT_HOLD_END), 1);
+    stop_video();
+}
+
 static int set_cursor_requests;
 
 static void count_set_cursor(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
@@ -1358,6 +1404,7 @@ static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
     { "gestures_without_hold", gestures_without_hold },
+    { "gesture_after_pointer_returns", gesture_after_pointer_returns },
     { "destroy_window_before_frame", destroy_window_before_frame },
     { "remove_seat_with_data_device", remove_seat_with_data_device },
     { "remove_seat_with_text_input", remove_seat_with_text_input },

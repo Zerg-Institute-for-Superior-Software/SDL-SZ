@@ -2550,6 +2550,10 @@ static void ReleasePointer(Wayland_Seat *seat)
         zwp_pointer_gesture_pinch_v1_destroy(seat->pointer.gesture_pinch);
     }
 
+    if (seat->pointer.gesture_hold) {
+        zwp_pointer_gesture_hold_v1_destroy(seat->pointer.gesture_hold);
+    }
+
     if (seat->pointer.wl_pointer) {
         if (wl_pointer_get_version(seat->pointer.wl_pointer) >= WL_POINTER_RELEASE_SINCE_VERSION) {
             wl_pointer_release(seat->pointer.wl_pointer);
