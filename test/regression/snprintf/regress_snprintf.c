@@ -496,6 +496,22 @@ static void swprintf_out_of_memory(void)
         CHECK_INT(SDL_GetNumAllocations(), allocations);
     }
     CHECK(i > 1);
+
+    /* What follows a null character is converted separately, but the first part isn't a success either */
+    failed = true;
+    for (i = 0; failed; ++i) {
+        int result;
+
+        mallocs_before_failure = i;
+        SDL_SetMemoryFunctions(malloc_that_fails_once, calloc_func, realloc_func, free_func);
+        result = SDL_swprintf(text, SDL_arraysize(text), L"a%cb", 0);
+        SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, free_func);
+
+        failed = (mallocs_before_failure < 0);
+        CHECK_INT(result, failed ? -1 : 3);
+        CHECK_INT(text[0], failed ? 0 : 'a');
+    }
+    CHECK(i > 2);
 }
 
 static SDL_free_func original_free;

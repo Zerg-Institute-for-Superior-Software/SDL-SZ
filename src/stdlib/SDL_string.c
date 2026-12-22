@@ -2973,7 +2973,7 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
     // generate the text to find the final text length
     va_list aq;
     va_copy(aq, ap);
-    const int utf8len = SDL_vsnprintf_utf8(tinybuf, sizeof (tinybuf), fmt_utf8, aq);
+    int utf8len = SDL_vsnprintf_utf8(tinybuf, sizeof (tinybuf), fmt_utf8, aq);
     va_end(aq);
 
     if (utf8len < 0) {
@@ -3006,19 +3006,36 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
             SDL_SetError("Formatted output changed between two runs");  // race condition on the parameters, and we no longer have room...yikes.
             return -1;
         }
+        utf8len = utf8len2;
     }
 
     SDL_free(fmt_utf8);
 
-    wchar_t *wbuf = (wchar_t *)SDL_iconv_string("WCHAR_T", "UTF-8", utf8buf, utf8len + 1);
-    if (wbuf) {
-        if (text) {
-            SDL_wcslcpy(text, wbuf, maxlen);
+    // the text can contain null characters, so this converts one string after the other.
+    size_t length = 0;
+    const char *string = utf8buf;
+    while (true) {
+        const size_t string_len = SDL_strlen(string);
+        wchar_t *wbuf = (wchar_t *)SDL_iconv_string("WCHAR_T", "UTF-8", string, string_len + 1);
+        if (!wbuf) {
+            if (text && maxlen > 0) {
+                text[0] = 0;  // don't leave the first part of the text.
+            }
+            result = -1;
+            break;
         }
-        result = (int)SDL_wcslen(wbuf);
+        if (text && length < maxlen) {
+            SDL_wcslcpy(&text[length], wbuf, maxlen - length);
+        }
+        length += SDL_wcslen(wbuf);
         SDL_free(wbuf);
-    } else {
-        result = -1;
+
+        string += string_len + 1;
+        if (string > utf8buf + utf8len) {
+            result = (int)length;
+            break;
+        }
+        ++length;  // this null character is a part of the text.
     }
 
     if (smallbuf != NULL) {

@@ -685,6 +685,45 @@ static int SDLCALL stdlib_swprintfWideArguments(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_swprintf with a text that contains null characters
+ */
+static int SDLCALL stdlib_swprintfNullCharacter(void *arg)
+{
+    const wchar_t name[] = { L'J', L'o', L's', 0xE9, L'\0' };
+    const wchar_t expected[] = { L'J', L'o', L's', 0xE9, L'\0', L'*', L'.', 0xE9, L'\0', L'\0' };
+    const int length = (int)SDL_arraysize(expected) - 1; /* the last null character is the terminator */
+    wchar_t text[160];
+    int maxlen, result, i;
+
+    /* This is how a list of strings is made */
+    for (maxlen = 0; maxlen <= length + 1; ++maxlen) {
+        const int fits = SDL_max(maxlen - 1, 0);
+        bool unchanged = true;
+
+        for (i = 0; i < (int)SDL_arraysize(text); ++i) {
+            text[i] = L'~';
+        }
+        result = SDL_swprintf(text, maxlen, L"%ls%c%ls%lc", name, 0, &expected[5], 0);
+        for (i = maxlen; i < (int)SDL_arraysize(text); ++i) {
+            unchanged = unchanged && (text[i] == L'~');
+        }
+        SDLTest_AssertPass("Call to SDL_swprintf(\"%%ls%%c%%ls%%lc\") with buffer size %d", maxlen);
+        SDLTest_AssertCheck(result == length, "Check result value, expected: %d, got: %d", length, result);
+        SDLTest_AssertCheck(SDL_memcmp(text, expected, fits * sizeof(wchar_t)) == 0, "Check the first %d characters", fits);
+        SDLTest_AssertCheck(maxlen == 0 || text[fits] == L'\0', "Check that the text is null-terminated");
+        SDLTest_AssertCheck(unchanged, "Check that nothing after the buffer has changed");
+    }
+
+    /* The same with more than what fits into a small buffer */
+    result = SDL_swprintf(text, SDL_arraysize(text), L"%100d%c%49d", 1, 0, 2);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"%%100d%%c%%49d\")");
+    SDLTest_AssertCheck(result == 150, "Check result value, expected: 150, got: %d", result);
+    SDLTest_AssertCheck(text[99] == L'1' && text[100] == L'\0' && text[149] == L'2' && text[150] == L'\0', "Check text");
+
+    return TEST_COMPLETED;
+}
+
 #if defined(HAVE_WFORMAT) || defined(HAVE_WFORMAT_EXTRA_ARGS)
 #pragma GCC diagnostic pop
 #endif
@@ -1625,6 +1664,10 @@ static const SDLTest_TestCaseReference stdlibTest_swprintfWideArguments = {
     stdlib_swprintfWideArguments, "stdlib_swprintfWideArguments", "Call to SDL_swprintf with wide arguments that are not ASCII", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_swprintfNullCharacter = {
+    stdlib_swprintfNullCharacter, "stdlib_swprintfNullCharacter", "Call to SDL_swprintf with a text that contains null characters", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference stdlibTest_getsetenv = {
     stdlib_getsetenv, "stdlib_getsetenv", "Call to SDL_GetEnvironmentVariable and SDL_SetEnvironmentVariable", TEST_ENABLED
 };
@@ -1670,6 +1713,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_swprintf,
     &stdlibTest_swprintfZeroLength,
     &stdlibTest_swprintfWideArguments,
+    &stdlibTest_swprintfNullCharacter,
     &stdlibTest_getsetenv,
     &stdlibTest_sscanf,
     &stdlibTest_aligned_alloc,
