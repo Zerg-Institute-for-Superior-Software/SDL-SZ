@@ -28,12 +28,20 @@ typedef struct FakeSwitch2
     Uint8 report_format; /* The format of the input reports that SDL has asked for */
 
     /* What the next input report says */
+    int stick_x; /* 0 - 4095 from left to right if the controller is upright. A new controller has this in the center. */
+    int stick_y; /* 0 - 4095 from the bottom to the top */
     int samples; /* The number of motion samples since the last report. There are 800 per second. */
     float angle; /* How far the controller is turned around the X axis of SDL_SENSOR_GYRO, in radians */
 } FakeSwitch2;
 
 /* Product IDs */
-#define FAKESWITCH2_PRO 0x2069
+#define FAKESWITCH2_JOYCON_RIGHT 0x2066
+#define FAKESWITCH2_PRO          0x2069
+
+/* The formats of input reports */
+#define FAKESWITCH2_REPORT_UNIFIED      0x05
+#define FAKESWITCH2_REPORT_JOYCON_RIGHT 0x08
+#define FAKESWITCH2_REPORT_PRO          0x09
 
 /* Plugs in a new controller */
 extern void FakeSwitch2_Plug(FakeSwitch2 *controller, Uint16 product_id);

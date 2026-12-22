@@ -122,7 +122,13 @@ void FakeSwitch2_Plug(FakeSwitch2 *controller, Uint16 product_id)
     controller->hid.vendor_id = 0x057e;
     controller->hid.product_id = product_id;
     controller->hid.libusb_handle = controller;
+    controller->stick_x = 2048;
+    controller->stick_y = 2048;
     switch (product_id) {
+    case FAKESWITCH2_JOYCON_RIGHT:
+        controller->hid.path = "fake-switch2-joycon-right";
+        controller->hid.name = L"Joy-Con 2 (R)";
+        break;
     case FAKESWITCH2_PRO:
         controller->hid.path = "fake-switch2-pro";
         controller->hid.name = L"Switch 2 Pro Controller";
@@ -159,12 +165,41 @@ static void SetMotion(const FakeSwitch2 *controller, Uint8 *motion)
     motion[16] = (Uint8)(x >> 17);
 }
 
+static void SetStick(int x, int y, Uint8 *stick)
+{
+    stick[0] = (Uint8)x;
+    stick[1] = (Uint8)((x >> 8) | (y << 4));
+    stick[2] = (Uint8)(y >> 4);
+}
+
 void FakeSwitch2_SendReport(FakeSwitch2 *controller)
 {
     Uint8 report[64] = { 0 };
 
     report[0] = controller->report_format;
-    SetMotion(controller, &report[15]);
+    switch (controller->report_format) {
+    case FAKESWITCH2_REPORT_UNIFIED:
+        if (controller->hid.product_id == FAKESWITCH2_JOYCON_RIGHT) {
+            SetStick(2048, 2048, &report[11]);
+            SetStick(controller->stick_x, controller->stick_y, &report[14]);
+        } else {
+            SetStick(controller->stick_x, controller->stick_y, &report[11]);
+            SetStick(2048, 2048, &report[14]);
+        }
+        break;
+    case FAKESWITCH2_REPORT_JOYCON_RIGHT:
+        SetStick(controller->stick_x, controller->stick_y, &report[6]);
+        SetMotion(controller, &report[16]);
+        break;
+    case FAKESWITCH2_REPORT_PRO:
+        SetStick(controller->stick_x, controller->stick_y, &report[6]);
+        SetStick(2048, 2048, &report[9]);
+        SetMotion(controller, &report[15]);
+        break;
+    default:
+        SDL_Log("Unknown report format");
+        SDL_abort();
+    }
     FakeHid_QueuePacket(&controller->hid, report, sizeof(report));
 }
 

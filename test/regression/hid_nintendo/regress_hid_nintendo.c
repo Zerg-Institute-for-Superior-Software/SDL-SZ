@@ -666,6 +666,48 @@ static void switch2_gyro_speed(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static void switch2_joycon_right_stick(void)
+{
+    /* Without the other Joy-Con the player holds this one sideways, with SL and SR on the top. Those are
+     * on its left edge, so what is up for the player is left for the controller, and right is up. */
+    static const struct {
+        int x;
+        int y;
+        int gamepad_x;
+        int gamepad_y;
+    } positions[] = {
+        { 2048, 2048, 0, 0 },
+        { 0, 2048, 0, -1 },  /* The player moves the stick up, */
+        { 4095, 2048, 0, 1 }, /* down, */
+        { 2048, 0, -1, 0 },  /* left */
+        { 2048, 4095, 1, 0 } /* and right */
+    };
+    static const Uint8 formats[] = { FAKESWITCH2_REPORT_JOYCON_RIGHT, FAKESWITCH2_REPORT_UNIFIED };
+    static FakeSwitch2 joycon;
+    SDL_Gamepad *gamepad;
+    int i, j;
+
+    FakeSwitch2_Plug(&joycon, FAKESWITCH2_JOYCON_RIGHT);
+    InitJoysticks();
+    CHECK_INT(joycon.report_format, FAKESWITCH2_REPORT_JOYCON_RIGHT);
+    gamepad = OpenGamepad(&joycon.hid);
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        joycon.report_format = formats[i];
+        for (j = 0; j < SDL_arraysize(positions); ++j) {
+            joycon.stick_x = positions[j].x;
+            joycon.stick_y = positions[j].y;
+            FakeSwitch2_SendReport(&joycon);
+            SDL_UpdateGamepads();
+            /* The ends of the range are a bit less than 32767 */
+            CHECK_INT(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX) / 32000, positions[j].gamepad_x);
+            CHECK_INT(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY) / 32000, positions[j].gamepad_y);
+        }
+    }
+
+    SDL_CloseGamepad(gamepad);
+}
+
 #define SWITCH2_CASE(name) { #name, name }
 #else
 static void NoLibUSB(void)
@@ -816,6 +858,7 @@ static const RegressionCase cases[] = {
     { "switch_unplug_while_opening", switch_unplug_while_opening },
     SWITCH2_CASE(switch2_player_led_hint),
     SWITCH2_CASE(switch2_gyro_speed),
+    SWITCH2_CASE(switch2_joycon_right_stick),
     { "wii_change_extension", wii_change_extension },
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },

@@ -1214,7 +1214,7 @@ static void HandleMiniControllerStateR(Uint64 timestamp, SDL_Joystick *joystick,
         SDL_GAMEPAD_AXIS_LEFTY,
         &ctx->left_stick.x,
         (float) (data[6] | ((data[7] & 0x0F) << 8)),
-        true
+        false
     );
     MapJoystickAxis(
         timestamp,
@@ -1222,7 +1222,7 @@ static void HandleMiniControllerStateR(Uint64 timestamp, SDL_Joystick *joystick,
         SDL_GAMEPAD_AXIS_LEFTX,
         &ctx->left_stick.y,
         (float) ((data[7] >> 4) | (data[8] << 4)),
-        true
+        false
     );
 }
 
