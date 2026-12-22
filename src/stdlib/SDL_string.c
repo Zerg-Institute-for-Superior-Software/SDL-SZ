@@ -621,12 +621,12 @@ static size_t SDL_ScanUnsignedLongW(const wchar_t *text, int count, int radix, u
 #endif
 
 #ifndef HAVE_VSSCANF
-static size_t SDL_ScanUintPtrT(const char *text, uintptr_t *valuep)
+static size_t SDL_ScanUintPtrT(const char *text, int count, uintptr_t *valuep)
 {
     const uintptr_t uintptr_max = ~(uintptr_t)0;
     unsigned long long value;
     bool negative;
-    size_t len = SDL_ScanUnsignedLongLongInternal(text, 0, 16, &value, &negative);
+    size_t len = SDL_ScanUnsignedLongLongInternal(text, count, 16, &value, &negative);
     if (negative) {
         if (value == 0 || value > uintptr_max) {
             value = uintptr_max;
@@ -722,10 +722,11 @@ static size_t SDL_ScanUnsignedLongLongW(const wchar_t *text, int count, int radi
 #endif
 
 #if !defined(HAVE_VSSCANF) || !defined(HAVE_STRTOD)
-static size_t SDL_ScanFloat(const char *text, double *valuep)
+static size_t SDL_ScanFloat(const char *text, int count, double *valuep)
 {
     const char *text_start = text;
     const char *number_start = text_start;
+    int left = count ? count : SDL_MAX_SINT32;
     double value = 0.0;
     bool negative = false;
 
@@ -735,30 +736,35 @@ static size_t SDL_ScanFloat(const char *text, double *valuep)
     if (*text == '-' || *text == '+') {
         negative = *text == '-';
         ++text;
+        --left;
     }
     number_start = text;
-    if (SDL_isdigit(*text) || (*text == '.' && SDL_isdigit(text[1]))) {
+    if ((left > 0 && SDL_isdigit(*text)) || (left > 1 && *text == '.' && SDL_isdigit(text[1]))) {
         if (*text != '.') {
             // An integer is more precise, so this uses one for all of the digits that fit.
             const unsigned long long ullong_max = ~0ULL;
             unsigned long long integer = 0;
-            while (SDL_isdigit(*text) && integer <= (ullong_max - (*text - '0')) / 10) {
+            while (left > 0 && SDL_isdigit(*text) && integer <= (ullong_max - (*text - '0')) / 10) {
                 integer = integer * 10 + (*text - '0');
                 ++text;
+                --left;
             }
             value = (double)integer;
-            while (SDL_isdigit(*text)) {
+            while (left > 0 && SDL_isdigit(*text)) {
                 value = value * 10 + (*text - '0');
                 ++text;
+                --left;
             }
         }
-        if (*text == '.') {
+        if (left > 0 && *text == '.') {
             double denom = 10;
             ++text;
-            while (SDL_isdigit(*text)) {
+            --left;
+            while (left > 0 && SDL_isdigit(*text)) {
                 value += (double)(*text - '0') / denom;
                 denom *= 10;
                 ++text;
+                --left;
             }
         }
     }
@@ -1461,7 +1467,7 @@ double SDL_strtod(const char *string, char **endp)
     return strtod(string, endp);
 #else
     double value;
-    size_t len = SDL_ScanFloat(string, &value);
+    size_t len = SDL_ScanFloat(string, 0, &value);
     if (endp) {
         *endp = (char *)string + len;
     }
@@ -1817,7 +1823,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 case 'p':
                 {
                     uintptr_t value = 0;
-                    advance = SDL_ScanUintPtrT(text, &value);
+                    advance = SDL_ScanUintPtrT(text, count, &value);
                     text += advance;
                     if (advance && !suppress) {
                         void **valuep = va_arg(ap, void **);
@@ -1830,7 +1836,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 case 'f':
                 {
                     double value = 0.0;
-                    advance = SDL_ScanFloat(text, &value);
+                    advance = SDL_ScanFloat(text, count, &value);
                     text += advance;
                     if (advance && !suppress) {
                         if (inttype == DO_LONG) {

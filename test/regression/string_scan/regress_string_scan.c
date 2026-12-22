@@ -496,6 +496,54 @@ static void width_includes_prefix(void)
     }
 }
 
+static void float_and_pointer_width(void)
+{
+    static const struct
+    {
+        const char *text;
+        const char *format;
+        double first;
+        double second;
+    } numbers[] = {
+        { "12345", "%3f%f", 123.0, 45.0 },
+        { "1.25", "%1f%f", 1.0, 0.25 },
+        { "1.25", "%2f%f", 1.0, 25.0 },
+        { "1.25", "%3f%f", 1.2, 5.0 },
+        { "-1.25", "%2f%f", -1.0, 0.25 },
+        { ".125", "%2f%f", 0.1, 25.0 },
+        { "1.25 3", "%9f%9f", 1.25, 3.0 },
+        { "123456789012345678901234567890", "%21f%f", 123456789012345678901.0, 234567890.0 },
+        { "123456789012345678901", "%19f%f", 1234567890123456789.0, 1.0 }
+    };
+    void *pointer = NULL;
+    int number = -1;
+    float value = 99.0f;
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(numbers); ++i) {
+        float first = 99.0f, second = 99.0f;
+
+        CHECK_INT(scan(numbers[i].text, numbers[i].format, &first, &second), 2);
+        CHECK_FLOAT(numbers[i].text, first, (float)numbers[i].first);
+        CHECK_FLOAT(numbers[i].text, second, (float)numbers[i].second);
+    }
+
+    /* A sign or a decimal point alone is not a number */
+    CHECK_INT(scan("-1", "%1f", &value), 0);
+    CHECK_INT(scan(".5", "%1f", &value), 0);
+    CHECK_INT(scan("-.5", "%2f", &value), 0);
+    CHECK_FLOAT("no number", value, 99.0);
+
+    CHECK_INT(scan("1234", "%2p%x", &pointer, &number), 2);
+    CHECK(pointer == (void *)(uintptr_t)0x12);
+    CHECK_INT(number, 0x34);
+    CHECK_INT(scan("0x1234", "%4p%x", &pointer, &number), 2);
+    CHECK(pointer == (void *)(uintptr_t)0x12);
+    CHECK_INT(number, 0x34);
+    CHECK_INT(scan("0x1234", "%p", &pointer), 1);
+    CHECK(pointer == (void *)(uintptr_t)0x1234);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -506,6 +554,7 @@ static const RegressionCase cases[] = {
     { "large_float", large_float },
     { "double_size", double_size },
     { "width_includes_prefix", width_includes_prefix },
+    { "float_and_pointer_width", float_and_pointer_width },
     { NULL, NULL }
 };
 
