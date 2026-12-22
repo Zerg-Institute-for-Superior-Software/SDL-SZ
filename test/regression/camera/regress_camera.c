@@ -55,6 +55,37 @@ static bool TestConvertPixelsAndColorspace(int width, int height,
 #undef SDL_ConvertPixelsAndColorspace
 #define SDL_ConvertPixelsAndColorspace TestConvertPixelsAndColorspace
 
+/* What another thread does before the list of cameras is locked to change it, or after it was unlocked */
+static void (*before_write_lock_hook)(void);
+static void (*after_unlock_hook)(void);
+
+static void RunHookOnce(void (**hook)(void))
+{
+    void (*function)(void) = *hook;
+
+    *hook = NULL;
+    if (function) {
+        function();
+    }
+}
+
+static void TestLockRWLockForWriting(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    RunHookOnce(&before_write_lock_hook);
+    SDL_LockRWLockForWriting(rwlock);
+}
+
+static void TestUnlockRWLock(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    SDL_UnlockRWLock(rwlock);
+    RunHookOnce(&after_unlock_hook);
+}
+
+#undef SDL_LockRWLockForWriting
+#define SDL_LockRWLockForWriting TestLockRWLockForWriting
+#undef SDL_UnlockRWLock
+#define SDL_UnlockRWLock TestUnlockRWLock
+
 #include "camera/SDL_camera.c"
 
 #include "regression.h"
@@ -538,6 +569,80 @@ static void open_during_close_unplugged(void)
     CheckOpenDuringClose(true);
 }
 
+static FakeCamera wanted_camera = { "Camera", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } };
+static SDL_CameraID wanted_camera_id;
+static SDL_Camera *found_camera;
+
+static void UnplugWantedCamera(void)
+{
+    SDL_CameraDisconnected(wanted_camera.device);
+    REQUIRE(wanted_camera.num_freed == 0); /* the other thread is about to use it */
+}
+
+/* The camera is unplugged right after another thread has found it */
+static void lookup_during_unplug(void)
+{
+    const char *name;
+
+    StartCameras();
+    wanted_camera_id = PlugCamera(&wanted_camera);
+    after_unlock_hook = UnplugWantedCamera;
+    name = SDL_GetCameraName(wanted_camera_id);
+    CHECK(name && SDL_strcmp(name, "Camera") == 0);
+    CHECK_INT(wanted_camera.num_freed, 1);
+    CHECK(!IsCameraListed(wanted_camera_id));
+    CHECK(SDL_GetCameraName(wanted_camera_id) == NULL);
+
+    SDL_Quit();
+    CHECK_INT(wanted_camera.num_freed, 1);
+    SDL_free(wanted_camera.pixels);
+}
+
+static void FindWantedCamera(void)
+{
+    found_camera = ObtainPhysicalCamera(wanted_camera_id);
+}
+
+/* Another thread finds the camera when nothing holds it any longer, but before it is taken out of the list */
+static void lookup_before_removal(void)
+{
+    StartCameras();
+    wanted_camera_id = PlugCamera(&wanted_camera);
+    before_write_lock_hook = FindWantedCamera;
+    SDL_CameraDisconnected(wanted_camera.device);
+    if (found_camera) {
+        REQUIRE(wanted_camera.num_freed == 0);
+        CHECK(SDL_strcmp(found_camera->name, "Camera") == 0);
+        ReleaseCamera(found_camera);
+    }
+    CHECK_INT(wanted_camera.num_freed, 1);
+    CHECK(!IsCameraListed(wanted_camera_id));
+
+    SDL_Quit();
+    CHECK_INT(wanted_camera.num_freed, 1);
+    SDL_free(wanted_camera.pixels);
+}
+
+static void GetNameOfWantedCamera(void)
+{
+    SDL_GetCameraName(wanted_camera_id);
+}
+
+/* The same, but the other thread is also done with it before it is taken out of the list */
+static void lookup_and_release_before_removal(void)
+{
+    StartCameras();
+    wanted_camera_id = PlugCamera(&wanted_camera);
+    before_write_lock_hook = GetNameOfWantedCamera;
+    SDL_CameraDisconnected(wanted_camera.device);
+    CHECK_INT(wanted_camera.num_freed, 1);
+    CHECK(!IsCameraListed(wanted_camera_id));
+
+    SDL_Quit();
+    CHECK_INT(wanted_camera.num_freed, 1);
+    SDL_free(wanted_camera.pixels);
+}
+
 static const RegressionCase cases[] = {
     { "failed_open_before_backend", failed_open_before_backend },
     { "failed_open_in_backend", failed_open_in_backend },
@@ -548,6 +653,9 @@ static const RegressionCase cases[] = {
     { "close_waits_for_callback_thread", close_waits_for_callback_thread },
     { "open_during_close", open_during_close },
     { "open_during_close_unplugged", open_during_close_unplugged },
+    { "lookup_during_unplug", lookup_during_unplug },
+    { "lookup_before_removal", lookup_before_removal },
+    { "lookup_and_release_before_removal", lookup_and_release_before_removal },
     { NULL, NULL }
 };
 

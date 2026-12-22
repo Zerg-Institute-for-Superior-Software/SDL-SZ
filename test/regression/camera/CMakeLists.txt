@@ -14,4 +14,7 @@ add_sdl_regression_test(camera
         close_waits_for_callback_thread
         open_during_close
         open_during_close_unplugged
+        lookup_during_unplug
+        lookup_before_removal
+        lookup_and_release_before_removal
 )

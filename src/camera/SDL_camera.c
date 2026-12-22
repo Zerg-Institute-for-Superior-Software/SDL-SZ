@@ -332,10 +332,17 @@ static void ClosePhysicalCamera(SDL_Camera *device)
 // Don't hold the device lock when calling this, as we may destroy the device!
 void UnrefPhysicalCamera(SDL_Camera *device)
 {
+    const SDL_CameraID instance_id = device->instance_id;
+
     if (SDL_AtomicDecRef(&device->refcount)) {
         // take it out of the device list. This will call DestroyCameraHashItem to clean up the object.
         SDL_LockRWLockForWriting(camera_driver.device_hash_lock);
-        if (SDL_RemoveFromHashTable(camera_driver.device_hash, (const void *) (uintptr_t) device->instance_id)) {
+        // Until we had the lock, another thread could still find the device in the list. If so, that thread
+        //  either still uses it and will destroy it later, or it's gone already, so don't touch `device` here.
+        SDL_Camera *listed = NULL;
+        SDL_FindInHashTable(camera_driver.device_hash, (const void *) (uintptr_t) instance_id, (const void **) &listed);
+        if (listed && (SDL_GetAtomicInt(&listed->refcount) == 0)) {
+            SDL_RemoveFromHashTable(camera_driver.device_hash, (const void *) (uintptr_t) instance_id);
             SDL_AddAtomicInt(&camera_driver.device_count, -1);
         }
         SDL_UnlockRWLock(camera_driver.device_hash_lock);
@@ -355,7 +362,7 @@ static void ObtainPhysicalCameraObj(SDL_Camera *device) SDL_NO_THREAD_SAFETY_ANA
     }
 }
 
-static SDL_Camera *ObtainPhysicalCamera(SDL_CameraID devid)  // !!! FIXME: SDL_ACQUIRE
+static SDL_Camera *ObtainPhysicalCamera(SDL_CameraID devid) SDL_NO_THREAD_SAFETY_ANALYSIS  // !!! FIXME: SDL_ACQUIRE
 {
     if (!SDL_GetCurrentCameraDriver()) {
         SDL_SetError("Camera subsystem is not initialized");
@@ -365,11 +372,14 @@ static SDL_Camera *ObtainPhysicalCamera(SDL_CameraID devid)  // !!! FIXME: SDL_A
     SDL_Camera *device = NULL;
     SDL_LockRWLockForReading(camera_driver.device_hash_lock);
     SDL_FindInHashTable(camera_driver.device_hash, (const void *) (uintptr_t) devid, (const void **) &device);
+    if (device) {
+        RefPhysicalCamera(device);  // another thread might destroy the device as soon as the list is unlocked.
+    }
     SDL_UnlockRWLock(camera_driver.device_hash_lock);
     if (!device) {
         SDL_SetError("Invalid camera device instance ID");
     } else {
-        ObtainPhysicalCameraObj(device);
+        SDL_LockMutex(device->lock);
     }
     return device;
 }
