@@ -1210,13 +1210,14 @@ char *SDL_strchr(const char *string, int c)
 #elif defined(HAVE_INDEX)
     return SDL_const_cast(char *, index(string, c));
 #else
+    const char ch = (char)c;
     while (*string) {
-        if (*string == c) {
+        if (*string == ch) {
             return (char *)string;
         }
         ++string;
     }
-    if (c == '\0') {
+    if (ch == '\0') {
         return (char *)string;
     }
     return NULL;
@@ -1230,9 +1231,10 @@ char *SDL_strrchr(const char *string, int c)
 #elif defined(HAVE_RINDEX)
     return SDL_const_cast(char *, rindex(string, c));
 #else
+    const char ch = (char)c;
     const char *bufp = string + SDL_strlen(string);
     while (bufp >= string) {
-        if (*bufp == c) {
+        if (*bufp == ch) {
             return (char *)bufp;
         }
         --bufp;

@@ -19,6 +19,10 @@
 #include "SDL_internal.h"
 
 #undef HAVE_MEMCMP
+#undef HAVE_STRCHR
+#undef HAVE_INDEX
+#undef HAVE_STRRCHR
+#undef HAVE_RINDEX
 #include "stdlib/SDL_string.c"
 
 #include "regression.h"
@@ -43,8 +47,29 @@ static void memcmp_unsigned_bytes(void)
     }
 }
 
+static void strchr_high_bytes(void)
+{
+    static const char text[] = "na\xEFve na\xEFve";
+
+    /* A byte can be given as an unsigned number or as a char, which may be signed */
+    CHECK(SDL_strchr(text, 0xEF) == text + 2);
+    CHECK(SDL_strchr(text, text[2]) == text + 2);
+    CHECK(SDL_strrchr(text, 0xEF) == text + 8);
+    CHECK(SDL_strrchr(text, text[2]) == text + 8);
+    CHECK(SDL_strchr(text, 0xFF) == NULL);
+    CHECK(SDL_strrchr(text, 0xFF) == NULL);
+
+    CHECK(SDL_strchr(text, 'v') == text + 3);
+    CHECK(SDL_strrchr(text, 'v') == text + 9);
+    CHECK(SDL_strchr(text, '\0') == text + 11);
+    CHECK(SDL_strrchr(text, '\0') == text + 11);
+    CHECK(SDL_strchr(text, 'x') == NULL);
+    CHECK(SDL_strrchr(text, 'x') == NULL);
+}
+
 static const RegressionCase cases[] = {
     { "memcmp_unsigned_bytes", memcmp_unsigned_bytes },
+    { "strchr_high_bytes", strchr_high_bytes },
     { NULL, NULL }
 };
 
