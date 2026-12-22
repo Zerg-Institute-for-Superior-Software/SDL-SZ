@@ -21,4 +21,5 @@ add_sdl_regression_test(hid_xbox
         gip_short_input_report
         gip_short_guide_message
         gip_short_elite2_report
+        xboxone_short_packets
 )

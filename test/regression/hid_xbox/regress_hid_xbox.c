@@ -632,6 +632,47 @@ static void xboxone_cut_off_header(void)
     CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_EAST));
 }
 
+static void xboxone_short_packets(void)
+{
+    /* Triggers in the middle and at a quarter, then the sticks: 10000, 20000, -10000, -20000 */
+    static const Uint8 full[32] = { 0, 0, 0x00, 0x02, 0x00, 0x01, 0x10, 0x27, 0x20, 0x4e, 0xf0, 0xd8, 0xe0, 0xb1 };
+    static const Uint8 south_down[2] = { 0x10, 0 };
+    /* One byte less than the sticks, the triggers and the serial number need */
+    static const Uint8 no_sticks[13] = { 0x10, 0, 0x00, 0x02, 0x00, 0x01 };
+    static const Uint8 no_triggers[5] = { 0x10, 0, 0x00, 0x03, 0x00 };
+    static const Uint8 serial[15] = { GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK, 1, 2, 3, 4, 5, 6, 7, 8 };
+    const int share = 11; /* After the buttons of an Xbox One controller */
+    SDL_Joystick *joystick = OpenXboxOneController(0x0b12);
+
+    REQUIRE(SDL_GetNumJoystickButtons(joystick) == share + 1);
+
+    SendGIP(GIP_LL_INPUT_REPORT, 0, full, sizeof(full));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0);
+
+    /* Bits and bytes that would do something if they were part of the packets */
+    FakeHid_SetFiller(0x01);
+    SendGIP(GIP_LL_INPUT_REPORT, 0, full, 14);
+    CHECK(!SDL_GetJoystickButton(joystick, share));
+    SendGIP(GIP_LL_INPUT_REPORT, 0, south_down, 1);
+    CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+    SendGIP(GIP_LL_INPUT_REPORT, 0, south_down, 2);
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SendGIP(GIP_LL_INPUT_REPORT, 0, no_sticks, sizeof(no_sticks));
+    SendGIP(GIP_LL_INPUT_REPORT, 0, no_triggers, sizeof(no_triggers));
+    SendGIP(GIP_CMD_GUIDE_BUTTON, SYSTEM, NULL, 0);
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
+    SendGIP(GIP_CMD_EXTENDED, SYSTEM, serial, sizeof(serial));
+    CHECK(SDL_GetJoystickSerial(joystick) == NULL);
+
+    /* The Y axes of the sticks point the other way */
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), -16384);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 10000);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTY), -20001);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), -10000);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 19999);
+}
+
 /* Opens the first of the four buzzers of an Xbox 360 Big Button receiver */
 static SDL_Joystick *OpenBigButtonController(void)
 {
@@ -730,6 +771,7 @@ static const RegressionCase cases[] = {
     { "gip_short_input_report", gip_short_input_report },
     { "gip_short_guide_message", gip_short_guide_message },
     { "gip_short_elite2_report", gip_short_elite2_report },
+    { "xboxone_short_packets", xboxone_short_packets },
     { NULL, NULL }
 };
 

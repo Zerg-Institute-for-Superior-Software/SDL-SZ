@@ -1101,6 +1101,10 @@ static void HIDAPI_DriverXboxOne_HandleStatePacket(SDL_Joystick *joystick, SDL_D
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 2) {
+        return;
+    }
+
     // Enable paddles on the Xbox Elite controller when connected over USB
     if (ctx->has_paddles && !ctx->has_unmapped_state && size == 46) {
         Uint8 packet[] = { 0x4d, 0x00, 0x00, 0x02, 0x07, 0x00 };
@@ -1157,7 +1161,7 @@ static void HIDAPI_DriverXboxOne_HandleStatePacket(SDL_Joystick *joystick, SDL_D
          * ThrustMaster eSwap PRO Controller Xbox, report is 60 bytes, share button is in byte 42
          */
         if (size < 44) {
-            if (ctx->last_state[14] != data[14]) {
+            if (size > 14 && ctx->last_state[14] != data[14]) {
                 SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_XBOX_SHARE_BUTTON, ((data[14] & 0x01) != 0));
             }
         } else if (size == 44) {
@@ -1262,32 +1266,36 @@ static void HIDAPI_DriverXboxOne_HandleStatePacket(SDL_Joystick *joystick, SDL_D
         }
     }
 
-    axis = ((int)LOAD16(data[2], data[3]) * 64) - 32768;
-    if (axis == 32704) {
-        axis = 32767;
-    }
-    if (axis == -32768 && size == 26 && (data[18] & 0x80)) {
-        axis = 32767;
-    }
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, axis);
+    if (size >= 6) {
+        axis = ((int)LOAD16(data[2], data[3]) * 64) - 32768;
+        if (axis == 32704) {
+            axis = 32767;
+        }
+        if (axis == -32768 && size == 26 && (data[18] & 0x80)) {
+            axis = 32767;
+        }
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, axis);
 
-    axis = ((int)LOAD16(data[4], data[5]) * 64) - 32768;
-    if (axis == -32768 && size == 26 && (data[18] & 0x40)) {
-        axis = 32767;
+        axis = ((int)LOAD16(data[4], data[5]) * 64) - 32768;
+        if (axis == -32768 && size == 26 && (data[18] & 0x40)) {
+            axis = 32767;
+        }
+        if (axis == 32704) {
+            axis = 32767;
+        }
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
     }
-    if (axis == 32704) {
-        axis = 32767;
-    }
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
 
-    axis = LOAD16(data[6], data[7]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
-    axis = LOAD16(data[8], data[9]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, ~axis);
-    axis = LOAD16(data[10], data[11]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
-    axis = LOAD16(data[12], data[13]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, ~axis);
+    if (size >= 14) {
+        axis = LOAD16(data[6], data[7]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
+        axis = LOAD16(data[8], data[9]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, ~axis);
+        axis = LOAD16(data[10], data[11]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
+        axis = LOAD16(data[12], data[13]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, ~axis);
+    }
 
     SDL_memcpy(ctx->last_state, data, SDL_min(size, sizeof(ctx->last_state)));
 
@@ -1305,6 +1313,10 @@ static void HIDAPI_DriverXboxOne_HandleStatusPacket(SDL_DriverXboxOne_Context *c
 static void HIDAPI_DriverXboxOne_HandleModePacket(SDL_Joystick *joystick, SDL_DriverXboxOne_Context *ctx, const Uint8 *data, int size)
 {
     Uint64 timestamp = SDL_GetTicksNS();
+
+    if (size < 1) {
+        return;
+    }
 
     SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[0] & 0x01) != 0));
 }
@@ -1547,6 +1559,10 @@ static void HIDAPI_DriverXboxOne_HandleSerialIDPacket(SDL_DriverXboxOne_Context 
 {
     char serial[29];
     int i;
+
+    if (size < 16) {
+        return;
+    }
 
     for (i = 0; i < 14; ++i) {
         SDL_uitoa(data[2 + i], &serial[i * 2], 16);
