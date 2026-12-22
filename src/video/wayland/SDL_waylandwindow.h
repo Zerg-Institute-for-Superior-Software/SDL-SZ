@@ -258,6 +258,7 @@ struct SDL_WindowData
     bool double_buffer;
     bool accepts_drag_and_drop;
     bool enable_insets;
+    bool fullscreen_buffer_scale_set;
 
     SDL_HitTestResult hit_test_result;
 

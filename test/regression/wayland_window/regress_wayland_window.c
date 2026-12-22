@@ -802,6 +802,68 @@ static void output_without_size(void)
     stop_video();
 }
 
+static int buffer_scale = 1;
+static int buffer_scale_changes;
+
+static void record_buffer_scale(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(interface, "wl_surface") == 0 && strcmp(request, "set_buffer_scale") == 0) {
+        buffer_scale = args[0].i;
+        ++buffer_scale_changes;
+    }
+}
+
+static void check_buffer_scale(SDL_Window *window, int expected, int expected_changes)
+{
+    CHECK(SDL_SyncWindow(window));
+    draw(window);
+    LockCompositor();
+    CHECK_INT(buffer_scale, expected);
+    CHECK_INT(buffer_scale_changes, expected_changes);
+    UnlockCompositor();
+}
+
+/* Without viewports, the compositor has to be told to show the pixels of an exclusive fullscreen window unscaled. */
+static void buffer_scale_after_fullscreen(void)
+{
+    /* The second window has the size of the mode. */
+    static const SDL_Point sizes[] = { { 320, 240 }, { 1280, 720 } };
+    SDL_DisplayMode **modes;
+
+    AddOutput("TEST-2", OUTPUT_WIDTH, 0, 1280, 720, 2);
+    SetRequestHook(record_buffer_scale);
+    start_video();
+    modes = SDL_GetFullscreenDisplayModes(get_second_display(), NULL);
+    REQUIRE(modes && modes[0] && modes[0]->w == 1280);
+
+    for (int i = 0; i < SDL_arraysize(sizes); ++i) {
+        SDL_Window *window = create_window(sizes[i].x, sizes[i].y);
+
+        LockCompositor();
+        HoldFrames(false); /* The first frame is on the screen */
+        UnlockCompositor();
+        settle();
+
+        buffer_scale_changes = 0;
+        CHECK(SDL_SetWindowFullscreenMode(window, modes[0]));
+        CHECK(SDL_SetWindowFullscreen(window, true));
+        check_buffer_scale(window, 2, 1);
+        SDL_FlushEvent(SDL_EVENT_WINDOW_EXPOSED);
+        CHECK(SDL_SetWindowFullscreen(window, false));
+        CHECK(SDL_SyncWindow(window));
+        CHECK(SDL_HasEvent(SDL_EVENT_WINDOW_EXPOSED)); /* The new scale is used for the next frame */
+        check_buffer_scale(window, 1, 2);
+
+        /* SDL leaves the scale to the application now. */
+        CHECK(SDL_SetWindowSize(window, 200, 100));
+        check_buffer_scale(window, 1, 2);
+        SDL_DestroyWindow(window);
+    }
+
+    SDL_free(modes);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -824,6 +886,7 @@ static const RegressionCase cases[] = {
     { "icon_with_equal_sizes", icon_with_equal_sizes },
     { "surface_of_huge_window", surface_of_huge_window },
     { "output_without_size", output_without_size },
+    { "buffer_scale_after_fullscreen", buffer_scale_after_fullscreen },
     { NULL, NULL }
 };
 

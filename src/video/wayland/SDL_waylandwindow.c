@@ -441,6 +441,7 @@ static void ConfigureWindowGeometry(SDL_Window *window)
                 const int32_t int_scale = SDL_max(window->current_fullscreen_mode.w / viewport_width, 1);
 
                 wl_surface_set_buffer_scale(data->surface, int_scale);
+                data->fullscreen_buffer_scale_set = true;
                 data->current.logical_width = window->current_fullscreen_mode.w;
                 data->current.logical_height = window->current_fullscreen_mode.h;
             }
@@ -550,7 +551,8 @@ static void ConfigureWindowGeometry(SDL_Window *window)
         window_size_changed = data->requested.logical_width != data->current.logical_width ||
                               data->requested.logical_height != data->current.logical_height ||
                               viewport_width != data->current.viewport_width ||
-                              viewport_height != data->current.viewport_height;
+                              viewport_height != data->current.viewport_height ||
+                              data->fullscreen_buffer_scale_set;
 
         buffer_size_changed = data->current.pixel_width != old_pixel_width ||
                               data->current.pixel_height != old_pixel_height;
@@ -561,7 +563,11 @@ static void ConfigureWindowGeometry(SDL_Window *window)
             } else if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) {
                 // Don't change this if the DPI awareness flag is unset, as an application may have set this manually on a custom or external surface.
                 wl_surface_set_buffer_scale(data->surface, (int32_t)scale_factor);
+            } else if (data->fullscreen_buffer_scale_set) {
+                // Leaving exclusive fullscreen, which set the scale.
+                wl_surface_set_buffer_scale(data->surface, 1);
             }
+            data->fullscreen_buffer_scale_set = false;
 
             data->current.logical_width = data->requested.logical_width;
             data->current.logical_height = data->requested.logical_height;

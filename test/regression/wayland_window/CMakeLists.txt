@@ -41,4 +41,5 @@ add_sdl_regression_test(wayland_window
         icon_with_equal_sizes
         surface_of_huge_window
         output_without_size
+        buffer_scale_after_fullscreen
 )
