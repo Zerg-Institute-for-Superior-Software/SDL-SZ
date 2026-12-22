@@ -552,11 +552,64 @@ static void last_button_and_axis_classic(void)
     CloseJoystick(joystick);
 }
 
+/* Makes SDL check whether the device is a gamepad while the joystick is open */
+static SDL_Joystick *OpenAndCheckMapping(void)
+{
+    SDL_Joystick *joystick;
+    char mapping[128], guid[33];
+
+    /* The device isn't checked when it's connected if there is a mapping for it */
+    InitJoysticks();
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(joystick_id), guid, sizeof(guid));
+    SDL_snprintf(mapping, sizeof(mapping), "%s,Pad,a:b0,b:b1,", guid);
+    QuitJoysticks();
+    SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG, mapping);
+    joystick = OpenJoystick();
+    CHECK(!SDL_joylist->checked_mapping);
+
+    SDL_ResetHint(SDL_HINT_GAMECONTROLLERCONFIG);
+    CHECK(SDL_ReloadGamepadMappings());
+    CHECK(SDL_IsGamepad(joystick_id));
+    CHECK(SDL_joylist->checked_mapping);
+    return joystick;
+}
+
+static void unplug_after_mapping_check(void)
+{
+    FakeDevice *device = PlugGamepad();
+    SDL_Joystick *joystick = OpenAndCheckMapping();
+
+    CHECK_INT(device->num_open, 1);
+    SendEvent(device, EV_KEY, BTN_A, 1);
+    CHECK(SDL_GetJoystickButton(joystick, 0));
+
+    device->unplugged = true;
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_JoystickConnected(joystick));
+    CHECK(!SDL_HasJoystick());
+    CloseJoystick(joystick);
+}
+
+static void close_after_mapping_check(void)
+{
+    FakeDevice *device = PlugGamepad();
+    SDL_Joystick *joystick = OpenAndCheckMapping();
+
+    /* The removal is reported by udev or inotify */
+    MaybeRemoveDevice(device->path);
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_JoystickConnected(joystick));
+    CHECK(SDL_joylist == NULL);
+    CloseJoystick(joystick);
+}
+
 static const RegressionCase cases[] = {
     { "mapping_check_without_device", mapping_check_without_device },
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
     { "last_button_and_axis", last_button_and_axis },
     { "last_button_and_axis_classic", last_button_and_axis_classic },
+    { "unplug_after_mapping_check", unplug_after_mapping_check },
+    { "close_after_mapping_check", close_after_mapping_check },
     { NULL, NULL }
 };
 

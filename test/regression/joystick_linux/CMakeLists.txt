@@ -10,4 +10,6 @@ add_sdl_regression_test(joystick_linux
         mapping_check_out_of_memory
         last_button_and_axis
         last_button_and_axis_classic
+        unplug_after_mapping_check
+        close_after_mapping_check
 )

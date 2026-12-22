@@ -2168,7 +2168,8 @@ static void LINUX_JoystickClose(SDL_Joystick *joystick)
         if (joystick->hwdata->fd_sensor >= 0) {
             close(joystick->hwdata->fd_sensor);
         }
-        if (joystick->hwdata->item) {
+        // The fake joystick of LINUX_JoystickGetGamepadMapping() isn't the one that has the item open
+        if (joystick->hwdata->item && joystick->hwdata->item->hwdata == joystick->hwdata) {
             joystick->hwdata->item->hwdata = NULL;
         }
         if (joystick->hwdata->item_sensor) {
