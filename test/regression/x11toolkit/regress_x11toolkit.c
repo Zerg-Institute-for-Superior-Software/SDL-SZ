@@ -1174,6 +1174,66 @@ static void centered_on_primary_monitor(void)
 
 #endif /* SDL_VIDEO_DRIVER_X11_XRANDR */
 
+#ifndef NO_SHARED_MEMORY
+
+static SDL_DYNX11FN_XShmQueryVersion real_XShmQueryVersion;
+static int blocks_before_repaints;
+
+/* A server with shared images, but without shared pixmaps */
+static Status QueryVersionWithoutPixmaps(Display *display, int *major, int *minor, Bool *shared_pixmaps)
+{
+    const Status status = real_XShmQueryVersion(display, major, minor, shared_pixmaps);
+
+    *shared_pixmaps = False;
+    return status;
+}
+
+static void CountBlocks(SDL_ToolkitWindowX11 *window)
+{
+    if (!window->shm) {
+        SKIP("the X server doesn't support shared memory");
+    }
+    blocks_before_repaints = SDL_GetAtomicInt(&live_blocks);
+}
+
+static void CheckBlocks(SDL_ToolkitWindowX11 *window)
+{
+    CHECK_INT(SDL_GetAtomicInt(&live_blocks), blocks_before_repaints);
+}
+
+static void repaint_without_shared_pixmaps(void)
+{
+    static const UserStep steps[] = {
+        Repaint, CheckContent, CountBlocks, Repaint, Repaint, Repaint, CheckContent, CheckBlocks, NULL
+    };
+    static const SDL_MessageBoxButtonData button = { 0, 1, "A button that is wider than the message" };
+    SDL_MessageBoxData data;
+
+    UseCountingAllocator();
+    NeedXServer();
+    real_XShmQueryVersion = X11_XShmQueryVersion;
+    X11_XShmQueryVersion = QueryVersionWithoutPixmaps;
+    SetScale("1.5");
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "The message fills the upper half";
+    data.numbuttons = 1;
+    data.buttons = &button;
+    CHECK(ShowBox(&data, NULL, steps));
+    CHECK_INT(shm_attachments, 0);
+    CHECK_INT(shm_segments, 0);
+}
+
+#else
+
+static void repaint_without_shared_pixmaps(void)
+{
+    SKIP("SDL was built without shared memory");
+}
+
+#endif /* NO_SHARED_MEMORY */
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -1193,6 +1253,7 @@ static const RegressionCase cases[] = {
     { "frees_preferred_locales", frees_preferred_locales },
     { "centered_on_parent", centered_on_parent },
     { "centered_on_primary_monitor", centered_on_primary_monitor },
+    { "repaint_without_shared_pixmaps", repaint_without_shared_pixmaps },
     { NULL, NULL }
 };
 

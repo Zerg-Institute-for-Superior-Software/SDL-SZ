@@ -23,4 +23,5 @@ add_sdl_regression_test(x11toolkit
         frees_preferred_locales
         centered_on_parent
         centered_on_primary_monitor
+        repaint_without_shared_pixmaps
 )
