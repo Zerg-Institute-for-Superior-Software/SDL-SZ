@@ -314,7 +314,7 @@ static Uint16 get_effect_replay_delay(SDL_HapticEffect *effect)
   Bernat Arlandis <berarma@hotmail.com>
   `git blame 1a2d5727876dd7befce23d9695924e9446b31c4b hid-lg4ff.c`, https://github.com/berarma/new-lg4ff.git
 */
-static int lg4ff_play_effect(struct lg4ff_device *device, SDL_HapticEffectID effect_id, int value)
+static int lg4ff_play_effect(struct lg4ff_device *device, SDL_HapticEffectID effect_id, Uint32 value)
 {
     struct lg4ff_effect_state *state;
     Uint64 now = get_time_ms();
@@ -779,7 +779,7 @@ static int lg4ff_timer(struct lg4ff_device *device)
         if (test_bit(FF_EFFECT_ALLSET, &state->flags)) {
             if (get_effect_replay_length(&state->effect) && time_after_eq(now, state->stop_at)) {
             STOP_EFFECT(state);
-            if (!--state->count) {
+            if (state->count != SDL_HAPTIC_INFINITY && !--state->count) {
                 device->effects_used--;
                 continue;
             }

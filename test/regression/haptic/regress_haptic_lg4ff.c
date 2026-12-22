@@ -604,6 +604,44 @@ static void negative_magnitude(void)
     CloseWheel();
 }
 
+static void infinite_iterations(void)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int i;
+
+    OpenWheel();
+    InitConstant(&effect, 0x4000, 500);
+
+    id = StartEffect(&effect, 2);
+    CHECK_FORCE_AT(499, 0x4000);
+    CHECK_FORCE_AT(999, 0x4000);
+    CHECK(SDL_GetHapticEffectStatus(haptic, id));
+    CHECK_FORCE_AT(1000, 0);
+    CHECK(!SDL_GetHapticEffectStatus(haptic, id));
+    StopEffect(id);
+
+    id = StartEffect(&effect, SDL_HAPTIC_INFINITY);
+    for (i = 0; i < 10; ++i) {
+        CHECK_FORCE_AT(i * 500 + 250, 0x4000);
+        CHECK(SDL_GetHapticEffectStatus(haptic, id));
+    }
+    CHECK(SDL_StopHapticEffect(haptic, id));
+    CHECK_FORCE_AT(5250, 0);
+    CHECK(!SDL_GetHapticEffectStatus(haptic, id));
+    StopEffect(id);
+
+    /* An effect that plays already */
+    id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(250, 0x4000);
+    CHECK(SDL_RunHapticEffect(haptic, id, SDL_HAPTIC_INFINITY));
+    CHECK_FORCE_AT(500, 0x4000);
+    CHECK_FORCE_AT(1000, 0x4000);
+    StopEffect(id);
+
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -614,6 +652,7 @@ static const RegressionCase cases[] = {
     { "ramp_envelope", ramp_envelope },
     { "phase_shift", phase_shift },
     { "negative_magnitude", negative_magnitude },
+    { "infinite_iterations", infinite_iterations },
     { NULL, NULL }
 };
 
