@@ -316,6 +316,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
         dst += 2;
         dstlen -= 2;
         cd->dst_fmt = ENCODING_UTF16NATIVE;
+        *outbuf = dst;
+        *outbytesleft = dstlen;
         break;
     case ENCODING_UTF32:
         // Default to host order, need to add byte order marker
@@ -326,6 +328,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
         dst += 4;
         dstlen -= 4;
         cd->dst_fmt = ENCODING_UTF32NATIVE;
+        *outbuf = dst;
+        *outbytesleft = dstlen;
         break;
     }
 
