@@ -26,6 +26,7 @@ add_sdl_regression_test(kmsdrm
         hidden_cursor
         vulkan_displays
         vulkan_planes
+        vulkan_planes_in_use
 )
 
 # Don't show warnings about the headers of the libraries.

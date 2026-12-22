@@ -80,6 +80,7 @@ typedef union BlockHeader
 #define GUARD_VALUE 0xAB
 #define FREED_VALUE 0xDD
 
+static int num_blocks;
 static int num_overflows;
 static bool keep_freed_blocks;
 static BlockHeader *freed_blocks;
@@ -93,6 +94,7 @@ static void *SDLCALL TestMalloc(size_t size)
     }
     block->info.size = size;
     memset((Uint8 *)(block + 1) + size, GUARD_VALUE, GUARD_SIZE);
+    ++num_blocks;
     return block + 1;
 }
 
@@ -113,6 +115,7 @@ static void SDLCALL TestFree(void *mem)
         const Uint8 *guard = (const Uint8 *)mem + block->info.size;
         int i;
 
+        --num_blocks;
         for (i = 0; i < GUARD_SIZE; ++i) {
             if (guard[i] != GUARD_VALUE) {
                 ++num_overflows;
@@ -1019,6 +1022,38 @@ static void vulkan_planes(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* Planes that belong to another display are skipped, without a leak. */
+static void vulkan_planes_in_use(void)
+{
+    SDL_Window *window;
+    int num_blocks_before;
+    int i;
+
+    SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree);
+    fakekms.num_displays = 2;
+    fakekms.num_vulkan_displays = 2;
+    fakekms.num_vulkan_planes = 3;
+    for (i = 0; i < 3; ++i) {
+        fakekms.vulkan_planes[i].display = (i < 2) ? 1 : 0;
+        fakekms.vulkan_planes[i].supported_alpha = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
+    }
+    Init(SWAP_DOUBLE_BUFFERED);
+    window = CreateWindow(SDL_WINDOW_VULKAN);
+
+    CHECK(CreateVulkanSurface(window));
+    num_blocks_before = num_blocks;
+    for (i = 0; i < 4; ++i) {
+        fakekms.vulkan_surface_plane = -1;
+        CHECK(CreateVulkanSurface(window));
+        CHECK_INT(fakekms.vulkan_surface_plane, 2);
+    }
+    CHECK_INT(num_blocks, num_blocks_before);
+
+    SDL_DestroyWindow(window);
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1040,6 +1075,7 @@ int main(int argc, char *argv[])
         { "hidden_cursor", hidden_cursor },
         { "vulkan_displays", vulkan_displays },
         { "vulkan_planes", vulkan_planes },
+        { "vulkan_planes_in_use", vulkan_planes_in_use },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
