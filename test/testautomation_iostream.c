@@ -1232,6 +1232,59 @@ static int SDLCALL iostrm_testLoadFileUnknownSize(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests flushing a device that can't be synced to disk.
+ *
+ * \sa SDL_FlushIO
+ */
+static int SDLCALL iostrm_testFlushDevice(void *arg)
+{
+#ifdef SDL_PLATFORM_LINUX
+    const struct
+    {
+        const char *path;
+        bool expected;
+    } tests[] = {
+        { IOStreamWriteTestFilename, true },
+        { "/dev/null", true },
+        { "/dev/full", false }
+    };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+        const bool expected = tests[i].expected;
+        SDL_IOStream *stream;
+        SDL_IOStatus status;
+        size_t written;
+        bool result;
+
+        if (tests[i].path[0] == '/' && !IsDevice(tests[i].path)) {
+            SDLTest_Log("There is no %s on this system", tests[i].path);
+            continue;
+        }
+
+        stream = SDL_IOFromFile(tests[i].path, "wb");
+        SDLTest_AssertCheck(stream != NULL, "Verify that opening %s does not return NULL", tests[i].path);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        written = SDL_WriteIO(stream, IOStreamAlphabetString, 10);
+        SDLTest_AssertCheck(written == 10, "Verify result from SDL_WriteIO, expected 10, got %d", (int)written);
+        result = SDL_FlushIO(stream);
+        SDLTest_AssertCheck(result == expected, "Verify result from SDL_FlushIO for %s, expected %s, got %s (%s)", tests[i].path, expected ? "true" : "false", result ? "true" : "false", SDL_GetError());
+        status = SDL_GetIOStatus(stream);
+        SDLTest_AssertCheck(status == (expected ? SDL_IO_STATUS_READY : SDL_IO_STATUS_ERROR), "Verify the status of the stream, expected %d, got %d", (int)(expected ? SDL_IO_STATUS_READY : SDL_IO_STATUS_ERROR), (int)status);
+        SDL_CloseIO(stream);
+    }
+
+    return TEST_COMPLETED;
+#else
+    SDLTest_Log("This test needs the devices of a Linux system");
+    return TEST_SKIPPED;
+#endif
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1303,12 +1356,16 @@ static const SDLTest_TestCaseReference iostrmTestLoadFileUnknownSize = {
     iostrm_testLoadFileUnknownSize, "iostrm_testLoadFileUnknownSize", "Tests loading from streams that don't know their size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestFlushDevice = {
+    iostrm_testFlushDevice, "iostrm_testFlushDevice", "Tests flushing a device that can't be synced", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
-    &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize,
+    &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
     NULL
 };
 
