@@ -135,6 +135,9 @@ static Atom X11_PickTarget(Display *disp, Atom list[], int list_count)
 
     for (int i = 0; i < list_count && request != text_uri_request; i++) {
         char *name = X11_XGetAtomName(disp, list[i]);
+        if (!name) {
+            continue;
+        }
         // Preferred MIME targets
         if ((SDL_strcmp("text/uri-list", name) == 0) ||
             (SDL_strcmp("text/plain;charset=utf-8", name) == 0) ||
@@ -1821,19 +1824,20 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             SDL_Log("More then 3 data types : %d", (int)use_list);
 #endif
 
+            // The source can be gone, or its types may not be atoms
+            XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
             if (use_list) {
                 // fetch conversion targets
                 SDL_x11Prop p;
-                XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
                 X11_ReadProperty(&p, display, data->xdnd_source, videodata->atoms.XdndTypeList);
-                X11_XSetErrorHandler(prev_handler);
                 // pick one
-                data->xdnd_req = X11_PickTarget(display, (Atom *)p.data, p.count);
+                data->xdnd_req = (p.format == 32) ? X11_PickTarget(display, (Atom *)p.data, p.count) : None;
                 X11_XFree(p.data);
             } else {
                 // pick from list of three
                 data->xdnd_req = X11_PickTargetFromAtoms(display, xevent->xclient.data.l[2], xevent->xclient.data.l[3], xevent->xclient.data.l[4]);
             }
+            X11_XSetErrorHandler(prev_handler);
         } else if (xevent->xclient.message_type == videodata->atoms.XdndLeave) {
 #ifdef DEBUG_XEVENTS
             SDL_Log("XID of source window : 0x%lx", xevent->xclient.data.l[0]);

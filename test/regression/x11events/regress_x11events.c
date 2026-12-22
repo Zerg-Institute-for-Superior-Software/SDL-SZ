@@ -27,6 +27,7 @@ static Display *peer;
 static Window peer_window;
 
 static SDL_DYNX11FN_XCheckIfEvent real_XCheckIfEvent;
+static SDL_DYNX11FN_XGetWindowProperty real_XGetWindowProperty;
 
 static Atom PeerAtom(const char *name)
 {
@@ -114,6 +115,23 @@ static Bool PeerCheckIfEvent(Display *display, XEvent *event, Bool (*predicate)(
     return real_XCheckIfEvent(display, event, predicate, arg);
 }
 
+/* Xlib returns an array of long if the items of a property have 32 bits, but only one byte per item if they have 8.
+ * Zeros behind such a property make the result the same every time if SDL reads too far. */
+static int PaddedGetWindowProperty(Display *display, Window w, Atom property, long offset, long length, Bool del, Atom req_type,
+                                   Atom *type, int *format, unsigned long *count, unsigned long *bytes_left, unsigned char **data)
+{
+    const int result = real_XGetWindowProperty(display, w, property, offset, length, del, req_type, type, format, count, bytes_left, data);
+
+    if (result == Success && *data && *format == 8) {
+        unsigned char *padded = (unsigned char *)calloc(*count + 1, sizeof(long));
+        REQUIRE(padded != NULL);
+        memcpy(padded, *data, *count);
+        X11_XFree(*data);
+        *data = padded;
+    }
+    return result;
+}
+
 /* Must run first in every test that needs an X server */
 static void StartPeer(void)
 {
@@ -149,6 +167,8 @@ static void StartPeer(void)
 
     real_XCheckIfEvent = X11_XCheckIfEvent;
     X11_XCheckIfEvent = PeerCheckIfEvent;
+    real_XGetWindowProperty = X11_XGetWindowProperty;
+    X11_XGetWindowProperty = PaddedGetWindowProperty;
 }
 
 static SDL_Window *window;
@@ -356,11 +376,71 @@ static void drag_source_gone_after_drop(void)
     SDL_Quit();
 }
 
+/* The list has to be an array of atoms, which are 32-bit items */
+static void drag_types_with_format_8(void)
+{
+    Atom types[4];
+    int i;
+
+    StartPeer();
+    CreateWindow();
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        types[i] = PeerAtom("text/plain;charset=utf-8");
+    }
+    X11_XChangeProperty(peer, peer_window, PeerAtom("XdndTypeList"), XA_ATOM, 8, PropModeReplace, (unsigned char *)types, sizeof(types));
+    DragEnterWithList();
+    DragMove();
+    GetDropEvents();
+    CHECK_INT(drag_status_count, 1);
+    CHECK(!drag_status_accepted);
+    SendDragMessage("XdndLeave", 0, 0, 0, 0);
+    GetDropEvents();
+
+    CheckNextDrag();
+    SDL_Quit();
+}
+
+/* An atom that doesn't exist is skipped, the types around it can still be used */
+static void drag_types_that_are_no_atoms(void)
+{
+    const Atom no_atom = 0x1ffffff0;
+    Atom types[3];
+
+    StartPeer();
+    CreateWindow();
+
+    types[0] = no_atom;
+    types[1] = PeerAtom("text/plain;charset=utf-8");
+    types[2] = no_atom;
+    X11_XChangeProperty(peer, peer_window, PeerAtom("XdndTypeList"), XA_ATOM, 32, PropModeReplace, (unsigned char *)types, SDL_arraysize(types));
+    DragEnterWithList();
+    DragMove();
+    GetDropEvents();
+    CHECK_INT(drag_status_count, 1);
+    CHECK(drag_status_accepted);
+    SendDragMessage("XdndLeave", 0, 0, 0, 0);
+    GetDropEvents();
+
+    SendDragMessage("XdndEnter", XDND_VERSION, (long)types[0], (long)types[1], (long)types[2]);
+    DragMove();
+    GetDropEvents();
+    CHECK_INT(drag_status_count, 2);
+    CHECK(drag_status_accepted);
+    SendDragMessage("XdndLeave", 0, 0, 0, 0);
+    GetDropEvents();
+
+    CheckNextDrag();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
     { "drag_source_gone_on_refusal", drag_source_gone_on_refusal },
     { "drag_source_gone_after_drop", drag_source_gone_after_drop },
+    { "drag_types_with_format_8", drag_types_with_format_8 },
+    { "drag_types_that_are_no_atoms", drag_types_that_are_no_atoms },
     { NULL, NULL }
 };
 
