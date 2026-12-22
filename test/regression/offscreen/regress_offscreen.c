@@ -330,6 +330,39 @@ static void fullscreen_window(void)
     SDL_Quit();
 }
 
+static void resize_while_fullscreen(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+    const SDL_DisplayMode *mode;
+    int w = 0, h = 0;
+
+    Init();
+    mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    REQUIRE(mode != NULL);
+
+    window = CreateOpenGLWindow(64, 48, 0);
+    context = CreateContext(window);
+    CHECK(SDL_SetWindowFullscreen(window, true));
+
+    /* This has no effect */
+    CHECK(SDL_SetWindowSize(window, 200, 100));
+    SDL_GetWindowSize(window, &w, &h);
+    CHECK_INT(w, mode->w);
+    CHECK_INT(h, mode->h);
+    CHECK_SURFACE(mode->w, mode->h);
+
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    SDL_GetWindowSize(window, &w, &h);
+    CHECK_INT(w, 64);
+    CHECK_INT(h, 48);
+    CHECK_SURFACE(64, 48);
+
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 typedef struct RenderThreadData
 {
     SDL_Window *window;
@@ -573,6 +606,7 @@ static const RegressionCase cases[] = {
     { "failed_attribute_callbacks", failed_attribute_callbacks },
     { "resized_window", resized_window },
     { "fullscreen_window", fullscreen_window },
+    { "resize_while_fullscreen", resize_while_fullscreen },
     { "window_resized_on_other_thread", window_resized_on_other_thread },
     { "resize_after_attributes_changed", resize_after_attributes_changed },
     { "failed_resize", failed_resize },

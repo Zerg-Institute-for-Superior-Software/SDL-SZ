@@ -107,6 +107,12 @@ void OFFSCREEN_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
 void OFFSCREEN_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
 {
+    if (window->flags & SDL_WINDOW_FULLSCREEN) {
+        // Can't resize the window
+        window->last_size_pending = false;
+        return;
+    }
+
     SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, window->pending.w, window->pending.h);
 }
 #endif // SDL_VIDEO_DRIVER_OFFSCREEN

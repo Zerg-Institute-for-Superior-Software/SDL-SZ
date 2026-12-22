@@ -9,6 +9,7 @@ add_sdl_regression_test(offscreen
         failed_attribute_callbacks
         resized_window
         fullscreen_window
+        resize_while_fullscreen
         window_resized_on_other_thread
         resize_after_attributes_changed
         failed_resize

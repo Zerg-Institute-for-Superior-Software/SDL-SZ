@@ -3096,6 +3096,71 @@ static int SDLCALL video_getResetNotificationAttribute(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that SDL_SetWindowSize() has no effect on a fullscreen window
+ *
+ * \sa SDL_SetWindowSize
+ * \sa SDL_SetWindowFullscreen
+ */
+static int SDLCALL video_setWindowSizeWhileFullscreen(void *arg)
+{
+    const int windowed_w = 320, windowed_h = 240;
+    SDL_Window *window;
+    int fullscreen_w = 0, fullscreen_h = 0;
+    int w = 0, h = 0;
+    bool result;
+
+    if (!VideoSupportsWindowResizing()) {
+        SDLTest_Log("Skipping test: %s doesn't support setting the window size", SDL_GetCurrentVideoDriver());
+        return TEST_SKIPPED;
+    }
+
+    window = SDL_CreateWindow("video_setWindowSizeWhileFullscreen", windowed_w, windowed_h, SDL_WINDOW_RESIZABLE);
+    SDLTest_AssertCheck(window != NULL, "Validate that returned window is not NULL");
+    if (!window) {
+        return TEST_ABORTED;
+    }
+
+    if (!SDL_SetWindowFullscreen(window, true) || !SDL_SyncWindow(window) || !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) {
+        SDLTest_Log("Skipping test: can't make the window fullscreen");
+        SDL_DestroyWindow(window);
+        return TEST_SKIPPED;
+    }
+    SDL_GetWindowSize(window, &fullscreen_w, &fullscreen_h);
+    SDLTest_Log("The size of the fullscreen window is %dx%d", fullscreen_w, fullscreen_h);
+    SDL_PumpEvents();
+    SDL_FlushEvent(SDL_EVENT_WINDOW_RESIZED);
+
+    result = SDL_SetWindowSize(window, 400, 300);
+    SDLTest_AssertPass("Call to SDL_SetWindowSize(400, 300)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    result = SDL_SyncWindow(window);
+    SDLTest_AssertPass("Call to SDL_SyncWindow()");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDL_GetWindowSize(window, &w, &h);
+    SDLTest_AssertCheck(w == fullscreen_w && h == fullscreen_h, "Verify the size of the fullscreen window; expected: %dx%d, got: %dx%d", fullscreen_w, fullscreen_h, w, h);
+    SDL_PumpEvents();
+    SDLTest_AssertCheck(!SDL_HasEvent(SDL_EVENT_WINDOW_RESIZED), "Validate that there is no SDL_EVENT_WINDOW_RESIZED event");
+
+    result = SDL_SetWindowFullscreen(window, false);
+    SDLTest_AssertPass("Call to SDL_SetWindowFullscreen(false)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDL_SyncWindow(window);
+    SDL_GetWindowSize(window, &w, &h);
+    SDLTest_AssertCheck(w == windowed_w && h == windowed_h, "Verify the size of the window; expected: %dx%d, got: %dx%d", windowed_w, windowed_h, w, h);
+
+    result = SDL_SetWindowSize(window, 400, 300);
+    SDLTest_AssertPass("Call to SDL_SetWindowSize(400, 300)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDL_SyncWindow(window);
+    SDL_GetWindowSize(window, &w, &h);
+    SDLTest_AssertCheck(w == 400 && h == 300, "Verify the size of the window; expected: 400x300, got: %dx%d", w, h);
+
+    SDL_DestroyWindow(window);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -3221,6 +3286,10 @@ static const SDLTest_TestCaseReference videoTestGetResetNotificationAttribute = 
     video_getResetNotificationAttribute, "video_getResetNotificationAttribute", "Checks the attribute for reset notifications", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestSetWindowSizeWhileFullscreen = {
+    video_setWindowSizeWhileFullscreen, "video_setWindowSizeWhileFullscreen", "Checks that the size of a fullscreen window can't be set", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -3254,6 +3323,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestGetWindowSurfaceWithoutMemory,
     &videoTestGetFloatbuffersAttribute,
     &videoTestGetResetNotificationAttribute,
+    &videoTestSetWindowSizeWhileFullscreen,
     NULL
 };
 
