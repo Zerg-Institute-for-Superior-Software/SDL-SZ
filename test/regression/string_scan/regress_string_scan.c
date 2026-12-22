@@ -34,6 +34,8 @@
 
 #include "regression.h"
 
+#include <math.h>
+
 /* SDL_sscanf() without compiler warnings about the format */
 static int scan(const char *text, const char *fmt, ...)
 {
@@ -67,6 +69,18 @@ static void check_text(int line, char *array, size_t size, const char *expected,
 /* The array has a string, or characters without a null terminator */
 #define CHECK_STRING(array, expected) check_text(__LINE__, array, sizeof(array), expected, strlen(expected) + 1)
 #define CHECK_CHARS(array, expected) check_text(__LINE__, array, sizeof(array), expected, strlen(expected))
+
+/* The documentation doesn't promise a precision */
+static void check_float(int line, const char *text, double actual, double expected)
+{
+    if (!(fabs(actual - expected) <= fabs(expected) * 1e-12)) {
+        ++regression_failures;
+        printf("%s:%d: check failed: \"%s\" is %.17g, expected %.17g\n", __FILE__, line, text, actual, expected);
+        fflush(stdout);
+    }
+}
+
+#define CHECK_FLOAT(text, actual, expected) check_float(__LINE__, text, actual, expected)
 
 static void end_of_text(void)
 {
@@ -327,12 +341,54 @@ static void digits_beyond_base(void)
     CHECK_INT(second, 8);
 }
 
+static void leading_decimal_point(void)
+{
+    static const struct
+    {
+        const char *text;
+        double value;
+        int length;
+    } numbers[] = {
+        { ".75", 0.75, 3 },
+        { "-.5x", -0.5, 3 },
+        { "+.25", 0.25, 4 },
+        { " .5", 0.5, 3 },
+        { ".5.5", 0.5, 2 },
+        { "0.75", 0.75, 4 },
+        { "-12.5", -12.5, 5 },
+        { "3.", 3.0, 2 },
+        { "3", 3.0, 1 },
+
+        /* These are not numbers */
+        { ".", 0.0, 0 },
+        { "-.", 0.0, 0 },
+        { ".x5", 0.0, 0 },
+        { "..5", 0.0, 0 }
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(numbers); ++i) {
+        const char *text = numbers[i].text;
+        const double value = numbers[i].value;
+        const int length = numbers[i].length;
+        float number = 99.0f;
+        char *end;
+
+        CHECK_FLOAT(text, SDL_strtod(text, &end), value);
+        CHECK_INT(end - text, length);
+        CHECK_FLOAT(text, SDL_atof(text), value);
+        CHECK_INT(scan(text, "%f", &number), length ? 1 : 0);
+        CHECK_FLOAT(text, number, length ? value : 99.0);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
     { "char_size", char_size },
     { "format_after_char", format_after_char },
     { "digits_beyond_base", digits_beyond_base },
+    { "leading_decimal_point", leading_decimal_point },
     { NULL, NULL }
 };
 

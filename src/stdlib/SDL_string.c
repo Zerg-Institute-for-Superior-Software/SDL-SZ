@@ -729,8 +729,10 @@ static size_t SDL_ScanFloat(const char *text, double *valuep)
         ++text;
     }
     number_start = text;
-    if (SDL_isdigit(*text)) {
-        value += SDL_strtoull(text, (char **)(&text), 10);
+    if (SDL_isdigit(*text) || (*text == '.' && SDL_isdigit(text[1]))) {
+        if (*text != '.') {
+            value += SDL_strtoull(text, (char **)(&text), 10);
+        }
         if (*text == '.') {
             double denom = 10;
             ++text;
