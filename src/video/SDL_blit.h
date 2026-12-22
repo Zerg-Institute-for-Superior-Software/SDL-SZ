@@ -101,6 +101,9 @@ typedef struct SDL_BlitMap
        an invalid mapping */
     Uint32 dst_palette_version;
     Uint32 src_palette_version;
+
+    // the colorspace of the destination that the blit function was chosen for
+    SDL_Colorspace dst_colorspace;
 } SDL_BlitMap;
 
 // Functions found in SDL_blit.c

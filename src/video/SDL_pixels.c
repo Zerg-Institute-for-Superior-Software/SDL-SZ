@@ -1687,6 +1687,7 @@ bool SDL_ValidateMap(SDL_Surface *src, SDL_Surface *dst)
 
     if (map->info.dst_fmt != dst->fmt ||
         map->info.dst_pal != dst->palette ||
+        map->dst_colorspace != dst->colorspace ||
         (dst->palette &&
          map->dst_palette_version != dst->palette->version) ||
         (src->palette &&
@@ -1793,6 +1794,8 @@ bool SDL_MapSurface(SDL_Surface *src, SDL_Surface *dst)
     } else {
         map->src_palette_version = 0;
     }
+
+    map->dst_colorspace = dst->colorspace;
 
     // Choose your blitters wisely
     return SDL_CalculateBlit(src, dst);

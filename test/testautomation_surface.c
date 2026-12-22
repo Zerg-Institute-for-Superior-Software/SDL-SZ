@@ -10692,6 +10692,89 @@ static int SDLCALL surface_testStretchLargePitch(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests blitting a surface more than once, with other colorspaces than for the blit before
+ */
+static int SDLCALL surface_testBlitColorspaceChange(void *arg)
+{
+    enum
+    {
+        SRC,
+        DST1,
+        DST2,
+        NUM_SURFACES
+    };
+    /* 0x80 in sRGB is 0x37 in linear sRGB, and 0x80 in linear sRGB is 0xBC in sRGB */
+    const struct {
+        int change; /* The surface that gets the other colorspace before the blit */
+        int dst;
+        int expected;
+    } steps[] = {
+        { -1, DST1, 0x80 },
+        { -1, DST2, 0x80 },
+        { DST2, DST2, 0x37 }, /* The colorspace of the same destination changes */
+        { -1, DST1, 0x80 },   /* The destination changes */
+        { -1, DST2, 0x37 },
+        { SRC, DST2, 0x80 },  /* The colorspace of the source changes */
+        { -1, DST1, 0xBC },
+        { DST1, DST1, 0x80 },
+        { SRC, DST1, 0x37 },
+        { DST1, DST1, 0x80 },
+    };
+    const struct {
+        SDL_PixelFormat format;
+        bool rle;
+    } tests[] = {
+        { SDL_PIXELFORMAT_XRGB8888, false },
+        { SDL_PIXELFORMAT_ARGB8888, false },
+        { SDL_PIXELFORMAT_RGB24, false },
+        { SDL_PIXELFORMAT_XRGB8888, true },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_PixelFormat format = tests[i].format;
+        SDL_Surface *surfaces[NUM_SURFACES];
+        bool linear[NUM_SURFACES];
+
+        surfaces[SRC] = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_XRGB8888);
+        surfaces[DST1] = SDL_CreateSurface(4, 4, format);
+        surfaces[DST2] = SDL_CreateSurface(4, 4, format);
+        for (j = 0; j < NUM_SURFACES; ++j) {
+            linear[j] = false;
+            SDLTest_AssertCheck(surfaces[j] != NULL, "SDL_CreateSurface()");
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (surfaces[j], SDL_COLORSPACE_SRGB));
+        }
+        CHECK_FUNC(SDL_FillSurfaceRect, (surfaces[SRC], NULL, 0xFF808080));
+        if (tests[i].rle) {
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surfaces[SRC], true, 0xFFFF00FF));
+            CHECK_FUNC(SDL_SetSurfaceRLE, (surfaces[SRC], true));
+        }
+
+        for (j = 0; j < SDL_arraysize(steps); ++j) {
+            const int change = steps[j].change;
+            SDL_Surface *dst = surfaces[steps[j].dst];
+            Uint8 r = 0, g = 0, b = 0;
+
+            if (change >= 0) {
+                linear[change] = !linear[change];
+                CHECK_FUNC(SDL_SetSurfaceColorspace, (surfaces[change], linear[change] ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB));
+            }
+            CHECK_FUNC(SDL_ClearSurface, (dst, 0.0f, 0.0f, 0.0f, 1.0f));
+            CHECK_FUNC(SDL_BlitSurface, (surfaces[SRC], NULL, dst, NULL));
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 1, 1, &r, &g, &b, NULL));
+            SDLTest_AssertCheck(SDL_abs(r - steps[j].expected) <= 1 && g == r && b == r, "Step %d, blit from %s%s to %s %s, expected: 0x%x, got: 0x%x,0x%x,0x%x", j,
+                                tests[i].rle ? "RLE " : "", linear[SRC] ? "linear" : "sRGB", linear[steps[j].dst] ? "linear" : "sRGB", SDL_GetPixelFormatName(format), steps[j].expected, r, g, b);
+        }
+
+        for (j = 0; j < NUM_SURFACES; ++j) {
+            SDL_DestroySurface(surfaces[j]);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -12734,6 +12817,10 @@ static const SDLTest_TestCaseReference surfaceTestStretchLargePitch = {
     surface_testStretchLargePitch, "surface_testStretchLargePitch", "Test stretching with more than 2 GB between the rows.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitColorspaceChange = {
+    surface_testBlitColorspaceChange, "surface_testBlitColorspaceChange", "Test blitting after the colorspace of a surface changed.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -12952,6 +13039,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestStretchNULLPixels,
     &surfaceTestStretchToPartOfYUV,
     &surfaceTestStretchLargePitch,
+    &surfaceTestBlitColorspaceChange,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,
