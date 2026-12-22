@@ -702,6 +702,34 @@ static void set_autocenter_with_locked_joysticks(void)
     CloseWheel();
 }
 
+static void quit_while_playing(void)
+{
+    SDL_HapticEffect effect;
+
+    OpenWheel();
+    InitSpring(&effect);
+    StartEffect(&effect, 1);
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x4000);
+    CHECK(wheel_spring);
+
+    /* This closes everything at once */
+    SDL_Quit();
+    ReadWheelCommands();
+    CHECK_INT(wheel_force, 0x80);
+    CHECK(!wheel_spring);
+
+    /* The same for some subsystems */
+    OpenWheel();
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x4000);
+    SDL_QuitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    ReadWheelCommands();
+    CHECK_INT(wheel_force, 0x80);
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -715,6 +743,7 @@ static const RegressionCase cases[] = {
     { "infinite_iterations", infinite_iterations },
     { "spherical_direction", spherical_direction },
     { "set_autocenter_with_locked_joysticks", set_autocenter_with_locked_joysticks },
+    { "quit_while_playing", quit_while_playing },
     { NULL, NULL }
 };
 
