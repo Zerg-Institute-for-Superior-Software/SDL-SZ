@@ -3586,6 +3586,25 @@ static int SDLCALL render_testLockTextureToSurfaceOutside(void *arg)
 }
 
 /**
+ * Tests updating parts of textures with three planes that are converted by SDL
+ */
+static int SDLCALL render_testUpdateYUVTextureParts(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_I0FL, SDL_PIXELFORMAT_I444, SDL_PIXELFORMAT_I4FL
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        checkYUVUpdates(formats[i], 6, 4, false);
+        checkYUVUpdates(formats[i], 5, 5, false);
+        checkYUVUpdates(formats[i], 6, 4, true);
+        checkYUVUpdates(formats[i], 5, 5, true);
+    }
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -3770,6 +3789,10 @@ static const SDLTest_TestCaseReference renderTestLockTextureToSurfaceOutside = {
     render_testLockTextureToSurfaceOutside, "render_testLockTextureToSurfaceOutside", "Tests SDL_LockTextureToSurface() with a rectangle outside of the texture", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestUpdateYUVTextureParts = {
+    render_testUpdateYUVTextureParts, "render_testUpdateYUVTextureParts", "Tests updating parts of YUV textures with three planes", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -3808,6 +3831,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUpdateNVTextureParts,
     &renderTestUpdateYUVTextureOutside,
     &renderTestLockTextureToSurfaceOutside,
+    &renderTestUpdateYUVTextureParts,
     &renderTestSoftware,
     NULL
 };
