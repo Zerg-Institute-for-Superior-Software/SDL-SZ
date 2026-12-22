@@ -375,6 +375,74 @@ static void replug_while_open(void)
     QuitAudio();
 }
 
+/* Opens a device and returns how many channels it has, or 0 if it doesn't work. */
+static int GetOpenedChannels(SDL_AudioDeviceID devid, int channels)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, 48000 };
+    SDL_AudioDeviceID logical;
+    SDL_AudioSpec opened_spec;
+
+    SDL_zero(opened_spec);
+    SDL_ClearError();
+    logical = SDL_OpenAudioDevice(devid, &spec);
+    if (logical) {
+        CHECK(SDL_GetAudioDeviceFormat(logical, &opened_spec, NULL));
+        SDL_CloseAudioDevice(logical);
+    } else {
+        CHECK(*SDL_GetError() != '\0');
+    }
+    CHECK_INT(fakealsa.num_open_pcms, 0);
+    return opened_spec.channels;
+}
+
+static void unsupported_channel_count(void)
+{
+    SetupCards();
+    InitAudio();
+
+    /* This is near to 10, but SDL can only use the other one. */
+    fakealsa.channel_counts = (1 << 2) | (1 << 10);
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 8), 2);
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, 8), 2);
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 2), 2);
+
+    fakealsa.channel_counts = 1 << 10;
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 8), 0);
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 2), 0);
+
+    fakealsa.channel_counts = 1 << 8;
+    CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 2), 8);
+
+    QuitAudio();
+}
+
+static void unsupported_channel_map(void)
+{
+    static const FakeALSAChannelMap stereo = { SND_CHMAP_TYPE_FIXED, 2, { SND_CHMAP_FL, SND_CHMAP_FR } };
+    static const enum snd_pcm_chmap_type types[] = { SND_CHMAP_TYPE_FIXED, SND_CHMAP_TYPE_PAIRED, SND_CHMAP_TYPE_VAR };
+    FakeALSAChannelMap map = { SND_CHMAP_TYPE_FIXED, 10, { SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_FC, SND_CHMAP_LFE, SND_CHMAP_RL, SND_CHMAP_RR,
+                                                           SND_CHMAP_FLC, SND_CHMAP_FRC, SND_CHMAP_RC, SND_CHMAP_SL } };
+    int i;
+
+    SetupCards();
+    InitAudio();
+
+    for (i = 0; i < SDL_arraysize(types); i++) {
+        map.type = types[i];
+        fakealsa.channel_maps[0] = &map;
+
+        fakealsa.channel_counts = 1 << 10;
+        CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 2), 0);
+
+        fakealsa.channel_counts = (1 << 2) | (1 << 10);
+        fakealsa.channel_maps[1] = &stereo;
+        CHECK_INT(GetOpenedChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 8), 2);
+        fakealsa.channel_maps[1] = NULL;
+    }
+
+    QuitAudio();
+}
+
 static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void *userdata)
 {
     printf("%s:%d: assertion failed: %s\n", data->filename, data->linenum, data->condition);
@@ -388,6 +456,8 @@ static const RegressionCase cases[] = {
     { "card_unplugged_during_scan", card_unplugged_during_scan },
     { "card_list_fails", card_list_fails },
     { "replug_while_open", replug_while_open },
+    { "unsupported_channel_count", unsupported_channel_count },
+    { "unsupported_channel_map", unsupported_channel_map },
     { NULL, NULL }
 };
 

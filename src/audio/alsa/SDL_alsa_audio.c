@@ -1084,6 +1084,16 @@ static int ALSA_pcm_cfg_hw_chans_n_scan(struct ALSA_pcm_cfg_ctx *ctx, unsigned i
             SDL_SetError("ALSA: Couldn't set audio channels: %s", ALSA_snd_strerror(status));
             return -1;
         }
+        // the hardware might not have anything near the target that SDL supports, try the next one.
+        if (ctx->chans_n > SDL_AUDIO_ALSA__CHMAP_CHANS_N_MAX) {
+            LOGDEBUG("chans_n %u is not supported", ctx->chans_n);
+            if (mode == CHANS_N_SCAN_MODE__EQUAL_OR_ABOVE_REQUESTED_CHANS_N) {
+                target_chans_n++;
+            } else {  // CHANS_N_SCAN_MODE__BELOW_REQUESTED_CHANS_N
+                target_chans_n--;
+            }
+            continue;
+        }
         // let alsa approximate the audio rate
         ctx->rate = ctx->device->spec.freq;
         status = ALSA_snd_pcm_hw_params_set_rate_near(ctx->device->hidden->pcm, ctx->hwparams, &(ctx->rate), NULL);
