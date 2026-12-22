@@ -1584,8 +1584,9 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
     int cols = r_dst.w / tile_width;
     int remaining_dst_w = (r_dst.w - cols * tile_width);
     int remaining_dst_h = (r_dst.h - rows * tile_height);
-    int remaining_src_w = (int)(remaining_dst_w / scale);
-    int remaining_src_h = (int)(remaining_dst_h / scale);
+    // The remainder can be smaller than a scaled pixel
+    int remaining_src_w = SDL_max((int)(remaining_dst_w / scale), 1);
+    int remaining_src_h = SDL_max((int)(remaining_dst_h / scale), 1);
     SDL_Rect curr_src, curr_dst;
 
     SDL_copyp(&curr_src, &r_src);

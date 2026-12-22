@@ -1315,6 +1315,86 @@ static int SDLCALL surface_testBlitTiled(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ *  Tests scaled tiled blitting when the space for the last tile is smaller than one scaled pixel.
+ */
+static int SDLCALL surface_testBlitTiledSmallRemainder(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_ARGB2101010, SDL_PIXELFORMAT_RGBA64
+    };
+    const SDL_ScaleMode modes[] = {
+        SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR
+    };
+    const SDL_Color colors[] = {
+        { 0x00, 0x00, 0x00, 0xff }, { 0xff, 0xff, 0xff, 0xff }
+    };
+    const float scale = 3.0f;
+    const int tile_size = 4;
+    const int dst_size = 26; /* Two tiles and two pixels */
+    SDL_Surface *image, *tile, *dst;
+    SDL_Palette *palette;
+    int i, j, x, y, wrong;
+    Uint8 r, g, b;
+    bool ok;
+
+    /* The first row and the first column are white, the rest is black */
+    image = SDL_CreateSurface(tile_size, tile_size, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(image != NULL, "SDL_CreateSurface()");
+    palette = SDL_CreatePalette(SDL_arraysize(colors));
+    SDLTest_AssertCheck(palette != NULL, "SDL_CreatePalette()");
+    dst = SDL_CreateSurface(dst_size, dst_size, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!image || !palette || !dst) {
+        return TEST_ABORTED;
+    }
+    for (y = 0; y < tile_size; ++y) {
+        for (x = 0; x < tile_size; ++x) {
+            const SDL_Color *color = &colors[(x == 0 || y == 0) ? 1 : 0];
+            CHECK_FUNC(SDL_WriteSurfacePixel, (image, x, y, color->r, color->g, color->b, color->a));
+        }
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        tile = SDL_ConvertSurfaceAndColorspace(image, formats[i], SDL_ISPIXELFORMAT_INDEXED(formats[i]) ? palette : NULL, SDL_COLORSPACE_SRGB, 0);
+        SDLTest_AssertCheck(tile != NULL, "Convert the tile to %s", SDL_GetPixelFormatName(formats[i]));
+        if (!tile) {
+            continue;
+        }
+
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, 0xff, 0x00, 0x00)));
+            ok = SDL_BlitSurfaceTiledWithScale(tile, NULL, scale, modes[j], dst, NULL);
+            SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiledWithScale(%s, %s)", SDL_GetPixelFormatName(formats[i]), (modes[j] == SDL_SCALEMODE_LINEAR) ? "linear" : "nearest");
+
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 7, 7, &r, &g, &b, NULL));
+            SDLTest_AssertCheck(r == 0x00 && g == 0x00 && b == 0x00, "Pixel at 7,7, expected: 0,0,0, got: %d,%d,%d", r, g, b);
+
+            wrong = 0;
+            for (y = 0; y < dst_size; ++y) {
+                for (x = 0; x < dst_size; ++x) {
+                    if (x >= dst_size - 2 || y >= dst_size - 2) {
+                        CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, y, &r, &g, &b, NULL));
+                        if (r != 0xff || g != 0xff || b != 0xff) {
+                            ++wrong;
+                        }
+                    }
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0, "The last two rows and columns should be white, %d pixels are not", wrong);
+        }
+        SDL_DestroySurface(tile);
+    }
+
+    SDL_DestroySurface(image);
+    SDL_DestroySurface(dst);
+    SDL_DestroyPalette(palette);
+
+    return TEST_COMPLETED;
+}
+
 static const Uint8 COLOR_SEPARATION = 85;
 
 static void Fill9GridReferenceSurface(SDL_Surface *surface, int left_width, int right_width, int top_height, int bottom_height)
@@ -3929,6 +4009,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitTiled = {
     surface_testBlitTiled, "surface_testBlitTiled", "Tests tiled blitting.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitTiledSmallRemainder = {
+    surface_testBlitTiledSmallRemainder, "surface_testBlitTiledSmallRemainder", "Tests scaled tiled blitting with a very small partial tile.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlit9Grid = {
     surface_testBlit9Grid, "surface_testBlit9Grid", "Tests 9-grid blitting.", TEST_ENABLED
 };
@@ -4064,6 +4148,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
+    &surfaceTestBlitTiledSmallRemainder,
     &surfaceTestBlit9Grid,
     &surfaceTestBlitMultiple,
     &surfaceTestLoadFailure,
