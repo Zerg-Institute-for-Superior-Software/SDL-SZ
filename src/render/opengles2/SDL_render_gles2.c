@@ -1904,17 +1904,12 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
             return false;
         }
     }
-    texture->internal = data;
+    texture->internal = data; // GLES2_DestroyTexture() cleans up if there is an error after this
     renderdata->glActiveTexture(GL_TEXTURE0);
     renderdata->glBindTexture(data->texture_type, data->texture);
     if (texture->format != SDL_PIXELFORMAT_EXTERNAL_OES) {
         renderdata->glTexImage2D(data->texture_type, 0, format, texture->w, texture->h, 0, format, type, NULL);
         if (!GL_CheckError("glTexImage2D()", renderer)) {
-            if (!data->texture_external) {
-                renderdata->glDeleteTextures(1, &data->texture);
-            }
-            SDL_free(data->pixel_data);
-            SDL_free(data);
             return false;
         }
     }
@@ -1930,12 +1925,6 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         const GLenum status = renderdata->glCheckFramebufferStatus(GL_FRAMEBUFFER);
         renderdata->glBindFramebuffer(GL_FRAMEBUFFER, renderer->target ? ((GLES2_TextureData *)renderer->target->internal)->fbo : renderdata->window_framebuffer);  // rebind previous fbo.
         if (status != GL_FRAMEBUFFER_COMPLETE) {
-            renderdata->glDeleteFramebuffers(1, &data->fbo);
-            if (!data->texture_external) {
-                renderdata->glDeleteTextures(1, &data->texture);
-            }
-            SDL_free(data->pixel_data);
-            SDL_free(data);
             return SDL_SetError("Texture framebuffer was incomplete");
         }
     }

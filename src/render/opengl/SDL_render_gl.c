@@ -587,7 +587,7 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
             return false;
         }
     }
-    texture->internal = data;
+    texture->internal = data; // GL_DestroyTexture() cleans up if there is an error after this
 
     if (renderdata->GL_ARB_texture_non_power_of_two_supported) {
         texture_w = texture->w;
@@ -650,11 +650,6 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
                                  texture_h, 0, format, type, NULL);
     }
     if (!GL_CheckError("glTexImage2D()", renderer)) {
-        if (!data->texture_external) {
-            renderdata->glDeleteTextures(1, &data->texture);
-        }
-        SDL_free(data->pixels);
-        SDL_free(data);
         return false;
     }
     SetTextureScaleMode(renderdata, textype, texture->format, data->texture_scale_mode);
@@ -781,12 +776,6 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
         const GLenum status = renderdata->glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
         renderdata->glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, renderer->target ? ((GL_TextureData *)renderer->target->internal)->fbo : 0);  // rebind previous fbo.
         if (status != GL_FRAMEBUFFER_COMPLETE_EXT) {
-            renderdata->glDeleteFramebuffersEXT(1, &data->fbo);
-            if (!data->texture_external) {
-                renderdata->glDeleteTextures(1, &data->texture);
-            }
-            SDL_free(data->pixels);
-            SDL_free(data);
             return SDL_SetError("Texture framebuffer was incomplete (0x%X)", (unsigned int) status);
         }
     }

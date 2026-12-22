@@ -1,0 +1,15 @@
+if(NOT SDL_RENDER OR NOT SDL_OFFSCREEN OR NOT (HAVE_OPENGL OR HAVE_OPENGLES))
+    return()
+endif()
+
+add_sdl_regression_test(render_gl
+    SOURCES
+        regress_render_gl.c
+        gles1_on_gl.c
+        render_with_gles1.c
+    ENVIRONMENT
+        SDL_VIDEO_DRIVER=offscreen
+        LIBGL_ALWAYS_SOFTWARE=1
+    CASES
+        failed_texture_creation
+)
