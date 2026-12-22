@@ -1,4 +1,4 @@
-if(NOT WIN32)
+if(NOT (HAVE_RENDER_D3D AND HAVE_RENDER_D3D11 AND HAVE_RENDER_D3D12))
     return()
 endif()
 
@@ -12,4 +12,5 @@ add_sdl_regression_test(win_render_d3d
         d3d9_lock_yuv_part
         d3d11_lock_yuv_part
         d3d12_lock_yuv_part
+        d3d12_device_lost_after_update
 )

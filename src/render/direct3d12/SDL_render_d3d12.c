@@ -408,6 +408,12 @@ static void D3D12_ReleaseAll(SDL_Renderer *renderer)
     if (data) {
         int i;
 
+        // These hold a reference to the device
+        for (i = 0; i < data->currentUploadBuffer; ++i) {
+            D3D_SAFE_RELEASE(data->uploadBuffers[i]);
+        }
+        data->currentUploadBuffer = 0;
+
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
         D3D_SAFE_RELEASE(data->dxgiFactory);
         D3D_SAFE_RELEASE(data->dxgiAdapter);

@@ -14,6 +14,7 @@
 
 #include "SDL_internal.h"
 #include "core/windows/SDL_windows.h"
+#include "video/directx/SDL_d3d12.h"
 #include "render/SDL_sysrender.h"
 #include "video/SDL_surface_c.h"
 
@@ -49,6 +50,12 @@ static void CloseRenderer(void)
     SDL_Quit();
     renderer = NULL;
     window = NULL;
+}
+
+static void Clear(Uint8 r, Uint8 g, Uint8 b)
+{
+    SDL_SetRenderDrawColor(renderer, r, g, b, 255);
+    SDL_RenderClear(renderer);
 }
 
 /* Allocates memory that ends where an unreadable page starts */
@@ -261,6 +268,55 @@ static void CheckPartialUpdate(SDL_PixelFormat format, int x, int y, int w, int 
     SDL_DestroyTexture(texture2);
     SDL_free(image);
     SDL_free(changed);
+}
+
+/* Removes the device, like a driver update does */
+static void LoseD3D12Device(void)
+{
+    static const GUID iid = { 0x8b4f173b, 0x2fea, 0x4b80, { 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d } };
+    ID3D12Device *device = (ID3D12Device *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D12_DEVICE_POINTER, NULL);
+    ID3D12Device5 *device5 = NULL;
+
+    REQUIRE(device != NULL);
+    if (FAILED(ID3D12Device_QueryInterface(device, &iid, (void **)&device5))) {
+        SKIP("this version of Windows can't remove a device");
+    }
+    ID3D12Device5_RemoveDevice(device5);
+    ID3D12Device5_Release(device5);
+    REQUIRE(FAILED(ID3D12Device_GetDeviceRemovedReason(device)));
+}
+
+/* Returns SDL_EVENT_RENDER_DEVICE_RESET or SDL_EVENT_RENDER_DEVICE_LOST if there was exactly one such event */
+static Uint32 GetDeviceEvent(void)
+{
+    SDL_Event event;
+    Uint32 type = 0;
+    int count = 0;
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_RENDER_DEVICE_RESET || event.type == SDL_EVENT_RENDER_DEVICE_LOST) {
+            type = event.type;
+            ++count;
+        }
+    }
+    return (count == 1) ? type : 0;
+}
+
+/* Presents the frame in which the device was lost, and checks that the renderer works again */
+static void CheckRecovery(void)
+{
+    SDL_Surface *surface;
+
+    SDL_RenderPresent(renderer);
+    CHECK_INT(GetDeviceEvent(), SDL_EVENT_RENDER_DEVICE_RESET);
+
+    Clear(0, 0, 255);
+    SDL_RenderPresent(renderer);
+    Clear(255, 0, 0);
+    surface = ReadPixels();
+    CHECK_INT(GetSurfacePixel(surface, 3, 3), 0xFF0000);
+    SDL_DestroySurface(surface);
+    CHECK_INT(GetDeviceEvent(), 0);
 }
 
 /* Memory functions that put the pixel buffer of a locked YUV texture in front of an unreadable page */
@@ -544,6 +600,30 @@ static void d3d12_lock_yuv_part(void)
     CloseRenderer();
 }
 
+/* The upload buffers of the lost frame kept the device alive, so a new one couldn't be created */
+static void d3d12_device_lost_after_update(void)
+{
+    static const Uint32 pixels[16 * 16];
+    SDL_Texture *texture;
+
+    OpenRenderer("direct3d12");
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 16, 16);
+    REQUIRE(texture != NULL);
+    Clear(0, 0, 0);
+    LoseD3D12Device();
+    CheckRecovery();
+    SDL_DestroyTexture(texture);
+
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 16, 16);
+    REQUIRE(texture != NULL);
+    Clear(0, 0, 0);
+    CHECK(SDL_UpdateTexture(texture, NULL, pixels, 16 * 4));
+    CHECK(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    LoseD3D12Device();
+    CheckRecovery();
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -554,6 +634,7 @@ int main(int argc, char *argv[])
         { "d3d9_lock_yuv_part", d3d9_lock_yuv_part },
         { "d3d11_lock_yuv_part", d3d11_lock_yuv_part },
         { "d3d12_lock_yuv_part", d3d12_lock_yuv_part },
+        { "d3d12_device_lost_after_update", d3d12_device_lost_after_update },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
