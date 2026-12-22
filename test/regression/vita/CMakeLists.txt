@@ -13,6 +13,7 @@ foreach(header
     psp2/audioout.h
     psp2/kernel/error.h
     psp2/kernel/threadmgr.h
+    psp2/motion.h
     psp2/rtc.h
     psp2/system_param.h
     psp2/types.h
@@ -74,6 +75,19 @@ add_psp_regression_test(semaphore
     CASES
         long_timeouts
 )
+
+if(SDL_SENSOR)
+    add_vita_regression_test(sensor
+        SOURCES
+            regress_vita_sensor.c
+            "${SDL3_SOURCE_DIR}/src/sensor/vita/SDL_vitasensor.c"
+        DEFINITIONS
+            SDL_SENSOR_VITA=1
+            SDL_VITA_SensorDriver=SDL_DUMMY_SensorDriver
+        CASES
+            leaks
+    )
+endif()
 
 add_vita_regression_test(time
     SOURCES

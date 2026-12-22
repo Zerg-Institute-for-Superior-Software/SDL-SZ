@@ -180,11 +180,17 @@ static void SDL_VITA_SensorUpdate(SDL_Sensor *sensor)
 
 static void SDL_VITA_SensorClose(SDL_Sensor *sensor)
 {
+    SDL_free(sensor->hwdata);
+    sensor->hwdata = NULL;
 }
 
 static void SDL_VITA_SensorQuit(void)
 {
     sceMotionStopSampling();
+
+    SDL_free(SDL_sensors);
+    SDL_sensors = NULL;
+    SDL_sensors_count = 0;
 }
 
 SDL_SensorDriver SDL_VITA_SensorDriver = {

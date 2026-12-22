@@ -18,6 +18,11 @@
 
 typedef int SceUID;
 typedef unsigned int SceUInt;
+typedef int SceBool;
+typedef float SceFloat;
+
+#define SCE_FALSE 0
+#define SCE_TRUE  1
 
 /* The system settings */
 
@@ -120,6 +125,29 @@ extern int sceAudioOutOutput(int port, const void *buffer); /* plays as many fra
 extern int sceAudioInOpenPort(SceAudioInPortType type, int grain, int freq, SceAudioInParam param);
 extern int sceAudioInReleasePort(int port);
 extern int sceAudioInInput(int port, void *buffer);
+
+/* The accelerometer and the gyroscope */
+
+typedef struct
+{
+    float x, y, z;
+} SceFVector3;
+
+typedef struct
+{
+    SceFVector3 accelerometer; /* in g */
+    SceFVector3 gyro;          /* in rad/s */
+    unsigned int timestamp;    /* in microseconds */
+    unsigned int counter;
+} SceMotionSensorState;
+
+extern int sceMotionReset(void);
+extern int sceMotionStartSampling(void);
+extern int sceMotionStopSampling(void);
+extern int sceMotionSetAngleThreshold(SceFloat threshold);
+extern int sceMotionSetDeadband(SceBool enabled);
+extern int sceMotionSetTiltCorrection(SceBool enabled);
+extern int sceMotionGetSensorState(SceMotionSensorState *states, int num_states);
 
 /* Threads */
 
