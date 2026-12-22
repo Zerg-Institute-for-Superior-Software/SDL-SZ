@@ -88,6 +88,7 @@ void *pool_malloc(VITA_GXM_RenderData *data, unsigned int size)
         return addr;
     }
     SDL_LogError(SDL_LOG_CATEGORY_RENDER, "POOL OVERFLOW");
+    SDL_OutOfMemory();
     return NULL;
 }
 
@@ -100,6 +101,7 @@ void *pool_memalign(VITA_GXM_RenderData *data, unsigned int size, unsigned int a
         return addr;
     }
     SDL_LogError(SDL_LOG_CATEGORY_RENDER, "POOL OVERFLOW");
+    SDL_OutOfMemory();
     return NULL;
 }
 
@@ -192,13 +194,17 @@ static void make_fragment_programs(VITA_GXM_RenderData *data, fragment_programs 
     }
 }
 
-static void set_stencil_mask(VITA_GXM_RenderData *data, float x, float y, float w, float h)
+static bool set_stencil_mask(VITA_GXM_RenderData *data, float x, float y, float w, float h)
 {
     void *vertexDefaultBuffer;
     color_vertex *vertices = (color_vertex *)pool_memalign(
         data,
         4 * sizeof(color_vertex), // 4 vertices
         sizeof(color_vertex));
+
+    if (!vertices) {
+        return false;
+    }
 
     vertices[0].x = x;
     vertices[0].y = y;
@@ -238,9 +244,10 @@ static void set_stencil_mask(VITA_GXM_RenderData *data, float x, float y, float 
 
     sceGxmSetVertexStream(data->gxm_context, 0, vertices);
     sceGxmDraw(data->gxm_context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, data->linearIndices, 4);
+    return true;
 }
 
-void set_clip_rectangle(VITA_GXM_RenderData *data, int x_min, int y_min, int x_max, int y_max)
+bool set_clip_rectangle(VITA_GXM_RenderData *data, int x_min, int y_min, int x_max, int y_max)
 {
     if (data->drawing) {
         // clear the stencil buffer to 0
@@ -253,7 +260,9 @@ void set_clip_rectangle(VITA_GXM_RenderData *data, int x_min, int y_min, int x_m
             0xFF,
             0xFF);
 
-        set_stencil_mask(data, 0, 0, VITA_GXM_SCREEN_WIDTH, VITA_GXM_SCREEN_HEIGHT);
+        if (!set_stencil_mask(data, 0, 0, VITA_GXM_SCREEN_WIDTH, VITA_GXM_SCREEN_HEIGHT)) {
+            return false;
+        }
 
         // set the stencil to 1 in the desired region
         sceGxmSetFrontStencilFunc(
@@ -265,7 +274,9 @@ void set_clip_rectangle(VITA_GXM_RenderData *data, int x_min, int y_min, int x_m
             0xFF,
             0xFF);
 
-        set_stencil_mask(data, x_min, y_min, x_max - x_min, y_max - y_min);
+        if (!set_stencil_mask(data, x_min, y_min, x_max - x_min, y_max - y_min)) {
+            return false;
+        }
 
         // set the stencil function to only accept pixels where the stencil is 1
         sceGxmSetFrontStencilFunc(
@@ -277,6 +288,7 @@ void set_clip_rectangle(VITA_GXM_RenderData *data, int x_min, int y_min, int x_m
             0xFF,
             0xFF);
     }
+    return true;
 }
 
 void unset_clip_rectangle(VITA_GXM_RenderData *data)

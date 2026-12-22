@@ -651,6 +651,10 @@ static bool VITA_GXM_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *
         data,
         count * sizeof(color_vertex));
 
+    if (!vertex) {
+        return false;
+    }
+
     cmd->data.draw.first = (size_t)vertex;
     cmd->data.draw.count = count;
 
@@ -671,6 +675,10 @@ static bool VITA_GXM_QueueDrawLines(SDL_Renderer *renderer, SDL_RenderCommand *c
     color_vertex *vertex = (color_vertex *)pool_malloc(
         data,
         (count - 1) * 2 * sizeof(color_vertex));
+
+    if (!vertex) {
+        return false;
+    }
 
     cmd->data.draw.first = (size_t)vertex;
     cmd->data.draw.count = (count - 1) * 2;
@@ -907,7 +915,10 @@ static bool SetDrawState(VITA_GXM_RenderData *data, const SDL_RenderCommand *cmd
         if (data->drawstate.viewport_is_set) {
             ClampCliprectToViewport(&rect, &data->drawstate.viewport);
         }
-        set_clip_rectangle(data, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+        if (!set_clip_rectangle(data, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h)) {
+            data->drawstate.viewport_dirty = true; // the new matrix wasn't used
+            return false;
+        }
         data->drawstate.cliprect_dirty = false;
     }
 

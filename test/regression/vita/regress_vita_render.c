@@ -271,10 +271,95 @@ static void many_vertices(void)
     quit();
 }
 
+/* The vertices of a frame have 2 MB, and each one of a point or line has 24 bytes */
+#define MAX_POINTS (2 * 1024 * 1024 / 24)
+
+static void too_many_vertices(void)
+{
+    static SDL_FPoint points[MAX_POINTS + 1];
+    static const SDL_Color green = { 0, 255, 0, 255 };
+    static const SDL_Color black = { 0, 0, 0, 255 };
+    static const SDL_FRect rect = { 10.0f, 20.0f, 30.0f, 40.0f };
+    SDL_Renderer *renderer;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(points); ++i) {
+        points[i].x = points[i].y = 0.5f;
+    }
+
+    SDL_SetHint(SDL_HINT_RENDER_LINE_METHOD, "2"); /* those of the renderer */
+    renderer = create_renderer();
+    for (i = 0; i < 3; ++i) {
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255));
+        SDL_ClearError();
+        CHECK(!SDL_RenderPoints(renderer, points, (int)SDL_arraysize(points)));
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        CHECK(!SDL_RenderLines(renderer, points, (int)SDL_arraysize(points)));
+        CHECK(*SDL_GetError() != '\0');
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 255, 0, 255));
+        CHECK(SDL_RenderFillRect(renderer, &rect));
+        CHECK(SDL_FlushRenderer(renderer));
+        check_rect(10, 20, 30, 40, green, black);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    quit();
+}
+
+/* The masks of the viewport and the clip rectangle are in the same memory, and have eight vertices each */
+static void too_many_vertices_to_clip(void)
+{
+    static const int num_left[] = { 10, 14, 20 }; /* enough for one mask, for half of the other one, and for two */
+    static const SDL_Rect viewport = { 100, 100, 20, 20 };
+    static const SDL_Rect clip_rect = { 10, 20, 30, 40 };
+    static const SDL_FRect rect = { 200.0f, 200.0f, 30.0f, 40.0f };
+    static const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    static const float red[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+    static const float green[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+    static const float blue[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    static SDL_FPoint points[MAX_POINTS];
+    SDL_Renderer *renderer = create_renderer();
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(num_left); ++i) {
+        printf("%d vertices left\n", num_left[i]);
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_RenderPoints(renderer, points, MAX_POINTS - 3 * 6 - num_left[i])); /* the rectangles have six each */
+
+        CHECK(SDL_SetRenderViewport(renderer, &viewport));
+        CHECK(SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255));
+        CHECK(SDL_RenderFillRect(renderer, NULL));
+
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        CHECK(SDL_SetRenderClipRect(renderer, &clip_rect));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 255, 0, 255));
+        CHECK(SDL_RenderFillRect(renderer, NULL));
+
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 255, 255));
+        CHECK(SDL_RenderFillRect(renderer, &rect));
+        CHECK(SDL_FlushRenderer(renderer));
+
+        check_pixel(110, 110, red);
+        check_pixel(95, 110, black);
+        check_pixel(15, 25, num_left[i] == 20 ? green : black);
+        check_pixel(5, 5, black);
+        check_pixel(210, 210, blue);
+        check_pixel(195, 210, black);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
     { "nv12_partial_update", nv12_partial_update },
+    { "too_many_vertices", too_many_vertices },
+    { "too_many_vertices_to_clip", too_many_vertices_to_clip },
     { NULL, NULL }
 };
 
