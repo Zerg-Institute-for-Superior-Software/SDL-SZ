@@ -360,6 +360,40 @@ static void lg4ff_driving_force_ex_axis(void)
     CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 32767);
 }
 
+static void gamesir_first_report(void)
+{
+    /* The A button, both sticks and the right trigger are held */
+    static const Uint8 held[64] = { 0xa1, 0xc8, 0x01, 0, 0, 0, 0x7f, 0xff, 0x80, 0x00, 0x80, 0x00, 0x40, 0x00, 0x00, 0xff };
+    static const Uint8 idle[64] = { 0xa1, 0xc8 };
+    int i;
+
+    FakeHid_Plug(0x3537, 0x10b8, 0, 0, 0);
+    InitJoysticks();
+
+    for (i = 0; i < 2; ++i) {
+        SDL_Joystick *joystick = OpenJoystick();
+
+        SendReport(held, sizeof(held));
+        SendReport(held, sizeof(held));
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 32767);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTY), 32767);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), -32768);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), -16384);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), -32768);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 32767);
+
+        SendReport(idle, sizeof(idle));
+        CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 0);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTY), 0);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), 0);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 0);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), -32768);
+        SDL_CloseJoystick(joystick);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -367,6 +401,7 @@ static const RegressionCase cases[] = {
     { "flydigi_stop_rumble_on_close", flydigi_stop_rumble_on_close },
     { "lg4ff_first_report_after_open", lg4ff_first_report_after_open },
     { "lg4ff_driving_force_ex_axis", lg4ff_driving_force_ex_axis },
+    { "gamesir_first_report", gamesir_first_report },
     { NULL, NULL }
 };
 
