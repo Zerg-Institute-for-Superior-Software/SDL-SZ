@@ -4,3 +4,11 @@ add_sdl_regression_test(testlib/harness
         random_order_of_one_suite
         random_order_of_empty_suite
 )
+
+add_sdl_regression_test(testlib/memory
+    SOURCES regress_testlib_memory.c
+    DEFINITIONS SDL_ASSERT_LEVEL=2
+    CASES
+        realloc_fails
+        realloc_address_reused_by_thread
+)

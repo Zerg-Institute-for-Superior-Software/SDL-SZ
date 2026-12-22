@@ -197,7 +197,8 @@ static void SDL_TrackAllocation(void *mem, size_t size)
     UNLOCK_ALLOCATOR();
 }
 
-static void SDL_UntrackAllocation(void *mem)
+/* Removes the entry of a block from the list and returns it, or NULL if the block isn't tracked */
+static SDL_tracked_allocation *SDL_DetachAllocation(void *mem)
 {
     SDL_tracked_allocation *entry, **prev_next_ptr;
     int index = get_allocation_bucket(mem);
@@ -207,14 +208,33 @@ static void SDL_UntrackAllocation(void *mem)
     for (entry = s_tracked_allocations[index]; entry; entry = entry->next) {
         if (mem == entry->mem) {
             *prev_next_ptr = entry->next;
-            SDL_free_orig(entry);
             UNLOCK_ALLOCATOR();
-            return;
+            return entry;
         }
         prev_next_ptr = &entry->next;
     }
     s_unknown_frees += 1;
     UNLOCK_ALLOCATOR();
+    return NULL;
+}
+
+/* Puts an entry back that was removed with SDL_DetachAllocation() */
+static void SDL_AttachAllocation(SDL_tracked_allocation *entry)
+{
+    int index = get_allocation_bucket(entry->mem);
+
+    LOCK_ALLOCATOR();
+    entry->next = s_tracked_allocations[index];
+    s_tracked_allocations[index] = entry;
+    UNLOCK_ALLOCATOR();
+}
+
+static void SDL_UntrackAllocation(void *mem)
+{
+    SDL_tracked_allocation *entry = SDL_DetachAllocation(mem);
+    if (entry) {
+        SDL_free_orig(entry);
+    }
 }
 
 static void rand_fill_memory(void *ptr, size_t start, size_t end)
@@ -257,19 +277,25 @@ static void * SDLCALL SDLTest_TrackedRealloc(void *ptr, size_t size)
 {
     void *mem;
     size_t old_size = 0;
+    SDL_tracked_allocation *old_entry = NULL;
     if (ptr) {
          old_size = SDL_GetTrackedAllocationSize(ptr);
          SDL_assert(old_size != SIZE_MAX);
+         /* Another thread can get this address as soon as the block is moved */
+         old_entry = SDL_DetachAllocation(ptr);
     }
     mem = SDL_realloc_orig(ptr, size);
-    if (ptr) {
-        SDL_UntrackAllocation(ptr);
-    }
     if (mem) {
+        if (old_entry) {
+            SDL_free_orig(old_entry);
+        }
         SDL_TrackAllocation(mem, size);
         if (size > old_size) {
             rand_fill_memory(mem, old_size, size);
         }
+    } else if (old_entry) {
+        /* The old block is still valid */
+        SDL_AttachAllocation(old_entry);
     }
     return mem;
 }
