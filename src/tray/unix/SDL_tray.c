@@ -316,7 +316,8 @@ SDL_Tray *SDL_GetTrayMenuParentTray(SDL_TrayMenu *menu)
         return NULL;
     }
 
-    return menu->parent_tray;
+    // Submenus have this pointer too, but only for internal use
+    return menu->parent_entry ? NULL : menu->parent_tray;
 }
 
 bool SDL_SetTrayVisible(SDL_Tray *tray, bool visible)

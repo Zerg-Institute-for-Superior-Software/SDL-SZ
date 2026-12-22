@@ -32,4 +32,5 @@ add_sdl_regression_test(dbus/tray
         layout_revision_with_new_first_item
         entries_without_count
         insert_position_out_of_bounds
+        parent_of_menu
 )

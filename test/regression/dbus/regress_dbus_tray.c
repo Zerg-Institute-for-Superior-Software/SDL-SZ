@@ -1127,6 +1127,29 @@ static void insert_position_out_of_bounds(void)
     destroy_tray(tray);
 }
 
+static void parent_of_menu(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *entry = add_entry(menu, "Submenu", SDL_TRAYENTRY_SUBMENU);
+    SDL_TrayMenu *submenu = SDL_CreateTraySubmenu(entry);
+    Layout layout;
+
+    REQUIRE(submenu != NULL);
+    CHECK(SDL_GetTrayMenuParentTray(menu) == tray);
+    CHECK(SDL_GetTrayMenuParentEntry(menu) == NULL);
+    CHECK(SDL_GetTrayMenuParentTray(submenu) == NULL);
+    CHECK(SDL_GetTrayMenuParentEntry(submenu) == entry);
+
+    /* The submenu still works */
+    entry = add_entry(submenu, "Entry", SDL_TRAYENTRY_BUTTON);
+    CHECK(SDL_GetTrayEntryParent(entry) == submenu);
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, find_item(&layout, "Submenu"), "Entry ");
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1146,6 +1169,7 @@ static const RegressionCase cases[] = {
     { "layout_revision_with_new_first_item", layout_revision_with_new_first_item },
     { "entries_without_count", entries_without_count },
     { "insert_position_out_of_bounds", insert_position_out_of_bounds },
+    { "parent_of_menu", parent_of_menu },
     { NULL, NULL }
 };
 
