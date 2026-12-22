@@ -426,6 +426,9 @@ static bool liburing_asyncio_read(void *userdata, SDL_AsyncIOTask *task)
     } else {
         liburing.io_uring_prep_read(sqe, fd, task->buffer, (unsigned) task->requested_size, task->offset);
         liburing.io_uring_sqe_set_data(sqe, task);
+        // If the data isn't cached, the kernel would continue the read on the thread that submits it, so it would fail if that thread ends.
+        // This makes it use its own worker threads. Writes that have to wait and fsync always do that.
+        liburing.io_uring_sqe_set_flags(sqe, IOSQE_ASYNC);
         retval = task->queue->iface.queue_task(task->queue->userdata, task);
     }
     SDL_UnlockMutex(queuedata->sqe_lock);
