@@ -1012,7 +1012,13 @@ bool WIN_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 
     TaskConfig.pszContent = wmessage;
     TaskConfig.cButtons = messageboxdata->numbuttons;
-    pButtons = (TASKDIALOG_BUTTON *)SDL_malloc(sizeof(TASKDIALOG_BUTTON) * messageboxdata->numbuttons);
+    pButtons = (TASKDIALOG_BUTTON *)SDL_calloc(messageboxdata->numbuttons, sizeof(TASKDIALOG_BUTTON));
+    if (!pButtons) {
+        FreeLibrary(hComctl32);
+        SDL_free(wmessage);
+        SDL_free(wtitle);
+        goto done;
+    }
     TaskConfig.nDefaultButton = 0;
     nCancelButton = 0;
     for (i = 0; i < messageboxdata->numbuttons; i++) {
@@ -1030,13 +1036,12 @@ bool WIN_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
         }
         buttontext = EscapeAmpersands(&ampescape, &ampescapesize, messageboxdata->buttons[i].text);
         if (!buttontext) {
-            int j;
             FreeLibrary(hComctl32);
             SDL_free(ampescape);
             SDL_free(wmessage);
             SDL_free(wtitle);
-            for (j = 0; j < i; j++) {
-                SDL_free((wchar_t *)pButtons[j].pszButtonText);
+            for (i = 0; i < messageboxdata->numbuttons; i++) {
+                SDL_free((wchar_t *)pButtons[i].pszButtonText);
             }
             SDL_free(pButtons);
             return false;
