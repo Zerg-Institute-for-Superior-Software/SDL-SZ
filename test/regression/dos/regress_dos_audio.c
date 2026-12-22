@@ -178,8 +178,104 @@ static void close_without_interrupts(void)
     }
 }
 
+/* Never reuses memory, to find blocks that are freed twice */
+typedef union BlockHeader
+{
+    struct
+    {
+        size_t size;
+        bool freed;
+        union BlockHeader *next;
+    } info;
+    Uint64 alignment[4];
+} BlockHeader;
+
+static BlockHeader *freed_blocks; /* for leak checkers, these blocks aren't lost */
+static SDL_SpinLock freed_blocks_lock;
+static SDL_AtomicInt double_frees;
+
+static void *SDLCALL checked_calloc(size_t count, size_t size)
+{
+    BlockHeader *header = (BlockHeader *)calloc(1, sizeof(*header) + count * size);
+    if (!header) {
+        return NULL;
+    }
+    header->info.size = count * size;
+    return header + 1;
+}
+
+static void *SDLCALL checked_malloc(size_t size)
+{
+    return checked_calloc(1, size);
+}
+
+static void SDLCALL checked_free(void *memory)
+{
+    if (memory) {
+        BlockHeader *header = (BlockHeader *)memory - 1;
+        SDL_LockSpinlock(&freed_blocks_lock);
+        if (header->info.freed) {
+            SDL_AddAtomicInt(&double_frees, 1);
+        } else {
+            header->info.freed = true;
+            header->info.next = freed_blocks;
+            freed_blocks = header;
+            memset(memory, 0, header->info.size);
+        }
+        SDL_UnlockSpinlock(&freed_blocks_lock);
+    }
+}
+
+static void *SDLCALL checked_realloc(void *memory, size_t size)
+{
+    void *result = checked_malloc(size);
+    if (result && memory) {
+        const size_t old_size = ((BlockHeader *)memory - 1)->info.size;
+        memcpy(result, memory, SDL_min(size, old_size));
+        checked_free(memory);
+    }
+    return result;
+}
+
+static void missing_dma_channel(void)
+{
+    static const struct
+    {
+        int version;
+        const char *blaster;
+        const char *error;      /* NULL if the card can be opened */
+    } tests[] = {
+        { 4, "A220 I5 D1", "No high (16-bit) DMA channel configured in BLASTER environment variable" },
+        { 3, "A220 I5 H5", "No low (8-bit) DMA channel configured in BLASTER environment variable" },
+        { 4, "A220 I5 H5", NULL },
+        { 3, "A220 I5 D1", NULL },
+    };
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(checked_malloc, checked_calloc, checked_realloc, checked_free));
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_AudioDeviceID device;
+
+        printf("DSP %d, BLASTER=%s\n", tests[i].version, tests[i].blaster);
+        init_audio(tests[i].version, 5, tests[i].blaster);
+        REQUIRE(SDL_Init(SDL_INIT_AUDIO));
+        device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        if (tests[i].error) {
+            CHECK(device == 0);
+            CHECK(SDL_strcmp(SDL_GetError(), tests[i].error) == 0);
+        } else {
+            CHECK(device != 0);
+        }
+        SDL_CloseAudioDevice(device);
+        SDL_Quit();
+        CHECK_INT(SDL_GetAtomicInt(&double_frees), 0);
+        CHECK_INT(fake_dos_memory_blocks, 0);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "close_without_interrupts", close_without_interrupts },
+    { "missing_dma_channel", missing_dma_channel },
     { NULL, NULL }
 };
 

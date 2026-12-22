@@ -242,7 +242,6 @@ static bool DOSSOUNDBLASTER_OpenDevice(SDL_AudioDevice *device)
     // allocate conventional memory for the DMA buffer.
     hidden->dma_channel = is_sb16 ? soundblaster_highdma_channel : soundblaster_dma_channel;
     if (hidden->dma_channel < 0) {
-        SDL_free(hidden);
         return SDL_SetError("No %s DMA channel configured in BLASTER environment variable",
                             is_sb16 ? "high (16-bit)" : "low (8-bit)");
     }

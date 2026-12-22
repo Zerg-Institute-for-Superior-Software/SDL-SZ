@@ -20,6 +20,7 @@ if(SDL_DUMMYAUDIO)
     add_dos_regression_test(audio
         CASES
             close_without_interrupts
+            missing_dma_channel
     )
 endif()
 
