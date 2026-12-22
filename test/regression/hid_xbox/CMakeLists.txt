@@ -10,4 +10,5 @@ add_sdl_regression_test(hid_xbox
         gip_huge_length
         gip_truncated_fragment
         gip_unfinished_messages
+        xboxone_cut_off_header
 )

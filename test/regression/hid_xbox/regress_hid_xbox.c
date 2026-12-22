@@ -372,11 +372,63 @@ static void gip_unfinished_messages(void)
     CheckGIPSerial(joystick, "0123456789ABCD");
 }
 
+/* Opens a controller with the older driver for the same protocol */
+static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
+{
+    SDL_Joystick *joystick;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GIP, "0");
+    FakeHid_Plug(0x045e, product_id, 0xff, 71, 208);
+    InitJoysticks();
+
+    joystick = SDL_OpenJoystick(FindJoystick());
+    REQUIRE(joystick != NULL);
+    return joystick;
+}
+
+static void xboxone_cut_off_header(void)
+{
+    /* The last byte of these headers says that the number goes on */
+    static const Uint8 cut_off_chunk[] = { GIP_CMD_EXTENDED, SYSTEM | GIP_FLAG_FRAGMENT, 1, 0, 0xff };
+    static const Uint8 cut_off_input[] = { GIP_LL_INPUT_REPORT, 0, 1, 0xff };
+    static const Uint8 serial[200] = {
+        GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK,
+        0x30, 0x39, 0x37, 0x31, 0x32, 0x33, 0x33, 0x32, 0x33, 0x35, 0x34, 0x30, 0x33, 0x36
+    };
+    static const Uint8 input[32] = { 0x20 };
+    SDL_Joystick *joystick = OpenXboxOneController(0x02ea);
+    const unsigned int flags = SYSTEM | GIP_FLAG_FRAGMENT;
+    int offset;
+
+    FakeHid_SetFiller(0x10);
+    FakeHid_QueuePacket(cut_off_input, sizeof(cut_off_input));
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, sizeof(serial), serial, 8);
+    FakeHid_QueuePacket(cut_off_chunk, sizeof(cut_off_chunk));
+    for (offset = 8; offset < (int)sizeof(serial); offset += 48) {
+        SendGIPPacket(GIP_CMD_EXTENDED, flags, 48, offset, &serial[offset], 48);
+    }
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, sizeof(serial), NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickSerial(joystick) != NULL);
+    if (SDL_GetJoystickSerial(joystick)) {
+        CHECK(SDL_strcmp(SDL_GetJoystickSerial(joystick), "3039373132333332333534303336") == 0);
+    }
+
+    /* A cut off payload is normal on macOS */
+    SendGIPPacket(GIP_LL_INPUT_REPORT, 0, sizeof(input), 0, input, 14);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_EAST));
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
     { "gip_truncated_fragment", gip_truncated_fragment },
     { "gip_unfinished_messages", gip_unfinished_messages },
+    { "xboxone_cut_off_header", xboxone_cut_off_header },
     { NULL, NULL }
 };
 

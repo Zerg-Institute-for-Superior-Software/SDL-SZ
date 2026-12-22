@@ -2004,6 +2004,10 @@ static bool HIDAPI_GIP_ProcessData(SDL_Joystick *joystick, SDL_DriverXboxOne_Con
 
     while (size > GIP_HEADER_MIN_LENGTH) {
         hdr_len = HIDAPI_GIP_DecodeHeader(&hdr, data, size);
+        if (hdr_len > size) {
+            // The header is incomplete
+            return false;
+        }
         if ((hdr_len + hdr.packet_length) > (Uint32)size) {
             // On macOS we get a shortened version of the real report
             hdr.packet_length = (Uint32)(size - hdr_len);
