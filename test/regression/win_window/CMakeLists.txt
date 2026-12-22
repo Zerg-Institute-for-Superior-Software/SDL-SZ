@@ -13,6 +13,7 @@ if(WIN32)
             drop_unterminated_text
             drop_releases_formats
             drop_out_of_memory
+            two_modal_windows
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers

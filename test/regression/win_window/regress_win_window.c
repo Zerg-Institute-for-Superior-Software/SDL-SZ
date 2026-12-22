@@ -1036,6 +1036,45 @@ static void drop_out_of_memory(void)
     SDL_Quit();
 }
 
+static void two_modal_windows(void)
+{
+    SDL_Window *parent, *first, *second;
+    HWND parent_hwnd;
+
+    InitVideo();
+    parent = CreateTestWindow(0, NULL);
+    parent_hwnd = parent->internal->hwnd;
+    CreateTestWindow(0, parent);
+    first = CreateTestWindow(SDL_WINDOW_MODAL, parent);
+    CHECK(!IsWindowEnabled(parent_hwnd));
+    second = CreateTestWindow(SDL_WINDOW_MODAL, parent);
+    CHECK(!IsWindowEnabled(parent_hwnd));
+
+    CHECK(SDL_HideWindow(second));
+    CHECK(!IsWindowEnabled(parent_hwnd));
+    CHECK(SDL_ShowWindow(second));
+    CHECK(SDL_SetWindowModal(second, false));
+    CHECK(!IsWindowEnabled(parent_hwnd));
+    CHECK(SDL_SetWindowModal(second, true));
+    SDL_DestroyWindow(first);
+    CHECK(!IsWindowEnabled(parent_hwnd));
+
+    /* The parent can be used again when the last one is closed, even if there is a hidden one */
+    CreateTestWindow(SDL_WINDOW_MODAL | SDL_WINDOW_HIDDEN, parent);
+    CHECK(SDL_HideWindow(second));
+    CHECK(IsWindowEnabled(parent_hwnd));
+    CHECK(SDL_ShowWindow(second));
+    CHECK(!IsWindowEnabled(parent_hwnd));
+    CHECK(SDL_SetWindowModal(second, false));
+    CHECK(IsWindowEnabled(parent_hwnd));
+    CHECK(SDL_SetWindowModal(second, true));
+    CHECK(!IsWindowEnabled(parent_hwnd));
+    SDL_DestroyWindow(second);
+    CHECK(IsWindowEnabled(parent_hwnd));
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1048,6 +1087,7 @@ static const RegressionCase cases[] = {
     { "drop_unterminated_text", drop_unterminated_text },
     { "drop_releases_formats", drop_releases_formats },
     { "drop_out_of_memory", drop_out_of_memory },
+    { "two_modal_windows", two_modal_windows },
     { NULL, NULL }
 };
 

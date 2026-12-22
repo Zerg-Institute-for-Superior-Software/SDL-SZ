@@ -2506,6 +2506,13 @@ bool WIN_SetWindowModal(SDL_VideoDevice *_this, SDL_Window *window, bool modal)
         // Disable the parent window.
         EnableWindow(parent_hwnd, FALSE);
     } else if (!(window->flags & SDL_WINDOW_HIDDEN)) {
+        // The parent stays disabled as long as there is another modal window
+        for (SDL_Window *sibling = window->parent->first_child; sibling; sibling = sibling->next_sibling) {
+            if (sibling != window && (sibling->flags & SDL_WINDOW_MODAL) && !(sibling->flags & SDL_WINDOW_HIDDEN)) {
+                return true;
+            }
+        }
+
         // Re-enable the parent window
         EnableWindow(parent_hwnd, TRUE);
     }
