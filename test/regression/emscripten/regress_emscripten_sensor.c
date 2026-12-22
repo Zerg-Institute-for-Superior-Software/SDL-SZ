@@ -100,8 +100,27 @@ static void tilted_device(void)
     SDL_Quit();
 }
 
+/* The gravity of an event can be zero, for example if there is no real sensor */
+static void no_gravity(void)
+{
+    const double nothing[3] = { 0.0, 0.0, 0.0 };
+    const double moving[3] = { 1.0, -2.0, 0.5 };
+    SDL_Sensor *sensor = open_accelerometer();
+    float data[3];
+
+    send_motion(sensor, nothing, nothing, data);
+    check_data(data, 0.0, 0.0, 0.0);
+
+    send_motion(sensor, moving, nothing, data);
+    check_data(data, 1.0, -2.0, 0.5);
+
+    SDL_CloseSensor(sensor);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "tilted_device", tilted_device },
+    { "no_gravity", no_gravity },
     { NULL, NULL }
 };
 

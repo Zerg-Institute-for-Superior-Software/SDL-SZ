@@ -24,6 +24,7 @@ if(SDL_SENSOR)
             SDL_EMSCRIPTEN_SensorDriver=SDL_DUMMY_SensorDriver
         CASES
             tilted_device
+            no_gravity
     )
 endif()
 

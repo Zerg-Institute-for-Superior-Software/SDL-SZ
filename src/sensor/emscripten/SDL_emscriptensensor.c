@@ -48,10 +48,15 @@ static void SDL_EMSCRIPTEN_AccelerometerCallback(const EmscriptenDeviceMotionEve
     gravity[1] = event->accelerationIncludingGravityY - event->accelerationY;
     gravity[2] = event->accelerationIncludingGravityZ - event->accelerationZ;
     total_gravity = SDL_sqrt(gravity[0] * gravity[0] + gravity[1] * gravity[1] + gravity[2] * gravity[2]);
+    if (total_gravity > 0.0) {
+        gravity[0] /= total_gravity;
+        gravity[1] /= total_gravity;
+        gravity[2] /= total_gravity;
+    }
 
-    SDL_sensors[0].data[0] = (float)(event->accelerationX + gravity[0] / total_gravity * SDL_STANDARD_GRAVITY);
-    SDL_sensors[0].data[1] = (float)(event->accelerationY + gravity[1] / total_gravity * SDL_STANDARD_GRAVITY);
-    SDL_sensors[0].data[2] = (float)(event->accelerationZ + gravity[2] / total_gravity * SDL_STANDARD_GRAVITY);
+    SDL_sensors[0].data[0] = (float)(event->accelerationX + gravity[0] * SDL_STANDARD_GRAVITY);
+    SDL_sensors[0].data[1] = (float)(event->accelerationY + gravity[1] * SDL_STANDARD_GRAVITY);
+    SDL_sensors[0].data[2] = (float)(event->accelerationZ + gravity[2] * SDL_STANDARD_GRAVITY);
     SDL_sensors[0].new_data = true;
 }
 
