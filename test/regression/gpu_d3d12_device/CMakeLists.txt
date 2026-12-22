@@ -21,4 +21,5 @@ add_sdl_regression_test(gpu_d3d12_device
         destroy_device_with_window_claimed_twice
         failed_texture_creation
         serialized_root_signature_released
+        failed_compute_pipeline_creation
 )

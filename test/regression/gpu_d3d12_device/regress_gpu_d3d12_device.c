@@ -1857,6 +1857,36 @@ static void serialized_root_signature_released(void)
     DestroyDevice(device);
 }
 
+/* All memory is freed if a compute pipeline can't be created, for example because its shader uses more resources than it should. */
+static void failed_compute_pipeline_creation(void)
+{
+    static const char source[] =
+        "RWByteAddressBuffer output : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)]\n"
+        "void main()\n"
+        "{\n"
+        "    output.Store(0, 1);\n"
+        "}\n";
+    const ShaderResources no_resources = { 0, 0, 0, 0, 0, 0 };
+    const ShaderResources resources = { 0, 0, 0, 0, 1, 0 };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipeline *pipeline;
+    int i;
+
+    /* The first call also allocates memory for the error message, which is used again later. */
+    for (i = 0; i < 4; ++i) {
+        GuardAllocations(i > 0);
+        pipeline = TryCreateComputePipeline(device, source, no_resources);
+        GuardAllocations(false);
+        CHECK(pipeline == NULL);
+        CHECK_INT(guarded_memory.num_live_blocks, 0);
+    }
+
+    pipeline = CreateComputePipeline(device, source, resources);
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -1874,6 +1904,7 @@ static const RegressionCase cases[] = {
     { "destroy_device_with_window_claimed_twice", destroy_device_with_window_claimed_twice },
     { "failed_texture_creation", failed_texture_creation },
     { "serialized_root_signature_released", serialized_root_signature_released },
+    { "failed_compute_pipeline_creation", failed_compute_pipeline_creation },
     { NULL, NULL }
 };
 

@@ -3180,6 +3180,7 @@ static SDL_GPUComputePipeline *D3D12_CreateComputePipeline(
 
     if (FAILED(res)) {
         D3D12_INTERNAL_SetError(renderer, "Could not create compute pipeline state", res);
+        D3D12_INTERNAL_DestroyComputeRootSignature(rootSignature);
         return NULL;
     }
 
@@ -3188,6 +3189,7 @@ static SDL_GPUComputePipeline *D3D12_CreateComputePipeline(
 
     if (!computePipeline) {
         ID3D12PipelineState_Release(pipelineState);
+        D3D12_INTERNAL_DestroyComputeRootSignature(rootSignature);
         return NULL;
     }
 
