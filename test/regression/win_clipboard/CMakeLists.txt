@@ -4,6 +4,8 @@ if(WIN32)
         CASES
             dibv5_color_masks
             bmp_truncated_header
+            bmp_layouts
+            bmp_layouts_invalid
     )
     # Like in the library, or some compilers warn about its typedefs
     target_include_directories(regress_win_clipboard SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
