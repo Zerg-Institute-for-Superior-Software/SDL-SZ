@@ -472,6 +472,7 @@ static bool CreateCaptureBuffer(SDL_AudioDevice *device, const DWORD bufsize, WA
     result = IDirectSoundCaptureBuffer_Start(*capturebuf, DSCBSTART_LOOPING);
     if (result != DS_OK) {
         IDirectSoundCaptureBuffer_Release(*capturebuf);
+        *capturebuf = NULL;  // or DSOUND_CloseDevice would release it again.
         return SetDSerror("DirectSound Start", result);
     }
 
