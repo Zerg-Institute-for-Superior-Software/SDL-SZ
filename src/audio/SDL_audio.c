@@ -1953,6 +1953,9 @@ static void ClosePhysicalAudioDevice(SDL_AudioDevice *device)
     SDL_aligned_free(device->postmix_buffer);
     device->postmix_buffer = NULL;
 
+    SDL_free(device->chmap);  // the backend sets this in OpenDevice, for the format that it uses.
+    device->chmap = NULL;
+
     SDL_copyp(&device->spec, &device->default_spec);
     device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
     device->silence_value = SDL_GetSilenceValueForFormat(device->spec.format);

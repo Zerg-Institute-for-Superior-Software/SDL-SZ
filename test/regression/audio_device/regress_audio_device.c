@@ -151,6 +151,7 @@ static struct
     int num_destroyed;  /* how many devices SDL doesn't know anymore, since the start of the test */
     bool post_open_fails;
     int failing_freq;  /* it doesn't start with this sample rate */
+    const int *surround_map;  /* the order of the channels, if there are 6 */
     void (*on_next_post_open)(void);  /* called once while a device is being started */
     void (*on_next_close)(void);  /* called once while a device is being closed */
 } hardware;
@@ -165,6 +166,10 @@ static bool FAKE_OpenDevice(SDL_AudioDevice *device)
     REQUIRE(device->hidden != NULL);
     device->hidden->buffer = (Uint8 *)SDL_calloc(1, device->buffer_size);
     REQUIRE(device->hidden->buffer != NULL);
+    if (hardware.surround_map && device->spec.channels == 6) {
+        device->chmap = SDL_ChannelMapDup(hardware.surround_map, 6);
+        REQUIRE(device->chmap != NULL);
+    }
     hardware.num_open++;
     return true;
 }
@@ -1607,6 +1612,62 @@ static void set_channel_map_during_iterate(void)
     }
 }
 
+static void CheckDeviceMap(SDL_AudioDeviceID id, const int *expected, int expected_count)
+{
+    int count = -1;
+    int *map = SDL_GetAudioDeviceChannelMap(id, &count);
+    int i;
+
+    CHECK_INT(count, expected_count);
+    CHECK((map != NULL) == (expected != NULL));
+    if (map && expected) {
+        for (i = 0; i < expected_count; ++i) {
+            CHECK_INT(map[i], expected[i]);
+        }
+    }
+    SDL_free(map);
+}
+
+/* Some hardware has the channels in another order, but only if it's opened with that many channels. */
+static void channel_map_of_closed_device(void)
+{
+    static const int map[6] = { 4, 5, 0, 1, 2, 3 };
+    const SDL_AudioSpec surround = { SDL_AUDIO_F32, 6, 48000 };
+    const SDL_AudioSpec stereo = { SDL_AUDIO_F32, 2, 48000 };
+    SDL_AudioDeviceID id;
+    int allocations = 0;
+    int i;
+
+    StartAudio();
+    hardware.surround_map = map;
+    CheckDeviceMap(speakers->instance_id, NULL, 2);
+
+    for (i = 0; i < 3; ++i) {
+        id = SDL_OpenAudioDevice(speakers->instance_id, &surround);
+        REQUIRE(id);
+        CheckDeviceMap(id, map, 6);
+        CheckDeviceMap(speakers->instance_id, map, 6);
+        SDL_CloseAudioDevice(id);
+
+        /* it has the default format and order again */
+        CheckDeviceMap(speakers->instance_id, NULL, 2);
+        CheckDeviceMap(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL, 2);
+        if (i == 1) {
+            allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+
+    id = SDL_OpenAudioDevice(speakers->instance_id, &stereo);
+    REQUIRE(id);
+    CheckDeviceMap(id, NULL, 2);
+
+    /* this opens the device again, with a better format */
+    REQUIRE(SDL_OpenAudioDevice(speakers->instance_id, &surround));
+    CheckDeviceMap(id, map, 6);
+    SDL_Quit();
+}
+
 static SDL_AudioDeviceID open_ids[3];  /* the audio thread uses the last one first */
 static const char *ids_to_close;
 
@@ -1739,6 +1800,7 @@ static const RegressionCase cases[] = {
     { "bind_stream_twice", bind_stream_twice },
     { "change_format_during_quit", change_format_during_quit },
     { "set_channel_map_during_iterate", set_channel_map_during_iterate },
+    { "channel_map_of_closed_device", channel_map_of_closed_device },
     { "close_device_in_callback", close_device_in_callback },
     { NULL, NULL }
 };
