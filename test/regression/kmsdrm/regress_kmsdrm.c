@@ -63,18 +63,26 @@ static void DoNothing(void)
 
 #include "regression.h"
 
-/* An allocator that notices when something writes behind the end of a block */
+/* An allocator that notices when something writes behind the end of a block. It can also keep the freed blocks to
+   notice when something writes to them later. */
 
 typedef union BlockHeader
 {
-    size_t size;
+    struct
+    {
+        size_t size;
+        union BlockHeader *next;
+    } info;
     Uint8 alignment[32];
 } BlockHeader;
 
 #define GUARD_SIZE  1024
 #define GUARD_VALUE 0xAB
+#define FREED_VALUE 0xDD
 
 static int num_overflows;
+static bool keep_freed_blocks;
+static BlockHeader *freed_blocks;
 
 static void *SDLCALL TestMalloc(size_t size)
 {
@@ -83,7 +91,7 @@ static void *SDLCALL TestMalloc(size_t size)
     if (!block) {
         return NULL;
     }
-    block->size = size;
+    block->info.size = size;
     memset((Uint8 *)(block + 1) + size, GUARD_VALUE, GUARD_SIZE);
     return block + 1;
 }
@@ -102,7 +110,7 @@ static void SDLCALL TestFree(void *mem)
 {
     if (mem) {
         BlockHeader *block = (BlockHeader *)mem - 1;
-        const Uint8 *guard = (const Uint8 *)mem + block->size;
+        const Uint8 *guard = (const Uint8 *)mem + block->info.size;
         int i;
 
         for (i = 0; i < GUARD_SIZE; ++i) {
@@ -111,7 +119,13 @@ static void SDLCALL TestFree(void *mem)
                 break;
             }
         }
-        free(block);
+        if (keep_freed_blocks) {
+            memset(mem, FREED_VALUE, block->info.size);
+            block->info.next = freed_blocks;
+            freed_blocks = block;
+        } else {
+            free(block);
+        }
     }
 }
 
@@ -120,10 +134,29 @@ static void *SDLCALL TestRealloc(void *mem, size_t size)
     void *newmem = TestMalloc(size);
 
     if (newmem && mem) {
-        memcpy(newmem, mem, SDL_min(((BlockHeader *)mem - 1)->size, size));
+        memcpy(newmem, mem, SDL_min(((BlockHeader *)mem - 1)->info.size, size));
         TestFree(mem);
     }
     return newmem;
+}
+
+static int CountChangedFreedBlocks(void)
+{
+    const BlockHeader *block;
+    int result = 0;
+
+    for (block = freed_blocks; block; block = block->info.next) {
+        const Uint8 *mem = (const Uint8 *)(block + 1);
+        size_t i;
+
+        for (i = 0; i < block->info.size; ++i) {
+            if (mem[i] != FREED_VALUE) {
+                ++result;
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 /* The driver has three ways to show a frame */
@@ -347,12 +380,58 @@ static void windows_on_two_displays(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* The kernel reports a page flip with an event, which can be read after the window is gone. */
+static void flip_of_destroyed_window(void)
+{
+    SDL_Window *window;
+    SDL_WindowID destroyed_window;
+    SDL_GLContext context;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
+    Init(SWAP_LEGACY);
+
+    window = CreateWindow(SDL_WINDOW_OPENGL);
+    destroyed_window = SDL_GetWindowID(window);
+    context = CreateContext(window);
+    CHECK(ShowFrame(window, 0));
+    CHECK(ShowFrame(window, 0));
+    SDL_GL_DestroyContext(context);
+
+    keep_freed_blocks = true;
+    SDL_DestroyWindow(window);
+
+    window = CreateWindow(SDL_WINDOW_OPENGL);
+    context = CreateContext(window);
+    for (i = 0; i < 5; ++i) {
+        CHECK(ShowFrame(window, 0));
+    }
+    CHECK_INT(CountChangedFreedBlocks(), 0);
+    keep_freed_blocks = false;
+
+    /* It doesn't belong to the windows that are still there. */
+    CHECK(window->internal->waiting_for_flip);
+    KMSDRM_FlipHandler(-1, 0, 0, 0, (void *)(uintptr_t)destroyed_window);
+    CHECK(window->internal->waiting_for_flip);
+
+    /* The event never comes if the display fails. */
+    fakekms.lost_flips = true;
+    CHECK(ShowFrame(window, 0));
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    CHECK_INT(fakekms.screens[0].frame, 0);
+
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "second_window", second_window },
         { "large_cursor", large_cursor },
         { "windows_on_two_displays", windows_on_two_displays },
+        { "flip_of_destroyed_window", flip_of_destroyed_window },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

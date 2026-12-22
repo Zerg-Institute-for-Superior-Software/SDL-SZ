@@ -815,9 +815,18 @@ KMSDRM_FBInfo *KMSDRM_FBFromBO(SDL_VideoDevice *_this, struct gbm_bo *bo)
     return fb_info;
 }
 
+/* data is the ID of the window and not a pointer, because
+   the window may be gone when the event is read. */
 static void KMSDRM_FlipHandler(int fd, unsigned int frame, unsigned int sec, unsigned int usec, void *data)
 {
-    *((bool *)data) = false;
+    const SDL_WindowID window_id = (SDL_WindowID)(uintptr_t)data;
+    SDL_VideoData *viddata = SDL_GetVideoDevice()->internal;
+
+    for (int i = 0; i < viddata->num_windows; i++) {
+        if (viddata->windows[i]->id == window_id) {
+            viddata->windows[i]->internal->waiting_for_flip = false;
+        }
+    }
 }
 
 bool KMSDRM_WaitPageflip(SDL_VideoDevice *_this, SDL_WindowData *windata)
