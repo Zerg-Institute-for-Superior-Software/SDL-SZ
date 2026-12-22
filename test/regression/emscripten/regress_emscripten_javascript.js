@@ -436,11 +436,15 @@ class DropPage extends Page {
 
     finishReading() {
         this.readers.splice(0).forEach(({ reader, file }) => {
-            if (file.name === 'unreadable') {
-                reader.onerror({ target: reader });
-            } else {
-                reader.result = new ArrayBuffer(5);
-                reader.onload({ target: reader });
+            try {
+                if (file.name === 'unreadable') {
+                    reader.onerror({ target: reader });
+                } else {
+                    reader.result = new ArrayBuffer(5);
+                    reader.onload({ target: reader });
+                }
+            } catch (e) {
+                fail(`the handler for ${file.name} throws ${e}`);
             }
         });
     }
@@ -538,12 +542,33 @@ async function destroyWindowDuringFileDrop() {
     check('allocated strings', page.heap.allocations.size, 1);
 }
 
+async function dropWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const page = new DropPage(platform);
+
+        page.createWindow();
+        const allocations = page.heap.allocations.size;
+        page.canvas.dispatch('dragover');
+        check(`${platform}: events of moving over the canvas`, page.takeEvents(), ['position 3 4']);
+        page.canvas.dispatch('dragleave');
+        check(`${platform}: events of leaving the canvas`, page.takeEvents(), ['complete']);
+        page.dropText('hello');
+        check(`${platform}: events of a text`, page.takeEvents(), ['text hello', 'complete']);
+        page.dropFiles('a.txt', 'b.txt');
+        page.finishReading();
+        check(`${platform}: events of two files`, page.takeEvents(), ['file /tmp/filedrop/0/a.txt', 'file /tmp/filedrop/1/b.txt', 'complete']);
+        check(`${platform}: number of allocations`, page.heap.allocations.size, allocations);
+        page.destroyWindow();
+    }
+}
+
 const CASES = {
     close_audio_context: closeAudioContext,
     close_microphone: closeMicrophone,
     destroy_window_after_file_drop: destroyWindowAfterFileDrop,
     destroy_window_during_file_drop: destroyWindowDuringFileDrop,
     drop_complete_after_files: dropCompleteAfterFiles,
+    drop_wasm64: dropWasm64,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
 };
 

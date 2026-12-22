@@ -1274,7 +1274,7 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                 var ptr = 0;
                 ptr = _SDL_malloc($2);
                 if (ptr != 0) {
-                    var idx = ptr >> 2;
+                    var idx = SDL3.CPtrToHeap32Index(ptr);
                     var rect = target.getBoundingClientRect();
                     HEAP32[idx++] = event.clientX - rect.left;
                     HEAP32[idx++] = event.clientY - rect.top;
@@ -1284,7 +1284,7 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
 
             target.sdlEventHandlerDropDragover = function(event) {
                 event.preventDefault();
-                var d = makeDropEventCStruct(event); if (d != 0) { _Emscripten_SendDragEvent(data, d); _SDL_free(d); }
+                var d = makeDropEventCStruct(event); if (d != 0) { _Emscripten_SendDragEvent(SDL3.JSVarToCPtr(data), d); _SDL_free(d); }
             };
             target.addEventListener("dragover", target.sdlEventHandlerDropDragover);
 
@@ -1299,8 +1299,8 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                 let files_to_read = 0;
                 if (event.dataTransfer.types.includes("text/plain")) {
                     let plain_text = stringToNewUTF8(event.dataTransfer.getData("text/plain"));
-                    _Emscripten_SendDragTextEvent(data, plain_text);
-                    _Emscripten_force_free(plain_text);
+                    _Emscripten_SendDragTextEvent(SDL3.JSVarToCPtr(data), SDL3.JSVarToCPtr(plain_text));
+                    _Emscripten_force_free(SDL3.JSVarToCPtr(plain_text));
                 } else if (event.dataTransfer.types.includes("Files")) {
                     const drop_handler = target.sdlEventHandlerDropDrop;
                     let files_read = 0;
@@ -1326,11 +1326,11 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                                 var stream = FS.open(fs_filepath, "w");
                                 FS.write(stream, contents_array8, 0, contents_array8.length, 0);
                                 FS.close(stream);
-                                _Emscripten_SendDragFileEvent(data, c_fs_filepath);
+                                _Emscripten_SendDragFileEvent(SDL3.JSVarToCPtr(data), SDL3.JSVarToCPtr(c_fs_filepath));
                             } catch (e) {
                                 // if this threw an exception at any point, we skip this drop event. Sorry!
                             }
-                            _Emscripten_force_free(c_fs_filepath);
+                            _Emscripten_force_free(SDL3.JSVarToCPtr(c_fs_filepath));
                             onFileRead();
                         };
                         file_reader.onerror = function(event) {
@@ -1341,19 +1341,19 @@ static void Emscripten_set_drag_event_callbacks(SDL_WindowData *data)
                     function onFileRead() {
                         ++files_read;
                         if ((files_read === files_to_read) && (target.sdlEventHandlerDropDrop === drop_handler)) {
-                            _Emscripten_SendDragCompleteEvent(data);
+                            _Emscripten_SendDragCompleteEvent(SDL3.JSVarToCPtr(data));
                         }
                     }
                 }
                 if (files_to_read === 0) {  // otherwise, onFileRead sends this after the last file.
-                    _Emscripten_SendDragCompleteEvent(data);
+                    _Emscripten_SendDragCompleteEvent(SDL3.JSVarToCPtr(data));
                 }
             };
             target.addEventListener("drop", target.sdlEventHandlerDropDrop);
 
             target.sdlEventHandlerDropDragend = function(event) {
                 event.preventDefault();
-                _Emscripten_SendDragCompleteEvent(data);
+                _Emscripten_SendDragCompleteEvent(SDL3.JSVarToCPtr(data));
             };
             target.addEventListener("dragend", target.sdlEventHandlerDropDragend);
             target.addEventListener("dragleave", target.sdlEventHandlerDropDragend);
