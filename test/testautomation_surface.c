@@ -9392,6 +9392,61 @@ static int SDLCALL surface_testConvertYUVNoPixels(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that surfaces without pixels keep their settings when they are scaled
+ */
+static int SDLCALL surface_testScaleNULLPixelsSettings(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8
+    };
+    const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const SDL_BlendMode blend_modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND, SDL_BLENDMODE_ADD };
+    SDL_Surface *surface, *scaled;
+    SDL_BlendMode blend_mode;
+    Uint32 key;
+    Uint8 r, g, b, a;
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            for (k = 0; k < SDL_arraysize(blend_modes); ++k) {
+                surface = SDL_CreateSurfaceFrom(16, 16, formats[i], NULL, 0);
+                SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(%s)", name);
+                if (!surface) {
+                    continue;
+                }
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, blend_modes[k]));
+                CHECK_FUNC(SDL_SetSurfaceColorMod, (surface, 10, 20, 30));
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (surface, 40));
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 5));
+
+                /* The smaller size needs more than one step with linear scaling */
+                scaled = SDL_ScaleSurface(surface, k ? 24 : 3, k ? 20 : 2, modes[j]);
+                SDLTest_AssertCheck(scaled != NULL, "SDL_ScaleSurface(%s, %d)", name, (int)modes[j]);
+                if (scaled) {
+                    blend_mode = SDL_BLENDMODE_INVALID;
+                    CHECK_FUNC(SDL_GetSurfaceBlendMode, (scaled, &blend_mode));
+                    SDLTest_AssertCheck(blend_mode == blend_modes[k], "Blend mode, expected: 0x%x, got: 0x%x", (unsigned int)blend_modes[k], (unsigned int)blend_mode);
+                    r = g = b = a = 0;
+                    CHECK_FUNC(SDL_GetSurfaceColorMod, (scaled, &r, &g, &b));
+                    CHECK_FUNC(SDL_GetSurfaceAlphaMod, (scaled, &a));
+                    SDLTest_AssertCheck(r == 10 && g == 20 && b == 30 && a == 40, "Color and alpha mod, expected: 10,20,30,40, got: %d,%d,%d,%d", r, g, b, a);
+                    key = 0;
+                    CHECK_FUNC(SDL_GetSurfaceColorKey, (scaled, &key));
+                    SDLTest_AssertCheck(key == 5, "Colorkey, expected: 5, got: %" SDL_PRIu32, key);
+                    SDL_DestroySurface(scaled);
+                }
+                SDL_DestroySurface(surface);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9949,6 +10004,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertYUVNoPixels = {
     surface_testConvertYUVNoPixels, "surface_testConvertYUVNoPixels", "Test YUV conversions of surfaces without pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestScaleNULLPixelsSettings = {
+    surface_testScaleNULLPixelsSettings, "surface_testScaleNULLPixelsSettings", "Test that scaling keeps the settings of surfaces without pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -10071,6 +10130,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertWhitePoint,
     &surfaceTestScaleLinearColorkey,
     &surfaceTestConvertYUVNoPixels,
+    &surfaceTestScaleNULLPixelsSettings,
     &surfaceTest16BitTo32Bit,
     NULL
 };

@@ -2684,13 +2684,7 @@ static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, in
 
         rc = SDL_BlitSurfaceScaled(surface, NULL, convert, NULL, scaleMode);
 
-        // Clean up the original surface, and update converted surface
-        convert->map.info.r = copy_color.r;
-        convert->map.info.g = copy_color.g;
-        convert->map.info.b = copy_color.b;
-        convert->map.info.a = copy_color.a;
-        convert->map.info.flags = (copy_flags & ~(SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY));
-        convert->map.info.colorkey = surface->map.info.colorkey;
+        // Clean up the original surface
         surface->map.info.r = copy_color.r;
         surface->map.info.g = copy_color.g;
         surface->map.info.b = copy_color.b;
@@ -2705,6 +2699,14 @@ static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, in
     if (!rc) {
         goto error;
     }
+
+    // Update converted surface
+    convert->map.info.r = surface->map.info.r;
+    convert->map.info.g = surface->map.info.g;
+    convert->map.info.b = surface->map.info.b;
+    convert->map.info.a = surface->map.info.a;
+    convert->map.info.flags = (surface->map.info.flags & ~(SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY));
+    convert->map.info.colorkey = surface->map.info.colorkey;
 
     // We're ready to go!
     return convert;
