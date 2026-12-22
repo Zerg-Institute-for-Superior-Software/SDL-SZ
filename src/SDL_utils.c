@@ -377,6 +377,19 @@ static int SDL_URIDecode(const char *src, char *dst, int len)
     return wi;
 }
 
+static int SDL_URIPathDecode(const char *src, char *dst)
+{
+    int len = SDL_URIDecode(src, dst, 0);
+#ifdef SDL_PLATFORM_WINDOWS
+    // The slash in front of a drive isn't part of the path, see RFC 8089, appendix E.2.
+    if (len >= 3 && dst[0] == '/' && SDL_isalpha((unsigned char)dst[1]) && dst[2] == ':') {
+        SDL_memmove(dst, dst + 1, len); // this includes the terminator
+        --len;
+    }
+#endif
+    return len;
+}
+
 int SDL_URIToLocal(const char *src, char *dst)
 {
     // RFC 3986 states that the scheme is not case-sensitive.
@@ -400,7 +413,7 @@ int SDL_URIToLocal(const char *src, char *dst)
                 hostname[256] = '\0';
                 hostname_len = SDL_strlen(hostname);
                 if (hostname_len == src_len && SDL_strncasecmp(src + 1, hostname, src_len) == 0) {
-                    return SDL_URIDecode(hostname_end, dst, 0);
+                    return SDL_URIPathDecode(hostname_end, dst);
                 }
             }
 #endif
@@ -408,7 +421,7 @@ int SDL_URIToLocal(const char *src, char *dst)
             static const char *localhost = "localhost";
             hostname_len = SDL_strlen(localhost);
             if (hostname_len == src_len && SDL_strncasecmp(src + 1, localhost, src_len) == 0) {
-                return SDL_URIDecode(hostname_end, dst, 0);
+                return SDL_URIPathDecode(hostname_end, dst);
             }
         }
     }
@@ -420,7 +433,7 @@ int SDL_URIToLocal(const char *src, char *dst)
         } else {
             src--;
         }
-        return SDL_URIDecode(src, dst, 0);
+        return SDL_URIPathDecode(src, dst);
     }
     return -1;
 }

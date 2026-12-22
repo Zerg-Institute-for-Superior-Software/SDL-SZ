@@ -193,6 +193,25 @@ static void uri_with_uppercase_scheme(void)
     CheckURI("FILE:", NULL);
 }
 
+/* RFC 8089 appendix E.2: "file:///c:/path/to/file" is the file "c:\path\to\file" */
+static void uri_with_drive(void)
+{
+    CheckLocalFiles();
+#ifdef SDL_PLATFORM_WINDOWS
+    CheckURI("file:///C:/one%20file.txt", "C:/one file.txt");
+    CheckURI("file:///c%3A/file.txt", "c:/file.txt");
+    CheckURI("file:/C:/file.txt", "C:/file.txt");
+    CheckURI("file://localhost/C:/file.txt", "C:/file.txt");
+    CheckURI("file:///C:", "C:");
+#else
+    CheckURI("file:///C:/one%20file.txt", "/C:/one file.txt");
+    CheckURI("file://localhost/C:/file.txt", "/C:/file.txt");
+#endif
+    CheckURI("file:///C/file.txt", "/C/file.txt");
+    CheckURI("file:///1:/file.txt", "/1:/file.txt");
+    CheckURI("file:////C:/file.txt", "//C:/file.txt");
+}
+
 static void CheckFraction(float x, int expected_numerator, int expected_denominator)
 {
     const int failures = regression_failures;
@@ -312,6 +331,7 @@ static const RegressionCase cases[] = {
     { "uri_with_host_and_two_slashes", uri_with_host_and_two_slashes },
     { "uri_with_short_host_name", uri_with_short_host_name },
     { "uri_with_uppercase_scheme", uri_with_uppercase_scheme },
+    { "uri_with_drive", uri_with_drive },
     { "fraction_of_large_values", fraction_of_large_values },
     { "fullscreen_with_huge_refresh_rate", fullscreen_with_huge_refresh_rate },
     { "persistent_string_without_storage", persistent_string_without_storage },
