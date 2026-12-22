@@ -695,7 +695,10 @@ void SDL_LogMessageV(int category, SDL_LogPriority priority, SDL_PRINTF_FORMAT_S
 
     SDL_LockMutex(SDL_log_function_lock);
     {
-        SDL_log_function(SDL_log_userdata, category, priority, message);
+        // Another thread might have removed the function since the check at the start
+        if (SDL_log_function) {
+            SDL_log_function(SDL_log_userdata, category, priority, message);
+        }
     }
     SDL_UnlockMutex(SDL_log_function_lock);
 

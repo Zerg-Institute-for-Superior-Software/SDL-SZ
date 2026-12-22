@@ -110,8 +110,54 @@ static void reset_while_hint_changes(void)
     SDL_Quit();
 }
 
+static int SDLCALL LogThread(void *userdata)
+{
+    ThreadData *data = (ThreadData *)userdata;
+
+    SDL_WaitSemaphore(data->start);
+    SDL_Log("second message");
+    SDL_SignalSemaphore(data->finished);
+    return 0;
+}
+
+static ThreadData log_data;
+static int message_count;
+
+/* The function is called with SDL_log_function_lock held, so the message of the other thread has to wait */
+static void SDLCALL RemoveOutputFunction(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+    ++message_count;
+    SDL_SignalSemaphore(log_data.start);
+    SDL_Delay(200);
+    SDL_SetLogOutputFunction(NULL, NULL);
+}
+
+static void remove_output_function(void)
+{
+    SDL_LogOutputFunction function;
+    void *userdata;
+    SDL_Thread *thread;
+
+    InitThreadData(&log_data);
+    thread = SDL_CreateThread(LogThread, "log", &log_data);
+    REQUIRE(thread != NULL);
+
+    SDL_GetLogOutputFunction(&function, &userdata);
+    SDL_SetLogOutputFunction(RemoveOutputFunction, NULL);
+    SDL_Log("first message");
+    REQUIRE(SDL_WaitSemaphoreTimeout(log_data.finished, TIMEOUT_MS));
+    SDL_WaitThread(thread, NULL);
+    SDL_Log("third message");
+    SDL_SetLogOutputFunction(function, userdata);
+    CHECK_INT(message_count, 1);
+
+    DestroyThreadData(&log_data);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "reset_while_hint_changes", reset_while_hint_changes },
+    { "remove_output_function", remove_output_function },
     { NULL, NULL }
 };
 
