@@ -2195,19 +2195,13 @@ static bool GLES2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture, cons
 static void GLES2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
-    SDL_Rect rect;
+    const SDL_Rect *rect = &tdata->locked_rect;
+    const Uint8 *pixels = (const Uint8 *)tdata->pixel_data;
 
-    if (tdata->yuv || tdata->nv12) {
-        GLES2_UpdateTexture(renderer, texture, &tdata->locked_rect, tdata->pixel_data, tdata->pitch);
-        return;
+    if (!tdata->yuv && !tdata->nv12) {
+        pixels += (tdata->pitch * rect->y) + (rect->x * SDL_BYTESPERPIXEL(texture->format));
     }
-
-    // We do whole texture updates, at least for now
-    rect.x = 0;
-    rect.y = 0;
-    rect.w = texture->w;
-    rect.h = texture->h;
-    GLES2_UpdateTexture(renderer, texture, &rect, tdata->pixel_data, tdata->pitch);
+    GLES2_UpdateTexture(renderer, texture, rect, pixels, tdata->pitch);
 }
 
 static bool GLES2_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)

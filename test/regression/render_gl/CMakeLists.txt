@@ -13,4 +13,5 @@ add_sdl_regression_test(render_gl
     CASES
         failed_texture_creation
         lock_part_of_yuv_texture
+        lock_part_of_updated_texture
 )

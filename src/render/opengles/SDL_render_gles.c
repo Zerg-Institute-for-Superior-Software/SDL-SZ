@@ -99,6 +99,7 @@ typedef struct
     GLenum texture_address_mode_v;
     void *pixels;
     int pitch;
+    SDL_Rect locked_rect;
 } GLES_TextureData;
 
 static bool GLES_SetError(const char *prefix, GLenum result)
@@ -482,6 +483,7 @@ static bool GLES_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 {
     GLES_TextureData *data = (GLES_TextureData *)texture->internal;
 
+    data->locked_rect = *rect;
     *pixels =
         (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
                  rect->x * SDL_BYTESPERPIXEL(texture->format));
@@ -492,14 +494,14 @@ static bool GLES_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 static void GLES_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES_TextureData *data = (GLES_TextureData *)texture->internal;
-    SDL_Rect rect;
+    const SDL_Rect *rect;
+    void *pixels;
 
-    /* We do whole texture updates, at least for now */
-    rect.x = 0;
-    rect.y = 0;
-    rect.w = texture->w;
-    rect.h = texture->h;
-    GLES_UpdateTexture(renderer, texture, &rect, data->pixels, data->pitch);
+    rect = &data->locked_rect;
+    pixels =
+        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
+                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    GLES_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
 }
 
 static bool GLES_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)

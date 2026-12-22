@@ -480,11 +480,63 @@ static void lock_part_of_yuv_texture(void)
     RunWithDrivers(OPENGL | OPENGLES2, CheckLockedParts);
 }
 
+static void CheckLockAfterUpdate(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_BGRX32 };
+    static const SDL_Rect parts[] = { { 16, 24, 16, 8 }, { 0, 48, 64, 16 }, { 32, 0, 32, 64 }, { 0, 0, 64, 64 } };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(parts); ++j) {
+            const SDL_Rect *part = &parts[j];
+            const int before = regression_failures;
+            SDL_Texture *texture = SDL_CreateTexture(renderer, formats[i], SDL_TEXTUREACCESS_STREAMING, OUTPUT_SIZE, OUTPUT_SIZE);
+            SDL_Surface *surface = SDL_CreateSurface(OUTPUT_SIZE, OUTPUT_SIZE, formats[i]);
+            SDL_Surface *locked = NULL;
+
+            REQUIRE(texture != NULL);
+            REQUIRE(surface != NULL);
+            REQUIRE(SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGB(surface, 255, 0, 0)));
+            REQUIRE(SDL_UpdateTexture(texture, NULL, surface->pixels, surface->pitch));
+            SDL_DestroySurface(surface);
+
+            REQUIRE(SDL_LockTextureToSurface(texture, part, &locked));
+            REQUIRE(SDL_FillSurfaceRect(locked, NULL, SDL_MapSurfaceRGB(locked, 0, 0, 255)));
+            SDL_UnlockTexture(texture);
+
+            Clear(renderer, 0x000000);
+            REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+            for (y = 4; y < OUTPUT_SIZE; y += 8) {
+                for (x = 4; x < OUTPUT_SIZE; x += 8) {
+                    const SDL_Point point = { x, y };
+                    if (!CHECK_PIXEL(renderer, x, y, SDL_PointInRect(&point, part) ? 0x0000ff : 0xff0000)) {
+                        y = OUTPUT_SIZE;
+                        break;
+                    }
+                }
+            }
+            if (regression_failures != before) {
+                printf("    for %s, locked %d,%d %dx%d\n", SDL_GetPixelFormatName(formats[i]), part->x, part->y, part->w, part->h);
+            }
+            SDL_DestroyTexture(texture);
+        }
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The OpenGL ES renderers uploaded the pixels around the locked part too, but those didn't come from the texture */
+static void lock_part_of_updated_texture(void)
+{
+    RunWithDrivers(SOFTWARE | ALL_GL, CheckLockAfterUpdate);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "failed_texture_creation", failed_texture_creation },
         { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
+        { "lock_part_of_updated_texture", lock_part_of_updated_texture },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
