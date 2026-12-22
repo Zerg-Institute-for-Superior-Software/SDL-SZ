@@ -255,6 +255,7 @@ static bool SDLCALL CopyOneProperty(void *userdata, const SDL_HashTable *table, 
     }
 
     SDL_copyp(dst_property, src_property);
+    dst_property->string_storage = NULL;  // the cached string belongs to the source property.
     if (src_property->type == SDL_PROPERTY_TYPE_STRING) {
         dst_property->value.string_value = SDL_strdup(src_property->value.string_value);
         if (!dst_property->value.string_value) {

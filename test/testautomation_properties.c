@@ -275,6 +275,48 @@ static int SDLCALL properties_testCopy(void *arg)
 }
 
 /**
+ * Test that a copied property doesn't share the string that SDL_GetStringProperty() caches
+ */
+static int SDLCALL properties_testCopyCachedString(void *arg)
+{
+    SDL_PropertiesID a, b;
+    const char *string_a, *string_b;
+
+    a = SDL_CreateProperties();
+    b = SDL_CreateProperties();
+    SDL_SetNumberProperty(a, "number", 5);
+    SDL_SetFloatProperty(a, "float", 1.5f);
+    SDL_GetStringProperty(a, "number", NULL);
+    SDL_GetStringProperty(a, "float", NULL);
+
+    SDL_CopyProperties(a, b);
+    SDLTest_AssertPass("Call to SDL_CopyProperties(a, b)");
+
+    string_a = SDL_GetStringProperty(a, "number", NULL);
+    string_b = SDL_GetStringProperty(b, "number", NULL);
+    SDLTest_AssertCheck(string_b && SDL_strcmp(string_b, "5") == 0,
+        "Checking copied number as a string, got \"%s\", expected \"5\"", string_b);
+    SDLTest_AssertCheck(string_a != string_b, "Checking that the number strings are separate");
+    if (string_a == string_b) {
+        /* Destroying both groups would free the string twice */
+        return TEST_ABORTED;
+    }
+
+    string_a = SDL_GetStringProperty(a, "float", NULL);
+    string_b = SDL_GetStringProperty(b, "float", NULL);
+    SDLTest_AssertCheck(string_a != string_b, "Checking that the float strings are separate");
+
+    SDL_DestroyProperties(a);
+    SDLTest_AssertPass("Call to SDL_DestroyProperties(a)");
+    string_b = SDL_GetStringProperty(b, "float", NULL);
+    SDLTest_AssertCheck(string_b && SDL_strcmp(string_b, "1.500000") == 0,
+        "Checking copied float as a string, got \"%s\", expected \"1.500000\"", string_b);
+    SDL_DestroyProperties(b);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Test cleanup functionality
  */
 static void SDLCALL cleanup(void *userdata, void *value)
@@ -393,6 +435,10 @@ static const SDLTest_TestCaseReference propertiesTestCopy = {
     properties_testCopy, "properties_testCopy", "Test property copy functionality", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference propertiesTestCopyCachedString = {
+    properties_testCopyCachedString, "properties_testCopyCachedString", "Test copying a property that was read as a string", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference propertiesTestCleanup = {
     properties_testCleanup, "properties_testCleanup", "Test property cleanup functionality", TEST_ENABLED
 };
@@ -405,6 +451,7 @@ static const SDLTest_TestCaseReference propertiesTestLocking = {
 static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestBasic,
     &propertiesTestCopy,
+    &propertiesTestCopyCachedString,
     &propertiesTestCleanup,
     &propertiesTestLocking,
     NULL
