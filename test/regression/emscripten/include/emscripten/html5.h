@@ -33,4 +33,25 @@ typedef struct EmscriptenBatteryEvent
 
 EMSCRIPTEN_RESULT emscripten_get_battery_status(EmscriptenBatteryEvent *batteryState);
 
+#define EM_BOOL bool
+
+#define EMSCRIPTEN_EVENT_DEVICEMOTION 17
+
+typedef struct EmscriptenDeviceMotionEvent
+{
+    double accelerationX;
+    double accelerationY;
+    double accelerationZ;
+    double accelerationIncludingGravityX;
+    double accelerationIncludingGravityY;
+    double accelerationIncludingGravityZ;
+    double rotationRateAlpha;
+    double rotationRateBeta;
+    double rotationRateGamma;
+} EmscriptenDeviceMotionEvent;
+
+typedef bool (*em_devicemotion_callback_func)(int eventType, const EmscriptenDeviceMotionEvent *deviceMotionEvent, void *userData);
+
+EMSCRIPTEN_RESULT emscripten_set_devicemotion_callback(void *userData, bool useCapture, em_devicemotion_callback_func callback);
+
 #endif /* fake_emscripten_html5_h_ */

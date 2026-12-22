@@ -17,6 +17,16 @@ add_emscripten_regression_test(power
         unknown_time
 )
 
+if(SDL_SENSOR)
+    add_emscripten_regression_test(sensor
+        DEFINITIONS
+            SDL_SENSOR_EMSCRIPTEN=1
+            SDL_EMSCRIPTEN_SensorDriver=SDL_DUMMY_SensorDriver
+        CASES
+            tilted_device
+    )
+endif()
+
 add_emscripten_regression_test(timer
     CASES
         remove_from_callback
