@@ -1799,7 +1799,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
         if (!xevent->xconfigure.send_event) {
             unsigned int NumChildren;
             Window ChildReturn, Root, Parent;
-            Window *Children;
+            Window *Children = NULL;
             /* Translate these coordinates back to relative to root.
              *
              * XTranslateCoordinates can generate a BadWindow error if called during a racy
@@ -1809,6 +1809,9 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
 
             X11_XQueryTree(data->videodata->display, xevent->xconfigure.window, &Root, &Parent, &Children, &NumChildren);
+            if (Children) {
+                X11_XFree(Children);
+            }
             X11_XTranslateCoordinates(xevent->xconfigure.display,
                                       Parent, DefaultRootWindow(xevent->xconfigure.display),
                                       xevent->xconfigure.x, xevent->xconfigure.y,

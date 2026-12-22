@@ -1129,6 +1129,59 @@ static void keymap_out_of_memory(void)
     SDL_Quit();
 }
 
+static SDL_DYNX11FN_XQueryTree real_XQueryTree;
+static SDL_DYNX11FN_XFree real_XFree;
+static Window *child_list;              /* what XQueryTree has returned last */
+static int child_lists;
+static int freed_child_lists;
+
+static int CountingQueryTree(Display *display, Window w, Window *root, Window *parent, Window **children, unsigned int *count)
+{
+    const int result = real_XQueryTree(display, w, root, parent, children, count);
+
+    if (result && *children) {
+        ++child_lists;
+        child_list = *children;
+    }
+    return result;
+}
+
+static int CountingFreeX(void *data)
+{
+    if (data && data == child_list) {
+        ++freed_child_lists;
+        child_list = NULL;
+    }
+    return real_XFree(data);
+}
+
+/* An application can show another library's window inside its own */
+static void move_window_with_child_windows(void)
+{
+    int i;
+
+    StartPeer();
+    CreateWindow();
+    X11_XCreateWindow(peer, xwindow, 0, 0, 10, 10, 0, CopyFromParent, InputOnly, CopyFromParent, 0, NULL);
+    X11_XSync(peer, False);
+
+    real_XQueryTree = X11_XQueryTree;
+    X11_XQueryTree = CountingQueryTree;
+    real_XFree = X11_XFree;
+    X11_XFree = CountingFreeX;
+    for (i = 1; i <= 3; ++i) {
+        int x = 0, y = 0;
+        X11_XMoveWindow(peer, xwindow, 10 * i, 20 * i);
+        SDL_PumpEvents();
+        CHECK(SDL_GetWindowPosition(window, &x, &y));
+        CHECK_INT(x, 10 * i);
+        CHECK_INT(y, 20 * i);
+    }
+    CHECK(child_lists > 0);
+    CHECK_INT(freed_child_lists, child_lists);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -1156,6 +1209,7 @@ static const RegressionCase cases[] = {
     { "last_keycode_without_xkb", last_keycode_without_xkb },
     { "last_keycode_with_xkb", last_keycode_with_xkb },
     { "keymap_out_of_memory", keymap_out_of_memory },
+    { "move_window_with_child_windows", move_window_with_child_windows },
     { NULL, NULL }
 };
 
