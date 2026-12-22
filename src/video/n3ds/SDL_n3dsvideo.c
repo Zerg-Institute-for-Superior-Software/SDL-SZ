@@ -153,6 +153,7 @@ static SDL_DisplayID AddN3DSDisplay(gfxScreen_t screen)
 
     modedata = SDL_malloc(sizeof(SDL_DisplayModeData));
     if (!modedata) {
+        SDL_free(display_driver_data);
         return 0;
     }
 

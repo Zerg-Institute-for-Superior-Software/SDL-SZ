@@ -17,7 +17,18 @@
 #define SDL_VIDEO_DRIVER_N3DS 1
 #define N3DS_bootstrap        DUMMY_bootstrap
 
+static bool fail_driver_malloc;
+
+static void *DriverMalloc(size_t size)
+{
+    return fail_driver_malloc ? NULL : SDL_malloc(size);
+}
+
+#pragma push_macro("SDL_malloc")
+#undef SDL_malloc
+#define SDL_malloc DriverMalloc
 #include "../../../src/video/n3ds/SDL_n3dsvideo.c"
+#pragma pop_macro("SDL_malloc")
 #include "../../../src/video/n3ds/SDL_n3dsframebuffer.c"
 
 #include "../regression.h"
@@ -139,8 +150,64 @@ static void format_change(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt allocations;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *memory = real_malloc(size);
+    SDL_AddAtomicInt(&allocations, memory ? 1 : 0);
+    return memory;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *memory = real_calloc(count, size);
+    SDL_AddAtomicInt(&allocations, memory ? 1 : 0);
+    return memory;
+}
+
+static void *SDLCALL counting_realloc(void *memory, size_t size)
+{
+    void *result = real_realloc(memory, size);
+    SDL_AddAtomicInt(&allocations, (result && !memory) ? 1 : 0);
+    return result;
+}
+
+static void SDLCALL counting_free(void *memory)
+{
+    SDL_AddAtomicInt(&allocations, memory ? -1 : 0);
+    real_free(memory);
+}
+
+/* The driver doesn't have enough memory for the screens */
+static void failed_init(void)
+{
+    int i, before = 0;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    for (i = 0; i < 6; ++i) {
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "n3ds", SDL_HINT_OVERRIDE);
+        fail_driver_malloc = true;
+        SDL_Init(SDL_INIT_VIDEO);
+        CHECK(SDL_GetPrimaryDisplay() == 0);
+        fail_driver_malloc = false;
+        SDL_Quit();
+        if (i == 2) {
+            before = SDL_GetAtomicInt(&allocations);
+        }
+    }
+    CHECK_INT(SDL_GetAtomicInt(&allocations), before);
+}
+
 static const RegressionCase cases[] = {
     { "format_change", format_change },
+    { "failed_init", failed_init },
     { NULL, NULL }
 };
 
