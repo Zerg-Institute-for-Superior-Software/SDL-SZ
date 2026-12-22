@@ -679,12 +679,12 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
     }
 
     const char *start = data->preedit_text;
+    for (int i = 0; start && *start && i < chg_first; ++i) {
+        SDL_StepUTF8(&start, NULL);
+    }
+
     if (chg_length > 0) {
         // Delete text in range
-        for (int i = 0; start && *start && i < chg_first; ++i) {
-            SDL_StepUTF8(&start, NULL);
-        }
-
         const char *end = start;
         for (int i = 0; end && *end && i < chg_length; ++i) {
             SDL_StepUTF8(&end, NULL);

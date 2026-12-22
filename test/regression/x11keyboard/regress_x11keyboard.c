@@ -161,11 +161,39 @@ static void preedit_after_input_method_quit(void)
     EndComposition();
 }
 
+/* Positions are in characters, and these have three bytes in UTF-8. */
+#define HIRAGANA_A  "\xE3\x81\x82"
+#define HIRAGANA_I  "\xE3\x81\x84"
+#define HIRAGANA_U  "\xE3\x81\x86"
+
+static void preedit_insert_text(void)
+{
+    const XIMFeedback underline[] = { XIMUnderline, XIMUnderline };
+    const XIMFeedback reverse[] = { XIMReverse };
+
+    StartComposition();
+    DrawText(0, 0, 2, "ac", underline, 2);
+    CHECK_EDITING("ac", 2, 0);
+    DrawText(1, 0, 2, "b", reverse, 1);
+    CHECK_EDITING("abc", 1, 1);
+    DrawText(3, 0, 4, "d", underline, 1);
+    CHECK_EDITING("abcd", 1, 1);
+    DrawText(0, 0, 1, "e", underline, 1);
+    CHECK_EDITING("eabcd", 2, 1);
+
+    DrawText(0, 5, 2, HIRAGANA_A HIRAGANA_U, underline, 2);
+    CHECK_EDITING(HIRAGANA_A HIRAGANA_U, 2, 0);
+    DrawText(1, 0, 2, HIRAGANA_I, reverse, 1);
+    CHECK_EDITING(HIRAGANA_A HIRAGANA_I HIRAGANA_U, 1, 1);
+    EndComposition();
+}
+
 static const RegressionCase cases[] = {
     { "preedit_empty_text", preedit_empty_text },
     { "preedit_highlight_only", preedit_highlight_only },
     { "preedit_text_without_feedback", preedit_text_without_feedback },
     { "preedit_after_input_method_quit", preedit_after_input_method_quit },
+    { "preedit_insert_text", preedit_insert_text },
     { NULL, NULL }
 };
 
