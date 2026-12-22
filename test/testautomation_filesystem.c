@@ -205,6 +205,59 @@ static int SDLCALL filesystem_testGlobCaseInsensitivePath(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * '?' matches one character, no matter how many bytes it has in UTF-8
+ */
+static int SDLCALL filesystem_testGlobQuestionMark(void *arg)
+{
+    static const char *characters[] = {
+        "a",
+        "\xC3\xB8",          /* U+00F8 */
+        "\xE6\x97\xA5",      /* U+65E5 */
+        "\xF0\x9F\x98\x80",  /* U+1F600 */
+    };
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(characters); ++i) {
+        char path[64];
+        char name[32];
+
+        SDL_snprintf(path, sizeof(path), "%s/%d", FILESYSTEM_TEST_ROOT, i + 1);
+        SDL_CreateDirectory(path);
+        for (j = 0; j < 2; ++j) {
+            /* A name that is only this character, and one that has it in the middle */
+            char file[128];
+            SDL_snprintf(name, sizeof(name), j ? "x%sy.dat" : "%s.txt", characters[i]);
+            SDL_snprintf(file, sizeof(file), "%s/%s", path, name);
+            if (!SDL_SaveFile(file, "1", 1)) {
+                SDLTest_Log("Can't create \"%s\", skipping it: %s", file, SDL_GetError());
+                continue;
+            }
+            if (j == 0) {
+                CheckGlob(path, "?.txt", 0, name);
+                CheckGlob(path, "?.TXT", SDL_GLOB_CASEINSENSITIVE, name);
+                CheckGlob(path, "??.txt", 0, NULL);
+                CheckGlob(path, "??.TXT", SDL_GLOB_CASEINSENSITIVE, NULL);
+                CheckGlob(path, "*?.txt", 0, name);
+                CheckGlob(path, "?*.txt", 0, name);
+                CheckGlob(path, "*??.txt", 0, NULL);
+                CheckGlob(path, "??*.txt", 0, NULL);
+                CheckGlob(path, "?????", 0, name);
+                CheckGlob(path, "??????", 0, NULL);
+            } else {
+                CheckGlob(path, "x?y.dat", 0, name);
+                CheckGlob(path, "???.dat", 0, name);
+                CheckGlob(path, "????.dat", 0, NULL);
+                CheckGlob(path, "x??.dat", 0, name);
+                CheckGlob(path, "*??y.dat", 0, name);
+                CheckGlob(path, "*???y.dat", 0, NULL);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* Counts the allocations of the current thread that haven't been freed */
 static struct
 {
@@ -304,9 +357,14 @@ static const SDLTest_TestCaseReference filesystemTestGlobOutOfMemory = {
     filesystem_testGlobOutOfMemory, "filesystem_testGlobOutOfMemory", "Test running out of memory while globbing", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestGlobQuestionMark = {
+    filesystem_testGlobQuestionMark, "filesystem_testGlobQuestionMark", "Test the question mark in patterns", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
     &filesystemTestGlobCaseInsensitivePath,
+    &filesystemTestGlobQuestionMark,
     &filesystemTestGlobOutOfMemory,
     NULL
 };

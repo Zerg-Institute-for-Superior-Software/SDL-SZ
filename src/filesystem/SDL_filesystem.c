@@ -215,7 +215,9 @@ static bool WildcardMatch(const char *pattern, const char *str, bool *matched_to
             sch = *(++str);
             pch = *(++pattern);
         } else if ((pch == '?') && (sch != '/')) {  // end of string (checked at `while`) or path separator do not match '?'.
-            sch = *(++str);
+            do {
+                sch = *(++str);
+            } while ((sch & 0xC0) == 0x80);  // '?' matches a whole character, so skip the rest of its UTF-8 bytes, too.
             pch = *(++pattern);
         } else if (!pattern_backtrack || (sch_backtrack == '/')) { // we didn't have a match. Are we in a '*' and NOT on a path separator? Keep going. Otherwise, fail.
             *matched_to_dir = false;
