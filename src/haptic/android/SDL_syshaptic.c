@@ -35,6 +35,11 @@ typedef struct SDL_hapticlist_item
     struct SDL_hapticlist_item *next;
 } SDL_hapticlist_item;
 
+struct haptic_hweffect
+{
+    bool started;
+};
+
 static SDL_hapticlist_item *SDL_hapticlist = NULL;
 static SDL_hapticlist_item *SDL_hapticlist_tail = NULL;
 static int numhaptics = 0;
@@ -185,7 +190,8 @@ void SDL_SYS_HapticQuit(void)
 bool SDL_SYS_HapticNewEffect(SDL_Haptic *haptic,
                             struct haptic_effect *effect, const SDL_HapticEffect *base)
 {
-    return true;
+    effect->hweffect = (struct haptic_hweffect *)SDL_calloc(1, sizeof(struct haptic_hweffect));
+    return (effect->hweffect != NULL);
 }
 
 bool SDL_SYS_HapticUpdateEffect(SDL_Haptic *haptic,
@@ -204,6 +210,7 @@ bool SDL_SYS_HapticRunEffect(SDL_Haptic *haptic, struct haptic_effect *effect,
     float total = (large * 0.6f) + (small * 0.4f);
 
     Android_JNI_HapticRun(((SDL_hapticlist_item *)haptic->hwdata)->device_id, total, effect->effect.leftright.length);
+    effect->hweffect->started = true;
     return true;
 }
 
@@ -215,6 +222,12 @@ bool SDL_SYS_HapticStopEffect(SDL_Haptic *haptic, struct haptic_effect *effect)
 
 void SDL_SYS_HapticDestroyEffect(SDL_Haptic *haptic, struct haptic_effect *effect)
 {
+    // Stopping cancels every vibration of the app and needs a permission, so leave it if this effect never ran.
+    if (effect->hweffect->started) {
+        SDL_SYS_HapticStopEffect(haptic, effect);
+    }
+    SDL_free(effect->hweffect);
+    effect->hweffect = NULL;
 }
 
 int SDL_SYS_HapticGetEffectStatus(SDL_Haptic *haptic, struct haptic_effect *effect)

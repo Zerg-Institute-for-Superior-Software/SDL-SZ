@@ -23,6 +23,8 @@ if(SDL_HAPTIC)
         SOURCES regress_android_haptic.c
         CASES
             close_frees_memory
+            create_second_effect
+            destroy_running_effect
             stop_all_effects
     )
 endif()

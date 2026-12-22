@@ -27,6 +27,7 @@
 
 static bool vibrating;
 static int vibration_length;
+static int num_stops;
 
 void Android_JNI_DetectHapticDevices(void)
 {
@@ -46,6 +47,7 @@ void Android_JNI_HapticStop(int device_id)
 {
     CHECK_INT(device_id, VIBRATOR_ID);
     vibrating = false;
+    ++num_stops;
 }
 
 static SDL_Haptic *open_vibrator(void)
@@ -158,8 +160,72 @@ static void test_close_frees_memory(void)
     REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
 }
 
+static void test_create_second_effect(void)
+{
+    SDL_Haptic *haptic;
+    SDL_HapticEffectID effect;
+
+    REQUIRE(SDL_Init(SDL_INIT_HAPTIC));
+    haptic = open_vibrator();
+    REQUIRE(haptic != NULL);
+    CHECK_INT(SDL_GetMaxHapticEffects(haptic), 1);
+    effect = create_effect(haptic, 1000);
+    CHECK_INT(effect, 0);
+
+    CHECK_INT(create_effect(haptic, 2000), -1);
+    CHECK(SDL_RunHapticEffect(haptic, effect, 1));
+    CHECK_INT(vibration_length, 1000);
+
+    SDL_DestroyHapticEffect(haptic, effect);
+    effect = create_effect(haptic, 2000);
+    CHECK_INT(effect, 0);
+    CHECK(SDL_RunHapticEffect(haptic, effect, 1));
+    CHECK_INT(vibration_length, 2000);
+
+    SDL_CloseHaptic(haptic);
+    SDL_Quit();
+}
+
+static void test_destroy_running_effect(void)
+{
+    SDL_Haptic *haptic;
+    SDL_HapticEffectID effect;
+
+    REQUIRE(SDL_Init(SDL_INIT_HAPTIC));
+    haptic = open_vibrator();
+    REQUIRE(haptic != NULL);
+    effect = create_effect(haptic, 10000);
+    REQUIRE(effect >= 0);
+    CHECK(SDL_RunHapticEffect(haptic, effect, 1));
+    CHECK(vibrating);
+
+    SDL_DestroyHapticEffect(haptic, effect);
+    CHECK(!vibrating);
+    CHECK(!SDL_RunHapticEffect(haptic, effect, 1));
+    CHECK(!vibrating);
+
+    effect = create_effect(haptic, 10000);
+    REQUIRE(effect >= 0);
+    CHECK(SDL_RunHapticEffect(haptic, effect, 1));
+    CHECK(vibrating);
+
+    SDL_CloseHaptic(haptic);
+    CHECK(!vibrating);
+
+    /* An effect that didn't run isn't stopped. The vibrator can be busy with something else that the app does. */
+    num_stops = 0;
+    haptic = open_vibrator();
+    REQUIRE(haptic != NULL);
+    CHECK_INT(create_effect(haptic, 10000), 0);
+    SDL_CloseHaptic(haptic);
+    CHECK_INT(num_stops, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "close_frees_memory", test_close_frees_memory },
+    { "create_second_effect", test_create_second_effect },
+    { "destroy_running_effect", test_destroy_running_effect },
     { "stop_all_effects", test_stop_all_effects },
     { NULL, NULL }
 };
