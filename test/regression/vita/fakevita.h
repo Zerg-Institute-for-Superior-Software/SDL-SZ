@@ -261,6 +261,55 @@ extern SceCommonDialogStatus sceImeDialogGetStatus(void);
 extern int sceImeDialogGetResult(SceImeDialogResult *result);
 extern int sceImeDialogTerm(void);
 
+/* The message box */
+
+typedef unsigned char SceChar8;
+typedef int SceCommonDialogErrorCode;
+
+#define SCE_COMMON_DIALOG_ERROR_GXM_IS_UNINITIALIZED ((SceCommonDialogErrorCode)0x80020412)
+
+#define SCE_MSG_DIALOG_MODE_USER_MSG        1
+#define SCE_MSG_DIALOG_BUTTON_TYPE_OK       0
+#define SCE_MSG_DIALOG_BUTTON_TYPE_YESNO    1
+#define SCE_MSG_DIALOG_BUTTON_TYPE_3BUTTONS 5
+#define SCE_MSG_DIALOG_BUTTON_ID_OK         1
+#define SCE_MSG_DIALOG_BUTTON_ID_YES        1
+#define SCE_MSG_DIALOG_BUTTON_ID_NO         2
+#define SCE_MSG_DIALOG_BUTTON_ID_BUTTON1    1
+#define SCE_MSG_DIALOG_BUTTON_ID_BUTTON2    2
+#define SCE_MSG_DIALOG_BUTTON_ID_BUTTON3    3
+
+typedef struct
+{
+    const char *msg1;
+    const char *msg2;
+    const char *msg3;
+} SceMsgDialogButtonsParam;
+
+typedef struct
+{
+    SceInt32 buttonType;
+    const SceChar8 *msg;
+    SceMsgDialogButtonsParam *buttonParam;
+} SceMsgDialogUserMessageParam;
+
+typedef struct
+{
+    SceInt32 mode;
+    SceMsgDialogUserMessageParam *userMsgParam;
+} SceMsgDialogParam;
+
+typedef struct
+{
+    SceInt32 buttonId;
+} SceMsgDialogResult;
+
+extern void sceMsgDialogParamInit(SceMsgDialogParam *param);
+extern int sceMsgDialogInit(const SceMsgDialogParam *param);
+extern SceCommonDialogStatus sceMsgDialogGetStatus(void);
+extern int sceMsgDialogGetResult(SceMsgDialogResult *result);
+extern int sceMsgDialogTerm(void);
+
 /* The library to enter text without a dialog */
 
 #define SCE_IME_LANGUAGE_ENGLISH   4

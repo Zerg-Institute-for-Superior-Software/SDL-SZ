@@ -77,6 +77,19 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+add_vita_regression_test(messagebox
+    SOURCES
+        regress_vita_messagebox.c
+        "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitamessagebox.c"
+    DEFINITIONS
+        SDL_VIDEO_DRIVER_VITA=1
+        SDL_VIDEO_RENDER_VITA_GXM=1
+    CASES
+        number_of_buttons
+)
+# SDL_egl_c.h repeats typedefs of the EGL headers
+set_target_properties(regress_vita_messagebox PROPERTIES C_STANDARD 11)
+
 if(SDL_RENDER AND SDL_DUMMYVIDEO)
     add_vita_regression_test(render
         SOURCES
