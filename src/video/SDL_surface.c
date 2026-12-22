@@ -1057,6 +1057,13 @@ bool SDL_GetSurfaceClipRect(SDL_Surface *surface, SDL_Rect *rect)
 bool SDL_BlitSurfaceUnchecked(SDL_Surface *src, const SDL_Rect *srcrect,
                              SDL_Surface *dst, const SDL_Rect *dstrect)
 {
+#ifdef SDL_HAVE_RLE
+    // The RLE data is discarded when the surface is locked as the destination
+    if (src == dst && (src->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
+        SDL_UnRLESurface(src);
+    }
+#endif
+
     // Check to make sure the blit mapping is valid
     if (!SDL_ValidateMap(src, dst)) {
         return false;

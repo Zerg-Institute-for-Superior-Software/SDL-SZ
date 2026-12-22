@@ -5469,6 +5469,66 @@ static int SDLCALL surface_testRLEColorkeyBlend(void *arg)
 }
 
 /**
+ * Tests blits within the same surface, with and without RLE
+ */
+static int SDLCALL surface_testRLESameSurface(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888 };
+    const Uint32 key = 0xFFFF00FF;
+    const Uint32 image[4] = { 0xFF112233, 0xFFFF00FF, 0xFF445566, 0xFF778899 };
+    const Uint32 background = 0xFF808080;
+    /* A blit to another surface encodes the surface */
+    const char *variants[] = { "without RLE", "with RLE", "with RLE after another blit" };
+    int i, j, k, x;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const bool colorkey = !SDL_ISPIXELFORMAT_ALPHA(formats[i]);
+        for (j = 0; j < SDL_arraysize(variants); ++j) {
+            SDL_Surface *surface = SDL_CreateSurface(12, 1, formats[i]);
+            SDL_Surface *other = SDL_CreateSurface(12, 1, formats[i]);
+            Uint32 *pixels;
+
+            SDLTest_AssertCheck(surface != NULL && other != NULL, "Create two %s surfaces", SDL_GetPixelFormatName(formats[i]));
+            if (!surface || !other) {
+                return TEST_ABORTED;
+            }
+            for (x = 0; x < surface->w; ++x) {
+                ((Uint32 *)surface->pixels)[x] = (x < 4) ? image[x] : background;
+            }
+            if (colorkey) {
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, key));
+            } else {
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, SDL_BLENDMODE_BLEND));
+            }
+            CHECK_FUNC(SDL_SetSurfaceRLE, (surface, (j > 0)));
+
+            if (j == 2) {
+                CHECK_FUNC(SDL_BlitSurface, (surface, NULL, other, NULL));
+            }
+
+            for (k = 1; k <= 2; ++k) {
+                const SDL_Rect srcrect = { 0, 0, 4, 1 };
+                const SDL_Rect dstrect = { 4 * k, 0, 4, 1 };
+                CHECK_FUNC(SDL_BlitSurface, (surface, &srcrect, surface, &dstrect));
+            }
+
+            CHECK_FUNC(SDL_LockSurface, (surface));
+            pixels = (Uint32 *)surface->pixels;
+            for (x = 0; x < surface->w; ++x) {
+                const Uint32 expected = (colorkey && x >= 4 && image[x % 4] == key) ? background : image[x % 4];
+                SDLTest_AssertCheck((pixels[x] & 0xFFFFFF) == (expected & 0xFFFFFF), "%s, %s, pixel %d, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32,
+                                    SDL_GetPixelFormatName(formats[i]), variants[j], x, expected & 0xFFFFFF, pixels[x] & 0xFFFFFF);
+            }
+            SDL_UnlockSurface(surface);
+            SDL_DestroySurface(surface);
+            SDL_DestroySurface(other);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -6395,6 +6455,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEColorkeyBlend = {
     surface_testRLEColorkeyBlend, "surface_testRLEColorkeyBlend", "Test RLE surfaces with an alpha channel and a colorkey.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLESameSurface = {
+    surface_testRLESameSurface, "surface_testRLESameSurface", "Test blits within an RLE surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -6499,6 +6563,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEDestinationAlpha,
     &surfaceTestRLEColorspace,
     &surfaceTestRLEColorkeyBlend,
+    &surfaceTestRLESameSurface,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestBlitLargePitch,
