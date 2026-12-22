@@ -4363,6 +4363,56 @@ static int SDLCALL surface_testConvertMJPGWidth(void *arg)
 }
 
 /**
+ * Tests converting MJPG images with all kinds of chroma subsampling
+ */
+static int SDLCALL surface_testConvertMJPGSubsampling(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YUY2
+    };
+    static const JPEGLayout samplings[] = {
+        /* 4:2:0, 4:2:2, 4:4:4, 4:4:0 */
+        { 0, 0, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+        { 0, 0, 3, { 2, 1, 1 }, { 1, 1, 1 } },
+        { 0, 0, 3, { 1, 1, 1 }, { 1, 1, 1 } },
+        { 0, 0, 3, { 1, 1, 1 }, { 2, 1, 1 } },
+        /* 4:1:1, 4:1:0 and other high ratios */
+        { 0, 0, 3, { 4, 1, 1 }, { 1, 1, 1 } },
+        { 0, 0, 3, { 4, 1, 1 }, { 2, 1, 1 } },
+        { 0, 0, 3, { 1, 1, 1 }, { 4, 1, 1 } },
+        { 0, 0, 3, { 3, 1, 1 }, { 1, 1, 1 } },
+        { 0, 0, 3, { 1, 1, 1 }, { 3, 1, 1 } },
+        /* Not all chroma planes have the same size */
+        { 0, 0, 3, { 2, 1, 2 }, { 2, 2, 1 } },
+        { 0, 0, 3, { 4, 1, 2 }, { 1, 1, 1 } },
+        /* The luma plane is smaller than the image */
+        { 0, 0, 3, { 1, 2, 2 }, { 1, 2, 2 } },
+        { 0, 0, 3, { 1, 2, 1 }, { 1, 1, 2 } },
+        { 0, 0, 3, { 1, 4, 1 }, { 1, 1, 1 } },
+        { 0, 0, 3, { 1, 3, 1 }, { 1, 1, 1 } },
+        /* The sampling factors don't matter without chroma */
+        { 0, 0, 1, { 1 }, { 1 } },
+    };
+    static const SDL_Point sizes[] = {
+        { 96, 96 }, { 50, 38 }, { 2, 2 }
+    };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(samplings); ++i) {
+        for (j = 0; j < SDL_arraysize(sizes); ++j) {
+            JPEGLayout layout = samplings[i];
+            layout.width = sizes[j].x;
+            layout.height = sizes[j].y;
+            for (k = 0; k < SDL_arraysize(formats); ++k) {
+                CheckMJPGConversion(&layout, formats[k], 0);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7181,6 +7231,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertMJPGWidth = {
     surface_testConvertMJPGWidth, "surface_testConvertMJPGWidth", "Tests converting MJPG images with a width that isn't a multiple of the block size.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertMJPGSubsampling = {
+    surface_testConvertMJPGSubsampling, "surface_testConvertMJPGSubsampling", "Tests converting MJPG images with all kinds of chroma subsampling.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7479,6 +7533,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadBMPTruncated,
     &surfaceTestConvertMJPGToPacked,
     &surfaceTestConvertMJPGWidth,
+    &surfaceTestConvertMJPGSubsampling,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

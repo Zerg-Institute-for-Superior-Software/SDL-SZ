@@ -4184,13 +4184,37 @@ static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
    return (stbi_uc) ((t + (t >>8)) >> 8);
 }
 
+// get the value of every step-th pixel from a row with one sample for hs pixels
+static void copy_jpeg_samples(stbi_uc *out, int out_step, const stbi_uc *in, int hs, int step, unsigned int count)
+{
+   unsigned int i;
+   if (step % hs == 0) {
+      const int in_step = step / hs;
+      for (i=0; i < count; ++i) {
+         out[i * out_step] = in[i * in_step];
+      }
+   } else {
+      for (i=0; i < count; ++i) {
+         out[i * out_step] = in[i * step / hs];
+      }
+   }
+}
+
 static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
 {
-   unsigned int i,j;
+   unsigned int i;
+   const int y_hs = (z->img_h_max / z->img_comp[0].h);
+   const int y_vs = (z->img_v_max / z->img_comp[0].v);
 
    // Copy the Y plane, the rows of the decoded planes are padded to w2 samples
    for (i=0; i < z->s->img_y; ++i) {
-      memcpy(nv12->y + i * nv12->pitch, z->img_comp[0].data + i * z->img_comp[0].w2, z->s->img_x);
+      const stbi_uc *src = z->img_comp[0].data + (i / y_vs) * z->img_comp[0].w2;
+      stbi_uc *dst = nv12->y + i * nv12->pitch;
+      if (y_hs == 1) {
+         memcpy(dst, src, z->s->img_x);
+      } else {
+         copy_jpeg_samples(dst, 1, src, y_hs, 1, z->s->img_x);
+      }
    }
 
    if (z->s->img_n == 3) {
@@ -4202,15 +4226,11 @@ static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
       const int v_hs = (z->img_h_max / z->img_comp[2].h);
       const int v_vs = (z->img_v_max / z->img_comp[2].v);
       for (i=0; i < (z->s->img_y + 1) / 2; ++i) {
-         stbi_uc *src_u = z->img_comp[1].data + i * (1 + (nv12_vs - u_vs)) * z->img_comp[1].w2;
-         stbi_uc *src_v = z->img_comp[2].data + i * (1 + (nv12_vs - v_vs)) * z->img_comp[2].w2;
+         const stbi_uc *src_u = z->img_comp[1].data + (i * nv12_vs / u_vs) * z->img_comp[1].w2;
+         const stbi_uc *src_v = z->img_comp[2].data + (i * nv12_vs / v_vs) * z->img_comp[2].w2;
          stbi_uc *dst = nv12->uv + i * nv12->pitch;
-         for (j=0; j < (z->s->img_x + 1) / 2; ++j) {
-            *dst++ = *src_u;
-            src_u += 1 + (nv12_hs - u_hs);
-            *dst++ = *src_v;
-            src_v += 1 + (nv12_hs - v_hs);
-         }
+         copy_jpeg_samples(dst + 0, 2, src_u, u_hs, nv12_hs, (z->s->img_x + 1) / 2);
+         copy_jpeg_samples(dst + 1, 2, src_v, v_hs, nv12_hs, (z->s->img_x + 1) / 2);
       }
    } else {
       // Grayscale
