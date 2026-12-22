@@ -4576,6 +4576,51 @@ static int SDLCALL surface_testLoadBMPRLE(void *arg)
 }
 
 /**
+ * Tests that RLE compressed BMP files are only loaded if the bit depth matches the compression
+ */
+static int SDLCALL surface_testLoadBMPRLEBitDepth(void *arg)
+{
+    static const int depths[] = { 1, 2, 4, 8, 16, 24, 32 };
+    static const Uint8 rle_data[] = {
+        4, 0x12,        /* 4 pixels */
+        0, 1            /* end of bitmap */
+    };
+    static const Uint8 rle8_pixels[2 * 8] = {
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x12, 0x12, 0x12, 0x12, 0, 0, 0, 0
+    };
+    static const Uint8 rle4_pixels[2 * 8] = {
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 2, 1, 2, 0, 0, 0, 0
+    };
+    int i, rle8;
+
+    for (i = 0; i < SDL_arraysize(depths); ++i) {
+        for (rle8 = 0; rle8 < 2; ++rle8) {
+            const bool valid = (depths[i] == (rle8 ? 8 : 4));
+            const char *name = rle8 ? "RLE8" : "RLE4";
+            SDL_Surface *surface;
+            SDL_IOStream *stream = CreateBMPStream(8, 2, depths[i], rle8 ? BMP_RLE8 : BMP_RLE4, rle_data, sizeof(rle_data));
+            if (stream == NULL) {
+                return TEST_ABORTED;
+            }
+
+            SDL_ClearError();
+            surface = SDL_LoadBMP_IO(stream, true);
+            SDLTest_AssertCheck((surface != NULL) == valid, "Load a BMP file with %s compression and %d bpp, expected: %s, got: %s",
+                                name, depths[i], valid ? "a surface" : "NULL", surface ? SDL_GetPixelFormatName(surface->format) : "NULL");
+            SDLTest_AssertCheck(surface != NULL || *SDL_GetError(), "Verify that there is an error message, got: '%s'", SDL_GetError());
+            if (surface != NULL && valid) {
+                CheckIndexedPixels(surface, rle8 ? rle8_pixels : rle4_pixels, name);
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that a surface can still be used after saving it has failed
  */
 static int SDLCALL surface_testSaveBMPWriteError(void *arg)
@@ -13083,6 +13128,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadBMPRLE = {
     surface_testLoadBMPRLE, "surface_testLoadBMPRLE", "Tests loading RLE compressed BMP files.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadBMPRLEBitDepth = {
+    surface_testLoadBMPRLEBitDepth, "surface_testLoadBMPRLEBitDepth", "Tests loading RLE compressed BMP files with the wrong bit depth.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestSaveBMPWriteError = {
     surface_testSaveBMPWriteError, "surface_testSaveBMPWriteError", "Tests that a surface can still be used after saving it has failed.", TEST_ENABLED
 };
@@ -13733,6 +13782,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadBMPRLEUnsetPixels,
     &surfaceTestLoadBMPHuge,
     &surfaceTestLoadBMPRLE,
+    &surfaceTestLoadBMPRLEBitDepth,
     &surfaceTestSaveBMPWriteError,
     &surfaceTestSaveBMPCloseIO,
     &surfaceTestSaveBMPNULLPixels,

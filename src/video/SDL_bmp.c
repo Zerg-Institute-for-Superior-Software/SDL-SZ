@@ -67,8 +67,7 @@ static void SetRlePixel(SDL_Surface *surface, int isRle8, Sint64 x, Sint64 y, Ui
 {
     const Sint64 ofs = (isRle8 ? x : (x / 2));
 
-    // A broken file can use RLE8 with less than 8 bits per pixel, so the offset needs its own check
-    if (x >= surface->w || ofs >= surface->pitch || y < 0) {
+    if (x >= surface->w || y < 0) {
         return;
     }
 
@@ -429,6 +428,14 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
 
     case BI_BITFIELDS:
         break; // we handled this in the info header.
+
+    case BI_RLE8:
+    case BI_RLE4:
+        if (biBitCount != ((biCompression == BI_RLE8) ? 8 : 4)) {
+            SDL_SetError("%u bpp BMP images with RLE%d compression are not supported", biBitCount, (biCompression == BI_RLE8) ? 8 : 4);
+            goto done;
+        }
+        break;
 
     default:
         break;
