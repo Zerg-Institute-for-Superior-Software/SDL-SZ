@@ -61,8 +61,9 @@ static void SDL_TARGETING("sse") SDL_FillSurfaceRect##bpp##SSE(Uint8 *pixels, in
     Uint8 *p = NULL; \
   \
     /* If the number of bytes per row is equal to the pitch, treat */ \
-    /* all rows as one long continuous row (for better performance) */ \
-    if ((w) * (bpp) == pitch) { \
+    /* all rows as one long continuous row (for better performance), */ \
+    /* unless its size is too large for an int */ \
+    if ((w) * (bpp) == pitch && h <= SDL_MAX_SINT32 / pitch) { \
         w = w * h; \
         h = 1; \
     } \
@@ -154,8 +155,9 @@ static void SDL_TARGETING("lsx") SDL_FillSurfaceRect##bpp##LSX(Uint8 *pixels, in
     Uint8 *p = NULL; \
   \
     /* If the number of bytes per row is equal to the pitch, treat */ \
-    /* all rows as one long continuous row (for better performance) */ \
-    if ((w) * (bpp) == pitch) { \
+    /* all rows as one long continuous row (for better performance), */ \
+    /* unless its size is too large for an int */ \
+    if ((w) * (bpp) == pitch && h <= SDL_MAX_SINT32 / pitch) { \
         w = w * h; \
         h = 1; \
     } \
