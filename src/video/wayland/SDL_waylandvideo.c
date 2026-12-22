@@ -1347,8 +1347,15 @@ static void ReleaseDisplay(SDL_VideoDisplay *display, bool send_event)
          * so ensure that no window continues to hold a reference to a removed output.
          */
         for (SDL_Window *window = SDL_GetVideoDevice()->windows; window; window = window->next) {
-            if (window->internal) {
-                Wayland_RemoveOutputFromWindow(window->internal, display_data);
+            SDL_WindowData *window_data = window->internal;
+
+            if (window_data) {
+                Wayland_RemoveOutputFromWindow(window_data, display_data);
+
+                // The window may not be on any other display yet.
+                if (window_data->last_displayID == display->id) {
+                    window_data->last_displayID = 0;
+                }
             }
         }
 

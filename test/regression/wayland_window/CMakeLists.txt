@@ -22,6 +22,7 @@ add_sdl_regression_test(wayland_window
     CASES
         leave_removed_output
         enter_removed_output
+        window_on_removed_output
         disconnect_with_pending_fullscreen
         disconnect_before_sync
         disconnect_before_show

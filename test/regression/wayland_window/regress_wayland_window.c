@@ -178,6 +178,45 @@ static void enter_removed_output(void)
     move_window_around_removal(false, "enter");
 }
 
+/* The compositor doesn't move the window to another output at once, or not until it is restored if it's minimized. */
+static void window_on_removed_output(void)
+{
+    CompositorGlobal *outputs[2];
+    SDL_Window *window;
+
+    objects_leak = true;
+    outputs[0] = AddOutput("TEST-2", OUTPUT_WIDTH, 0, 1280, 720, 1);
+    outputs[1] = AddOutput("TEST-3", OUTPUT_WIDTH + 1280, 0, 1280, 720, 1);
+    start_video();
+    window = create_window(320, 240);
+
+    for (int i = 0; i < SDL_arraysize(outputs); ++i) {
+        LockCompositor();
+        SendEvent(get_surface(window), "enter", FindObject("wl_output", 1));
+        UnlockCompositor();
+        settle();
+        CHECK_INT(SDL_GetDisplayForWindow(window), get_second_display());
+
+        if (i == 1) {
+            CHECK(SDL_MinimizeWindow(window));
+            LockCompositor();
+            SendEvent(get_surface(window), "leave", FindObject("wl_output", 1));
+            UnlockCompositor();
+            settle();
+            CHECK_INT(SDL_GetDisplayForWindow(window), get_second_display());
+        }
+
+        LockCompositor();
+        RemoveGlobal(outputs[i]);
+        UnlockCompositor();
+        settle();
+        CHECK(SDL_GetDisplayName(SDL_GetDisplayForWindow(window)) != NULL);
+    }
+    CHECK_INT(SDL_GetDisplayForWindow(window), SDL_GetPrimaryDisplay());
+
+    stop_video();
+}
+
 /* Answers requests for an activation token, and ends the connection when the client makes one certain request. */
 static const char *last_request;
 
@@ -562,6 +601,7 @@ static void show_parent_during_recreation(void)
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
+    { "window_on_removed_output", window_on_removed_output },
     { "disconnect_with_pending_fullscreen", disconnect_with_pending_fullscreen },
     { "disconnect_before_sync", disconnect_before_sync },
     { "disconnect_before_show", disconnect_before_show },
