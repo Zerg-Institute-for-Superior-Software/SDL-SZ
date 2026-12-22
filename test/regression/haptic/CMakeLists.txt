@@ -33,5 +33,6 @@ if(SDL_HIDAPI_JOYSTICK)
             negative_magnitude
             infinite_iterations
             spherical_direction
+            set_autocenter_with_locked_joysticks
     )
 endif()

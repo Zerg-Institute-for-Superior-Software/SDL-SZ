@@ -655,6 +655,53 @@ static void spherical_direction(void)
     CloseWheel();
 }
 
+static int SDLCALL SetAutocenterThread(void *userdata)
+{
+    CHECK(SDL_SetHapticAutocenter(haptic, 50));
+    return 0;
+}
+
+static void UseHapticDuringSetAutocenter(void)
+{
+    SDL_Thread *thread;
+
+    SDL_LockJoysticks();
+    thread = SDL_CreateThread(SetAutocenterThread, "SetAutocenter", NULL);
+    REQUIRE(thread != NULL);
+    SDL_Delay(50);
+    CHECK(SDL_RunHapticEffect(haptic, constant_id, 1));
+    SDL_UnlockJoysticks();
+    SDL_WaitThread(thread, NULL);
+}
+
+static void set_autocenter_with_locked_joysticks(void)
+{
+    SDL_HapticEffect effect;
+    FakeHidWrite write;
+    bool autocenter = false;
+
+    OpenWheel();
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    constant_id = SDL_CreateHapticEffect(haptic, &effect);
+    REQUIRE(constant_id >= 0);
+    ReadWheelCommands();
+
+    REQUIRE(FunctionReturns(UseHapticDuringSetAutocenter));
+
+    WaitForTimer();
+    while (FakeHid_NextWrite(&write)) {
+        if (write.data[0] == 0x1c) {
+            wheel_force = write.data[2];
+        } else if (write.data[0] == 0x14) {
+            autocenter = true;
+        }
+    }
+    CHECK_INT(wheel_force, 0xc0);
+    CHECK(autocenter);
+    StopEffect(constant_id);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -667,6 +714,7 @@ static const RegressionCase cases[] = {
     { "negative_magnitude", negative_magnitude },
     { "infinite_iterations", infinite_iterations },
     { "spherical_direction", spherical_direction },
+    { "set_autocenter_with_locked_joysticks", set_autocenter_with_locked_joysticks },
     { NULL, NULL }
 };
 

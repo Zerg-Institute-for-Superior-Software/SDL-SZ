@@ -294,7 +294,14 @@ bool SDL_HIDAPI_HapticSetGain(SDL_Haptic *haptic, int gain)
 bool SDL_HIDAPI_HapticSetAutocenter(SDL_Haptic *haptic, int autocenter)
 {
     SDL_HIDAPI_HapticDevice *device = (SDL_HIDAPI_HapticDevice *)haptic->hwdata;
-    return device->driver->SetAutocenter(device, autocenter);
+    bool result;
+
+    // The driver sends commands to the joystick, lock the joysticks before it locks its own mutex
+    SDL_LockJoysticks();
+    result = device->driver->SetAutocenter(device, autocenter);
+    SDL_UnlockJoysticks();
+
+    return result;
 }
 
 bool SDL_HIDAPI_HapticPause(SDL_Haptic *haptic)
