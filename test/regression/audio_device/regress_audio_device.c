@@ -22,14 +22,22 @@
 #include "SDL_hashtable.h"
 
 static SDL_Mutex *watched_mutex;
-static SDL_Semaphore *watched_mutex_wanted;  /* gets a signal when another thread is about to lock that mutex */
+static SDL_Semaphore *helper_waits;  /* gets a signal when another thread is about to lock that mutex, to wait for a condition, or done */
 
 static void SDL_NO_THREAD_SAFETY_ANALYSIS LockMutexWithHook(SDL_Mutex *mutex)
 {
     if (mutex && mutex == watched_mutex && !SDL_IsMainThread()) {
-        SDL_SignalSemaphore(watched_mutex_wanted);
+        SDL_SignalSemaphore(helper_waits);
     }
     SDL_LockMutex(mutex);
+}
+
+static void SDL_NO_THREAD_SAFETY_ANALYSIS WaitConditionWithHook(SDL_Condition *cond, SDL_Mutex *mutex)
+{
+    if (helper_waits && !SDL_IsMainThread()) {
+        SDL_SignalSemaphore(helper_waits);
+    }
+    SDL_WaitCondition(cond, mutex);
 }
 
 static bool hash_table_is_full;  /* there is no memory for another item */
@@ -67,6 +75,8 @@ static void SDL_NO_THREAD_SAFETY_ANALYSIS UnlockRWLockWithHook(SDL_RWLock *rwloc
 
 #undef SDL_LockMutex
 #define SDL_LockMutex LockMutexWithHook
+#undef SDL_WaitCondition
+#define SDL_WaitCondition WaitConditionWithHook
 #undef SDL_LockRWLockForWriting
 #define SDL_LockRWLockForWriting LockRWLockForWritingWithHook
 #undef SDL_UnlockRWLock
@@ -92,6 +102,7 @@ static struct
     int num_started;  /* how many devices were opened completely, since the start of the test */
     int num_destroyed;  /* how many devices SDL doesn't know anymore, since the start of the test */
     bool post_open_fails;
+    void (*on_next_close)(void);  /* called once while a device is being closed */
 } hardware;
 
 static SDL_AudioDevice *speakers;  /* the default playback device */
@@ -119,6 +130,12 @@ static bool FAKE_PostOpenDevice(SDL_AudioDevice *device)
 
 static void FAKE_CloseDevice(SDL_AudioDevice *device)
 {
+    void (*callback)(void) = hardware.on_next_close;
+
+    if (callback) {
+        hardware.on_next_close = NULL;
+        callback();
+    }
     if (device->hidden) {
         SDL_free(device->hidden->buffer);
         SDL_free(device->hidden);
@@ -188,6 +205,9 @@ static int SDLCALL RunHelper(void *userdata)
 {
     Helper *helper = (Helper *)userdata;
     helper->run();
+    if (helper_waits) {
+        SDL_SignalSemaphore(helper_waits);
+    }
     SDL_SignalSemaphore(helper->done);
     return 0;
 }
@@ -208,21 +228,22 @@ static void FinishHelper(Helper *helper)
     SDL_DestroySemaphore(helper->done);
 }
 
-/* Lets a thread run until it waits for the mutex, which the main thread must have locked. */
+/* Lets a thread run until it waits for the mutex, which the main thread must have locked, or for a condition, or until it's done. */
 static void StartHelperAndWait(Helper *helper, void (*run)(void), SDL_Mutex *mutex)
 {
-    watched_mutex_wanted = SDL_CreateSemaphore(0);
-    REQUIRE(watched_mutex_wanted != NULL);
+    helper_waits = SDL_CreateSemaphore(0);
+    REQUIRE(helper_waits != NULL);
     watched_mutex = mutex;
     StartHelper(helper, run);
-    REQUIRE(SDL_WaitSemaphoreTimeout(watched_mutex_wanted, TIMEOUT_MS));
+    REQUIRE(SDL_WaitSemaphoreTimeout(helper_waits, TIMEOUT_MS));
 }
 
 static void FinishWaitingHelper(Helper *helper)
 {
     FinishHelper(helper);
     watched_mutex = NULL;
-    SDL_DestroySemaphore(watched_mutex_wanted);
+    SDL_DestroySemaphore(helper_waits);
+    helper_waits = NULL;
 }
 
 static SDL_AudioDevice *device_to_lock;
@@ -771,6 +792,71 @@ static void keep_streams_over_quit(void)
     }
 }
 
+static Helper second_helper;
+
+static void CloseDeviceInHelper(void)
+{
+    StartHelperAndWait(&second_helper, CloseDevice, NULL);
+}
+
+static void ChangeDefaultToHeadphones(void)
+{
+    SDL_DefaultAudioDeviceChanged(headphones);
+}
+
+static void ChangeDefaultInHelper(void)
+{
+    StartHelperAndWait(&second_helper, ChangeDefaultToHeadphones, NULL);
+}
+
+/* A device is closed and opened again, because the second user wants a better format. During that time, the first one
+   closes its logical device, or moves to other hardware. So nothing uses the device for a moment, but it has to stay open. */
+static void leave_device_during_reopen(void)
+{
+    const SDL_AudioSpec low = { SDL_AUDIO_S16, 2, 22050 };
+    const SDL_AudioSpec high = { SDL_AUDIO_S16, 2, 48000 };
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        const bool change_default = (i == 1);
+        static Uint8 data[256 * 1024];
+        SDL_AudioDeviceID second_id;
+        SDL_AudioSpec spec;
+
+        StartAudio();
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &low);
+        REQUIRE(playback_id);
+        hardware.on_next_close = change_default ? ChangeDefaultInHelper : CloseDeviceInHelper;
+        second_id = SDL_OpenAudioDevice(speakers->instance_id, &high);
+        CHECK(second_id != 0);
+        CHECK(hardware.on_next_close == NULL);
+        FinishWaitingHelper(&second_helper);
+
+        CheckHardware(second_id, speakers);
+        CHECK_INT(hardware.num_open, change_default ? 2 : 1);
+        SDL_zero(spec);
+        CHECK(SDL_GetAudioDeviceFormat(second_id, &spec, NULL));
+        CHECK_INT(spec.freq, 48000);
+        if (change_default) {
+            CheckHardware(playback_id, headphones);
+        }
+
+        if (speakers->hidden) {
+            const int available = sizeof(data);
+            SDL_AudioStream *music = CreateStream();
+            CHECK(SDL_PutAudioStreamData(music, data, sizeof(data)));
+            CHECK(SDL_BindAudioStream(second_id, music));
+            SDL_PlaybackAudioThreadIterate(speakers);
+            CHECK(SDL_GetAudioStreamAvailable(music) < available);
+        }
+
+        SDL_CloseAudioDevice(second_id);
+        CHECK(speakers->hidden == NULL);
+        SDL_Quit();
+        CHECK_INT(hardware.num_open, 0);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -782,6 +868,7 @@ static const RegressionCase cases[] = {
     { "use_during_close", use_during_close },
     { "unplug_during_lookup", unplug_during_lookup },
     { "keep_streams_over_quit", keep_streams_over_quit },
+    { "leave_device_during_reopen", leave_device_during_reopen },
     { NULL, NULL }
 };
 

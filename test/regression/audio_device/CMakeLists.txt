@@ -12,4 +12,5 @@ add_sdl_regression_test(audio_device
         use_during_close
         unplug_during_lookup
         keep_streams_over_quit
+        leave_device_during_reopen
 )

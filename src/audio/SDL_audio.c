@@ -1872,6 +1872,18 @@ static void ClosePhysicalAudioDevice(SDL_AudioDevice *device)
     device->silence_value = SDL_GetSilenceValueForFormat(device->spec.format);
 }
 
+// close the physical device if it has no more logical devices. This expects the device lock to be held.
+static void CloseUnusedPhysicalAudioDevice(SDL_AudioDevice *device)
+{
+    if (!device->logical_devices) {
+        SerializePhysicalDeviceClose(device);  // another thread might be reopening the device, and it adds a new logical device before we get the lock back.
+    }
+
+    if (!device->logical_devices) {
+        ClosePhysicalAudioDevice(device);
+    }
+}
+
 void SDL_CloseAudioDevice(SDL_AudioDeviceID devid)
 {
     SDL_AudioDevice *device = NULL;
@@ -1881,9 +1893,7 @@ void SDL_CloseAudioDevice(SDL_AudioDeviceID devid)
     }
 
     if (device) {
-        if (!device->logical_devices) {  // no more logical devices? Close the physical device, too.
-            ClosePhysicalAudioDevice(device);
-        }
+        CloseUnusedPhysicalAudioDevice(device);  // no more logical devices? Close the physical device, too.
         UnrefPhysicalAudioDevice(device);  // one reference for each logical device.
     }
 
@@ -2150,9 +2160,7 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
 
             if (!inserted) {
                 SDL_free(logdev);
-                if (!device->logical_devices) {  // nothing else uses the physical device? Close it.
-                    ClosePhysicalAudioDevice(device);
-                }
+                CloseUnusedPhysicalAudioDevice(device);
             } else {
                 result = logdev->instance_id;
                 RefPhysicalAudioDevice(device);  // unref'd on successful SDL_CloseAudioDevice
@@ -2765,9 +2773,7 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
             UpdateAudioStreamFormatsPhysical(current_default_device);
             UpdateAudioStreamFormatsPhysical(new_default_device);
 
-            if (!current_default_device->logical_devices) {   // nothing left on the current physical device, close it.
-                ClosePhysicalAudioDevice(current_default_device);
-            }
+            CloseUnusedPhysicalAudioDevice(current_default_device);  // nothing left on the current physical device? Close it.
         }
 
         ReleaseAudioDevice(current_default_device);
