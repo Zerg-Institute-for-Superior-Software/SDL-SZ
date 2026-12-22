@@ -1009,8 +1009,10 @@ SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_Tool
     }
 
 #ifdef SDL_VIDEO_DRIVER_X11_XRANDR
-    int xrandr_event_base, xrandr_error_base;
-    window->xrandr = X11_XRRQueryExtension(window->display, &xrandr_event_base, &xrandr_error_base);
+    if (SDL_X11_HAVE_XRANDR) {
+        int xrandr_event_base, xrandr_error_base;
+        window->xrandr = X11_XRRQueryExtension(window->display, &xrandr_event_base, &xrandr_error_base);
+    }
 #endif
 
 #ifndef NO_SHARED_MEMORY

@@ -191,6 +191,17 @@ static void UseCountingAllocator(void)
     REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
 }
 
+/* A step that notes where the box asked to be placed */
+static SDL_Rect box_rect;
+
+static void RememberPosition(SDL_ToolkitWindowX11 *window)
+{
+    box_rect.x = window->window_x;
+    box_rect.y = window->window_y;
+    box_rect.w = window->window_width;
+    box_rect.h = window->window_height;
+}
+
 static void PressTab(SDL_ToolkitWindowX11 *window)
 {
     PressKey(XK_Tab);
@@ -384,10 +395,44 @@ static void fribidi_frees_buffers(void)
 
 #endif /* HAVE_FRIBIDI_H */
 
+static void no_xrandr_library(void)
+{
+#ifdef SDL_VIDEO_DRIVER_X11_XRANDR
+    static const UserStep steps[] = { RememberPosition, NULL };
+    SDL_MessageBoxData data;
+    Display *display;
+
+    NeedXServer();
+
+    /* This is how SDL_X11_LoadSymbols() leaves them */
+    SDL_X11_HAVE_XRANDR = 0;
+    X11_XRRQueryExtension = NULL;
+    X11_XRRGetScreenResourcesCurrent = NULL;
+    X11_XRRGetOutputPrimary = NULL;
+    X11_XRRGetOutputInfo = NULL;
+    X11_XRRGetCrtcInfo = NULL;
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "Message";
+    CHECK(ShowBox(&data, NULL, steps));
+
+    /* Centered on the whole screen */
+    display = X11_XOpenDisplay(NULL);
+    REQUIRE(display != NULL);
+    CHECK_INT(box_rect.x, (DisplayWidth(display, DefaultScreen(display)) - box_rect.w) / 2);
+    CHECK_INT(box_rect.y, (DisplayHeight(display, DefaultScreen(display)) - box_rect.h) / 3);
+    X11_XCloseDisplay(display);
+#else
+    SKIP("SDL was built without XRandR");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
     { "fribidi_frees_buffers", fribidi_frees_buffers },
+    { "no_xrandr_library", no_xrandr_library },
     { NULL, NULL }
 };
 

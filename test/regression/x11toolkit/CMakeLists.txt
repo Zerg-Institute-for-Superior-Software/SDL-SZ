@@ -8,4 +8,5 @@ add_sdl_regression_test(x11toolkit
         tab_without_default_button
         fribidi_invalid_utf8
         fribidi_frees_buffers
+        no_xrandr_library
 )
