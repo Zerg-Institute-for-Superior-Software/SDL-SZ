@@ -1617,6 +1617,9 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
 
             ++fmt;
             if (*fmt == '%') {
+                while (SDL_isspace((unsigned char)*text)) {
+                    ++text;
+                }
                 if (*text == '%') {
                     ++text;
                     ++fmt;

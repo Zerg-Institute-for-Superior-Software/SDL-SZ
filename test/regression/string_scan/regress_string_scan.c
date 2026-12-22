@@ -706,6 +706,29 @@ static void white_space_is_text(void)
     CHECK_INT(size_length, 2);
 }
 
+static void white_space_before_percent(void)
+{
+    int number = -1, length = -1;
+    char c = '~';
+
+    CHECK_INT(scan("50 %", "%d%%%n", &number, &length), 1);
+    CHECK_INT(number, 50);
+    CHECK_INT(length, 4);
+    CHECK_INT(scan("\t\n%x", "%%%c", &c), 1);
+    CHECK_INT(c, 'x');
+    CHECK_INT(scan("7%", "%d%%%n", &number, &length), 1);
+    CHECK_INT(number, 7);
+    CHECK_INT(length, 2);
+
+    length = -1;
+    CHECK_INT(scan("8 x", "%d%%%n", &number, &length), 1);
+    CHECK_INT(number, 8);
+    CHECK_INT(length, -1);
+    CHECK_INT(scan("  x", "%%%d", &number), 0);
+    CHECK_INT(scan("  ", "%%%d", &number), -1);
+    CHECK_INT(number, 8);
+}
+
 static void base_after_plus_sign(void)
 {
     static const struct
@@ -746,6 +769,7 @@ static const RegressionCase cases[] = {
     { "unknown_conversion", unknown_conversion },
     { "bracket_in_set", bracket_in_set },
     { "white_space_is_text", white_space_is_text },
+    { "white_space_before_percent", white_space_before_percent },
     { "base_after_plus_sign", base_after_plus_sign },
     { NULL, NULL }
 };
