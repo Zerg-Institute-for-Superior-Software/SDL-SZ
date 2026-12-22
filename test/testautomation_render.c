@@ -4814,6 +4814,44 @@ static int SDLCALL render_testBlend16BitFormats(void *arg)
     return result;
 }
 
+static bool SDLCALL drawBlendedHorizontalLine(SDL_Renderer *target)
+{
+    return SDL_RenderLine(target, 8.0f, 16.0f, 24.0f, 16.0f);
+}
+
+static bool SDLCALL drawBlendedVerticalLine(SDL_Renderer *target)
+{
+    return SDL_RenderLine(target, 16.0f, 8.0f, 16.0f, 24.0f);
+}
+
+static bool SDLCALL drawBlendedDiagonalLine(SDL_Renderer *target)
+{
+    return SDL_RenderLine(target, 8.0f, 8.0f, 24.0f, 24.0f);
+}
+
+static bool SDLCALL drawBlendedSlopedLine(SDL_Renderer *target)
+{
+    return SDL_RenderLine(target, 16.0f, 16.0f, 28.0f, 21.0f);
+}
+
+/**
+ * Tests lines with blend modes on 16-bit formats
+ */
+static int SDLCALL render_testBlendLines16BitFormats(void *arg)
+{
+    int result = checkBlendingOn16BitFormats(drawBlendedHorizontalLine, "a horizontal line");
+    if (result == TEST_COMPLETED) {
+        result = checkBlendingOn16BitFormats(drawBlendedVerticalLine, "a vertical line");
+    }
+    if (result == TEST_COMPLETED) {
+        result = checkBlendingOn16BitFormats(drawBlendedDiagonalLine, "a diagonal line");
+    }
+    if (result == TEST_COMPLETED) {
+        result = checkBlendingOn16BitFormats(drawBlendedSlopedLine, "a sloped line");
+    }
+    return result;
+}
+
 /**
  * Tests software renderer functionality
  */
@@ -5063,6 +5101,10 @@ static const SDLTest_TestCaseReference renderTestBlend16BitFormats = {
     render_testBlend16BitFormats, "render_testBlend16BitFormats", "Tests rectangles and points with blend modes on 16-bit formats", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestBlendLines16BitFormats = {
+    render_testBlendLines16BitFormats, "render_testBlendLines16BitFormats", "Tests lines with blend modes on 16-bit formats", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5117,6 +5159,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareSetOutputWithTarget,
     &renderTestRotatedBlendModeNone,
     &renderTestBlend16BitFormats,
+    &renderTestBlendLines16BitFormats,
     &renderTestSoftware,
     NULL
 };
