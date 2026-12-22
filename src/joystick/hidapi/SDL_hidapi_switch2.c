@@ -1519,7 +1519,7 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             break;
         }
 
-        Uint32 sensor_timestamp = (Uint32) (data[0x2b] | (data[0x2c] << 8U) | (data[0x2d] << 16U) | (data[0x2e] << 24U));
+        Uint32 sensor_timestamp = data[0x2b] | (data[0x2c] << 8U) | (data[0x2d] << 16U) | ((Uint32) data[0x2e] << 24U);
         if (sensor_timestamp) {
             if (ctx->last_sensor_timestamp) {
                 ctx->sensor_ticks += (Uint32)(sensor_timestamp - ctx->last_sensor_timestamp);
@@ -1536,7 +1536,7 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             } else if (ctx->sample_count == 100) {
                 // Calculate timestamp coefficient
                 // Timestamp are normally microseconds but sometimes it's something else for no apparent reason
-                Uint64 coeff = 1000 * (sensor_timestamp - ctx->first_sensor_timestamp) / (ctx->sample_count * 4);
+                Uint64 coeff = 1000 * (Uint64)(sensor_timestamp - ctx->first_sensor_timestamp) / (ctx->sample_count * 4);
                 if ((coeff + 100000) / 200000 == 5) {
                     // Within 10% of 1000
                     ctx->sensor_ts_coeff = 10000;
@@ -1564,7 +1564,7 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             }
         }
         if (ctx->sensors_enabled && sensor_timestamp && ctx->sensors_ready) {
-            sensor_timestamp_ns = sensor_timestamp * ctx->sensor_ts_coeff / 10;
+            sensor_timestamp_ns = ctx->sensor_ticks * ctx->sensor_ts_coeff / 10;
             const float accel_scale = SDL_STANDARD_GRAVITY * 8.f / INT16_MAX;
 
             accel_data[0] = (Sint16)(data[0x31] | (data[0x32] << 8)) * accel_scale;

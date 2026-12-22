@@ -174,11 +174,13 @@ static void SetStick(int x, int y, Uint8 *stick)
 
 void FakeSwitch2_SendReport(FakeSwitch2 *controller)
 {
+    const Uint32 clock = SDL_Swap32LE(controller->clock);
     Uint8 report[64] = { 0 };
 
     report[0] = controller->report_format;
     switch (controller->report_format) {
     case FAKESWITCH2_REPORT_UNIFIED:
+        SDL_memcpy(&report[0x2B], &clock, sizeof(clock));
         if (controller->hid.product_id == FAKESWITCH2_JOYCON_RIGHT) {
             SetStick(2048, 2048, &report[11]);
             SetStick(controller->stick_x, controller->stick_y, &report[14]);

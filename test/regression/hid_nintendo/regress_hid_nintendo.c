@@ -708,6 +708,55 @@ static void switch2_joycon_right_stick(void)
     SDL_CloseGamepad(gamepad);
 }
 
+/* The controller sends a report every 4 ms, and its clock usually counts microseconds */
+static void CheckSensorTimestamps(Uint32 clock_ticks_per_report)
+{
+    static FakeSwitch2 pro;
+    SDL_Gamepad *gamepad;
+    SDL_Event event;
+    Uint64 timestamp = 0;
+    int i, num_events = 0, num_wrong = 0;
+
+    SDL_zero(pro);
+    FakeSwitch2_Plug(&pro, FAKESWITCH2_PRO);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+
+    /* The clock has 32 bits, so it starts again after some time. Here this happens after 200 reports. */
+    pro.report_format = FAKESWITCH2_REPORT_UNIFIED;
+    pro.clock = 0u - 200 * clock_ticks_per_report + 1000;
+    for (i = 0; i < 300; ++i) {
+        FakeSwitch2_SendReport(&pro);
+        SDL_UpdateGamepads();
+        while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_GAMEPAD_SENSOR_UPDATE, SDL_EVENT_GAMEPAD_SENSOR_UPDATE) == 1) {
+            if (num_events > 0 && event.gsensor.sensor_timestamp - timestamp != SDL_MS_TO_NS(4)) {
+                if (num_wrong == 0) {
+                    SDL_Log("The time goes from %" SDL_PRIu64 " to %" SDL_PRIu64, timestamp, event.gsensor.sensor_timestamp);
+                }
+                ++num_wrong;
+            }
+            timestamp = event.gsensor.sensor_timestamp;
+            ++num_events;
+        }
+        pro.clock += clock_ticks_per_report;
+    }
+    CHECK_INT(num_wrong, 0);
+    /* The driver needs about 100 reports to measure the speed of the clock */
+    CHECK(num_events > 150);
+
+    SDL_CloseGamepad(gamepad);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    FakeHid_Unplug(&pro.hid);
+}
+
+static void switch2_sensor_timestamps(void)
+{
+    CheckSensorTimestamps(4000);
+    /* The clock of some controllers has another unit */
+    CheckSensorTimestamps(50000);
+}
+
 #define SWITCH2_CASE(name) { #name, name }
 #else
 static void NoLibUSB(void)
@@ -859,6 +908,7 @@ static const RegressionCase cases[] = {
     SWITCH2_CASE(switch2_player_led_hint),
     SWITCH2_CASE(switch2_gyro_speed),
     SWITCH2_CASE(switch2_joycon_right_stick),
+    SWITCH2_CASE(switch2_sensor_timestamps),
     { "wii_change_extension", wii_change_extension },
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },

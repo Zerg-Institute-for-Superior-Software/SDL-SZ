@@ -19,6 +19,7 @@ add_sdl_regression_test(hid_nintendo
         switch2_player_led_hint
         switch2_gyro_speed
         switch2_joycon_right_stick
+        switch2_sensor_timestamps
         wii_change_extension
         wii_idle_before_opening
         wii_interrupted_connection
