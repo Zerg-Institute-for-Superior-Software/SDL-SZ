@@ -977,6 +977,8 @@ typedef struct VulkanCommandBuffer
     VulkanComputePipeline *currentComputePipeline;
     VulkanGraphicsPipeline *currentGraphicsPipeline;
 
+    bool renderPassBegun; // false during a render pass that could not be created
+
     // Keep track of resources transitioned away from their default state to barrier them on pass end
 
     VulkanTextureSubresource *colorAttachmentSubresources[MAX_COLOR_TARGET_BINDINGS];
@@ -3975,6 +3977,22 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
         descriptorSetLayout->uniformBufferCount;
     descriptorPoolInfo.pPoolSizes = descriptorPoolSizes;
 
+    VkDescriptorPool *descriptorPools = SDL_realloc(
+        descriptorSetPool->descriptorPools,
+        sizeof(VkDescriptorPool) * (descriptorSetPool->poolCount + 1));
+    if (!descriptorPools) {
+        return false;
+    }
+    descriptorSetPool->descriptorPools = descriptorPools;
+
+    VkDescriptorSet *descriptorSets = SDL_realloc(
+        descriptorSetPool->descriptorSets,
+        sizeof(VkDescriptorSet) * (descriptorSetPool->poolCount + 1) * DESCRIPTOR_POOL_SIZE);
+    if (!descriptorSets) {
+        return false;
+    }
+    descriptorSetPool->descriptorSets = descriptorSets;
+
     vulkanResult = renderer->vkCreateDescriptorPool(
         renderer->logicalDevice,
         &descriptorPoolInfo,
@@ -3983,26 +4001,21 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
 
     CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateDescriptorPool, false);
 
-    descriptorSetPool->poolCount += 1;
-    descriptorSetPool->descriptorPools = SDL_realloc(
-        descriptorSetPool->descriptorPools,
-        sizeof(VkDescriptorPool) * descriptorSetPool->poolCount);
-
-    descriptorSetPool->descriptorPools[descriptorSetPool->poolCount - 1] = pool;
-
-    descriptorSetPool->descriptorSets = SDL_realloc(
-        descriptorSetPool->descriptorSets,
-        sizeof(VkDescriptorSet) * descriptorSetPool->poolCount * DESCRIPTOR_POOL_SIZE);
-
     if (!VULKAN_INTERNAL_AllocateDescriptorSets(
         renderer,
         pool,
         descriptorSetLayout->descriptorSetLayout,
         DESCRIPTOR_POOL_SIZE,
         &descriptorSetPool->descriptorSets[descriptorSetPool->descriptorSetCount])) {
+        renderer->vkDestroyDescriptorPool(
+            renderer->logicalDevice,
+            pool,
+            NULL);
         return false;
     }
 
+    descriptorSetPool->descriptorPools[descriptorSetPool->poolCount] = pool;
+    descriptorSetPool->poolCount += 1;
     descriptorSetPool->descriptorSetCount += DESCRIPTOR_POOL_SIZE;
 
     return true;
@@ -5383,9 +5396,13 @@ static VkDescriptorSet VULKAN_INTERNAL_FetchDescriptorSet(
 {
     // Grow the pool to meet the descriptor set layout ID
     if (descriptorSetLayout->ID >= vulkanCommandBuffer->descriptorSetCache->poolCount) {
-        vulkanCommandBuffer->descriptorSetCache->pools = SDL_realloc(
+        DescriptorSetPool *pools = SDL_realloc(
             vulkanCommandBuffer->descriptorSetCache->pools,
             sizeof(DescriptorSetPool) * (descriptorSetLayout->ID + 1));
+        if (!pools) {
+            return VK_NULL_HANDLE;
+        }
+        vulkanCommandBuffer->descriptorSetCache->pools = pools;
 
         for (Uint32 i = vulkanCommandBuffer->descriptorSetCache->poolCount; i < descriptorSetLayout->ID + 1; i += 1) {
             SDL_zero(vulkanCommandBuffer->descriptorSetCache->pools[i]);
@@ -5412,7 +5429,7 @@ static VkDescriptorSet VULKAN_INTERNAL_FetchDescriptorSet(
     return descriptorSet;
 }
 
-// Returns false if a uniform buffer is missing because it couldn't be created
+// Returns false if something that is needed for it couldn't be created
 static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
     VulkanRenderer *renderer,
     VulkanCommandBuffer *commandBuffer)
@@ -5433,6 +5450,10 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
     Uint32 bufferInfoCount = 0;
     Uint32 imageInfoCount = 0;
     Uint32 dynamicOffsetCount = 0;
+
+    if (!commandBuffer->renderPassBegun) {
+        return false;
+    }
 
     if (
         !commandBuffer->needVertexBufferBind &&
@@ -5478,6 +5499,10 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+
+        if (commandBuffer->vertexResourceDescriptorSet == VK_NULL_HANDLE) {
+            return false;
+        }
 
         Uint32 bindingIndex = 0;
 
@@ -5600,8 +5625,6 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             bufferInfoCount += 1;
             bindingIndex += 1;
         }
-
-        commandBuffer->needNewVertexResourceDescriptorSet = false;
     }
 
     if (commandBuffer->needNewVertexUniformDescriptorSet) {
@@ -5611,6 +5634,10 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+
+        if (commandBuffer->vertexUniformDescriptorSet == VK_NULL_HANDLE) {
+            return false;
+        }
 
         for (Uint32 i = 0; i < resourceLayout->numVertexUniformBuffers; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -5634,8 +5661,6 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             writeCount += 1;
             bufferInfoCount += 1;
         }
-
-        commandBuffer->needNewVertexUniformDescriptorSet = false;
     }
 
     for (Uint32 i = 0; i < resourceLayout->numVertexUniformBuffers; i += 1) {
@@ -5650,6 +5675,10 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+
+        if (commandBuffer->fragmentResourceDescriptorSet == VK_NULL_HANDLE) {
+            return false;
+        }
 
         Uint32 bindingIndex = 0;
 
@@ -5772,8 +5801,6 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             bufferInfoCount += 1;
             bindingIndex += 1;
         }
-
-        commandBuffer->needNewFragmentResourceDescriptorSet = false;
     }
 
     if (commandBuffer->needNewFragmentUniformDescriptorSet) {
@@ -5783,6 +5810,10 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+
+        if (commandBuffer->fragmentUniformDescriptorSet == VK_NULL_HANDLE) {
+            return false;
+        }
 
         for (Uint32 i = 0; i < resourceLayout->numFragmentUniformBuffers; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -5806,8 +5837,6 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             writeCount += 1;
             bufferInfoCount += 1;
         }
-
-        commandBuffer->needNewFragmentUniformDescriptorSet = false;
     }
 
     for (Uint32 i = 0; i < resourceLayout->numFragmentUniformBuffers; i += 1) {
@@ -5838,7 +5867,11 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
         dynamicOffsetCount,
         dynamicOffsets);
 
+    commandBuffer->needNewVertexResourceDescriptorSet = false;
+    commandBuffer->needNewVertexUniformDescriptorSet = false;
     commandBuffer->needNewVertexUniformOffsets = false;
+    commandBuffer->needNewFragmentResourceDescriptorSet = false;
+    commandBuffer->needNewFragmentUniformDescriptorSet = false;
     commandBuffer->needNewFragmentUniformOffsets = false;
 
     return true;
@@ -7771,15 +7804,29 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
 
     // Have to malloc the key to store it in the hashtable
     RenderPassHashTableKey *allocedKey = SDL_malloc(sizeof(RenderPassHashTableKey));
-    SDL_memcpy(allocedKey, &key, sizeof(RenderPassHashTableKey));
+    if (allocedKey != NULL) {
+        SDL_memcpy(allocedKey, &key, sizeof(RenderPassHashTableKey));
+    }
 
     renderPassWrapper = SDL_malloc(sizeof(VulkanRenderPassHashTableValue));
-    renderPassWrapper->handle = renderPassHandle;
+    if (renderPassWrapper != NULL) {
+        renderPassWrapper->handle = renderPassHandle;
+    }
 
-    SDL_InsertIntoHashTable(
-        renderer->renderPassHashTable,
-        (const void *)allocedKey,
-        (const void *)renderPassWrapper, true);
+    if (allocedKey == NULL ||
+        renderPassWrapper == NULL ||
+        !SDL_InsertIntoHashTable(
+            renderer->renderPassHashTable,
+            (const void *)allocedKey,
+            (const void *)renderPassWrapper, true)) {
+        SDL_free(allocedKey);
+        SDL_free(renderPassWrapper);
+        renderer->vkDestroyRenderPass(
+            renderer->logicalDevice,
+            renderPassHandle,
+            NULL);
+        renderPassHandle = VK_NULL_HANDLE;
+    }
 
     SDL_UnlockMutex(renderer->renderPassFetchLock);
 
@@ -7858,6 +7905,10 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
     }
 
     vulkanFramebuffer = SDL_malloc(sizeof(VulkanFramebuffer));
+    if (vulkanFramebuffer == NULL) {
+        SDL_UnlockMutex(renderer->framebufferFetchLock);
+        return NULL;
+    }
 
     SDL_SetAtomicInt(&vulkanFramebuffer->referenceCount, 0);
 
@@ -7919,12 +7970,19 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
     if (result == VK_SUCCESS) {
         // Have to malloc the key to store it in the hashtable
         FramebufferHashTableKey *allocedKey = SDL_malloc(sizeof(FramebufferHashTableKey));
-        SDL_memcpy(allocedKey, &key, sizeof(FramebufferHashTableKey));
+        if (allocedKey != NULL) {
+            SDL_memcpy(allocedKey, &key, sizeof(FramebufferHashTableKey));
+        }
 
-        SDL_InsertIntoHashTable(
-            renderer->framebufferHashTable,
-            (const void *)allocedKey,
-            (const void *)vulkanFramebuffer, true);
+        if (allocedKey == NULL ||
+            !SDL_InsertIntoHashTable(
+                renderer->framebufferHashTable,
+                (const void *)allocedKey,
+                (const void *)vulkanFramebuffer, true)) {
+            SDL_free(allocedKey);
+            VULKAN_INTERNAL_DestroyFramebuffer(renderer, vulkanFramebuffer);
+            vulkanFramebuffer = NULL;
+        }
 
     } else {
         SDL_free(vulkanFramebuffer);
@@ -8656,6 +8714,8 @@ static void VULKAN_BeginRenderPass(
         &renderPassBeginInfo,
         VK_SUBPASS_CONTENTS_INLINE);
 
+    vulkanCommandBuffer->renderPassBegun = true;
+
     SDL_stack_free(clearValues);
 
     // Set sensible default states
@@ -8874,8 +8934,11 @@ static void VULKAN_EndRenderPass(
             1);
     }
 
-    renderer->vkCmdEndRenderPass(
-        vulkanCommandBuffer->commandBuffer);
+    if (vulkanCommandBuffer->renderPassBegun) {
+        renderer->vkCmdEndRenderPass(
+            vulkanCommandBuffer->commandBuffer);
+        vulkanCommandBuffer->renderPassBegun = false;
+    }
 
     // Copy occlusion query results
 
@@ -9305,7 +9368,7 @@ static void VULKAN_PushComputeUniformData(
         length);
 }
 
-// Returns false if a uniform buffer is missing because it couldn't be created
+// Returns false if something that is needed for it couldn't be created
 static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
     VulkanRenderer *renderer,
     VulkanCommandBuffer *commandBuffer)
@@ -9351,6 +9414,10 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+
+        if (commandBuffer->computeReadOnlyDescriptorSet == VK_NULL_HANDLE) {
+            return false;
+        }
 
         for (Uint32 i = 0; i < resourceLayout->numSamplers; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -9420,8 +9487,6 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
             writeCount += 1;
             bufferInfoCount += 1;
         }
-
-        commandBuffer->needNewComputeReadOnlyDescriptorSet = false;
     }
 
     if (commandBuffer->needNewComputeReadWriteDescriptorSet) {
@@ -9431,6 +9496,10 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+
+        if (commandBuffer->computeReadWriteDescriptorSet == VK_NULL_HANDLE) {
+            return false;
+        }
 
         for (Uint32 i = 0; i < resourceLayout->numReadWriteStorageTextures; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -9477,8 +9546,6 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
             writeCount += 1;
             bufferInfoCount += 1;
         }
-
-        commandBuffer->needNewComputeReadWriteDescriptorSet = false;
     }
 
     if (commandBuffer->needNewComputeUniformDescriptorSet) {
@@ -9488,6 +9555,10 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+
+        if (commandBuffer->computeUniformDescriptorSet == VK_NULL_HANDLE) {
+            return false;
+        }
 
 
         for (Uint32 i = 0; i < resourceLayout->numUniformBuffers; i += 1) {
@@ -9512,8 +9583,6 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
             writeCount += 1;
             bufferInfoCount += 1;
         }
-
-        commandBuffer->needNewComputeUniformDescriptorSet = false;
     }
 
     for (Uint32 i = 0; i < resourceLayout->numUniformBuffers; i += 1) {
@@ -9543,6 +9612,9 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
         dynamicOffsetCount,
         dynamicOffsets);
 
+    commandBuffer->needNewComputeReadOnlyDescriptorSet = false;
+    commandBuffer->needNewComputeReadWriteDescriptorSet = false;
+    commandBuffer->needNewComputeUniformDescriptorSet = false;
     commandBuffer->needNewComputeUniformOffsets = false;
 
     return true;
@@ -10847,6 +10919,7 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
 
     commandBuffer->currentComputePipeline = NULL;
     commandBuffer->currentGraphicsPipeline = NULL;
+    commandBuffer->renderPassBegun = false;
 
     SDL_zeroa(commandBuffer->colorAttachmentSubresources);
     SDL_zeroa(commandBuffer->resolveAttachmentSubresources);

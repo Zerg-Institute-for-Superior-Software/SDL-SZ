@@ -1413,6 +1413,108 @@ static void out_of_memory_pipelines(void)
     UninstallFailingAllocator();
 }
 
+/* Draws and dispatches in a new device, which has no render pass, framebuffer and descriptor sets yet */
+static void DrawInNewDevice(SDL_GPUDevice *unused)
+{
+    const int count = allocations_left;
+    const char *failing_function = fake.failing_function;
+    SDL_GPUComputePipelineCreateInfo bindings;
+    SDL_GPUDevice *device;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUComputePipeline *compute_pipeline;
+    SDL_GPUTexture *texture;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPURenderPass *render_pass;
+    SDL_GPUComputePass *compute_pass;
+    int i, draws, dispatches;
+
+    (void)unused;
+    allocations_left = -1;
+    fake.failing_function = NULL;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    pipeline = CreatePipelineWithUniforms(device);
+    SDL_zero(bindings);
+    bindings.num_uniform_buffers = 1;
+    compute_pipeline = CreateComputePipeline(device, &bindings);
+    texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(pipeline != NULL && compute_pipeline != NULL && texture != NULL && command_buffer != NULL);
+
+    draws = fake.num_draws;
+    dispatches = fake.num_dispatches;
+    SDL_ClearError();
+    allocations_left = count;
+    fake.failing_function = failing_function;
+
+    render_pass = BeginRenderPass(command_buffer, texture);
+    SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
+    for (i = 0; i < 3; ++i) {
+        SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+    }
+    SDL_EndGPURenderPass(render_pass);
+
+    compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputePipeline(compute_pass, compute_pipeline);
+    for (i = 0; i < 3; ++i) {
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    }
+    SDL_EndGPUComputePass(compute_pass);
+
+    allocations_left = -1;
+    fake.failing_function = NULL;
+    if (*SDL_GetError() == '\0') {
+        CHECK_INT(fake.num_draws, draws + 3);
+        CHECK_INT(fake.num_dispatches, dispatches + 3);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+
+    /* The next frame is complete */
+    draws = fake.num_draws;
+    dispatches = fake.num_dispatches;
+    DrawAndDispatch(device, pipeline, compute_pipeline, texture);
+    CHECK_INT(fake.num_draws, draws + 1);
+    CHECK_INT(fake.num_dispatches, dispatches + 1);
+
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+}
+
+static void out_of_memory_draw(void)
+{
+    InstallFailingAllocator();
+    FakeVulkan_Init();
+    RunOutOfMemory(DrawInNewDevice, NULL);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
+/* The same if it is not SDL but the driver that has no memory */
+static void vulkan_errors_during_draw(void)
+{
+    static const char *functions[] = { "vkCreateRenderPass", "vkCreateFramebuffer", "vkCreateDescriptorPool", "vkAllocateDescriptorSets" };
+    int i, after;
+
+    allocations_left = -1;
+    FakeVulkan_Init();
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        for (after = 0; after < 7; ++after) { /* there are 7 descriptor sets */
+            fake.failing_function = functions[i];
+            fake.failing_after = after;
+            DrawInNewDevice(NULL);
+            if (after == 0) {
+                CHECK(SDL_strstr(SDL_GetError(), functions[i]) != NULL);
+            }
+        }
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1434,6 +1536,8 @@ static const RegressionCase cases[] = {
     { "out_of_memory_command_buffers", out_of_memory_command_buffers },
     { "out_of_memory_textures", out_of_memory_textures },
     { "out_of_memory_pipelines", out_of_memory_pipelines },
+    { "out_of_memory_draw", out_of_memory_draw },
+    { "vulkan_errors_during_draw", vulkan_errors_during_draw },
     { NULL, NULL }
 };
 

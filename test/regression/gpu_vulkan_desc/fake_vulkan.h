@@ -70,6 +70,7 @@ static struct
     int num_draws;
     int num_dispatches;
     int libraries_loaded;
+    bool in_render_pass;
     FakeObject *framebuffer;   /* of the last render pass */
     FakeObject *pipeline;      /* bound to the command buffer */
     FakeObject *bound_sets[4]; /* bound to the command buffer */
@@ -465,6 +466,24 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkResetCommandBuffer(VkCommandBuffer 
     return VK_SUCCESS;
 }
 
+/* A draw or a dispatch uses all descriptors of the sets that are bound */
+static void FakeUseSets(Uint32 num_sets)
+{
+    Uint32 i, j;
+    for (i = 0; i < num_sets; ++i) {
+        const FakeObject *set = fake.bound_sets[i];
+        if (!set) {
+            FakeError("a descriptor set is missing");
+            continue;
+        }
+        for (j = 0; j < set->num_bindings; ++j) {
+            if (!set->buffer_infos[j].buffer && !set->image_infos[j].imageView) {
+                FakeError("a descriptor has never been written");
+            }
+        }
+    }
+}
+
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBeginRenderPass(VkCommandBuffer command_buffer, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
 {
     const FakeObject *render_pass = FakeFind(VK_OBJECT_TYPE_RENDER_PASS, FAKE_HANDLE(info->renderPass));
@@ -472,10 +491,15 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBeginRenderPass(VkCommandBuffer comm
     if (render_pass && fake.framebuffer && render_pass->num_attachments != fake.framebuffer->num_attachments) {
         FakeError("the framebuffer doesn't have the attachments of the render pass");
     }
+    fake.in_render_pass = true;
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdEndRenderPass(VkCommandBuffer command_buffer)
 {
+    if (!fake.in_render_pass) {
+        FakeError("a render pass ends that hasn't begun");
+    }
+    fake.in_render_pass = false;
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBindPipeline(VkCommandBuffer command_buffer, VkPipelineBindPoint bind_point, VkPipeline pipeline)
@@ -485,11 +509,16 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBindPipeline(VkCommandBuffer command
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdDraw(VkCommandBuffer command_buffer, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance)
 {
+    if (!fake.in_render_pass) {
+        FakeError("a draw is outside of a render pass");
+    }
+    FakeUseSets(4);
     ++fake.num_draws;
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdDispatch(VkCommandBuffer command_buffer, uint32_t x, uint32_t y, uint32_t z)
 {
+    FakeUseSets(3);
     ++fake.num_dispatches;
 }
 

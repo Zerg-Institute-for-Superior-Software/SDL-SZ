@@ -21,4 +21,6 @@ add_sdl_regression_test(gpu_vulkan_desc
         out_of_memory_command_buffers
         out_of_memory_textures
         out_of_memory_pipelines
+        out_of_memory_draw
+        vulkan_errors_during_draw
 )
