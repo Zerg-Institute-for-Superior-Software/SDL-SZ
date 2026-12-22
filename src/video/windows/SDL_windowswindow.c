@@ -2440,17 +2440,17 @@ bool WIN_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool foc
         HWND hwnd = data->hwnd;
         const LONG style = GetWindowLong(hwnd, GWL_EXSTYLE);
 
-        SDL_assert(style != 0);
-
+        // SetWindowLong() returns the previous style, which can legitimately be 0
+        SetLastError(0);
         if (focusable) {
             if (style & WS_EX_NOACTIVATE) {
-                if (SetWindowLong(hwnd, GWL_EXSTYLE, style & ~WS_EX_NOACTIVATE) == 0) {
+                if (SetWindowLong(hwnd, GWL_EXSTYLE, style & ~WS_EX_NOACTIVATE) == 0 && GetLastError() != 0) {
                     return WIN_SetError("SetWindowLong()");
                 }
             }
         } else {
             if (!(style & WS_EX_NOACTIVATE)) {
-                if (SetWindowLong(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE) == 0) {
+                if (SetWindowLong(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE) == 0 && GetLastError() != 0) {
                     return WIN_SetError("SetWindowLong()");
                 }
             }

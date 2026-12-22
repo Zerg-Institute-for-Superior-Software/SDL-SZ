@@ -1075,6 +1075,45 @@ static void two_modal_windows(void)
     SDL_Quit();
 }
 
+static void focusable_external_window(void)
+{
+    WNDCLASSW wc;
+    SDL_PropertiesID props;
+    SDL_Window *window;
+    HWND hwnd;
+
+    SDL_zero(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"external window";
+    REQUIRE(RegisterClassW(&wc));
+    hwnd = CreateWindowExW(0, wc.lpszClassName, L"", WS_POPUP, 0, 0, 200, 100, NULL, NULL, wc.hInstance, NULL);
+    REQUIRE(hwnd != NULL);
+
+    InitVideo();
+    props = SDL_CreateProperties();
+    CHECK(SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, hwnd));
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(window != NULL);
+
+    /* A window without any extended styles is fine */
+    SetWindowLongW(hwnd, GWL_EXSTYLE, 0);
+    REQUIRE(GetWindowLongW(hwnd, GWL_EXSTYLE) == 0);
+    CHECK(SDL_SetWindowFocusable(window, true));
+    CHECK_INT(GetWindowLongW(hwnd, GWL_EXSTYLE), 0);
+    CHECK(SDL_SetWindowFocusable(window, false));
+    CHECK_INT(GetWindowLongW(hwnd, GWL_EXSTYLE), WS_EX_NOACTIVATE);
+    CHECK(SDL_SetWindowFocusable(window, true));
+    CHECK_INT(GetWindowLongW(hwnd, GWL_EXSTYLE), 0);
+
+    /* A window that doesn't exist anymore is not */
+    DestroyWindow(hwnd);
+    CHECK(!SDL_SetWindowFocusable(window, false));
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1088,6 +1127,7 @@ static const RegressionCase cases[] = {
     { "drop_releases_formats", drop_releases_formats },
     { "drop_out_of_memory", drop_out_of_memory },
     { "two_modal_windows", two_modal_windows },
+    { "focusable_external_window", focusable_external_window },
     { NULL, NULL }
 };
 
