@@ -21,6 +21,17 @@
 #include "fakedos.h"
 
 #include "../../../src/core/dos/SDL_dos_scheduler.c"
+
+/* This locks the list of valid objects, so other threads can run if one of them has locked it */
+static bool wait_for_object_list = false;
+#define SDL_SetObjectValid(object, type, valid)  \
+    do {                                         \
+        SDL_SetObjectValid(object, type, valid); \
+        if (wait_for_object_list) {              \
+            DOS_Yield();                         \
+        }                                        \
+    } while (0)
+
 #include "../../../src/thread/SDL_thread.c"
 #include "../../../src/thread/dos/SDL_sysmutex.c"
 #include "../../../src/thread/dos/SDL_syssem.c"
@@ -155,10 +166,144 @@ static void thread_id(void)
     SDL_Quit();
 }
 
+/* Counts the allocated stacks, which are recognized by their size */
+#define STACK_SIZE (64 * 1024 + 48)
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static void *stacks[DOS_MAX_THREADS];
+static int stack_count;
+static int finished_count;
+
+static void *SDLCALL stack_malloc(size_t size)
+{
+    void *memory = real_malloc(size);
+    if (memory && size == STACK_SIZE) {
+        REQUIRE(stack_count < SDL_arraysize(stacks));
+        stacks[stack_count++] = memory;
+    }
+    return memory;
+}
+
+static void SDLCALL stack_free(void *memory)
+{
+    int i;
+
+    for (i = 0; memory && i < stack_count; ++i) {
+        if (stacks[i] == memory) {
+            stacks[i] = stacks[--stack_count];
+            break;
+        }
+    }
+    real_free(memory);
+}
+
+static SDL_Thread *create_counted_thread(SDL_ThreadFunction function, void *data)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Thread *thread;
+
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *)function);
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, data);
+    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, STACK_SIZE);
+    thread = SDL_CreateThreadWithProperties(props);
+    REQUIRE(thread != NULL);
+    SDL_DestroyProperties(props);
+    return thread;
+}
+
+static int SDLCALL wait_and_finish(void *data)
+{
+    SDL_WaitSemaphore((SDL_Semaphore *)data);
+    ++finished_count;
+    return 42;
+}
+
+/* Only this thread and the main thread exist when the one that created this has exited */
+static int SDLCALL last_in_chain(void *data)
+{
+    CHECK_INT(stack_count, 1);
+    SDL_SignalSemaphore((SDL_Semaphore *)data);
+    return 0;
+}
+
+static int SDLCALL first_in_chain(void *data)
+{
+    SDL_DetachThread(create_counted_thread(last_in_chain, data));
+    return 0;
+}
+
+static void detached_threads(void)
+{
+    SDL_Semaphore *semaphore;
+    SDL_Thread *thread;
+    int i, status = 0;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(stack_malloc, real_calloc, real_realloc, stack_free));
+    semaphore = SDL_CreateSemaphore(0);
+
+    /* More threads than can exist at the same time */
+    for (i = 0; i < DOS_MAX_THREADS; ++i) {
+        /* Detached before it starts */
+        thread = create_counted_thread(wait_and_finish, semaphore);
+        SDL_DetachThread(thread);
+        DOS_Yield();
+        CHECK_INT(stack_count, 1);
+        SDL_SignalSemaphore(semaphore);
+        DOS_Yield();
+        CHECK_INT(stack_count, 0);
+
+        /* Detached while it's waiting */
+        thread = create_counted_thread(wait_and_finish, semaphore);
+        DOS_Yield();
+        SDL_DetachThread(thread);
+        CHECK_INT(stack_count, 1);
+        SDL_SignalSemaphore(semaphore);
+        DOS_Yield();
+        CHECK_INT(stack_count, 0);
+
+        /* It finishes while it's being detached */
+        thread = create_counted_thread(wait_and_finish, semaphore);
+        SDL_SignalSemaphore(semaphore);
+        wait_for_object_list = true;
+        SDL_DetachThread(thread);
+        wait_for_object_list = false;
+        CHECK_INT(stack_count, 0);
+
+        /* Detached after it finished */
+        thread = create_counted_thread(wait_and_finish, semaphore);
+        SDL_SignalSemaphore(semaphore);
+        DOS_Yield();
+        CHECK_INT(stack_count, 1);
+        SDL_DetachThread(thread);
+        CHECK_INT(stack_count, 0);
+
+        /* Not detached */
+        thread = create_counted_thread(wait_and_finish, semaphore);
+        SDL_SignalSemaphore(semaphore);
+        SDL_WaitThread(thread, &status);
+        CHECK_INT(status, 42);
+        CHECK_INT(stack_count, 0);
+        CHECK_INT(finished_count, (i + 1) * 5);
+    }
+
+    /* The first thread that runs after a detached thread exits is a new one */
+    SDL_DetachThread(create_counted_thread(first_in_chain, semaphore));
+    SDL_WaitSemaphore(semaphore);
+    DOS_Yield();
+    CHECK_INT(stack_count, 0);
+
+    SDL_DestroySemaphore(semaphore);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "tls_keeps_values", tls_keeps_values },
     { "tls_in_all_threads", tls_in_all_threads },
     { "thread_id", thread_id },
+    { "detached_threads", detached_threads },
     { NULL, NULL }
 };
 

@@ -41,6 +41,7 @@
 static DOS_ThreadContext threads[DOS_MAX_THREADS];
 static int current_thread = 0; // Index of currently running thread
 static bool scheduler_initialized = false;
+static int exited_detached_thread = 0; // Detached thread that has just exited and must be destroyed, or 0
 
 // Find the next runnable thread using round-robin scheduling.
 // Returns thread ID, or -1 if no other thread is runnable.
@@ -55,6 +56,17 @@ static int FindNextRunnable(int start)
     return -1; // No other thread is runnable
 }
 
+// Destroy the thread that exited to run this one, if it was detached.
+// It can't do that itself, as it needs its stack until the switch.
+static void DestroyExitedDetachedThread(void)
+{
+    if (exited_detached_thread > 0) {
+        int tid = exited_detached_thread;
+        exited_detached_thread = 0;
+        DOS_DestroyThread(tid);
+    }
+}
+
 // Trampoline function that runs on a new thread's stack.
 // This is jumped to from DOS_Yield when the new thread runs for the first time.
 // We use a global to pass the thread ID since we just switched stacks.
@@ -64,6 +76,8 @@ static void ThreadTrampoline(void)
 {
     int tid = trampoline_thread_id;
     DOS_ThreadContext *ctx = &threads[tid];
+
+    DestroyExitedDetachedThread();
 
     // Run the user's thread function
     int result = ctx->entry_fn(ctx->entry_arg);
@@ -96,6 +110,7 @@ void DOS_SchedulerInit(void)
     _go32_dpmi_lock_data((void *)&current_thread, sizeof(current_thread));
     _go32_dpmi_lock_data((void *)&scheduler_initialized, sizeof(scheduler_initialized));
     _go32_dpmi_lock_data((void *)&trampoline_thread_id, sizeof(trampoline_thread_id));
+    _go32_dpmi_lock_data((void *)&exited_detached_thread, sizeof(exited_detached_thread));
 }
 
 void DOS_SchedulerQuit(void)
@@ -213,7 +228,9 @@ void DOS_Yield(void)
 
         longjmp(threads[next].env, 1);
     }
-    // else: we've been switched back to — just return
+
+    // We've been switched back to
+    DestroyExitedDetachedThread();
 }
 
 void DOS_ExitThread(int status)
@@ -226,6 +243,10 @@ void DOS_ExitThread(int status)
     // Wake up anyone waiting to join this thread
     if (ctx->join_waiter >= 0 && ctx->join_waiter < DOS_MAX_THREADS) {
         DOS_WakeThread(ctx->join_waiter);
+    }
+
+    if (ctx->detached) {
+        exited_detached_thread = current_thread;
     }
 
     // Find another thread to run. We can't return — our stack frame
@@ -276,6 +297,19 @@ int DOS_JoinThread(int thread_id)
     }
 
     return target->exit_status;
+}
+
+void DOS_DetachThread(int thread_id)
+{
+    if (thread_id <= 0 || thread_id >= DOS_MAX_THREADS) {
+        return;
+    }
+
+    if (threads[thread_id].finished) {
+        DOS_DestroyThread(thread_id); // It exited before it was marked as detached
+    } else {
+        threads[thread_id].detached = true;
+    }
 }
 
 int DOS_GetCurrentThreadID(void)

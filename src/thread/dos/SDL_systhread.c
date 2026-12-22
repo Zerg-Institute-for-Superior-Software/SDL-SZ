@@ -74,9 +74,7 @@ void SDL_SYS_WaitThread(SDL_Thread *thread)
 
 void SDL_SYS_DetachThread(SDL_Thread *thread)
 {
-    /* For cooperative threads, detach is a no-op. The thread will clean
-       itself up when it finishes. In practice, SDL's thread code handles
-       the detach lifecycle via atomics in SDL_RunThread. */
+    DOS_DetachThread(thread->handle);
 }
 
 bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)
