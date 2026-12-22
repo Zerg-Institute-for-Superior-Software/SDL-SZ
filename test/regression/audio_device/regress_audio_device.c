@@ -32,12 +32,23 @@ static void SDL_NO_THREAD_SAFETY_ANALYSIS LockMutexWithHook(SDL_Mutex *mutex)
     SDL_LockMutex(mutex);
 }
 
+static SDL_Semaphore *late_wakeup;  /* the next thread that waits for a condition goes on when this gets a signal, so it can be later than others */
+
 static void SDL_NO_THREAD_SAFETY_ANALYSIS WaitConditionWithHook(SDL_Condition *cond, SDL_Mutex *mutex)
 {
+    SDL_Semaphore *wakeup = late_wakeup;
+
+    late_wakeup = NULL;
     if (helper_waits && !SDL_IsMainThread()) {
         SDL_SignalSemaphore(helper_waits);
     }
-    SDL_WaitCondition(cond, mutex);
+    if (wakeup) {
+        SDL_UnlockMutex(mutex);
+        SDL_WaitSemaphore(wakeup);
+        SDL_LockMutex(mutex);
+    } else {
+        SDL_WaitCondition(cond, mutex);
+    }
 }
 
 static bool hash_table_is_full;  /* there is no memory for another item */
@@ -1094,6 +1105,95 @@ static void default_change_during_callback(void)
     }
 }
 
+static Helper open_helper;
+static SDL_Semaphore *open_helper_wakeup;
+static SDL_AudioDeviceID id_to_open;
+static SDL_AudioDeviceID opened_id;
+static bool change_default;
+
+static void OpenDevice(void)
+{
+    opened_id = SDL_OpenAudioDevice(id_to_open, NULL);
+}
+
+static void OpenAndChangeDefaultInHelpers(void)
+{
+    late_wakeup = open_helper_wakeup;
+    StartHelperAndWait(&open_helper, OpenDevice, NULL);
+    CHECK(late_wakeup == NULL);  /* it waits until the other thread is done */
+    if (change_default) {
+        SDL_DestroySemaphore(helper_waits);
+        StartHelperAndWait(&second_helper, ChangeDefaultToHeadphones, NULL);
+    }
+}
+
+/* A thread wants to open the default device, and has to wait because another thread is closing or starting it. Before it can go
+   on, the default device changes. */
+static void default_change_before_open(void)
+{
+    const SDL_AudioSpec low = { SDL_AUDIO_S16, 1, 22050 };
+    const SDL_AudioSpec high = { SDL_AUDIO_F32, 2, 48000 };
+    int i;
+
+    for (i = 0; i < 5; ++i) {
+        SDL_AudioDevice *expected;
+
+        printf("test #%d\n", i);
+        StartAudio();
+        open_helper_wakeup = SDL_CreateSemaphore(0);
+        REQUIRE(open_helper_wakeup != NULL);
+        playback_id = 0;
+        if (i < 4) {
+            playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &low);
+            REQUIRE(playback_id);
+        }
+
+        change_default = (i != 2);
+        id_to_open = (i == 1) ? playback_id : (i == 3) ? speakers->instance_id : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+        expected = (i < 2 || i == 4) ? headphones : speakers;
+
+        if (i == 4) {
+            hardware.on_next_post_open = OpenAndChangeDefaultInHelpers;
+            playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &low);
+            REQUIRE(playback_id);
+            FinishHelper(&second_helper);
+            CheckHardware(playback_id, headphones);
+        } else {
+            hardware.on_next_close = OpenAndChangeDefaultInHelpers;
+        }
+        if (i == 1) {
+            /* it's closed because it needs a better format, so the other thread can still use this ID to open the same device */
+            const SDL_AudioDeviceID second_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &high);
+            REQUIRE(second_id);
+            FinishHelper(&second_helper);
+            CheckHardware(second_id, headphones);
+            CheckHardware(playback_id, headphones);
+        } else if (i != 4) {
+            SDL_CloseAudioDevice(playback_id);
+            if (change_default) {
+                FinishHelper(&second_helper);
+            }
+        }
+        CHECK(hardware.on_next_close == NULL && hardware.on_next_post_open == NULL);
+        SDL_SignalSemaphore(open_helper_wakeup);
+        FinishWaitingHelper(&open_helper);
+
+        REQUIRE(opened_id != 0);
+        CheckHardware(opened_id, expected);
+        CHECK_INT(hardware.num_open, 1);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(headphones));
+
+        /* it's like any other user of the default device, except if it wanted this one */
+        SDL_DefaultAudioDeviceChanged(change_default ? speakers : headphones);
+        CheckHardware(opened_id, (i == 2) ? headphones : speakers);
+        SDL_CloseAudioDevice(opened_id);
+        SDL_Quit();
+        CHECK_INT(hardware.num_open, 0);
+        SDL_DestroySemaphore(open_helper_wakeup);
+    }
+}
+
 /* The hardware is unplugged while a thread waits for it to start. */
 static void unplug_during_post_open(void)
 {
@@ -1631,6 +1731,7 @@ static const RegressionCase cases[] = {
     { "leave_device_during_reopen", leave_device_during_reopen },
     { "default_change_during_post_open", default_change_during_post_open },
     { "default_change_during_callback", default_change_during_callback },
+    { "default_change_before_open", default_change_before_open },
     { "unplug_during_post_open", unplug_during_post_open },
     { "use_in_callback_during_post_open", use_in_callback_during_post_open },
     { "reopen_post_open_fails", reopen_post_open_fails },

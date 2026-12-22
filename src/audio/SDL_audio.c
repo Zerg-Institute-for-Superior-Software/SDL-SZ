@@ -2224,13 +2224,23 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
 
     // this will let you use a logical device to make a new logical device on the parent physical device. Could be useful?
     SDL_AudioDevice *device = NULL;
-    if ((wants_default || SDL_IsAudioDevicePhysical(devid))) {
-        device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
-    } else {
-        SDL_LogicalAudioDevice *logdev = ObtainLogicalAudioDevice(devid, &device);
-        if (logdev) {
-            wants_default = logdev->opened_as_default;  // was the original logical device meant to be a default? Make this one, too.
+    while (true) {
+        if (SDL_IsAudioDevicePhysical(devid)) {  // (this includes the default devices.)
+            device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
+        } else {
+            SDL_LogicalAudioDevice *logdev = ObtainLogicalAudioDevice(devid, &device);
+            if (logdev) {
+                wants_default = logdev->opened_as_default;  // was the original logical device meant to be a default? Make this one, too.
+            }
         }
+
+        if (!device || !IsPhysicalDeviceBusy(device)) {
+            break;
+        }
+
+        // this has to release the lock while it waits, and the default device might change until we get it back. So look again after that.
+        SerializePhysicalDeviceClose(device);
+        ReleaseAudioDevice(device);
     }
 
     SDL_AudioDeviceID result = 0;
