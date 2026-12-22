@@ -1086,6 +1086,50 @@ static int SDLCALL joystick_testAddDefaultMapping(void *arg)
 #endif
 }
 
+/**
+ * Asking for an ID that isn't used yet doesn't change what the next joystick is.
+ *
+ * \sa SDL_IsGamepad
+ */
+static int SDLCALL joystick_testIsGamepadWithUnusedID(void *arg)
+{
+    SDL_JoystickID last_id, device_id, *gamepads;
+    GamepadEvents events;
+    bool is_gamepad, found = false;
+    int i;
+
+    last_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_GAMEPAD);
+    SDLTest_AssertCheck(SDL_IsGamepad(last_id), "The virtual device should be a gamepad");
+    SDL_DetachVirtualJoystick(last_id);
+
+    for (i = 1; i <= 16; ++i) {
+        if (SDL_IsGamepad(last_id + i)) {
+            break;
+        }
+    }
+    SDLTest_AssertCheck(i == 17, "IDs that aren't used should not be gamepads");
+
+    device_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_GAMEPAD);
+    SDLTest_AssertCheck(device_id > last_id && device_id <= last_id + 16, "The next device has ID %" SDL_PRIu32 " (last was %" SDL_PRIu32 ")", device_id, last_id);
+    GetGamepadEvents(device_id, &events);
+    SDLTest_AssertCheck(events.added == 1, "Attaching a gamepad: %d SDL_EVENT_GAMEPAD_ADDED (expected 1)", events.added);
+    is_gamepad = SDL_IsGamepad(device_id);
+    SDLTest_AssertCheck(is_gamepad, "SDL_IsGamepad() -> %d (expected 1)", is_gamepad);
+
+    gamepads = SDL_GetGamepads(NULL);
+    for (i = 0; gamepads && gamepads[i]; ++i) {
+        found = found || (gamepads[i] == device_id);
+    }
+    SDL_free(gamepads);
+    SDLTest_AssertCheck(found, "SDL_GetGamepads() should contain the gamepad");
+
+    SDL_DetachVirtualJoystick(device_id);
+    GetGamepadEvents(device_id, &events);
+    SDLTest_AssertCheck(events.removed == 1, "Detaching a gamepad: %d SDL_EVENT_GAMEPAD_REMOVED (expected 1)", events.removed);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1132,6 +1176,9 @@ static const SDLTest_TestCaseReference joystickTestReloadMappingsEvents = {
 static const SDLTest_TestCaseReference joystickTestAddDefaultMapping = {
     joystick_testAddDefaultMapping, "joystick_testAddDefaultMapping", "Test adding a default mapping while joysticks are connected", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestIsGamepadWithUnusedID = {
+    joystick_testIsGamepadWithUnusedID, "joystick_testIsGamepadWithUnusedID", "Test SDL_IsGamepad() with IDs that aren't used yet", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1149,6 +1196,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestAutomaticMappingAllocationFailure,
     &joystickTestReloadMappingsEvents,
     &joystickTestAddDefaultMapping,
+    &joystickTestIsGamepadWithUnusedID,
     NULL
 };
 

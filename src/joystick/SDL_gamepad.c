@@ -3529,15 +3529,19 @@ bool SDL_IsGamepad(SDL_JoystickID instance_id)
             SDL_FindInHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)instance_id, &value)) {
             result = (bool)(uintptr_t)value;
         } else {
-            if (SDL_PrivateGetGamepadMapping(instance_id, true) != NULL) {
+            const SDL_GUID guid = SDL_GetJoystickGUIDForID(instance_id);
+            const bool connected = !SDL_IsZeroGUID(&guid);
+
+            if (connected && SDL_PrivateGetGamepadMapping(instance_id, true) != NULL) {
                 result = true;
             } else {
                 result = false;
             }
-            if (!s_gamepadInstanceIDs) {
+            // A joystick that is connected later can get an ID that isn't used now
+            if (connected && !s_gamepadInstanceIDs) {
                 s_gamepadInstanceIDs = SDL_CreateHashTable(0, false, SDL_HashID, SDL_KeyMatchID, NULL, NULL);
             }
-            if (s_gamepadInstanceIDs) {
+            if (connected && s_gamepadInstanceIDs) {
                 SDL_InsertIntoHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)instance_id, (void *)(uintptr_t)result, true);
             }
         }
