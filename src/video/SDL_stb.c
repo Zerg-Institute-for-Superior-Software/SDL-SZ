@@ -184,7 +184,7 @@ static void IMG_LoadSTB_IO_skip(void *user, int n)
 static int IMG_LoadSTB_IO_eof(void *user)
 {
     SDL_IOStream *src = (SDL_IOStream*)user;
-    return SDL_GetIOStatus(src) == SDL_IO_STATUS_EOF;
+    return SDL_GetIOStatus(src) != SDL_IO_STATUS_READY;
 }
 
 static SDL_Surface *SDL_LoadSTB_IO(SDL_IOStream *src)

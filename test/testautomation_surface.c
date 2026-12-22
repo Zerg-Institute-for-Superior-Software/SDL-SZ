@@ -4440,6 +4440,118 @@ static int SDLCALL surface_testConvertMJPGOddPitch(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A stream with the first bytes of a file, reading more returns 0 and the given status */
+typedef struct {
+    const Uint8 *data;
+    size_t size;
+    size_t position;
+    SDL_IOStatus end_status;
+} IncompleteStream;
+
+static Sint64 SDLCALL IncompleteStreamSeek(void *userdata, Sint64 offset, SDL_IOWhence whence)
+{
+    IncompleteStream *data = (IncompleteStream *)userdata;
+    if (whence == SDL_IO_SEEK_CUR) {
+        offset += data->position;
+    } else if (whence == SDL_IO_SEEK_END) {
+        offset += data->size;
+    }
+    data->position = (size_t)SDL_clamp(offset, 0, (Sint64)data->size);
+    return data->position;
+}
+
+static size_t SDLCALL IncompleteStreamRead(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    IncompleteStream *data = (IncompleteStream *)userdata;
+    size = SDL_min(size, data->size - data->position);
+    if (size == 0) {
+        *status = data->end_status;
+        return 0;
+    }
+    SDL_memcpy(ptr, data->data + data->position, size);
+    data->position += size;
+    return size;
+}
+
+/* This is used by a thread that may never end */
+static struct {
+    SDL_Semaphore *done;
+    int file_size;
+    SDL_IOStatus end_status;
+    int size;
+    int wrong_results;
+    int without_error;
+} incomplete_jpegs;
+
+static int SDLCALL LoadIncompleteJPEGs(void *arg)
+{
+    static const SDL_IOStatus end_statuses[] = {
+        SDL_IO_STATUS_EOF, SDL_IO_STATUS_ERROR, SDL_IO_STATUS_NOT_READY
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(end_statuses); ++i) {
+        incomplete_jpegs.end_status = end_statuses[i];
+        for (incomplete_jpegs.size = 0; incomplete_jpegs.size <= incomplete_jpegs.file_size; ++incomplete_jpegs.size) {
+            SDL_IOStreamInterface iface;
+            IncompleteStream data;
+            SDL_Surface *surface;
+
+            SDL_INIT_INTERFACE(&iface);
+            iface.seek = IncompleteStreamSeek;
+            iface.read = IncompleteStreamRead;
+            data.data = jpeg_buffer;
+            data.size = incomplete_jpegs.size;
+            data.position = 0;
+            data.end_status = end_statuses[i];
+            surface = SDL_LoadJPG_IO(SDL_OpenIO(&iface, &data), true);
+            if ((surface != NULL) != (incomplete_jpegs.size == incomplete_jpegs.file_size)) {
+                ++incomplete_jpegs.wrong_results;
+            }
+            if (surface == NULL && *SDL_GetError() == '\0') {
+                ++incomplete_jpegs.without_error;
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    if (incomplete_jpegs.done != NULL) {
+        SDL_SignalSemaphore(incomplete_jpegs.done);
+    }
+    return 0;
+}
+
+/**
+ * Tests that loading a JPEG file ends if its stream fails
+ */
+static int SDLCALL surface_testLoadJPGReadError(void *arg)
+{
+    static const JPEGLayout layout = { 24, 24, 3, { 2, 1, 1 }, { 2, 1, 1 } };
+    SDL_Thread *thread = NULL;
+
+    SDL_zero(incomplete_jpegs);
+    incomplete_jpegs.file_size = WriteJPEG(&layout, jpeg_buffer, sizeof(jpeg_buffer));
+    incomplete_jpegs.done = SDL_CreateSemaphore(0);
+    if (incomplete_jpegs.done != NULL) {
+        thread = SDL_CreateThread(LoadIncompleteJPEGs, "LoadJPG", NULL);
+    }
+    if (thread == NULL) {
+        SDLTest_Log("Can't create a thread, an error would block this test: %s", SDL_GetError());
+        LoadIncompleteJPEGs(NULL);
+    } else if (!SDL_WaitSemaphoreTimeout(incomplete_jpegs.done, 10000)) {
+        SDLTest_AssertCheck(false, "SDL_LoadJPG_IO didn't return in time, read %d of %d bytes and then status %d", incomplete_jpegs.size, incomplete_jpegs.file_size, (int)incomplete_jpegs.end_status);
+        SDL_DetachThread(thread);
+        return TEST_COMPLETED;
+    }
+    SDL_WaitThread(thread, NULL);
+    SDL_DestroySemaphore(incomplete_jpegs.done);
+
+    SDLTest_AssertCheck(incomplete_jpegs.wrong_results == 0, "Verify that only the complete file can be loaded, expected: 0 wrong results, got: %d", incomplete_jpegs.wrong_results);
+    SDLTest_AssertCheck(incomplete_jpegs.without_error == 0, "Verify that SDL_LoadJPG_IO sets an error, expected: 0 failed calls without an error, got: %d", incomplete_jpegs.without_error);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests blitting from a zero sized source rectangle
  */
@@ -7267,6 +7379,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertMJPGOddPitch = {
     surface_testConvertMJPGOddPitch, "surface_testConvertMJPGOddPitch", "Tests converting MJPG images to planar formats with an odd pitch.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadJPGReadError = {
+    surface_testLoadJPGReadError, "surface_testLoadJPGReadError", "Tests that loading a JPEG file ends if its stream fails.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7567,6 +7683,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertMJPGWidth,
     &surfaceTestConvertMJPGSubsampling,
     &surfaceTestConvertMJPGOddPitch,
+    &surfaceTestLoadJPGReadError,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
