@@ -4132,6 +4132,14 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
     }
 
     layout = SDL_malloc(sizeof(DescriptorSetLayout));
+    if (layout == NULL) {
+        renderer->vkDestroyDescriptorSetLayout(
+            renderer->logicalDevice,
+            descriptorSetLayout,
+            NULL);
+        SDL_UnlockMutex(renderer->descriptorSetLayoutFetchLock);
+        return NULL;
+    }
     layout->descriptorSetLayout = descriptorSetLayout;
 
     layout->samplerCount = samplerCount;
@@ -4144,12 +4152,23 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
     layout->ID = SDL_AtomicIncRef(&renderer->layoutResourceID);
 
     DescriptorSetLayoutHashTableKey *allocedKey = SDL_malloc(sizeof(DescriptorSetLayoutHashTableKey));
-    SDL_memcpy(allocedKey, &key, sizeof(DescriptorSetLayoutHashTableKey));
+    if (allocedKey != NULL) {
+        SDL_memcpy(allocedKey, &key, sizeof(DescriptorSetLayoutHashTableKey));
+    }
 
-    SDL_InsertIntoHashTable(
-        renderer->descriptorSetLayoutHashTable,
-        (const void *)allocedKey,
-        (const void *)layout, true);
+    if (allocedKey == NULL ||
+        !SDL_InsertIntoHashTable(
+            renderer->descriptorSetLayoutHashTable,
+            (const void *)allocedKey,
+            (const void *)layout, true)) {
+        SDL_free(allocedKey);
+        renderer->vkDestroyDescriptorSetLayout(
+            renderer->logicalDevice,
+            descriptorSetLayout,
+            NULL);
+        SDL_free(layout);
+        layout = NULL;
+    }
 
     SDL_UnlockMutex(renderer->descriptorSetLayoutFetchLock);
     return layout;
@@ -4192,6 +4211,10 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
     VkResult vulkanResult;
 
     pipelineResourceLayout = SDL_calloc(1, sizeof(VulkanGraphicsPipelineResourceLayout));
+    if (pipelineResourceLayout == NULL) {
+        SDL_UnlockMutex(renderer->graphicsPipelineLayoutFetchLock);
+        return NULL;
+    }
 
     pipelineResourceLayout->descriptorSetLayouts[0] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
         renderer,
@@ -4279,12 +4302,19 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
     }
 
     GraphicsPipelineResourceLayoutHashTableKey *allocedKey = SDL_malloc(sizeof(GraphicsPipelineResourceLayoutHashTableKey));
-    SDL_memcpy(allocedKey, &key, sizeof(GraphicsPipelineResourceLayoutHashTableKey));
+    if (allocedKey != NULL) {
+        SDL_memcpy(allocedKey, &key, sizeof(GraphicsPipelineResourceLayoutHashTableKey));
+    }
 
-    SDL_InsertIntoHashTable(
-        renderer->graphicsPipelineResourceLayoutHashTable,
-        (const void *)allocedKey,
-        (const void *)pipelineResourceLayout, true);
+    if (allocedKey == NULL ||
+        !SDL_InsertIntoHashTable(
+            renderer->graphicsPipelineResourceLayoutHashTable,
+            (const void *)allocedKey,
+            (const void *)pipelineResourceLayout, true)) {
+        SDL_free(allocedKey);
+        VULKAN_INTERNAL_DestroyGraphicsPipelineResourceLayout(renderer, pipelineResourceLayout);
+        pipelineResourceLayout = NULL;
+    }
 
     SDL_UnlockMutex(renderer->graphicsPipelineLayoutFetchLock);
     return pipelineResourceLayout;
@@ -4320,6 +4350,10 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
     VkResult vulkanResult;
 
     pipelineResourceLayout = SDL_calloc(1, sizeof(VulkanComputePipelineResourceLayout));
+    if (pipelineResourceLayout == NULL) {
+        SDL_UnlockMutex(renderer->computePipelineLayoutFetchLock);
+        return NULL;
+    }
 
     pipelineResourceLayout->descriptorSetLayouts[0] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
         renderer,
@@ -4390,12 +4424,19 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
     }
 
     ComputePipelineResourceLayoutHashTableKey *allocedKey = SDL_malloc(sizeof(ComputePipelineResourceLayoutHashTableKey));
-    SDL_memcpy(allocedKey, &key, sizeof(ComputePipelineResourceLayoutHashTableKey));
+    if (allocedKey != NULL) {
+        SDL_memcpy(allocedKey, &key, sizeof(ComputePipelineResourceLayoutHashTableKey));
+    }
 
-    SDL_InsertIntoHashTable(
-        renderer->computePipelineResourceLayoutHashTable,
-        (const void *)allocedKey,
-        (const void *)pipelineResourceLayout, true);
+    if (allocedKey == NULL ||
+        !SDL_InsertIntoHashTable(
+            renderer->computePipelineResourceLayoutHashTable,
+            (const void *)allocedKey,
+            (const void *)pipelineResourceLayout, true)) {
+        SDL_free(allocedKey);
+        VULKAN_INTERNAL_DestroyComputePipelineResourceLayout(renderer, pipelineResourceLayout);
+        pipelineResourceLayout = NULL;
+    }
 
     SDL_UnlockMutex(renderer->computePipelineLayoutFetchLock);
     return pipelineResourceLayout;
@@ -6719,6 +6760,13 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
 
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
 
+    if (graphicsPipeline == NULL) {
+        SDL_stack_free(vertexInputBindingDescriptions);
+        SDL_stack_free(vertexInputAttributeDescriptions);
+        SDL_stack_free(colorBlendAttachmentStates);
+        return NULL;
+    }
+
     // Create a "compatible" render pass
 
     VkRenderPass transientRenderPass = VULKAN_INTERNAL_CreateTransientRenderPass(
@@ -7066,6 +7114,9 @@ static SDL_GPUComputePipeline *VULKAN_CreateComputePipeline(
     }
 
     vulkanComputePipeline = SDL_malloc(sizeof(VulkanComputePipeline));
+    if (vulkanComputePipeline == NULL) {
+        return NULL;
+    }
     shaderModuleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     shaderModuleCreateInfo.pNext = NULL;
     shaderModuleCreateInfo.flags = 0;
@@ -7180,6 +7231,10 @@ static SDL_GPUSampler *VULKAN_CreateSampler(
     vkSamplerCreateInfo.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK; // arbitrary, unused
     vkSamplerCreateInfo.unnormalizedCoordinates = VK_FALSE;
 
+    if (vulkanSampler == NULL) {
+        return NULL;
+    }
+
     vulkanResult = renderer->vkCreateSampler(
         renderer->logicalDevice,
         &vkSamplerCreateInfo,
@@ -7223,6 +7278,9 @@ static SDL_GPUShader *VULKAN_CreateShader(
     }
 
     vulkanShader = SDL_malloc(sizeof(VulkanShader));
+    if (vulkanShader == NULL) {
+        return NULL;
+    }
     vkShaderModuleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     vkShaderModuleCreateInfo.pNext = NULL;
     vkShaderModuleCreateInfo.flags = 0;
@@ -7245,6 +7303,14 @@ static SDL_GPUShader *VULKAN_CreateShader(
         entrypoint = "main";
     }
     vulkanShader->entrypointName = SDL_strdup(entrypoint);
+    if (vulkanShader->entrypointName == NULL) {
+        renderer->vkDestroyShaderModule(
+            renderer->logicalDevice,
+            vulkanShader->shaderModule,
+            NULL);
+        SDL_free(vulkanShader);
+        return NULL;
+    }
     vulkanShader->stage = createinfo->stage;
     vulkanShader->numSamplers = createinfo->num_samplers;
     vulkanShader->numReadonlyStorageTextures = createinfo->num_readonly_storage_textures;

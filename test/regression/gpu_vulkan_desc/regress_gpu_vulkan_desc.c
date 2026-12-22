@@ -1350,6 +1350,69 @@ static void out_of_memory_textures(void)
     UninstallFailingAllocator();
 }
 
+/* Uses a new device each time, because it keeps the layouts of its pipelines */
+static void CreatePipelines(SDL_GPUDevice *unused)
+{
+    const int count = allocations_left;
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUShaderCreateInfo2 bindings[2]; /* vertex shader, fragment shader */
+    SDL_GPUComputePipelineCreateInfo compute_bindings;
+    SDL_GPUDevice *device;
+    SDL_GPUSampler *sampler;
+    SDL_GPUShader *shaders[2];
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUComputePipeline *compute_pipeline;
+    int i;
+
+    (void)unused;
+    allocations_left = -1;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    allocations_left = count;
+
+    SDL_zero(sampler_info);
+    sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    CHECK(sampler != NULL || allocation_failed);
+    SDL_ReleaseGPUSampler(device, sampler);
+
+    SDL_zeroa(bindings);
+    bindings[0].stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    bindings[0].num_uniform_buffers = 1;
+    bindings[1].stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    bindings[1].num_samplers = 1;
+    for (i = 0; i < SDL_arraysize(shaders); ++i) {
+        shaders[i] = CreateShader(device, &bindings[i]);
+        CHECK(shaders[i] != NULL || allocation_failed);
+    }
+    if (shaders[0] && shaders[1]) {
+        pipeline = CreatePipelineWithShaders(device, shaders[0], shaders[1]);
+        CHECK(pipeline != NULL || allocation_failed);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    }
+    for (i = 0; i < SDL_arraysize(shaders); ++i) {
+        SDL_ReleaseGPUShader(device, shaders[i]);
+    }
+
+    SDL_zero(compute_bindings);
+    compute_bindings.num_readwrite_storage_buffers = 1;
+    compute_pipeline = CreateComputePipeline(device, &compute_bindings);
+    CHECK(compute_pipeline != NULL || allocation_failed);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+
+    allocations_left = -1;
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+}
+
+static void out_of_memory_pipelines(void)
+{
+    InstallFailingAllocator();
+    FakeVulkan_Init();
+    RunOutOfMemory(CreatePipelines, NULL);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1370,6 +1433,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_device", out_of_memory_device },
     { "out_of_memory_command_buffers", out_of_memory_command_buffers },
     { "out_of_memory_textures", out_of_memory_textures },
+    { "out_of_memory_pipelines", out_of_memory_pipelines },
     { NULL, NULL }
 };
 
