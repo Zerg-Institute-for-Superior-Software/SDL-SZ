@@ -2899,7 +2899,13 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
     SDL_GetJoystickGUIDInfo(guid, &vendor, &product, NULL, NULL);
     if (SDL_IsJoystickGameCube(vendor, product) &&
         SDL_strstr(mappingString, "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS") == NULL) {
-        SDL_asprintf(&appended, "%shint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,", mappingString);
+        // The comma after the last element is optional
+        size_t length = SDL_strlen(mappingString);
+        while (length > 0 && SDL_isspace((unsigned char)mappingString[length - 1])) {
+            --length;
+        }
+        const char *comma = (length > 0 && mappingString[length - 1] == ',') ? "" : ",";
+        SDL_asprintf(&appended, "%.*s%shint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,", (int)length, mappingString, comma);
         if (appended) {
             mappingString = appended;
         }

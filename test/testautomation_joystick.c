@@ -1429,6 +1429,55 @@ static int SDLCALL joystick_testButtonFromSeveralInputs(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * The last element of an added mapping works with and without a comma behind it.
+ */
+static int SDLCALL joystick_testMappingWithoutLastComma(void *arg)
+{
+    static const char *endings[] = { "start:b9,", "start:b9", "start:b9 \r\n", "start:b9, \r\n" };
+    /* SDL changes the added mappings of the second one, it has the button labels of a GameCube controller */
+    static const Uint16 devices[][2] = { { 0x1234, 0x5678 }, { 0x0e6f, 0x0185 } };
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(devices); ++i) {
+        for (j = 0; j < (int)SDL_arraysize(endings); ++j) {
+            /* The button with the label "B" of a GameCube controller is on the left */
+            const SDL_GamepadButton expected_b = (i == 1) ? SDL_GAMEPAD_BUTTON_WEST : SDL_GAMEPAD_BUTTON_EAST;
+            SDL_VirtualJoystickDesc desc;
+            SDL_JoystickID device_id;
+            SDL_Gamepad *gamepad;
+            char mapping[128];
+
+            SDL_INIT_INTERFACE(&desc);
+            desc.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+            desc.nbuttons = 16;
+            desc.vendor_id = devices[i][0];
+            desc.product_id = devices[i][1];
+            desc.name = "Test Device";
+            device_id = SDL_AttachVirtualJoystick(&desc);
+
+            SDL_snprintf(mapping, sizeof(mapping), "Name %d,a:b0,b:b1,x:b2,y:b3,%s", j, endings[j]);
+            SDLTest_AssertCheck(AddMappingForGUID(SDL_GetJoystickGUIDForID(device_id), mapping) >= 0, "Add mapping %d for %04x:%04x", j, desc.vendor_id, desc.product_id);
+            gamepad = SDL_OpenGamepad(device_id);
+            SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad()");
+            if (gamepad) {
+                SDL_Joystick *joystick = SDL_GetGamepadJoystick(gamepad);
+
+                SDL_SetJoystickVirtualButton(joystick, 1, true);
+                SDL_UpdateJoysticks();
+                SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, expected_b), "Joystick button 1 should press button \"%s\"", SDL_GetGamepadStringForButton(expected_b));
+                SDLTest_AssertCheck(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START), "Joystick button 1 should not press button \"start\"");
+                SDL_SetJoystickVirtualButton(joystick, 9, true);
+                SDL_UpdateJoysticks();
+                SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START), "Joystick button 9 should press button \"start\"");
+            }
+            CloseVirtualGamepad(gamepad, device_id);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1490,6 +1539,9 @@ static const SDLTest_TestCaseReference joystickTestOutputsFromButtons = {
 static const SDLTest_TestCaseReference joystickTestButtonFromSeveralInputs = {
     joystick_testButtonFromSeveralInputs, "joystick_testButtonFromSeveralInputs", "Test the events of a gamepad button that is bound to axes and a button", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestMappingWithoutLastComma = {
+    joystick_testMappingWithoutLastComma, "joystick_testMappingWithoutLastComma", "Test adding mappings that don't end with a comma", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1512,6 +1564,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestOutputsFromHat,
     &joystickTestOutputsFromButtons,
     &joystickTestButtonFromSeveralInputs,
+    &joystickTestMappingWithoutLastComma,
     NULL
 };
 
