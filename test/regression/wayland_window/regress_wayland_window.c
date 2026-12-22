@@ -864,6 +864,40 @@ static void buffer_scale_after_fullscreen(void)
     stop_video();
 }
 
+/* EGL is loaded for the window, and unloaded when it's destroyed. */
+static void check_tearing_hint(int swap_interval, const char *expected)
+{
+    SDL_Window *window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_OPENGL);
+    SDL_GLContext context = SDL_GL_CreateContext(window);
+    const char *hint;
+
+    REQUIRE(window && context);
+    CHECK(SDL_GL_SetSwapInterval(swap_interval));
+    hint = SDL_GetHint(SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT);
+    printf("interval %d: %s\n", swap_interval, hint ? hint : "no hint");
+    CHECK(hint && strcmp(hint, expected) == 0);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+}
+
+/* SDL sets the hint to what fits the swap interval, unless the application has set it. */
+static void tearing_hint_of_second_window(void)
+{
+    use_fake_egl();
+    start_video();
+    check_tearing_hint(1, "vsync");
+    check_tearing_hint(0, "async");
+    check_tearing_hint(1, "vsync");
+
+    CHECK(SDL_SetHint(SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT, "async"));
+    check_tearing_hint(1, "async");
+    check_tearing_hint(1, "async");
+
+    CHECK(SDL_ResetHint(SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT));
+    check_tearing_hint(1, "vsync");
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -887,6 +921,7 @@ static const RegressionCase cases[] = {
     { "surface_of_huge_window", surface_of_huge_window },
     { "output_without_size", output_without_size },
     { "buffer_scale_after_fullscreen", buffer_scale_after_fullscreen },
+    { "tearing_hint_of_second_window", tearing_hint_of_second_window },
     { NULL, NULL }
 };
 
