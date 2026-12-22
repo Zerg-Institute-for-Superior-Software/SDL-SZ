@@ -263,6 +263,74 @@ static void CheckPartialUpdate(SDL_PixelFormat format, int x, int y, int w, int 
     SDL_free(changed);
 }
 
+/* Memory functions that put the pixel buffer of a locked YUV texture in front of an unreadable page */
+static SDL_malloc_func original_malloc;
+static SDL_free_func original_free;
+static void *guarded_buffer;
+static bool guard_buffer;
+
+static void *SDLCALL GuardingMalloc(size_t size)
+{
+    if (guard_buffer && size == sizeof(YUVImage)) {
+        guard_buffer = false;
+        guarded_buffer = AllocateGuarded(size);
+        return guarded_buffer;
+    }
+    return original_malloc(size);
+}
+
+static void SDLCALL GuardingFree(void *mem)
+{
+    if (!mem || mem != guarded_buffer) {
+        original_free(mem);
+    }
+}
+
+/* Locks parts of a texture one after another, and checks that exactly these parts change */
+static void CheckPartialLocks(SDL_PixelFormat format)
+{
+    static const SDL_Rect rects[] = {
+        { IMAGE_W / 2, 0, IMAGE_W / 2, IMAGE_H },
+        { 0, 0, IMAGE_W, IMAGE_H },
+        { 0, 16, IMAGE_W, 8 },
+        { 4, 40, 10, 6 },
+        { 21, 33, 7, 5 },
+        { 48, 48, 16, 16 },
+        { 0, 0, IMAGE_W, IMAGE_H }
+    };
+    YUVImage *image = CreateImage(1);
+    SDL_Texture *texture = CreateImageTexture(image, format);
+    int i;
+
+    for (i = 0; i < SDL_arraysize(rects); ++i) {
+        YUVImage *changed = CreateImage(2 + i);
+        void *pixels = NULL;
+        int pitch = 0;
+
+        printf("%s %d,%d %dx%d\n", SDL_GetPixelFormatName(format), rects[i].x, rects[i].y, rects[i].w, rects[i].h);
+        fflush(stdout);
+        guard_buffer = (i == 0);
+        REQUIRE(SDL_LockTexture(texture, &rects[i], &pixels, &pitch));
+        REQUIRE(!guard_buffer);
+        PackPart(changed, format, &rects[i], (Uint8 *)pixels, pitch);
+        SDL_UnlockTexture(texture);
+        CopyPart(image, changed, &rects[i]);
+        CHECK_INT(CountDifferences(texture, image), 0);
+        SDL_free(changed);
+    }
+    SDL_DestroyTexture(texture);
+    SDL_free(image);
+}
+
+static void SetGuardingMemoryFunctions(void)
+{
+    SDL_calloc_func original_calloc;
+    SDL_realloc_func original_realloc;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(GuardingMalloc, original_calloc, original_realloc, GuardingFree));
+}
+
 /* The second chroma plane was written one row too low, and past its end at the bottom of the texture */
 static void d3d9_update_odd_row(void)
 {
@@ -448,6 +516,34 @@ static void d3d11_update_nv12_odd_size(void)
     CloseRenderer();
 }
 
+/* The pixels of a locked part started at its place in a buffer for the whole texture, so the chroma went past the end */
+static void d3d9_lock_yuv_part(void)
+{
+    SetGuardingMemoryFunctions();
+    OpenRenderer("direct3d");
+    CheckPartialLocks(SDL_PIXELFORMAT_IYUV);
+    CheckPartialLocks(SDL_PIXELFORMAT_YV12);
+    CloseRenderer();
+}
+
+static void d3d11_lock_yuv_part(void)
+{
+    SetGuardingMemoryFunctions();
+    OpenRenderer("direct3d11");
+    CheckPartialLocks(SDL_PIXELFORMAT_IYUV);
+    CheckPartialLocks(SDL_PIXELFORMAT_NV12);
+    CloseRenderer();
+}
+
+static void d3d12_lock_yuv_part(void)
+{
+    SetGuardingMemoryFunctions();
+    OpenRenderer("direct3d12");
+    CheckPartialLocks(SDL_PIXELFORMAT_IYUV);
+    CheckPartialLocks(SDL_PIXELFORMAT_NV12);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -455,6 +551,9 @@ int main(int argc, char *argv[])
         { "d3d12_update_nv12_position", d3d12_update_nv12_position },
         { "d3d12_update_nv12_odd_size", d3d12_update_nv12_odd_size },
         { "d3d11_update_nv12_odd_size", d3d11_update_nv12_odd_size },
+        { "d3d9_lock_yuv_part", d3d9_lock_yuv_part },
+        { "d3d11_lock_yuv_part", d3d11_lock_yuv_part },
+        { "d3d12_lock_yuv_part", d3d12_lock_yuv_part },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

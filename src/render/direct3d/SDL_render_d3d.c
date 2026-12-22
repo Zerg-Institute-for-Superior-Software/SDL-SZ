@@ -776,19 +776,18 @@ static bool D3D_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     if (texturedata->yuv) {
         // It's more efficient to upload directly...
         if (!texturedata->pixels) {
-            size_t size, calculated_pitch;
-            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, &calculated_pitch)) {
+            size_t size;
+            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, NULL)) {
                 return false;
             }
-            texturedata->pitch = (int)calculated_pitch;
             texturedata->pixels = (Uint8 *)SDL_malloc(size);
             if (!texturedata->pixels) {
                 return false;
             }
         }
-        *pixels =
-            (void *)(texturedata->pixels + rect->y * texturedata->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        texturedata->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
+        *pixels = texturedata->pixels;
         *pitch = texturedata->pitch;
     } else
     {
@@ -824,11 +823,7 @@ static void D3D_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
         return;
     }
     if (texturedata->yuv) {
-        const SDL_Rect *rect = &texturedata->locked_rect;
-        void *pixels =
-            (void *)(texturedata->pixels + rect->y * texturedata->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
-        D3D_UpdateTexture(renderer, texture, rect, pixels, texturedata->pitch);
+        D3D_UpdateTexture(renderer, texture, &texturedata->locked_rect, texturedata->pixels, texturedata->pitch);
     } else
     {
         IDirect3DTexture9_UnlockRect(texturedata->texture.staging, 0);
