@@ -242,11 +242,81 @@ static void failed_utility_window(void)
     SDL_Quit();
 }
 
+/* This is what happens if SDL_CreateRenderer() needs a window for another graphics API. */
+static void RecreateTestWindow(SDL_Window *window)
+{
+    const HWND old_hwnd = window->internal->hwnd;
+
+    REQUIRE(SDL_RecreateWindow(window, SDL_GetWindowFlags(window)));
+    REQUIRE(window->internal && IsWindow(window->internal->hwnd));
+    REQUIRE(!IsWindow(old_hwnd));
+}
+
+static void recreate_with_children(void)
+{
+    SDL_Window *parent, *child, *tooltip, *grandchild, *dialog;
+    HWND child_hwnd, tooltip_hwnd, grandchild_hwnd;
+    RECT rect;
+
+    InitVideo();
+    InstallFailingCalloc();
+    parent = CreateTestWindow(SDL_WINDOW_HIDDEN, NULL);
+    child = CreateTestWindow(SDL_WINDOW_HIDDEN, parent);
+    child_hwnd = child->internal->hwnd;
+    tooltip = CreateTestWindow(SDL_WINDOW_TOOLTIP | SDL_WINDOW_HIDDEN, parent);
+    tooltip_hwnd = tooltip->internal->hwnd;
+    grandchild = CreateTestWindow(SDL_WINDOW_HIDDEN, child);
+    grandchild_hwnd = grandchild->internal->hwnd;
+
+    RecreateTestWindow(parent);
+    REQUIRE(IsWindow(child_hwnd));
+    REQUIRE(IsWindow(tooltip_hwnd));
+    REQUIRE(IsWindow(grandchild_hwnd));
+    CHECK(GetWindow(child_hwnd, GW_OWNER) == parent->internal->hwnd);
+    CHECK(GetWindow(tooltip_hwnd, GW_OWNER) == parent->internal->hwnd);
+    CHECK(GetWindow(grandchild_hwnd, GW_OWNER) == child_hwnd);
+
+    /* The child is still the same window for SDL */
+    CHECK(child->internal && child->internal->hwnd == child_hwnd);
+    CHECK(SDL_GetWindowParent(child) == parent);
+    CHECK(SDL_SetWindowSize(child, 150, 120));
+    CHECK(GetClientRect(child_hwnd, &rect));
+    CHECK_INT(rect.right, 150);
+    CHECK_INT(rect.bottom, 120);
+
+    /* The parent comes back later if it can't be created at first */
+    fail_window_data = true;
+    CHECK(!SDL_RecreateWindow(parent, SDL_GetWindowFlags(parent)));
+    CHECK(!fail_window_data);
+    REQUIRE(IsWindow(child_hwnd));
+    REQUIRE(IsWindow(tooltip_hwnd));
+    REQUIRE(SDL_RecreateWindow(parent, SDL_GetWindowFlags(parent)));
+    CHECK(GetWindow(child_hwnd, GW_OWNER) == parent->internal->hwnd);
+    CHECK(GetWindow(tooltip_hwnd, GW_OWNER) == parent->internal->hwnd);
+
+    /* Everything that was visible is shown again */
+    CHECK(SDL_ShowWindow(parent));
+    CHECK(SDL_ShowWindow(child));
+    dialog = CreateTestWindow(SDL_WINDOW_MODAL, parent);
+    CHECK(!IsWindowEnabled(parent->internal->hwnd));
+    RecreateTestWindow(parent);
+    CHECK(IsWindowShown(parent->internal->hwnd));
+    CHECK(IsWindowShown(child_hwnd));
+    CHECK(!IsWindowShown(tooltip_hwnd));
+    CHECK(IsWindowShown(dialog->internal->hwnd));
+    CHECK(!IsWindowEnabled(parent->internal->hwnd));
+
+    SDL_DestroyWindow(parent);
+    CHECK_INT(CountNativeWindows(), 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
     { "failed_child_window", failed_child_window },
     { "failed_utility_window", failed_utility_window },
+    { "recreate_with_children", recreate_with_children },
     { NULL, NULL }
 };
 

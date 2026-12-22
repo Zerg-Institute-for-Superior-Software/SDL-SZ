@@ -645,6 +645,12 @@ static void CleanupWindowData(SDL_VideoDevice *_this, SDL_Window *window)
         RemoveProp(data->hwnd, TEXT("SDL_WindowData"));
 #endif
         if (!(window->flags & SDL_WINDOW_EXTERNAL)) {
+            // There are only children left if the window is being recreated. Windows would destroy them along with their owner.
+            for (SDL_Window *child = window->first_child; child; child = child->next_sibling) {
+                if (child->internal) {
+                    WIN_SetWindowParent(_this, child, NULL);
+                }
+            }
             DestroyWindow(data->hwnd);
             if (data->destroy_parent_with_window && data->parent) {
                 DestroyWindow(data->parent);
@@ -790,6 +796,13 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
                 DestroyWindow(parent);
             }
             return false;
+        }
+
+        // Take the children back if the window is being recreated
+        for (SDL_Window *child = window->first_child; child; child = child->next_sibling) {
+            if (child->internal) {
+                WIN_SetWindowParent(_this, child, window);
+            }
         }
 
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
