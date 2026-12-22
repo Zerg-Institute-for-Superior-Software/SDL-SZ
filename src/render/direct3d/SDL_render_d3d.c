@@ -1550,6 +1550,11 @@ static SDL_Surface *D3D_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     } else {
         backBuffer = data->defaultRenderTarget;
     }
+    if (!backBuffer) {
+        // The device was lost and couldn't be reset yet
+        SDL_SetError("Back buffer is not currently available");
+        return NULL;
+    }
 
     result = IDirect3DSurface9_GetDesc(backBuffer, &desc);
     if (FAILED(result)) {

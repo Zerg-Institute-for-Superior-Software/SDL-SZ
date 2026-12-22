@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 #include "core/windows/SDL_windows.h"
 #include "video/directx/SDL_d3d12.h"
+#include <d3d9.h>
 #include <d3d11.h>
 #include "render/SDL_sysrender.h"
 #include "video/SDL_surface_c.h"
@@ -1105,6 +1106,87 @@ static void d3d9_palette_scale_modes(void)
     CloseRenderer();
 }
 
+/* Replaces a method of a COM object and returns the original one */
+static void *ReplaceMethod(void *slot, void *method)
+{
+    void *original;
+    DWORD protection;
+
+    SDL_memcpy(&original, slot, sizeof(original));
+    REQUIRE(VirtualProtect(slot, sizeof(method), PAGE_READWRITE, &protection));
+    SDL_memcpy(slot, &method, sizeof(method));
+    VirtualProtect(slot, sizeof(method), protection, &protection);
+    return original;
+}
+
+/* A program can't make Direct3D 9 lose the device without disturbing the desktop, so this fakes it */
+typedef HRESULT (STDMETHODCALLTYPE *D3D9ResetFunc)(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *params);
+typedef HRESULT (STDMETHODCALLTYPE *D3D9DeviceFunc)(IDirect3DDevice9 *device);
+
+static HRESULT d3d9_state = D3D_OK;
+static D3D9ResetFunc RealD3D9Reset;
+static D3D9DeviceFunc RealD3D9BeginScene;
+static D3D9DeviceFunc RealD3D9TestCooperativeLevel;
+
+static HRESULT STDMETHODCALLTYPE FakeD3D9Reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *params)
+{
+    HRESULT result;
+
+    if (d3d9_state == D3DERR_DEVICELOST) {
+        return D3DERR_DEVICELOST;
+    }
+    result = RealD3D9Reset(device, params);
+    if (SUCCEEDED(result)) {
+        d3d9_state = D3D_OK;
+    }
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE FakeD3D9BeginScene(IDirect3DDevice9 *device)
+{
+    return FAILED(d3d9_state) ? d3d9_state : RealD3D9BeginScene(device);
+}
+
+static HRESULT STDMETHODCALLTYPE FakeD3D9TestCooperativeLevel(IDirect3DDevice9 *device)
+{
+    return FAILED(d3d9_state) ? d3d9_state : RealD3D9TestCooperativeLevel(device);
+}
+
+static void d3d9_read_from_lost_device(void)
+{
+    IDirect3DDevice9 *device;
+    SDL_Surface *surface;
+
+    OpenRenderer("direct3d");
+    device = (IDirect3DDevice9 *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D9_DEVICE_POINTER, NULL);
+    REQUIRE(device != NULL);
+    Clear(0, 0, 0);
+    SDL_RenderPresent(renderer);
+    RealD3D9Reset = (D3D9ResetFunc)ReplaceMethod((void *)&device->lpVtbl->Reset, (void *)FakeD3D9Reset);
+    RealD3D9BeginScene = (D3D9DeviceFunc)ReplaceMethod((void *)&device->lpVtbl->BeginScene, (void *)FakeD3D9BeginScene);
+    RealD3D9TestCooperativeLevel = (D3D9DeviceFunc)ReplaceMethod((void *)&device->lpVtbl->TestCooperativeLevel, (void *)FakeD3D9TestCooperativeLevel);
+
+    d3d9_state = D3DERR_DEVICELOST;
+    Clear(0, 0, 0);
+    CHECK(SDL_RenderReadPixels(renderer, NULL) == NULL);
+    CHECK(SDL_RenderReadPixels(renderer, NULL) == NULL);
+    SDL_RenderPresent(renderer);
+
+    /* The renderer recovers when the device is available again */
+    d3d9_state = D3DERR_DEVICENOTRESET;
+    SDL_RenderPresent(renderer);
+    CHECK_INT(d3d9_state, D3D_OK);
+    Clear(255, 0, 0);
+    surface = ReadPixels();
+    CHECK_INT(GetSurfacePixel(surface, 1, 1), 0xFF0000);
+    SDL_DestroySurface(surface);
+
+    ReplaceMethod((void *)&device->lpVtbl->Reset, (void *)RealD3D9Reset);
+    ReplaceMethod((void *)&device->lpVtbl->BeginScene, (void *)RealD3D9BeginScene);
+    ReplaceMethod((void *)&device->lpVtbl->TestCooperativeLevel, (void *)RealD3D9TestCooperativeLevel);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1129,6 +1211,7 @@ int main(int argc, char *argv[])
         { "d3d12_textures_after_failed_creation", d3d12_textures_after_failed_creation },
         { "d3d12_too_many_textures", d3d12_too_many_textures },
         { "d3d9_palette_scale_modes", d3d9_palette_scale_modes },
+        { "d3d9_read_from_lost_device", d3d9_read_from_lost_device },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
