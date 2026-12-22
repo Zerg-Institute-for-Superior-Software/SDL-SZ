@@ -1861,22 +1861,40 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
 {
     bool isstack;
     Uint8 *a, *b, *tmp;
+    Uint8 unused_bits = 0;
+    size_t length;
     int i;
 
-    if (surface->h <= 1) {
+    if (surface->w <= 0 || surface->h <= 1) {
         return true;
+    }
+
+    // The surface may be part of a larger image, so leave everything outside of its width alone
+    if (!SDL_CalculateSurfaceSize(surface->format, surface->w, surface->h, NULL, &length, true)) {
+        return false;
+    }
+    if (SDL_BITSPERPIXEL(surface->format) < 8) {
+        const int used = ((surface->w % 8) * SDL_BITSPERPIXEL(surface->format)) % 8;
+        if (used) {
+            unused_bits = (SDL_PIXELORDER(surface->format) == SDL_BITMAPORDER_4321) ? (Uint8)(0xFF << used) : (Uint8)(0xFF >> used);
+        }
     }
 
     a = (Uint8 *)surface->pixels;
     b = a + (surface->h - 1) * surface->pitch;
-    tmp = SDL_small_alloc(Uint8, surface->pitch, &isstack);
+    tmp = SDL_small_alloc(Uint8, length, &isstack);
     if (!tmp) {
         return false;
     }
     for (i = surface->h / 2; i--; ) {
-        SDL_memcpy(tmp, a, surface->pitch);
-        SDL_memcpy(a, b, surface->pitch);
-        SDL_memcpy(b, tmp, surface->pitch);
+        SDL_memcpy(tmp, a, length);
+        SDL_memcpy(a, b, length);
+        SDL_memcpy(b, tmp, length);
+        if (unused_bits) {
+            const Uint8 diff = (a[length - 1] ^ b[length - 1]) & unused_bits;
+            a[length - 1] ^= diff;
+            b[length - 1] ^= diff;
+        }
         a += surface->pitch;
         b -= surface->pitch;
     }

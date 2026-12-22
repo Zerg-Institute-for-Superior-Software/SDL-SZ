@@ -3360,6 +3360,75 @@ static int SDLCALL surface_testFlip(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests flipping surfaces that are a part of a larger image
+ */
+static int SDLCALL surface_testFlipView(void *arg)
+{
+    /* Two rows with 4 or 8 pixels each, the surface has the first 3 pixels of each row */
+    const struct {
+        SDL_PixelFormat format;
+        Uint8 image[4];
+        Uint8 expected[4];
+    } bitmaps[] = {
+        { SDL_PIXELFORMAT_INDEX4MSB, { 0x12, 0x34, 0x56, 0x78 }, { 0x56, 0x74, 0x12, 0x38 } },
+        { SDL_PIXELFORMAT_INDEX4LSB, { 0x21, 0x43, 0x65, 0x87 }, { 0x65, 0x47, 0x21, 0x83 } },
+        { SDL_PIXELFORMAT_INDEX1MSB, { 0xB5, 0x11, 0x4A, 0x22 }, { 0x55, 0x11, 0xAA, 0x22 } },
+        { SDL_PIXELFORMAT_INDEX1LSB, { 0xB5, 0x11, 0x4A, 0x22 }, { 0xB2, 0x11, 0x4D, 0x22 } },
+    };
+    const SDL_FlipMode modes[] = {
+        SDL_FLIP_VERTICAL, SDL_FLIP_HORIZONTAL, SDL_FLIP_HORIZONTAL_AND_VERTICAL
+    };
+    const int image_size = 8;
+    const int offset = 4; /* The surface is the lower right quarter of the image */
+    Uint32 image[8 * 8 + 8]; /* The last row is not a part of the image */
+    Uint32 expected[SDL_arraysize(image)];
+    Uint8 bitmap[4];
+    SDL_Surface *surface;
+    int i, x, y;
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        for (x = 0; x < SDL_arraysize(image); ++x) {
+            image[x] = 0xFF000000 | (Uint32)x;
+            expected[x] = image[x];
+        }
+        for (y = 0; y < offset; ++y) {
+            for (x = 0; x < offset; ++x) {
+                const int src_x = (modes[i] & SDL_FLIP_HORIZONTAL) ? (offset - 1 - x) : x;
+                const int src_y = (modes[i] & SDL_FLIP_VERTICAL) ? (offset - 1 - y) : y;
+                expected[(offset + y) * image_size + offset + x] = image[(offset + src_y) * image_size + offset + src_x];
+            }
+        }
+
+        surface = SDL_CreateSurfaceFrom(offset, offset, SDL_PIXELFORMAT_ARGB8888, &image[offset * image_size + offset], image_size * (int)sizeof(image[0]));
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom()");
+        CHECK_FUNC(SDL_FlipSurface, (surface, modes[i]));
+        SDL_DestroySurface(surface);
+
+        for (x = 0; x < SDL_arraysize(image); ++x) {
+            if (image[x] != expected[x]) {
+                break;
+            }
+        }
+        SDLTest_AssertCheck(x == SDL_arraysize(image), "Flip mode %d should only flip the surface, first wrong pixel at %d,%d", (int)modes[i], x % image_size, x / image_size);
+    }
+
+    for (i = 0; i < SDL_arraysize(bitmaps); ++i) {
+        SDL_memcpy(bitmap, bitmaps[i].image, sizeof(bitmap));
+        surface = SDL_CreateSurfaceFrom(3, 2, bitmaps[i].format, bitmap, 2);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom()");
+        CHECK_FUNC(SDL_FlipSurface, (surface, SDL_FLIP_VERTICAL));
+        SDL_DestroySurface(surface);
+        SDLTest_AssertCheck(SDL_memcmp(bitmap, bitmaps[i].expected, sizeof(bitmap)) == 0,
+                            "%s: expected 0x%.2x,0x%.2x,0x%.2x,0x%.2x, got 0x%.2x,0x%.2x,0x%.2x,0x%.2x",
+                            SDL_GetPixelFormatName(bitmaps[i].format),
+                            bitmaps[i].expected[0], bitmaps[i].expected[1], bitmaps[i].expected[2], bitmaps[i].expected[3],
+                            bitmap[0], bitmap[1], bitmap[2], bitmap[3]);
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testPalette(void *arg)
 {
     SDL_Surface *source, *surface, *output;
@@ -3948,6 +4017,10 @@ static const SDLTest_TestCaseReference surfaceTestFlip = {
     surface_testFlip, "surface_testFlip", "Test surface flipping.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFlipView = {
+    surface_testFlipView, "surface_testFlipView", "Test flipping surfaces that are a part of a larger image.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPalette = {
     surface_testPalette, "surface_testPalette", "Test surface palette operations.", TEST_ENABLED
 };
@@ -4013,6 +4086,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestOverflow,
     &surfaceTestSetGetClipRect,
     &surfaceTestFlip,
+    &surfaceTestFlipView,
     &surfaceTestPalette,
     &surfaceTestPalettization,
     &surfaceTestClearSurface,
