@@ -220,7 +220,7 @@ static DBusHandlerResult DBusCursorMessageFilter(DBusConnection *conn, DBusMessa
 
             if (dbus_cursor_size != new_cursor_size) {
                 dbus_cursor_size = new_cursor_size;
-                SDL_RedrawCursor(); // Force cursor update
+                ReloadCursorThemes(vdata);
             }
         } else if (SDL_strcmp(CURSOR_THEME_KEY, key) == 0) {
             const char *new_cursor_theme = NULL;

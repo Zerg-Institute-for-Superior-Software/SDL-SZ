@@ -879,12 +879,13 @@ static void cursor_images_with_equal_sizes(void)
 /* The cursor theme in the settings of the desktop */
 static const char *cursor_theme;
 
-static void append_setting(DBusMessageIter *iter)
+static void append_setting(DBusMessageIter *iter, int type, const void *value)
 {
+    const char signature[] = { (char)type, '\0' };
     DBusMessageIter variant;
 
-    dbus_message_iter_open_container(iter, DBUS_TYPE_VARIANT, DBUS_TYPE_STRING_AS_STRING, &variant);
-    dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &cursor_theme);
+    dbus_message_iter_open_container(iter, DBUS_TYPE_VARIANT, signature, &variant);
+    dbus_message_iter_append_basic(&variant, type, value);
     dbus_message_iter_close_container(iter, &variant);
 }
 
@@ -902,26 +903,30 @@ static bool handle_settings_call(DBusConnection *service, DBusMessage *call)
     reply = dbus_message_new_method_return(call);
     dbus_message_iter_init_append(reply, &iter);
     dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, DBUS_TYPE_VARIANT_AS_STRING, &variant);
-    append_setting(&variant);
+    append_setting(&variant, DBUS_TYPE_STRING, &cursor_theme);
     dbus_message_iter_close_container(&iter, &variant);
     dbus_connection_send(service, reply, NULL);
     dbus_message_unref(reply);
     return true;
 }
 
-static void change_theme_setting(const char *theme)
+static void change_setting(const char *key, int type, const void *value)
 {
     const char *group = "org.gnome.desktop.interface";
-    const char *key = "cursor-theme";
     DBusMessage *signal = dbus_message_new_signal("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged");
     DBusMessageIter iter;
 
-    cursor_theme = theme;
     dbus_message_iter_init_append(signal, &iter);
     dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &group);
     dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &key);
-    append_setting(&iter);
+    append_setting(&iter, type, value);
     SendTestServiceSignal(signal);
+}
+
+static void change_theme_setting(const char *theme)
+{
+    cursor_theme = theme;
+    change_setting("cursor-theme", DBUS_TYPE_STRING, &cursor_theme);
 }
 
 static void start_settings_portal(const char *theme)
@@ -934,7 +939,7 @@ static void start_settings_portal(const char *theme)
 }
 
 /* Waits until this image is the cursor. */
-static void wait_for_cursor(Uint32 id)
+static void wait_for_cursor_with_size(Uint32 id, int size)
 {
     const Uint64 end = SDL_GetTicks() + 5000;
     bool shown;
@@ -945,7 +950,12 @@ static void wait_for_cursor(Uint32 id)
         shown = (cursor.shown.id == id);
         UnlockCompositor();
     } while (!shown && SDL_GetTicks() < end);
-    check_cursor(id, 24, 24);
+    check_cursor(id, size, size);
+}
+
+static void wait_for_cursor(Uint32 id)
+{
+    wait_for_cursor_with_size(id, 24);
 }
 
 static SDL_HitTestResult SDLCALL hit_left_border(SDL_Window *window, const SDL_Point *area, void *data)
@@ -1070,6 +1080,49 @@ static void change_animated_cursor_theme(void)
     stop_video();
 }
 
+/* The user picks another cursor size in the settings while the application is running. */
+static void change_cursor_size(void)
+{
+    static const ThemeImage images[] = { { 24, 0, 1 }, { 48, 0, 2 }, { 64, 0, 3 } };
+    static const int order[] = { 1, 2, 0 };
+    static const dbus_int32_t last_size = 48;
+    SDL_Window *window;
+    int i;
+
+    create_theme("sizes", images, SDL_arraysize(images));
+    start_settings_portal("sizes");
+    window = start_cursor_test(NULL);
+    enter_window(window);
+    check_cursor(1, 24, 24);
+
+    for (i = 0; i < (int)SDL_arraysize(order); ++i) {
+        const ThemeImage *image = &images[order[i]];
+        const dbus_int32_t size = (dbus_int32_t)image->size;
+
+        change_setting("cursor-size", DBUS_TYPE_INT32, &size);
+        wait_for_cursor_with_size(image->id, size);
+        enter_window(window);
+        check_cursor(image->id, size, size);
+    }
+
+    /* A hidden cursor stays hidden */
+    CHECK(SDL_HideCursor());
+    settle();
+    check_cursor(0, 0, 0);
+    change_setting("cursor-size", DBUS_TYPE_INT32, &last_size);
+    for (i = 0; i < 10; ++i) {
+        SDL_Delay(5);
+        settle();
+    }
+    check_cursor(0, 0, 0);
+    CHECK(SDL_ShowCursor());
+    settle();
+    check_cursor(2, 48, 48);
+
+    StopTestService();
+    stop_video();
+}
+
 static int seen_signals;
 
 static DBusHandlerResult count_signals(DBusConnection *connection, DBusMessage *message, void *data)
@@ -1148,6 +1201,7 @@ static const RegressionCase cases[] = {
 #ifdef HAVE_TEST_BUS
     { "change_cursor_theme", change_cursor_theme },
     { "change_animated_cursor_theme", change_animated_cursor_theme },
+    { "change_cursor_size", change_cursor_size },
     { "change_theme_after_video_restart", change_theme_after_video_restart },
 #endif
     { NULL, NULL }
