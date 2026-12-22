@@ -235,6 +235,7 @@ struct SDL_AudioStream
     size_t work_buffer_allocation;
 
     bool simplified;  // true if created via SDL_OpenAudioDeviceStream
+    bool destroying;  // true once SDL_DestroyAudioStream drops the queued data. Nothing can be added anymore.
 
     SDL_LogicalAudioDevice *bound_device;
     int device_channels;  // the number of channels in device_chmap, zero if that wasn't set since the stream was bound.

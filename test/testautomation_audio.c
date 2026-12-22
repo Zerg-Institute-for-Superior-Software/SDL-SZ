@@ -2317,6 +2317,74 @@ static int SDLCALL audio_createStreamOutOfMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    SDL_AudioStream *stream;
+    bool copy;
+    int num_puts;
+    int num_completed;
+    SDL_AudioSpec spec;
+} audio_BufferLoop;
+
+static void SDLCALL audio_putBufferForever(void *userdata, const void *buf, int len)
+{
+    audio_BufferLoop *loop = (audio_BufferLoop *)userdata;
+    bool result;
+
+    SDL_GetAudioStreamFormat(loop->stream, &loop->spec, NULL);
+    ++loop->num_completed;
+    if (loop->num_completed < 10) {
+        if (loop->copy) {
+            SDL_PutAudioStreamData(loop->stream, buf, len);
+        } else {
+            result = SDL_PutAudioStreamDataNoCopy(loop->stream, buf, len, audio_putBufferForever, loop);
+            loop->num_puts += result;
+        }
+    }
+}
+
+/**
+ * Check destroying a stream with a completion callback that always adds more data
+ *
+ * \sa SDL_DestroyAudioStream
+ * \sa SDL_PutAudioStreamDataNoCopy
+ */
+static int SDLCALL audio_putWhileDestroying(void *arg)
+{
+    static const Sint16 samples[200] = { 0 };
+    static const int swapped[] = { 1, 0 };
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    int i;
+
+    SDL_SetError("Allocate the error buffer of this thread");
+    SDL_ClearError();
+
+    for (i = 0; i < 2; ++i) {
+        audio_BufferLoop loop;
+        int num_leaks;
+        bool result;
+
+        SDL_zero(loop);
+        loop.copy = (i == 1);
+
+        audio_startCountingAllocations();
+        loop.stream = SDL_CreateAudioStream(&spec, &spec);
+        result = SDL_SetAudioStreamInputChannelMap(loop.stream, swapped, SDL_arraysize(swapped));
+        loop.num_puts += SDL_PutAudioStreamDataNoCopy(loop.stream, samples, sizeof(samples), audio_putBufferForever, &loop);
+        SDL_DestroyAudioStream(loop.stream);
+        num_leaks = audio_stopCountingAllocations();
+
+        SDLTest_AssertCheck(loop.stream != NULL, "SDL_CreateAudioStream() should succeed");
+        SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamInputChannelMap() should succeed");
+        SDLTest_AssertCheck(loop.num_puts > 0, "SDL_PutAudioStreamDataNoCopy() should succeed");
+        SDLTest_AssertCheck(loop.num_completed == loop.num_puts, "The stream took %d buffers, so it should give back as many, got %d", loop.num_puts, loop.num_completed);
+        SDLTest_AssertCheck(loop.spec.format == spec.format && loop.spec.channels == spec.channels && loop.spec.freq == spec.freq, "The callback should still get the format of the stream");
+        SDLTest_AssertCheck(num_leaks == 0, "Nothing should be leaked if the callback puts %s, %d allocations are left", loop.copy ? "a copy" : "its buffer", num_leaks);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * The tests below need a device that takes and delivers data on every machine.
  */
@@ -4664,6 +4732,10 @@ static const SDLTest_TestCaseReference audioTestCreateStreamOutOfMemory = {
     audio_createStreamOutOfMemory, "audio_createStreamOutOfMemory", "Run out of memory when creating a stream.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestPutWhileDestroying = {
+    audio_putWhileDestroying, "audio_putWhileDestroying", "Destroy a stream with a callback that adds more data.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4793,6 +4865,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestInvalidRatioAndGain,
     &audioTestGetCallbackAdditionalAmount,
     &audioTestCreateStreamOutOfMemory,
+    &audioTestPutWhileDestroying,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

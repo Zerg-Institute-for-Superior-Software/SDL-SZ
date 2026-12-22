@@ -820,6 +820,10 @@ static bool PutAudioStreamBufferInternal(SDL_AudioStream *stream, const SDL_Audi
 {
     SDL_AudioTrack *track = NULL;
 
+    if (stream->destroying) {
+        return SDL_SetError("Stream is being destroyed");
+    }
+
     if (callback) {
         track = SDL_CreateAudioTrack(stream->queue, spec, chmap, (Uint8 *)buf, len, len, callback, userdata);
         if (!track) {
@@ -1596,10 +1600,14 @@ void SDL_DestroyAudioStream(SDL_AudioStream *stream)
         SDL_UnbindAudioStream(stream);
     }
 
+    // This calls the completion callbacks of the data that is still queued. They can use the stream, but
+    // they can't add more data, because nobody would free that.
+    stream->destroying = true;
+    SDL_DestroyAudioQueue(stream->queue);
+
     SDL_aligned_free(stream->work_buffer);
     SDL_free(stream->src_chmap);
     SDL_free(stream->dst_chmap);
-    SDL_DestroyAudioQueue(stream->queue);
     SDL_DestroyMutex(stream->lock);
 
     SDL_free(stream);
