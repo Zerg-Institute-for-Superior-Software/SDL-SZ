@@ -4227,6 +4227,134 @@ static int SDLCALL render_testGeometryLargeTriangles(void *arg)
 }
 
 /**
+ * Tests triangles with vertices that are very far away from the target
+ */
+static int SDLCALL render_testGeometryHugeTriangles(void *arg)
+{
+    /* The positions, and how many of the pixels in the top left 32x32 pixels of the target have to be drawn at least and at most */
+    static const struct
+    {
+        float x[3], y[3];
+        int min_pixels, max_pixels;
+    } triangles[] = {
+        /* Half of the 32x32 pixels, as a check for triangles that aren't huge */
+        { { 0.0f, 32.0f, 0.0f }, { 0.0f, 0.0f, 32.0f }, 480, 544 },
+        /* These end in the target or cover it */
+        { { -63.0f, 1073741760.0f, -63.0f }, { 0.0f, 0.0f, 32.0f }, 32 * 31, 32 * 32 },
+        { { 0.0f, 32.0f, 0.0f }, { -63.0f, -63.0f, 1073741760.0f }, 31 * 32, 32 * 32 },
+        { { 0.0f, 1500000000.0f, 0.0f }, { 0.0f, 0.0f, 32.0f }, 32 * 31, 32 * 32 },
+        { { 0.0f, 0.0f, -1500000000.0f }, { 0.0f, 32.0f, 0.0f }, 0, 0 },
+        { { -1.0e9f, 1.0e9f, 0.0f }, { -1.0e9f, -1.0e9f, 1.0e9f }, 32 * 32, 32 * 32 },
+        { { -1.0e20f, 1.0e20f, 0.0f }, { -1.0e20f, -1.0e20f, 1.0e20f }, 32 * 32, 32 * 32 },
+        /* These are outside of the target */
+        { { -1073741824.0f, -1.0f, -1.0f }, { 5.0f, 5.0f, 45.0f }, 0, 0 },
+        { { 1073741824.0f, -1.0f, -1.0f }, { -5.0f, -5.0f, -45.0f }, 0, 0 },
+        { { 5.0f, 5.0f, 45.0f }, { -1073741824.0f, -1.0f, -1.0f }, 0, 0 },
+        { { 1073741824.0f, 100.0f, 100.0f }, { 5.0f, 5.0f, 45.0f }, 0, 0 }
+    };
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+    int i, j, k;
+
+    software = createSurfaceRenderer(64, 64, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = createPixelTexture(software, RENDER_COMPARE_FORMAT, 255, 0, 0, 255);
+
+    for (i = 0; i < SDL_arraysize(triangles); ++i) {
+        for (j = 0; j < 4; ++j) {
+            const bool textured = (j & 1) != 0;
+            const SDL_BlendMode mode = (j & 2) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE;
+            SDL_Vertex vertices[3];
+            int pixels, all;
+
+            /* The colors of the vertices are different, but all of them are red */
+            SDL_zeroa(vertices);
+            for (k = 0; k < 3; ++k) {
+                vertices[k].position.x = triangles[i].x[k];
+                vertices[k].position.y = triangles[i].y[k];
+                vertices[k].color.r = 1.0f;
+                vertices[k].color.a = 1.0f;
+            }
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, mode))
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, mode))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderGeometry, (software, textured ? texture : NULL, vertices, 3, NULL, 0))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            pixels = countPixels(surface, 0, 0, 32, 32, 0xFF0000);
+            SDLTest_AssertCheck(pixels >= triangles[i].min_pixels && pixels <= triangles[i].max_pixels,
+                                "Validate pixels of triangle %d with %s and blend mode %" SDL_PRIu32 ", expected: %d to %d, got: %d",
+                                i, textured ? "a texture" : "a color", mode, triangles[i].min_pixels, triangles[i].max_pixels, pixels);
+            all = countPixels(surface, 0, 0, 64, 64, 0xFF0000) + countPixels(surface, 0, 0, 64, 64, 0x000000);
+            SDLTest_AssertCheck(all == 64 * 64, "Validate the number of red and black pixels, expected: %d, got: %d", 64 * 64, all);
+        }
+    }
+
+    /* The first and last column and row have to be drawn, and nothing outside of the clip rectangle */
+    for (i = 0; i < 4; ++i) {
+        const SDL_Rect clip = { 7, 9, 21, 30 };
+        const bool clipped = (i & 2) != 0;
+        const int expected = clipped ? clip.w * clip.h : 64 * 64;
+        SDL_Vertex vertices[3];
+        int pixels;
+
+        SDL_zeroa(vertices);
+        vertices[0].position.x = -1.0e9f;
+        vertices[0].position.y = -1.0e9f;
+        vertices[1].position.x = 1.0e9f;
+        vertices[1].position.y = -1.0e9f;
+        vertices[2].position.y = 1.0e9f;
+        for (k = 0; k < 3; ++k) {
+            vertices[k].color.r = 1.0f;
+            vertices[k].color.a = 1.0f;
+        }
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, clipped ? &clip : NULL))
+        CHECK_FUNC(SDL_RenderGeometry, (software, (i & 1) ? texture : NULL, vertices, 3, NULL, 0))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        pixels = clipped ? countPixels(surface, clip.x, clip.y, clip.w, clip.h, 0xFF0000) : expected;
+        SDLTest_AssertCheck(pixels == expected, "Validate red pixels in the clip rectangle, expected: %d, got: %d", expected, pixels);
+        pixels = countPixels(surface, 0, 0, 64, 64, 0xFF0000);
+        SDLTest_AssertCheck(pixels == expected, "Validate red pixels of a huge triangle with %s and %s, expected: %d, got: %d",
+                            (i & 1) ? "a texture" : "a color", clipped ? "a clip rectangle" : "no clip rectangle", expected, pixels);
+    }
+    CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+
+    /* Colors have to be interpolated in huge triangles as well */
+    for (i = 0; i < 2; ++i) {
+        SDL_Vertex vertices[3];
+        SDL_zeroa(vertices);
+        vertices[0].position.x = -4.0e8f;
+        vertices[0].position.y = -4.0e8f;
+        vertices[1].position.x = 4.0e8f;
+        vertices[1].position.y = -4.0e8f;
+        vertices[2].position.y = 4.0e8f;
+        /* The target is halfway between the first two vertices and the third one */
+        vertices[0].color.r = vertices[1].color.r = vertices[2].color.g = 1.0f;
+        vertices[0].color.a = vertices[1].color.a = vertices[2].color.a = 1.0f;
+        if (i == 1) {
+            SDL_DestroyTexture(texture);
+            texture = createPixelTexture(software, RENDER_COMPARE_FORMAT, 255, 255, 255, 255);
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_NONE))
+        }
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderGeometry, (software, (i == 1) ? texture : NULL, vertices, 3, NULL, 0))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        checkPixel(surface, 32, 32, 127, 127, 0, 255, 1, (i == 1) ? "a huge triangle with a texture" : "a huge triangle with colors");
+    }
+
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4447,6 +4575,10 @@ static const SDLTest_TestCaseReference renderTestGeometryLargeTriangles = {
     render_testGeometryLargeTriangles, "render_testGeometryLargeTriangles", "Tests large triangles with textures", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryHugeTriangles = {
+    render_testGeometryHugeTriangles, "render_testGeometryHugeTriangles", "Tests triangles with vertices far away from the target", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4494,6 +4626,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestBlend10BitFormats,
     &renderTestScaledPaletteTextureAtEdge,
     &renderTestGeometryLargeTriangles,
+    &renderTestGeometryHugeTriangles,
     &renderTestSoftware,
     NULL
 };

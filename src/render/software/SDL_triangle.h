@@ -36,6 +36,6 @@ extern bool SDL_SW_BlitTriangle(SDL_Surface *src,
                                 SDL_TextureAddressMode texture_address_mode_u,
                                 SDL_TextureAddressMode texture_address_mode_v);
 
-extern void trianglepoint_2_fixedpoint(SDL_Point *a);
+extern void trianglepoint_2_fixedpoint(SDL_Point *a, int offset_x, int offset_y);
 
 #endif // SDL_triangle_h_

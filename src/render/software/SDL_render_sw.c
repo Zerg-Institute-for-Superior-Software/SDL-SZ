@@ -593,6 +593,17 @@ typedef struct GeometryCopyData
     SDL_Color color;
 } GeometryCopyData;
 
+// Convert a position to pixels, and limit the positions that don't fit into an int
+static int GetGeometryPosition(float pos)
+{
+    if (pos >= (float)SDL_MAX_SINT32) {
+        return SDL_MAX_SINT32;
+    } else if (pos > (float)SDL_MIN_SINT32) {
+        return (int)pos;
+    }
+    return SDL_MIN_SINT32;
+}
+
 static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                             const float *xy, int xy_stride, const SDL_FColor *color, int color_stride, const float *uv, int uv_stride,
                             int num_vertices, const void *indices, int num_indices, int size_indices,
@@ -637,9 +648,8 @@ static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL
             ptr->src.x = (int)(uv_[0] * texture->w);
             ptr->src.y = (int)(uv_[1] * texture->h);
 
-            ptr->dst.x = (int)(xy_[0] * scale_x);
-            ptr->dst.y = (int)(xy_[1] * scale_y);
-            trianglepoint_2_fixedpoint(&ptr->dst);
+            ptr->dst.x = GetGeometryPosition(xy_[0] * scale_x);
+            ptr->dst.y = GetGeometryPosition(xy_[1] * scale_y);
 
             ptr->color.r = (Uint8)SDL_roundf(SDL_clamp(col_.r * color_scale, 0.0f, 1.0f) * 255.0f);
             ptr->color.g = (Uint8)SDL_roundf(SDL_clamp(col_.g * color_scale, 0.0f, 1.0f) * 255.0f);
@@ -668,9 +678,8 @@ static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL
             xy_ = (float *)((char *)xy + j * xy_stride);
             col_ = *(SDL_FColor *)((char *)color + j * color_stride);
 
-            ptr->dst.x = (int)(xy_[0] * scale_x);
-            ptr->dst.y = (int)(xy_[1] * scale_y);
-            trianglepoint_2_fixedpoint(&ptr->dst);
+            ptr->dst.x = GetGeometryPosition(xy_[0] * scale_x);
+            ptr->dst.y = GetGeometryPosition(xy_[1] * scale_y);
 
             ptr->color.r = (Uint8)SDL_roundf(SDL_clamp(col_.r * color_scale, 0.0f, 1.0f) * 255.0f);
             ptr->color.g = (Uint8)SDL_roundf(SDL_clamp(col_.g * color_scale, 0.0f, 1.0f) * 255.0f);
@@ -966,6 +975,8 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
             const int count = (int)cmd->data.draw.count;
             SDL_Texture *texture = cmd->data.draw.texture;
             const SDL_BlendMode blend = cmd->data.draw.blend;
+            const int viewport_x = drawstate.viewport ? drawstate.viewport->x : 0;
+            const int viewport_y = drawstate.viewport ? drawstate.viewport->y : 0;
 
             SetDrawState(surface, &drawstate);
 
@@ -977,15 +988,8 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
                 PrepTextureForCopy(cmd, &drawstate, NULL);
 
                 // Apply viewport
-                if (drawstate.viewport && (drawstate.viewport->x || drawstate.viewport->y)) {
-                    SDL_Point vp;
-                    vp.x = drawstate.viewport->x;
-                    vp.y = drawstate.viewport->y;
-                    trianglepoint_2_fixedpoint(&vp);
-                    for (i = 0; i < count; i++) {
-                        ptr[i].dst.x += vp.x;
-                        ptr[i].dst.y += vp.y;
-                    }
+                for (i = 0; i < count; i++) {
+                    trianglepoint_2_fixedpoint(&ptr[i].dst, viewport_x, viewport_y);
                 }
 
                 for (i = 0; i < count; i += 3, ptr += 3) {
@@ -1002,15 +1006,8 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
                 GeometryFillData *ptr = (GeometryFillData *)verts;
 
                 // Apply viewport
-                if (drawstate.viewport && (drawstate.viewport->x || drawstate.viewport->y)) {
-                    SDL_Point vp;
-                    vp.x = drawstate.viewport->x;
-                    vp.y = drawstate.viewport->y;
-                    trianglepoint_2_fixedpoint(&vp);
-                    for (i = 0; i < count; i++) {
-                        ptr[i].dst.x += vp.x;
-                        ptr[i].dst.y += vp.y;
-                    }
+                for (i = 0; i < count; i++) {
+                    trianglepoint_2_fixedpoint(&ptr[i].dst, viewport_x, viewport_y);
                 }
 
                 for (i = 0; i < count; i += 3, ptr += 3) {
