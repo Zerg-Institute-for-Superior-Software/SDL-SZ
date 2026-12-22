@@ -1068,6 +1068,67 @@ static void last_keycode_with_xkb(void)
     SetKeySyms(max_keycode, NoSymbol, NoSymbol);
 }
 
+static SDL_AtomicInt allocations;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    SDL_AddAtomicInt(&allocations, 1);
+    return malloc(size);
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    SDL_AddAtomicInt(&allocations, 1);
+    return calloc(nmemb, size);
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    if (!mem) {
+        SDL_AddAtomicInt(&allocations, 1);
+    }
+    return realloc(mem, size);
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&allocations, -1);
+    }
+    free(mem);
+}
+
+/* Whatever fails when the layout changes, nothing is left of it after the next change. */
+static void keymap_out_of_memory(void)
+{
+    SDL_VideoDevice *device;
+    int expected;
+    int i;
+    bool failed = true;
+
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    device = SDL_GetVideoDevice();
+    if (!device->internal->keyboard.xkb_enabled) {
+        SKIP("the X server has no XKB extension");
+    }
+    SDL_SetError("The buffer for this message is allocated once");
+    X11_UpdateKeymap(device, false);
+    expected = SDL_GetAtomicInt(&allocations);
+
+    for (i = 0; failed; ++i) {
+        REQUIRE(i < 10000);
+        FailAllocation(i);
+        X11_UpdateKeymap(device, false);
+        failed = RestoreAllocations();
+        X11_UpdateKeymap(device, false);
+        CHECK_INT(SDL_GetAtomicInt(&allocations), expected);
+    }
+    CHECK(device->internal->keyboard.xkb.keymaps[0] != NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -1094,6 +1155,7 @@ static const RegressionCase cases[] = {
     { "window_manager_check_with_format_8", window_manager_check_with_format_8 },
     { "last_keycode_without_xkb", last_keycode_without_xkb },
     { "last_keycode_with_xkb", last_keycode_with_xkb },
+    { "keymap_out_of_memory", keymap_out_of_memory },
     { NULL, NULL }
 };
 

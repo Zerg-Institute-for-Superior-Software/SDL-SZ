@@ -455,7 +455,7 @@ void X11_UpdateKeymap(SDL_VideoDevice *_this, bool send_event)
             data->keyboard.xkb.keymaps[i] = SDL_CreateKeymap(false);
             if (!data->keyboard.xkb.keymaps[i]) {
                 for (unsigned int j = 0; j < i; ++j) {
-                    SDL_DestroyKeymap(data->keyboard.xkb.keymaps[i]);
+                    SDL_DestroyKeymap(data->keyboard.xkb.keymaps[j]);
                     data->keyboard.xkb.keymaps[j] = NULL;
                 }
 
