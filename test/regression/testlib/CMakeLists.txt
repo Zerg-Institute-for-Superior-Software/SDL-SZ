@@ -28,3 +28,16 @@ if(NOT WIN32)
             function_without_symbol
     )
 endif()
+
+# The code for Windows, with a fake dbghelp.dll
+set(fake_windows "")
+if(NOT WIN32)
+    set(fake_windows "${CMAKE_CURRENT_SOURCE_DIR}/fake_windows")
+endif()
+add_sdl_regression_test(testlib/dbghelp
+    SOURCES regress_testlib_dbghelp.c
+    INCLUDES ${fake_windows}
+    CASES
+        with_symbols
+        without_symbols
+)

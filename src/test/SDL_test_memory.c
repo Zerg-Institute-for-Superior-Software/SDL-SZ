@@ -452,6 +452,7 @@ void SDLTest_LogAllocations(void)
                     DWORD lineColumn = 0;
                     pSymbol->SizeOfStruct = sizeof(SYMBOL_INFO);
                     pSymbol->MaxNameLen = MAX_SYM_NAME;
+                    SDL_strlcpy(pSymbol->Name, "???", MAX_SYM_NAME);
                     IMAGEHLP_LINE64 dbg_line;
                     dbg_line.SizeOfStruct = sizeof(dbg_line);
                     dbg_line.FileName = "";
