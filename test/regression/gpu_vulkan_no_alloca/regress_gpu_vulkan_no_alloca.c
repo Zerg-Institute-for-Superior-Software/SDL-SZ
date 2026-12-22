@@ -227,12 +227,9 @@ static void xr_swapchain_formats(void)
     SDL_Quit();
 }
 
-static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
+static XrResult CreateSwapchain(SDL_GPUDevice *device, XrSwapchain *swapchain, SDL_GPUTexture ***textures)
 {
     XrSwapchainCreateInfo info;
-    XrSwapchain swapchain;
-    SDL_GPUTexture **textures = NULL;
-    int i;
 
     SDL_zero(info);
     info.type = XR_TYPE_SWAPCHAIN_CREATE_INFO;
@@ -243,7 +240,16 @@ static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
     info.faceCount = 1;
     info.arraySize = 2;
     info.mipCount = 1;
-    REQUIRE(SDL_CreateGPUXRSwapchain(device, (XrSession)(uintptr_t)&fake_xr, &info, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &swapchain, &textures) == XR_SUCCESS);
+    return SDL_CreateGPUXRSwapchain(device, (XrSession)(uintptr_t)&fake_xr, &info, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, swapchain, textures);
+}
+
+static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
+{
+    XrSwapchain swapchain;
+    SDL_GPUTexture **textures = NULL;
+    int i;
+
+    REQUIRE(CreateSwapchain(device, &swapchain, &textures) == XR_SUCCESS);
     for (i = 0; i < SDL_arraysize(fake_xr.swapchain_images); ++i) {
         CHECK(textures[i] != NULL);
     }
@@ -262,6 +268,76 @@ static void xr_swapchain_memory(void)
     StartTracking();
     CreateAndDestroySwapchain(device);
     CHECK_INT(StopTracking(), 0);
+
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+static int CountObjects(VkObjectType type)
+{
+    const FakeObject *object;
+    int count = 0;
+
+    for (object = fake.objects; object; object = object->next) {
+        if (object->type == type) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* Nothing is left of a swapchain that couldn't be created. It has 3 images with 2 layers. */
+static void xr_swapchain_failure(void)
+{
+    static const struct
+    {
+        const char *function;
+        int after;
+    } failures[] = {
+        { "xrEnumerateSwapchainImages", 0 },
+        { "xrEnumerateSwapchainImages", 1 },
+        { "vkCreateImageView", 0 },
+        { "vkCreateImageView", 1 },
+        { "vkCreateImageView", 2 },
+        { "vkCreateImageView", 5 }
+    };
+    SDL_GPUDevice *device;
+    int i, j, num_images, num_views;
+
+    FakeVulkan_Init();
+    device = CreateXRDevice();
+    REQUIRE(device != NULL);
+    CreateAndDestroySwapchain(device); /* the command buffers stay */
+    num_images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+    num_views = CountObjects(VK_OBJECT_TYPE_IMAGE_VIEW);
+
+    fake.busy = true;
+    for (i = 0; i < SDL_arraysize(failures); ++i) {
+        /* The memory for the error message stays after the first time */
+        for (j = 0; j < 2; ++j) {
+            XrSwapchain swapchain;
+            SDL_GPUTexture **textures = NULL;
+
+            fake.failing_function = failures[i].function;
+            fake.failing_after = failures[i].after;
+            StartTracking();
+            CHECK(CreateSwapchain(device, &swapchain, &textures) == XR_ERROR_RUNTIME_FAILURE);
+            CHECK(textures == NULL);
+            fake.failing_function = NULL;
+            if (j == 0) {
+                StopTracking();
+            } else {
+                printf("%s fails after %d calls\n", failures[i].function, failures[i].after);
+                CHECK_INT(StopTracking(), 0);
+                CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), num_images);
+                CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE_VIEW), num_views);
+            }
+            CHECK(SDL_WaitForGPUIdle(device)); /* nothing uses the memory that StopTracking() freed */
+        }
+    }
+    CreateAndDestroySwapchain(device);
 
     SDL_DestroyGPUDevice(device);
     CHECK(fake.objects == NULL);
@@ -314,6 +390,11 @@ static void xr_swapchain_memory(void)
     SKIP("SDL was built without OpenXR");
 }
 
+static void xr_swapchain_failure(void)
+{
+    SKIP("SDL was built without OpenXR");
+}
+
 static void xr_device_memory(void)
 {
     SKIP("SDL was built without OpenXR");
@@ -326,6 +407,7 @@ static const RegressionCase cases[] = {
     { "xr_swapchain_formats", xr_swapchain_formats },
     { "xr_device_memory", xr_device_memory },
     { "xr_swapchain_memory", xr_swapchain_memory },
+    { "xr_swapchain_failure", xr_swapchain_failure },
     { NULL, NULL }
 };
 

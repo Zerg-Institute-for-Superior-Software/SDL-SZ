@@ -119,6 +119,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL fake_xrEnumerateSwapchainImages(XrSwapchai
 {
     XrSwapchainImageVulkan2KHR *images = (XrSwapchainImageVulkan2KHR *)base_headers;
     Uint32 i;
+    if (FakeFails("xrEnumerateSwapchainImages")) {
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
     for (i = 0; i < capacity; ++i) {
         images[i].image = (VkImage)(uintptr_t)fake_xr.swapchain_images[i];
     }

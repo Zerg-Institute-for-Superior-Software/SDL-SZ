@@ -14660,19 +14660,22 @@ static XrResult VULKAN_CreateXRSwapchain(
     if (result != XR_SUCCESS) return result;
 
     Uint32 swapchainImageCount;
+    XrSwapchainImageVulkan2KHR *swapchainImages = NULL;
+    VulkanTextureContainer **textureContainers = NULL;
     result = renderer->xr->xrEnumerateSwapchainImages(*swapchain, 0, &swapchainImageCount, NULL);
-    if (result != XR_SUCCESS) return result;
+    if (result != XR_SUCCESS) {
+        goto fail;
+    }
 
-    XrSwapchainImageVulkan2KHR *swapchainImages = (XrSwapchainImageVulkan2KHR *)SDL_calloc(swapchainImageCount, sizeof(XrSwapchainImageVulkan2KHR));
+    swapchainImages = (XrSwapchainImageVulkan2KHR *)SDL_calloc(swapchainImageCount, sizeof(XrSwapchainImageVulkan2KHR));
     for (i = 0; i < swapchainImageCount; i++) swapchainImages[i].type = XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR;
 
     result = renderer->xr->xrEnumerateSwapchainImages(*swapchain, swapchainImageCount, &swapchainImageCount, (XrSwapchainImageBaseHeader *)swapchainImages);
     if (result != XR_SUCCESS) {
-        SDL_free(swapchainImages);
-        return result;
+        goto fail;
     }
 
-    VulkanTextureContainer **textureContainers = (VulkanTextureContainer **)SDL_calloc(swapchainImageCount, sizeof(VulkanTextureContainer *));
+    textureContainers = (VulkanTextureContainer **)SDL_calloc(swapchainImageCount, sizeof(VulkanTextureContainer *));
 
     for (Uint32 idx = 0; idx < swapchainImageCount; idx++) {
         VkImage vkImage = swapchainImages[idx].image;
@@ -14712,7 +14715,8 @@ static XrResult VULKAN_CreateXRSwapchain(
                             &texture->subresources[subresourceIndex].renderTargetViews[0])) {
                         VULKAN_INTERNAL_DestroyTexture(renderer, texture);
                         SDL_SetError("Failed to create render target view");
-                        return XR_ERROR_RUNTIME_FAILURE;
+                        result = XR_ERROR_RUNTIME_FAILURE;
+                        goto fail;
                     }
                 }
 
@@ -14758,6 +14762,21 @@ static XrResult VULKAN_CreateXRSwapchain(
 
     SDL_free(swapchainImages);
     return XR_SUCCESS;
+
+fail:
+    if (textureContainers) {
+        VULKAN_Wait(driverData); // The first images are still used by the command buffers above.
+
+        for (i = 0; i < swapchainImageCount && textureContainers[i]; i++) {
+            VULKAN_INTERNAL_DestroyTexture(renderer, textureContainers[i]->activeTexture);
+            SDL_free(textureContainers[i]->textures);
+            SDL_free(textureContainers[i]);
+        }
+        SDL_free(textureContainers);
+    }
+    SDL_free(swapchainImages);
+    renderer->xr->xrDestroySwapchain(*swapchain);
+    return result;
 #else
     SDL_SetError("SDL not built with OpenXR support");
     return XR_ERROR_FUNCTION_UNSUPPORTED;
