@@ -784,7 +784,7 @@ static void WIN_ApplySystemScale(void *internal, Uint64 timestamp, SDL_Window *w
     if (xdiff != 0) {
         Sint64 slope = ydiff / xdiff;
         Sint64 inter = slope * xs[i] - ys[i];
-        scale += slope - inter / speed;
+        scale += slope - inter / (Sint64)speed;
     }
 
     if (j > k) {
@@ -794,7 +794,7 @@ static void WIN_ApplySystemScale(void *internal, Uint64 timestamp, SDL_Window *w
         if (xdiff != 0) {
             Sint64 slope = ydiff / xdiff;
             Sint64 inter = slope * xs[k] - ys[k];
-            scale += slope - inter / speed;
+            scale += slope - inter / (Sint64)speed;
         }
     }
 
