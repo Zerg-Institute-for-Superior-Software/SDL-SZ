@@ -21,4 +21,5 @@ add_sdl_regression_test(audio_device
         bind_bound_streams
         bind_stream_twice
         change_format_during_quit
+        set_channel_map_during_iterate
 )

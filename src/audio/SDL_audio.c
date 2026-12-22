@@ -1317,18 +1317,24 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
             SDL_assert(SDL_AudioSpecsEqual(&stream->dst_spec, &device->spec, NULL, NULL));
             SDL_assert(stream->src_spec.format != SDL_AUDIO_UNKNOWN);
 
-            const int br = SDL_GetAtomicInt(&logdev->paused) ? 0 : SDL_GetAudioStreamDataAdjustGain(stream, device_buffer, buffer_size, logdev->gain);
+            int br = 0;
+            if (!SDL_GetAtomicInt(&logdev->paused)) {
+                SDL_LockMutex(stream->lock);  // the app might set another channel map when this isn't locked.
+                br = SDL_GetAudioStreamDataAdjustGain(stream, device_buffer, buffer_size, logdev->gain);
+
+                // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
+                if ((br > 0) && (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap))) {
+                    ConvertAudio(br / SDL_AUDIO_FRAMESIZE(device->spec), device_buffer, device->spec.format, device->spec.channels, NULL,
+                                 device_buffer, device->spec.format, device->spec.channels, device->chmap, NULL, 1.0f);
+                }
+                SDL_UnlockMutex(stream->lock);
+            }
+
             if (br < 0) {  // Probably OOM. Kill the audio device; the whole thing is likely dying soon anyhow.
                 failed = true;
                 SDL_memset(device_buffer, device->silence_value, buffer_size);  // just supply silence to the device before we die.
             } else if (br < buffer_size) {
                 SDL_memset(device_buffer + br, device->silence_value, buffer_size - br);  // silence whatever we didn't write to.
-            }
-
-            // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
-            if ((br > 0) && (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap))) {
-                ConvertAudio(br / SDL_AUDIO_FRAMESIZE(device->spec), device_buffer, device->spec.format, device->spec.channels, NULL,
-                             device_buffer, device->spec.format, device->spec.channels, device->chmap, NULL, 1.0f);
             }
         } else {  // need to actually mix (or silence the buffer)
             float *final_mix_buffer = (float *) ((device->spec.format == SDL_AUDIO_F32) ? device_buffer : device->mix_buffer);
@@ -1361,20 +1367,23 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
 
                     SDL_assert(stream->src_spec.format != SDL_AUDIO_UNKNOWN);
 
-                    /* this will hold a lock on `stream` while getting. We don't explicitly lock the streams
-                       for iterating here because the binding linked list can only change while the device lock is held.
-                       (we _do_ lock the stream during binding/unbinding to make sure that two threads can't try to bind
-                       the same stream to different devices at the same time, though.) */
+                    /* We don't explicitly lock the streams for iterating here because the binding linked list can only
+                       change while the device lock is held. (we _do_ lock the stream during binding/unbinding to make
+                       sure that two threads can't try to bind the same stream to different devices at the same time,
+                       though.) But we lock `stream` until we're done with its channel map, as the app might set another. */
+                    SDL_LockMutex(stream->lock);
                     const int br = SDL_GetAudioStreamDataAdjustGain(stream, device->work_buffer, work_buffer_size, logdev->gain);
+                    // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
+                    if ((br > 0) && !SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap)) {
+                        ConvertAudio(br / SDL_AUDIO_FRAMESIZE(outspec), device->work_buffer, outspec.format, outspec.channels, NULL,
+                                     device->work_buffer, outspec.format, outspec.channels, device->chmap, NULL, 1.0f);
+                    }
+                    SDL_UnlockMutex(stream->lock);
+
                     if (br < 0) {  // Probably OOM. Kill the audio device; the whole thing is likely dying soon anyhow.
                         failed = true;
                         break;
                     } else if (br > 0) {  // it's okay if we get less than requested, we mix what we have.
-                        // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
-                        if (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap)) {
-                            ConvertAudio(br / SDL_AUDIO_FRAMESIZE(outspec), device->work_buffer, outspec.format, outspec.channels, NULL,
-                                         device->work_buffer, outspec.format, outspec.channels, device->chmap, NULL, 1.0f);
-                        }
                         MixFloat32Audio(mix_buffer, (float *) device->work_buffer, br);
                     }
                 }
@@ -1519,6 +1528,12 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
 
                     void *final_buf = output_buffer;
 
+                    /* We don't explicitly lock the streams for iterating here because the binding linked list can only
+                       change while the device lock is held. (we _do_ lock the stream during binding/unbinding to make
+                       sure that two threads can't try to bind the same stream to different devices at the same time,
+                       though.) But we lock `stream` while we use its channel map, as the app might set another. */
+                    SDL_LockMutex(stream->lock);
+
                     // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, swizzle from device layout to standard layout here. The stream applies its own chmap on top of that.
                     if (device->chmap && !SDL_AudioChannelMapsEqual(device->spec.channels, stream->src_chmap, device->chmap)) {
                         final_buf = device->mix_buffer;  // this is otherwise unused on recording devices, so it makes convenient scratch space here.
@@ -1526,11 +1541,9 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
                                      final_buf, outspec.format, outspec.channels, NULL, NULL, 1.0f);
                     }
 
-                    /* this will hold a lock on `stream` while putting. We don't explicitly lock the streams
-                       for iterating here because the binding linked list can only change while the device lock is held.
-                       (we _do_ lock the stream during binding/unbinding to make sure that two threads can't try to bind
-                       the same stream to different devices at the same time, though.) */
-                    if (!SDL_PutAudioStreamData(stream, final_buf, output_size)) {
+                    const bool put = SDL_PutAudioStreamData(stream, final_buf, output_size);
+                    SDL_UnlockMutex(stream->lock);
+                    if (!put) {
                         // oh crud, we probably ran out of memory. This is possibly an overreaction to kill the audio device, but it's likely the whole thing is going down in a moment anyhow.
                         failed = true;
                         break;

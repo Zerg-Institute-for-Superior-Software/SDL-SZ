@@ -94,6 +94,18 @@ static bool ShouldInitWithHook(SDL_InitState *state)
     return SDL_ShouldInit(state);
 }
 
+static void (*before_memcmp)(const void *data);  /* called whenever something compares memory, like channel maps */
+
+static int MemcmpWithHook(const void *data1, const void *data2, size_t size)
+{
+    if (before_memcmp) {
+        before_memcmp(data1);
+    }
+    return SDL_memcmp(data1, data2, size);
+}
+
+#undef SDL_memcmp
+#define SDL_memcmp MemcmpWithHook
 #undef SDL_strcmp
 #define SDL_strcmp StrcmpWithHook
 #undef SDL_ShouldInit
@@ -1264,6 +1276,96 @@ static void count_drivers_in_two_threads(void)
     SDL_Quit();
 }
 
+static SDL_AudioStream *mapped_streams[2];
+static SDL_AudioStream *compared_stream;
+static bool replaced_map;
+static int num_compared_maps;
+
+/* What SDL_SetAudioStreamOutputChannelMap() does, but this doesn't wait if the stream is in use */
+static void ReplaceChannelMap(void)
+{
+    static const int left_only[] = { 0, -1 };
+
+    if (SDL_TryLockMutex(compared_stream->lock)) {
+        if (compared_stream->bound_device->physical_device->recording) {
+            CHECK(SDL_SetAudioStreamInputChannelMap(compared_stream, left_only, 2));
+        } else {
+            CHECK(SDL_SetAudioStreamOutputChannelMap(compared_stream, left_only, 2));
+        }
+        SDL_UnlockMutex(compared_stream->lock);
+        replaced_map = true;
+    }
+}
+
+static void ReplaceComparedMap(const void *data)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(mapped_streams); ++i) {
+        SDL_AudioStream *stream = mapped_streams[i];
+
+        if (stream && (data == stream->src_chmap || data == stream->dst_chmap)) {
+            Helper helper;
+
+            compared_stream = stream;
+            StartHelper(&helper, ReplaceChannelMap);
+            FinishHelper(&helper);
+            ++num_compared_maps;
+        }
+    }
+}
+
+/* An app sets the channel map of a stream while the audio thread uses the old one. */
+static void set_channel_map_during_iterate(void)
+{
+    static const int swapped[] = { 1, 0 };
+    static Uint8 data[256 * 1024];
+    int i, j;
+
+    for (i = 0; i < 4; ++i) {
+        const bool recording = (i & 1) != 0;
+        const int num_streams = (i & 2) ? 2 : 1;
+        SDL_AudioDevice *device;
+
+        printf("%s, %d streams\n", recording ? "recording" : "playback", num_streams);
+        StartAudio();
+        device = recording ? microphone : speakers;
+        device->chmap = (int *)SDL_malloc(sizeof(swapped));
+        REQUIRE(device->chmap != NULL);
+        SDL_memcpy(device->chmap, swapped, sizeof(swapped));
+        device->default_spec.channels = 2;
+        playback_id = SDL_OpenAudioDevice(device->instance_id, NULL);
+        REQUIRE(playback_id);
+        for (j = 0; j < num_streams; ++j) {
+            mapped_streams[j] = CreateStream();
+            CHECK(SDL_PutAudioStreamData(mapped_streams[j], data, sizeof(data)));
+            CHECK(SDL_BindAudioStream(playback_id, mapped_streams[j]));
+        }
+
+        num_compared_maps = 0;
+        replaced_map = false;
+        before_memcmp = ReplaceComparedMap;
+        CHECK(recording ? SDL_RecordingAudioThreadIterate(device) : SDL_PlaybackAudioThreadIterate(device));
+        before_memcmp = NULL;
+        CHECK(num_compared_maps >= num_streams);
+        CHECK(!replaced_map);
+
+        /* it can be set when the audio thread is done */
+        for (j = 0; j < num_streams; ++j) {
+            Helper helper;
+
+            compared_stream = mapped_streams[j];
+            replaced_map = false;
+            StartHelper(&helper, ReplaceChannelMap);
+            FinishHelper(&helper);
+            CHECK(replaced_map);
+            mapped_streams[j] = NULL;
+        }
+        CHECK(recording ? SDL_RecordingAudioThreadIterate(device) : SDL_PlaybackAudioThreadIterate(device));
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -1284,6 +1386,7 @@ static const RegressionCase cases[] = {
     { "bind_bound_streams", bind_bound_streams },
     { "bind_stream_twice", bind_stream_twice },
     { "change_format_during_quit", change_format_during_quit },
+    { "set_channel_map_during_iterate", set_channel_map_during_iterate },
     { NULL, NULL }
 };
 
