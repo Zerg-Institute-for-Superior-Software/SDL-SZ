@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 /* Private helpers */
 
@@ -2954,6 +2955,64 @@ static int SDLCALL video_skipSRGBHint(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Returns true if window surfaces belong to the video driver, and false if they are drawn with an accelerated renderer */
+static bool hasNativeWindowSurface(void)
+{
+    SDL_Window *window = SDL_CreateWindow("hasNativeWindowSurface", 64, 64, SDL_WINDOW_HIDDEN);
+    const bool result = SDL_GetWindowSurface(window) && !SDL_GetRenderer(window);
+
+    SDL_DestroyWindow(window);
+    return result;
+}
+
+/**
+ * Tests that SDL_GetWindowSurface() only returns surfaces that can be used, even if there isn't enough memory
+ *
+ * \sa SDL_GetWindowSurface
+ * \sa SDL_UpdateWindowSurface
+ */
+static int SDLCALL video_getWindowSurfaceWithoutMemory(void *arg)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+    bool failed;
+    int i = 0;
+
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+    if (!hasNativeWindowSurface()) {
+        SDLTest_Log("Skipping test: %s has no window surfaces of its own", SDL_GetCurrentVideoDriver());
+        SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
+        return TEST_SKIPPED;
+    }
+
+    window = createVideoSuiteTestWindow("video_getWindowSurfaceWithoutMemory");
+    if (!window) {
+        SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
+        return TEST_ABORTED;
+    }
+
+    do {
+        FailAllocation(i);
+        surface = SDL_GetWindowSurface(window);
+        failed = RestoreAllocations();
+        SDLTest_AssertPass("Call to SDL_GetWindowSurface() %s allocation %d", failed ? "with failing" : "without failing", i);
+        if (surface) {
+            SDLTest_AssertCheck(SDL_FillSurfaceRect(surface, NULL, 0), "Validate that SDL_FillSurfaceRect() succeeds with the surface");
+            SDLTest_AssertCheck(SDL_UpdateWindowSurface(window), "Validate that SDL_UpdateWindowSurface() succeeds with the surface");
+        }
+        SDLTest_AssertCheck(SDL_DestroyWindowSurface(window), "Validate that SDL_DestroyWindowSurface() succeeds");
+        ++i;
+    } while (failed && i < 100);
+
+    SDLTest_AssertCheck(!failed, "Validate that SDL_GetWindowSurface() was called without a failing allocation");
+    SDLTest_AssertCheck(surface != NULL, "Validate that there is a surface if no allocation fails");
+
+    destroyVideoSuiteTestWindow(window);
+    SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -3067,6 +3126,10 @@ static const SDLTest_TestCaseReference videoTestSkipSRGBHint = {
     video_skipSRGBHint, "video_skipSRGBHint", "Checks that the hint for sRGB framebuffers can be set to skip", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestGetWindowSurfaceWithoutMemory = {
+    video_getWindowSurfaceWithoutMemory, "video_getWindowSurfaceWithoutMemory", "Checks that a window surface can be used if an allocation failed", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -3097,6 +3160,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestDestroyUnfocusablePopup,
     &videoTestDestroyWindowWithOpenGLThread,
     &videoTestSkipSRGBHint,
+    &videoTestGetWindowSurfaceWithoutMemory,
     NULL
 };
 

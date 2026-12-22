@@ -13,6 +13,7 @@ add_sdl_regression_test(offscreen
         resize_after_attributes_changed
         failed_resize
         context_without_window
+        window_surface_without_memory
 )
 
 # Don't show warnings about the headers of the libraries.

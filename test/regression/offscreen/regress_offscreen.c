@@ -20,6 +20,7 @@
 #include "fakeegl.h"
 
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 static SDL_SharedObject *FakeLoadObject(const char *name)
 {
@@ -408,6 +409,38 @@ static void context_without_window(void)
     SDL_Quit();
 }
 
+/* ---- Window surfaces ---- */
+
+static void window_surface_without_memory(void)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+    bool failed;
+    int i = 0;
+
+    Init();
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+    window = SDL_CreateWindow("regress_offscreen", 64, 48, 0);
+    REQUIRE(window != NULL);
+
+    do {
+        FailAllocation(i);
+        surface = SDL_GetWindowSurface(window);
+        failed = RestoreAllocations();
+        if (surface && !SDL_UpdateWindowSurface(window)) {
+            printf("the surface can't be used after allocation %d failed: %s\n", i, SDL_GetError());
+            ++regression_failures;
+        }
+        CHECK(SDL_DestroyWindowSurface(window));
+        ++i;
+    } while (failed && i < 100);
+
+    CHECK(!failed);
+    CHECK(surface != NULL);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_attribute_callbacks", failed_attribute_callbacks },
     { "resized_window", resized_window },
@@ -416,6 +449,7 @@ static const RegressionCase cases[] = {
     { "resize_after_attributes_changed", resize_after_attributes_changed },
     { "failed_resize", failed_resize },
     { "context_without_window", context_without_window },
+    { "window_surface_without_memory", window_surface_without_memory },
     { NULL, NULL }
 };
 

@@ -43,7 +43,9 @@ bool SDL_OFFSCREEN_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *w
     }
 
     // Save the info and return!
-    SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), OFFSCREEN_SURFACE, surface);
+    if (!SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), OFFSCREEN_SURFACE, surface)) {
+        return false; // This already destroyed the surface
+    }
     *format = surface_format;
     *pixels = surface->pixels;
     *pitch = surface->pitch;
