@@ -1818,6 +1818,58 @@ static int SDLCALL stdlib_StepBackUTF8(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_strcasestr
+ */
+static int SDLCALL stdlib_strcasestr(void *arg)
+{
+    const struct {
+        const char *haystack;
+        const char *needle;
+        int expected; /* -1 if it's not found */
+    } inputs[] = {
+        { "abcdef", "", 0 },
+        { "", "", 0 },
+        { "", "a", -1 },
+        { "abcdef", "ABC", 0 },
+        { "aABcdef", "abc", 1 },
+        { "abcdef", "F", 5 },
+        { "abcdef", "xyz", -1 },
+        { "abcdef", "EFG", -1 },
+        /* U+00C9 and U+00E9 */
+        { "Caf\xC3\x89", "\xC3\xA9", 3 },
+        /* U+00DF is the same as "ss" */
+        { "Stra\xC3\x9F" "e", "SSE", 4 },
+        { "Strasse", "a\xC3\x9F", 3 },
+        { "Stra\xC3\x9F" "e", "sa", -1 },
+        { "\xC3\x9F", "s", -1 },
+        /* U+00DF has two bytes, but its upper case U+1E9E has three */
+        { "Eine STRA\xE1\xBA\x9E" "E.", "stra\xC3\x9F" "e", 5 },
+        { "Eine stra\xC3\x9F" "e.", "STRA\xE1\xBA\x9E" "E", 5 },
+        /* U+212A is the sign for Kelvin, and U+212B the one for Angstrom */
+        { "300 \xE2\x84\xAA", "300 k", 0 },
+        { "300 \xE2\x84\xAA", "K", 4 },
+        { "300 K", "300 \xE2\x84\xAA", 0 },
+        { "\xE2\x84\xAB", "\xC3\xA5", 0 },
+        /* U+0390 is the same as U+03B9 U+0308 U+0301 */
+        { ".\xCE\xB9\xCC\x88\xCC\x81", "\xCE\x90", 1 },
+        { ".\xCE\x90", "\xCE\xB9\xCC\x88\xCC\x81", 1 },
+        { ".\xCE\xB9\xCC\x88", "\xCE\x90", -1 }
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *haystack = inputs[i].haystack;
+        const char *result = SDL_strcasestr(haystack, inputs[i].needle);
+        const int offset = result ? (int)(result - haystack) : -1;
+
+        SDLTest_AssertPass("Call to SDL_strcasestr(\"%s\", \"%s\")", haystack, inputs[i].needle);
+        SDLTest_AssertCheck(offset == inputs[i].expected, "Check offset, expected: %d, got: %d", inputs[i].expected, offset);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -1905,6 +1957,10 @@ static const SDLTest_TestCaseReference stdlibTest_StepBackUTF8 = {
     stdlib_StepBackUTF8, "stdlib_StepBackUTF8", "Call to SDL_StepBackUTF8 with valid and invalid strings", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_strcasestr = {
+    stdlib_strcasestr, "stdlib_strcasestr", "Call to SDL_strcasestr", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -1928,6 +1984,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_utf8strlcpy,
     &stdlibTest_StepUTF8Maximum,
     &stdlibTest_StepBackUTF8,
+    &stdlibTest_strcasestr,
     NULL
 };
 

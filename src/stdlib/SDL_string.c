@@ -1270,11 +1270,34 @@ char *SDL_strstr(const char *haystack, const char *needle)
 #endif // HAVE_STRSTR
 }
 
+// Case-folded text can have a different length, so SDL_strncasecmp() can't compare the start of a string.
+static bool StartsWithCaseFolded(const char *str, const char *prefix)
+{
+    Uint32 folded1[3], folded2[3];
+    int head1 = 0, tail1 = 0, head2 = 0, tail2 = 0;
+    while (true) {
+        if (head2 == tail2) {
+            const Uint32 cp = StepUTF8(&prefix, 4);
+            if (cp == 0) {
+                return (head1 == tail1);  // `str` must not have more of an expanded codepoint.
+            }
+            head2 = SDL_CaseFoldUnicode(cp, folded2);
+            tail2 = 0;
+        }
+        if (head1 == tail1) {
+            head1 = SDL_CaseFoldUnicode(StepUTF8(&str, 4), folded1);
+            tail1 = 0;
+        }
+        if (folded1[tail1++] != folded2[tail2++]) {
+            return false;
+        }
+    }
+}
+
 char *SDL_strcasestr(const char *haystack, const char *needle)
 {
-    const size_t length = SDL_strlen(needle);
     do {
-        if (SDL_strncasecmp(haystack, needle, length) == 0) {
+        if (StartsWithCaseFolded(haystack, needle)) {
             return (char *)haystack;
         }
     } while (SDL_StepUTF8(&haystack, NULL));  // move ahead by a full codepoint at a time, regardless of bytes.
