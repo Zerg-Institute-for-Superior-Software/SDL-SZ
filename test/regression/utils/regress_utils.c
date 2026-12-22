@@ -181,6 +181,18 @@ static void uri_with_short_host_name(void)
 #endif
 }
 
+/* RFC 3986 section 3.1: "Although schemes are case-insensitive, the canonical form is lowercase" */
+static void uri_with_uppercase_scheme(void)
+{
+    CheckLocalFiles();
+    CheckURI("FILE:///tmp/one%20file.txt", "/tmp/one file.txt");
+    CheckURI("File:/tmp/file.txt", "/tmp/file.txt");
+    CheckURI("FILE://localhost/tmp/file.txt", "/tmp/file.txt");
+    CheckURI("FILES:///tmp/file.txt", NULL);
+    CheckURI("FILE://otherhost.invalid/tmp/file.txt", NULL);
+    CheckURI("FILE:", NULL);
+}
+
 static void CheckFraction(float x, int expected_numerator, int expected_denominator)
 {
     const int failures = regression_failures;
@@ -299,6 +311,7 @@ static const RegressionCase cases[] = {
     { "uri_too_short", uri_too_short },
     { "uri_with_host_and_two_slashes", uri_with_host_and_two_slashes },
     { "uri_with_short_host_name", uri_with_short_host_name },
+    { "uri_with_uppercase_scheme", uri_with_uppercase_scheme },
     { "fraction_of_large_values", fraction_of_large_values },
     { "fullscreen_with_huge_refresh_rate", fullscreen_with_huge_refresh_rate },
     { "persistent_string_without_storage", persistent_string_without_storage },

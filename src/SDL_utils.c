@@ -379,7 +379,8 @@ static int SDL_URIDecode(const char *src, char *dst, int len)
 
 int SDL_URIToLocal(const char *src, char *dst)
 {
-    if (SDL_strncmp(src, "file:/", 6) != 0) {
+    // RFC 3986 states that the scheme is not case-sensitive.
+    if (SDL_strncasecmp(src, "file:/", 6) != 0) {
         return -1; // wrong scheme, or not a URI
     }
     src += 6; // local file?
