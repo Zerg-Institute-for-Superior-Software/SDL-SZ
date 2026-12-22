@@ -843,6 +843,32 @@ static void panel_orientation(void)
     }
 }
 
+/* The caller has to free most of what libdrm returns. */
+static void drm_objects_are_freed(void)
+{
+    int method;
+
+    fakekms.num_displays = 2;
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        int num_drm_objects;
+        int i;
+
+        Init((SwapMethod)method);
+        num_drm_objects = fakekms.num_drm_objects;
+        for (i = 0; i < 3; ++i) {
+            SDL_Window *window = CreateWindow(SDL_WINDOW_OPENGL);
+            SDL_GLContext context = CreateContext(window);
+            CHECK(ShowFrame(window, 0));
+            CHECK(ShowFrame(window, 0));
+            SDL_GL_DestroyContext(context);
+            SDL_DestroyWindow(window);
+            CHECK_INT(fakekms.num_drm_objects, num_drm_objects);
+        }
+        Quit();
+        CHECK_INT(fakekms.num_drm_objects, 0);
+    }
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -859,6 +885,7 @@ int main(int argc, char *argv[])
         { "frames_on_other_vt", frames_on_other_vt },
         { "fence_of_failed_swap", fence_of_failed_swap },
         { "panel_orientation", panel_orientation },
+        { "drm_objects_are_freed", drm_objects_are_freed },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

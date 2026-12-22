@@ -417,6 +417,22 @@ static uint32_t get_plane_id(SDL_VideoDevice *_this, unsigned int crtc_id, uint3
     return result;
 }
 
+/* Free the props of a plane, CRTC or connector. */
+static void free_props(drmModeObjectProperties **props, drmModePropertyRes ***props_info)
+{
+    if (*props_info) {
+        for (uint32_t i = 0; i < (*props)->count_props; i++) {
+            KMSDRM_drmModeFreeProperty((*props_info)[i]);
+        }
+        SDL_free(*props_info);
+        *props_info = NULL;
+    }
+    if (*props) {
+        KMSDRM_drmModeFreeObjectProperties(*props);
+        *props = NULL;
+    }
+}
+
 /* Setup a plane and it's props. */
 bool setup_plane(SDL_VideoDevice *_this, SDL_DisplayData *dispdata, KMSDRM_plane **_plane, uint32_t plane_type)
 {
@@ -459,10 +475,7 @@ bool setup_plane(SDL_VideoDevice *_this, SDL_DisplayData *dispdata, KMSDRM_plane
 
 cleanup:
     if (!ret) {
-        if (*_plane) {
-            SDL_free(*_plane);
-            *_plane = NULL;
-        }
+        free_plane(_plane);
     }
     return ret;
 }
@@ -475,10 +488,7 @@ void free_plane(KMSDRM_plane **_plane)
             KMSDRM_drmModeFreePlane((*_plane)->plane);
             (*_plane)->plane = NULL;
         }
-        if ((*_plane)->props_info) {
-            SDL_free((*_plane)->props_info);
-            (*_plane)->props_info = NULL;
-        }
+        free_props(&(*_plane)->props, &(*_plane)->props_info);
         SDL_free(*_plane);
         *_plane = NULL;
     }
@@ -977,12 +987,14 @@ static void KMSDRM_DeinitDisplays(SDL_VideoDevice *_this)
             if (dispdata && dispdata->connector.connector) {
                 KMSDRM_drmModeFreeConnector(dispdata->connector.connector);
                 dispdata->connector.connector = NULL;
+                free_props(&dispdata->connector.props, &dispdata->connector.props_info);
             }
 
             // Free CRTC
             if (dispdata && dispdata->crtc.crtc) {
                 KMSDRM_drmModeFreeCrtc(dispdata->crtc.crtc);
                 dispdata->crtc.crtc = NULL;
+                free_props(&dispdata->crtc.props, &dispdata->crtc.props_info);
             }
         }
         SDL_free(displays);
@@ -1378,8 +1390,8 @@ cleanup:
             if (dispdata->crtc.crtc) {
                 KMSDRM_drmModeFreeCrtc(dispdata->crtc.crtc);
             }
-            SDL_free(dispdata->connector.props_info);
-            SDL_free(dispdata->crtc.props_info);
+            free_props(&dispdata->connector.props, &dispdata->connector.props_info);
+            free_props(&dispdata->crtc.props, &dispdata->crtc.props_info);
             SDL_free(dispdata->display_plane);
             SDL_free(dispdata);
         }

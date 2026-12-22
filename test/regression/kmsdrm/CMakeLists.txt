@@ -21,6 +21,7 @@ add_sdl_regression_test(kmsdrm
         frames_on_other_vt
         fence_of_failed_swap
         panel_orientation
+        drm_objects_are_freed
 )
 
 # Don't show warnings about the headers of the libraries.
