@@ -1141,6 +1141,54 @@ static int KMSDRM_ConnectorGetOrientation(uint32_t drm_fd, uint32_t output_id)
     return orientation;
 }
 
+/* Returns the first CRTC that works with a connector and that no other
+   connector uses, or 0 if there is none. */
+static uint32_t FindUnusedCRTC(SDL_VideoDevice *_this, const drmModeConnector *conn, const drmModeRes *resources)
+{
+    SDL_VideoData *viddata = _this->internal;
+    uint32_t possible_crtcs = 0;
+    uint32_t used_crtcs = 0;
+    int i, j;
+
+    for (i = 0; i < resources->count_encoders; i++) {
+        drmModeEncoder *encoder = KMSDRM_drmModeGetEncoder(viddata->drm_fd, resources->encoders[i]);
+
+        if (!encoder) {
+            continue;
+        }
+
+        for (j = 0; j < conn->count_encoders; j++) {
+            if (conn->encoders[j] == encoder->encoder_id) {
+                possible_crtcs |= encoder->possible_crtcs;
+            }
+        }
+
+        for (j = 0; j < resources->count_crtcs; j++) {
+            if (resources->crtcs[j] == encoder->crtc_id) {
+                used_crtcs |= (1u << j);
+            }
+        }
+
+        KMSDRM_drmModeFreeEncoder(encoder);
+    }
+
+    // The displays that we have added may not be active yet
+    for (i = 0; i < _this->num_displays; i++) {
+        for (j = 0; j < resources->count_crtcs; j++) {
+            if (resources->crtcs[j] == _this->displays[i]->internal->crtc.crtc->crtc_id) {
+                used_crtcs |= (1u << j);
+            }
+        }
+    }
+
+    for (i = 0; i < resources->count_crtcs; i++) {
+        if (possible_crtcs & ~used_crtcs & (1u << i)) {
+            return resources->crtcs[i];
+        }
+    }
+    return 0;
+}
+
 /* Gets a DRM connector, builds an SDL_Display with it, and adds it to the
    list of SDL Displays in _this->displays[]  */
 static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, drmModeRes *resources)
@@ -1226,6 +1274,15 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
         SDL_SetError("No connected encoder found for connector.");
         ret = -1;
         goto cleanup;
+    }
+
+    /* If the connector isn't active, don't take the CRTC of another connector,
+       if possible, because only one of them could show something then. */
+    if (encoder->encoder_id != conn->encoder_id || !encoder->crtc_id) {
+        const uint32_t crtc_id = FindUnusedCRTC(_this, conn, resources);
+        if (crtc_id) {
+            encoder->crtc_id = crtc_id;
+        }
     }
 
     // Try to find a CRTC connected to this encoder

@@ -1399,6 +1399,63 @@ static void focus_after_destroyed_window(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* Displays that are off at the start don't take the CRTC of another display. */
+static void displays_that_are_off(void)
+{
+    const int count = 3;
+    int method, i;
+
+    fakekms.num_displays = count;
+    for (fakekms.num_displays_off = 1; fakekms.num_displays_off <= count; ++fakekms.num_displays_off) {
+        for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+            SDL_Window *windows[3];
+            int frames[3];
+            SDL_GLContext context;
+
+            FakeKMS_ShowConsole(); /* or the displays are still on from the last time */
+            Init((SwapMethod)method);
+            for (i = 0; i < count; ++i) {
+                windows[i] = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, i);
+            }
+            context = CreateContext(windows[0]);
+            for (i = 0; i < 2 * count; ++i) {
+                CHECK(SDL_GL_MakeCurrent(windows[i % count], context));
+                CHECK(ShowFrame(windows[i % count], i % count));
+                frames[i % count] = fakekms.num_frames;
+            }
+            for (i = 0; i < count; ++i) {
+                CHECK_INT(fakekms.screens[i].frame, frames[i]);
+            }
+            SDL_GL_DestroyContext(context);
+            Quit();
+            for (i = fakekms.num_displays_off; i < count; ++i) {
+                CHECK_INT(fakekms.screens[i].frame, 0);
+            }
+        }
+    }
+
+    /* If there aren't enough CRTCs, the displays can still be used one after the other. */
+    fakekms.num_displays = 2;
+    fakekms.num_displays_off = 1;
+    fakekms.one_crtc = true;
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        FakeKMS_ShowConsole();
+        Init((SwapMethod)method);
+        for (i = 0; i < 2; ++i) {
+            SDL_Window *window = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, i);
+            SDL_GLContext context = CreateContext(window);
+
+            CHECK(ShowFrame(window, i));
+            CHECK(ShowFrame(window, i));
+            SDL_GL_DestroyContext(context);
+            SDL_DestroyWindow(window);
+        }
+        Quit();
+    }
+    CHECK_INT(fakekms.num_drm_objects, 0);
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1428,6 +1485,7 @@ int main(int argc, char *argv[])
         { "shared_planes", shared_planes },
         { "unusable_displays", unusable_displays },
         { "focus_after_destroyed_window", focus_after_destroyed_window },
+        { "displays_that_are_off", displays_that_are_off },
         { "missing_properties", missing_properties },
         { NULL, NULL }
     };

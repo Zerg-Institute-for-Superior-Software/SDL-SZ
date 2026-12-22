@@ -57,6 +57,9 @@ typedef struct FakeKMS
     int cursor_size;        /* the width and height of the hardware cursor */
     int panel_orientation;  /* an enum drm_panel_orientation */
     bool cannot_drop_master; /* a kernel before 5.8 */
+    int num_displays_off;   /* so many displays aren't used by the text console. The other ones use the first CRTCs, and
+                               the encoders work with all CRTCs. */
+    bool one_crtc;          /* for all displays */
     bool shared_planes;     /* the primary planes work with all CRTCs, but only with one at a time */
 
     /* Set by the tests at any time, makes calls fail */
@@ -104,6 +107,9 @@ extern SDL_FunctionPointer FakeKMS_LoadFunction(SDL_SharedObject *handle, const 
 extern void FakeKMS_UnloadObject(SDL_SharedObject *handle);
 extern void FakeKMS_SetVTSwitchCallbacks(void (*release_callback)(void *), void *release_callback_data,
                                          void (*acquire_callback)(void *), void *acquire_callback_data);
+
+/* The text console uses the card, as it does after the computer has started. The first use of the card calls this. */
+extern void FakeKMS_ShowConsole(void);
 
 /* Whether this process controls the card */
 extern bool FakeKMS_IsMaster(void);

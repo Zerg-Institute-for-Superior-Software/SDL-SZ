@@ -188,6 +188,7 @@ static bool is_master;
 static bool other_is_master;
 
 static CRTC crtcs[FAKEKMS_MAX_DISPLAYS];
+static int crtc_displays[FAKEKMS_MAX_DISPLAYS]; /* the display that shows the picture of a CRTC, or -1 */
 static Framebuffer framebuffers[64];
 static uint32_t next_fb_id = 1000;
 static Blob blobs[64];
@@ -250,12 +251,34 @@ static Framebuffer *FindFramebuffer(uint32_t id)
     return NULL;
 }
 
-static void UpdateScreen(int display)
+static int GetNumCRTCs(void)
 {
-    const CRTC *crtc = &crtcs[display];
-    const Framebuffer *fb = FindFramebuffer(crtc->fb_id);
-    FakeKMSScreen *screen = &fakekms.screens[display];
+    return fakekms.one_crtc ? 1 : fakekms.num_displays;
+}
 
+/* Returns the ID of the CRTC that a display uses, or 0. */
+static uint32_t GetCRTCOfDisplay(int display)
+{
+    int i;
+
+    for (i = 0; i < GetNumCRTCs(); ++i) {
+        if (crtc_displays[i] == display) {
+            return CRTC_ID + (uint32_t)i;
+        }
+    }
+    return 0;
+}
+
+static void UpdateScreen(int crtc_index)
+{
+    const CRTC *crtc = &crtcs[crtc_index];
+    const Framebuffer *fb = FindFramebuffer(crtc->fb_id);
+    FakeKMSScreen *screen;
+
+    if (crtc_displays[crtc_index] < 0) {
+        return;
+    }
+    screen = &fakekms.screens[crtc_displays[crtc_index]];
     screen->w = crtc->mode.hdisplay;
     screen->h = crtc->mode.vdisplay;
     if (!fb) {
@@ -267,21 +290,54 @@ static void UpdateScreen(int display)
     }
 }
 
-static void ShowFramebuffer(int display, uint32_t fb_id, int w, int h)
+static void ShowFramebuffer(int crtc_index, uint32_t fb_id, int w, int h)
 {
-    crtcs[display].fb_id = fb_id;
-    fakekms.screens[display].picture_w = w;
-    fakekms.screens[display].picture_h = h;
-    UpdateScreen(display);
+    const int display = crtc_displays[crtc_index];
+
+    crtcs[crtc_index].fb_id = fb_id;
+    if (display >= 0) {
+        fakekms.screens[display].picture_w = w;
+        fakekms.screens[display].picture_h = h;
+    }
+    UpdateScreen(crtc_index);
 }
 
-static void ShowConsole(void)
+/* Connects a display to a CRTC. It is disconnected from the one that it has used, like the display that has used this CRTC. */
+static void ConnectDisplay(int crtc_index, int display)
+{
+    int i;
+
+    if (crtc_displays[crtc_index] == display) {
+        return;
+    }
+    for (i = 0; i < FAKEKMS_MAX_DISPLAYS; ++i) {
+        if (crtc_displays[i] == display || i == crtc_index) {
+            ShowFramebuffer(i, 0, 0, 0);
+            crtc_displays[i] = -1;
+        }
+    }
+    crtc_displays[crtc_index] = display;
+}
+
+void FakeKMS_ShowConsole(void)
 {
     int i;
 
     for (i = 0; i < FAKEKMS_MAX_DISPLAYS; ++i) {
-        InitMode(&crtcs[i].mode, 0);
-        ShowFramebuffer(i, CONSOLE_FB_ID, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H);
+        crtc_displays[i] = i;
+        ShowFramebuffer(i, 0, 0, 0);
+    }
+    for (i = 0; i < FAKEKMS_MAX_DISPLAYS; ++i) {
+        const int display = i + fakekms.num_displays_off;
+
+        if (fakekms.num_displays_off == 0 || display < fakekms.num_displays) {
+            crtc_displays[i] = display;
+            InitMode(&crtcs[i].mode, 0);
+            ShowFramebuffer(i, CONSOLE_FB_ID, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H);
+        } else {
+            crtc_displays[i] = -1;
+            memset(&crtcs[i], 0, sizeof(crtcs[i]));
+        }
     }
 }
 
@@ -306,7 +362,7 @@ int FakeKMS_open(const char *path, int flags, ...)
     if (event_fd >= 0) {
         close(event_fd);
     } else {
-        ShowConsole();
+        FakeKMS_ShowConsole();
     }
     if (pipe(fds) < 0) {
         event_fd = -1;
@@ -437,7 +493,8 @@ drmModeResPtr drmModeGetResources(int fd)
         return NULL;
     }
     res = (drmModeResPtr)AllocObject(sizeof(*res));
-    res->count_crtcs = res->count_connectors = res->count_encoders = n;
+    res->count_crtcs = GetNumCRTCs();
+    res->count_connectors = res->count_encoders = n;
     res->crtcs = (uint32_t *)AllocArray(n, sizeof(uint32_t));
     res->connectors = (uint32_t *)AllocArray(n, sizeof(uint32_t));
     res->encoders = (uint32_t *)AllocArray(n, sizeof(uint32_t));
@@ -458,6 +515,11 @@ void drmModeFreeResources(drmModeResPtr ptr)
         free(ptr->encoders);
         FreeObject(ptr);
     }
+}
+
+static uint32_t GetPossibleCRTCsOfDisplay(int display)
+{
+    return fakekms.num_displays_off ? (1u << GetNumCRTCs()) - 1 : 1u << display;
 }
 
 drmModeConnectorPtr drmModeGetConnector(int fd, uint32_t connector_id)
@@ -482,6 +544,9 @@ drmModeConnectorPtr drmModeGetConnector(int fd, uint32_t connector_id)
     conn->count_encoders = 1;
     conn->encoders = (uint32_t *)AllocArray(1, sizeof(uint32_t));
     conn->encoders[0] = conn->encoder_id;
+    if (!GetCRTCOfDisplay((int)(connector_id - CONNECTOR_ID))) {
+        conn->encoder_id = 0;
+    }
     if (fakekms.no_encoder && connector_id == CONNECTOR_ID + (uint32_t)fakekms.num_displays - 1) {
         conn->encoder_id = 0;
         conn->count_encoders = 0;
@@ -512,8 +577,8 @@ drmModeEncoderPtr drmModeGetEncoder(int fd, uint32_t encoder_id)
     }
     encoder = (drmModeEncoderPtr)AllocObject(sizeof(*encoder));
     encoder->encoder_id = encoder_id;
-    encoder->crtc_id = CRTC_ID + (encoder_id - ENCODER_ID);
-    encoder->possible_crtcs = 1u << (encoder_id - ENCODER_ID);
+    encoder->crtc_id = GetCRTCOfDisplay((int)(encoder_id - ENCODER_ID));
+    encoder->possible_crtcs = GetPossibleCRTCsOfDisplay((int)(encoder_id - ENCODER_ID));
     if (fakekms.no_crtc && encoder_id == ENCODER_ID + (uint32_t)fakekms.num_displays - 1) {
         encoder->crtc_id = 0;
         encoder->possible_crtcs = 0;
@@ -539,7 +604,7 @@ drmModeCrtcPtr drmModeGetCrtc(int fd, uint32_t crtc_id)
     crtc->crtc_id = crtc_id;
     crtc->buffer_id = crtcs[crtc_id - CRTC_ID].fb_id;
     crtc->mode = crtcs[crtc_id - CRTC_ID].mode;
-    crtc->mode_valid = 1;
+    crtc->mode_valid = (crtc->mode.hdisplay != 0);
     crtc->width = crtc->mode.hdisplay;
     crtc->height = crtc->mode.vdisplay;
     return crtc;
@@ -555,8 +620,9 @@ void drmModeFreeCrtc(drmModeCrtcPtr ptr)
 int drmModeSetCrtc(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t x, uint32_t y, uint32_t *connectors, int count,
                    drmModeModeInfoPtr mode)
 {
-    const uint32_t display = crtc_id - CRTC_ID;
+    const uint32_t crtc_index = crtc_id - CRTC_ID;
     const Framebuffer *fb;
+    int display;
 
     if (!IsDevice(fd)) {
         return -errno;
@@ -570,7 +636,11 @@ int drmModeSetCrtc(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t x, uint32_
     if (GetObjectType(crtc_id) != DRM_MODE_OBJECT_CRTC) {
         return -ENOENT;
     }
-    if (count != 1 || connectors[0] != CONNECTOR_ID + display || !mode) {
+    if (count != 1 || GetObjectType(connectors[0]) != DRM_MODE_OBJECT_CONNECTOR || !mode) {
+        return -EINVAL;
+    }
+    display = (int)(connectors[0] - CONNECTOR_ID);
+    if (!(GetPossibleCRTCsOfDisplay(display) & (1u << crtc_index))) {
         return -EINVAL;
     }
     fb = FindFramebuffer(fb_id);
@@ -580,8 +650,9 @@ int drmModeSetCrtc(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t x, uint32_
     if (x + mode->hdisplay > fb->width || y + mode->vdisplay > fb->height) {
         return -ENOSPC;
     }
-    crtcs[display].mode = *mode;
-    ShowFramebuffer((int)display, fb_id, mode->hdisplay, mode->vdisplay);
+    ConnectDisplay((int)crtc_index, display);
+    crtcs[crtc_index].mode = *mode;
+    ShowFramebuffer((int)crtc_index, fb_id, mode->hdisplay, mode->vdisplay);
     return 0;
 }
 
@@ -876,7 +947,7 @@ static uint64_t GetPropertyValue(uint32_t object_id, uint32_t property_id)
     case CRTC_ACTIVE:
         return 1;
     case CONNECTOR_CRTC_ID:
-        return CRTC_ID + (object_id - CONNECTOR_ID);
+        return GetCRTCOfDisplay((int)(object_id - CONNECTOR_ID));
     case CONNECTOR_PANEL_ORIENTATION:
         return (uint64_t)fakekms.panel_orientation;
     default:
@@ -1937,7 +2008,7 @@ void FakeKMS_LeaveVT(void)
         is_master = false;
     }
     other_is_master = true;
-    ShowConsole();
+    FakeKMS_ShowConsole();
     /* The console turns all planes off that it doesn't need */
     for (i = 0; i < FAKEKMS_MAX_DISPLAYS; ++i) {
         HideCursor(i);

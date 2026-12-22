@@ -34,6 +34,7 @@ add_sdl_regression_test(kmsdrm
         shared_planes
         unusable_displays
         focus_after_destroyed_window
+        displays_that_are_off
         missing_properties
 )
 
