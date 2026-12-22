@@ -919,6 +919,49 @@ static SDL_Surface *WaitForPicture(SDL_Camera *camera)
     return frame;
 }
 
+static int CountCameras(void)
+{
+    int count = 0;
+
+    SDL_free(SDL_GetCameras(&count));
+    return count;
+}
+
+/* Returns the number of events of this type for the camera, and removes them from the queue. */
+static int TakeCameraEvents(Uint32 type, SDL_CameraID id)
+{
+    SDL_Event event;
+    int count = 0;
+
+    SDL_PumpEvents();
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) > 0) {
+        count += (event.cdevice.which == id);
+    }
+    return count;
+}
+
+static bool HasQueuedFrame(SDL_Camera *camera)
+{
+    bool result;
+
+    SDL_LockMutex(camera->lock);
+    result = (camera->filled_output_surfaces.next != NULL);
+    SDL_UnlockMutex(camera->lock);
+    return result;
+}
+
+static bool IsBlank(const SDL_Surface *frame)
+{
+    int i;
+
+    for (i = 0; i < frame->pitch * frame->h; i++) {
+        if (((const Uint8 *)frame->pixels)[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool IsPictureOf(SDL_Surface *frame, const FakeNode *node)
 {
     int i;
@@ -985,9 +1028,101 @@ static void properties_are_freed(void)
     CHECK_INT(SDL_GetAtomicInt(&num_properties), 0);
 }
 
+static void unplug(void)
+{
+    SDL_CameraID front, back;
+
+    SetupRGB(&nodes[0], "Front");
+    SetupRGB(&nodes[1], "Back");
+    StartCameras();
+    front = FindCamera("Front");
+    back = FindCamera("Back");
+    CHECK(front != 0);
+    CHECK(back != 0);
+
+    RunOnLoop(UnplugNode, &nodes[0]);
+    WAIT_FOR(CountCameras() == 1);
+    CHECK_INT(CountCameras(), 1);
+    CHECK_INT(FindCamera("Back"), back);
+    CHECK_INT(TakeCameraEvents(SDL_EVENT_CAMERA_DEVICE_REMOVED, front), 1);
+
+    /* It has the same ID in PipeWire when it is back. */
+    RunOnLoop(PlugNode, &nodes[0]);
+    WAIT_FOR(CountCameras() == 2);
+    CHECK_INT(CountCameras(), 2);
+    CHECK_INT(FindCamera("Back"), back);
+    CHECK(FindCamera("Front") != 0);
+    CHECK(FindCamera("Front") != front);
+
+    SDL_Quit();
+}
+
+static void unplug_before_quit(void)
+{
+    SetupRGB(&nodes[0], "Webcam");
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    StartCameras();
+    CHECK_INT(CountCameras(), 1);
+
+    /* SDL doesn't get to handle this before the cameras are shut down, and there is another camera afterwards. */
+    RunOnLoop(UnplugNode, &nodes[0]);
+    SDL_QuitSubSystem(SDL_INIT_CAMERA);
+    nodes[0].plugged = true;
+    StartCameras();
+    SDL_PumpEvents();
+    CHECK_INT(CountCameras(), 1);
+
+    SDL_Quit();
+}
+
+static void unplug_while_open(void)
+{
+    SDL_Camera *camera;
+    SDL_CameraID id;
+    SDL_Surface *held, *frame = NULL;
+    int i;
+
+    SetupRGB(&nodes[0], "Webcam");
+    StartCameras();
+    camera = OpenCamera("Webcam");
+    id = SDL_GetCameraID(camera);
+
+    /* The app keeps one frame, and SDL has another one. */
+    held = WaitForPicture(camera);
+    RunOnLoop(TakePicture, NULL);
+    WAIT_FOR(HasQueuedFrame(camera));
+    CHECK(HasQueuedFrame(camera));
+
+    RunOnLoop(UnplugNode, &nodes[0]);
+    CHECK(IsPictureOf(held, &nodes[0]));
+    WAIT_FOR(SDL_HasEvent(SDL_EVENT_CAMERA_DEVICE_REMOVED));
+    CHECK_INT(TakeCameraEvents(SDL_EVENT_CAMERA_DEVICE_REMOVED, id), 1);
+
+    WAIT_FOR((frame = SDL_AcquireCameraFrame(camera, NULL)) != NULL);
+    REQUIRE(frame != NULL);
+    CHECK(IsPictureOf(frame, &nodes[0]));
+    SDL_ReleaseCameraFrame(camera, frame);
+
+    for (i = 0; i < 3; i++) {
+        WAIT_FOR((frame = SDL_AcquireCameraFrame(camera, NULL)) != NULL);
+        REQUIRE(frame != NULL);
+        CHECK(IsBlank(frame));
+        SDL_ReleaseCameraFrame(camera, frame);
+    }
+    CHECK(IsPictureOf(held, &nodes[0]));
+    SDL_ReleaseCameraFrame(camera, held);
+
+    SDL_CloseCamera(camera);
+    CHECK_INT(CountCameras(), 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "capture", capture },
     { "properties_are_freed", properties_are_freed },
+    { "unplug", unplug },
+    { "unplug_before_quit", unplug_before_quit },
+    { "unplug_while_open", unplug_while_open },
     { NULL, NULL }
 };
 

@@ -24,6 +24,7 @@
 #ifdef SDL_CAMERA_DRIVER_PIPEWIRE
 
 #include "../SDL_syscamera.h"
+#include "../../video/SDL_surface_c.h"
 
 #ifdef HAVE_DBUS_DBUS_H
 #include "../../core/linux/SDL_dbus.h"
@@ -277,6 +278,7 @@ struct global
     struct spa_list param_list;
 
     bool added;
+    void *handle;  // the handle of the SDL_Camera, if there is one
 };
 
 struct global_class
@@ -426,8 +428,6 @@ struct SDL_PrivateCameraData
 {
     struct pw_stream *stream;
     struct spa_hook stream_listener;
-
-    struct pw_array buffers;
 };
 
 static void on_process(void *data)
@@ -454,28 +454,8 @@ static void on_stream_param_changed(void *data, uint32_t id, const struct spa_po
 {
 }
 
-static void on_add_buffer(void *data, struct pw_buffer *buffer)
-{
-    SDL_Camera *device = data;
-    pw_array_add_ptr(&device->hidden->buffers, buffer);
-}
-
-static void on_remove_buffer(void *data, struct pw_buffer *buffer)
-{
-    SDL_Camera *device = data;
-    struct pw_buffer **p;
-    pw_array_for_each(p, &device->hidden->buffers) {
-        if (*p == buffer) {
-            pw_array_remove(&device->hidden->buffers, p);
-            return;
-        }
-    }
-}
-
 static const struct pw_stream_events stream_events = {
     .version = PW_VERSION_STREAM_EVENTS,
-    .add_buffer = on_add_buffer,
-    .remove_buffer = on_remove_buffer,
     .state_changed = on_stream_state_changed,
     .param_changed = on_stream_param_changed,
     .process = on_process,
@@ -496,7 +476,6 @@ static bool PIPEWIRECAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
     if (device->hidden == NULL) {
         return false;
     }
-    pw_array_init(&device->hidden->buffers, 64);
 
     PIPEWIRE_pw_thread_loop_lock(hotplug.loop);
 
@@ -561,7 +540,6 @@ static void PIPEWIRECAMERA_CloseDevice(SDL_Camera *device)
     if (device->hidden) {
         if (device->hidden->stream)
             PIPEWIRE_pw_stream_destroy(device->hidden->stream);
-        pw_array_clear(&device->hidden->buffers);
         SDL_free(device->hidden);
         device->hidden = NULL;
     }
@@ -573,6 +551,46 @@ static bool PIPEWIRECAMERA_WaitDevice(SDL_Camera *device)
     PIPEWIRE_pw_thread_loop_lock(hotplug.loop);
     PIPEWIRE_pw_thread_loop_timed_wait(hotplug.loop, 1);  // if this hangs for a full second and still doesn't have a frame, we will return SDL_CAMERA_FRAME_SKIP and that's that, but we won't hang forever if no events ever arrive.
     PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
+    return true;
+}
+
+// PipeWire unmaps its buffers when the camera goes away, but the app can keep a frame for longer, so it gets a copy.
+static bool copy_frame(SDL_Surface *frame, const struct spa_data *data)
+{
+    size_t size, pitch;
+
+    if (!data->data || !SDL_CalculateSurfaceSize(frame->format, frame->w, frame->h, &size, &pitch, true)) {
+        return false;
+    }
+
+    if (frame->format == SDL_PIXELFORMAT_MJPG) {
+        size = pitch = data->chunk->size;
+    } else if (data->chunk->stride > (int32_t)pitch) {
+        pitch = (size_t)data->chunk->stride;
+        size = pitch * frame->h;
+        switch (frame->format) {
+        case SDL_PIXELFORMAT_YV12:
+        case SDL_PIXELFORMAT_IYUV:
+        case SDL_PIXELFORMAT_NV12:
+        case SDL_PIXELFORMAT_NV21:
+            size += 2 * ((pitch + 1) / 2) * (((size_t)frame->h + 1) / 2);  // the U and V planes
+            break;
+        default:
+            break;
+        }
+    }
+
+    Uint8 *pixels = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), size);
+    if (!pixels) {
+        return false;
+    }
+
+    const size_t available = SDL_min(size, data->maxsize);
+    SDL_memcpy(pixels, data->data, available);
+    SDL_memset(pixels + available, 0, size - available);
+
+    frame->pixels = pixels;
+    frame->pitch = (int)pitch;
     return true;
 }
 
@@ -600,29 +618,17 @@ static SDL_CameraFrameResult PIPEWIRECAMERA_AcquireFrame(SDL_Camera *device, SDL
 #else
     *timestampNS = SDL_GetTicksNS();
 #endif
-    frame->pixels = b->buffer->datas[0].data;
-    if (frame->format == SDL_PIXELFORMAT_MJPG) {
-        frame->pitch = b->buffer->datas[0].chunk->size;
-    } else {
-        frame->pitch = b->buffer->datas[0].chunk->stride;
-    }
+    const bool copied = copy_frame(frame, &b->buffer->datas[0]);
+    PIPEWIRE_pw_stream_queue_buffer(device->hidden->stream, b);
 
     PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
 
-    return SDL_CAMERA_FRAME_READY;
+    return copied ? SDL_CAMERA_FRAME_READY : SDL_CAMERA_FRAME_SKIP;
 }
 
 static void PIPEWIRECAMERA_ReleaseFrame(SDL_Camera *device, SDL_Surface *frame)
 {
-    struct pw_buffer **p;
-    PIPEWIRE_pw_thread_loop_lock(hotplug.loop);
-    pw_array_for_each(p, &device->hidden->buffers) {
-        if ((*p)->buffer->datas[0].data == frame->pixels) {
-            PIPEWIRE_pw_stream_queue_buffer(device->hidden->stream, (*p));
-            break;
-        }
-    }
-    PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
+    SDL_aligned_free(frame->pixels);
 }
 
 static void collect_rates(CameraFormatAddData *data, struct param *p, SDL_PixelFormat sdlfmt, SDL_Colorspace colorspace, const struct spa_rectangle *size)
@@ -819,8 +825,10 @@ static void collect_format(CameraFormatAddData *data, struct param *p)
     }
 }
 
+// called with thread_loop lock
 static void add_device(struct global *g)
 {
+    static uintptr_t last_handle = 0;
     struct param *p;
     CameraFormatAddData data;
 
@@ -833,8 +841,10 @@ static void add_device(struct global *g)
         collect_format(&data, p);
     }
     if (data.num_specs > 0) {
+        // This is a number that is never used again, because an open camera can outlive the global and its id.
+        g->handle = (void *)++last_handle;
         SDL_AddCamera(g->name, SDL_CAMERA_POSITION_UNKNOWN,
-				    data.num_specs, data.specs, g);
+				    data.num_specs, data.specs, g->handle);
     }
     SDL_free(data.specs);
 
@@ -939,10 +949,25 @@ static const struct global_class node_class = {
     .destroy = node_destroy,
 };
 
+static bool find_camera_by_handle(void *userdata, SDL_Camera *device)
+{
+    return (device->handle == userdata);
+}
+
+static void SDLCALL disconnect_camera(void *userdata)
+{
+    SDL_CameraDisconnected(SDL_FindPhysicalCameraByCallback(find_camera_by_handle, userdata));
+}
+
 /** proxy */
 static void proxy_removed(void *data)
 {
     struct global *g = data;
+    if (g->handle && hotplug.events_enabled) {
+        // The thread of an open camera can hold the device lock and wait for the thread_loop lock that we hold here,
+        // so this can't be done right now.
+        SDL_RunOnMainThread(disconnect_camera, g->handle, false);
+    }
     PIPEWIRE_pw_proxy_destroy(g->proxy);
 }
 
@@ -1171,6 +1196,7 @@ static void PIPEWIRECAMERA_Deinitialize(void)
         if (hotplug.loop) {
             PIPEWIRE_pw_thread_loop_lock(hotplug.loop);
         }
+        hotplug.events_enabled = false;
         if (hotplug.registry) {
             spa_hook_remove(&hotplug.registry_listener);
             PIPEWIRE_pw_proxy_destroy((struct pw_proxy *)hotplug.registry);

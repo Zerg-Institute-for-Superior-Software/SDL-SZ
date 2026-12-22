@@ -8,6 +8,9 @@ add_sdl_regression_test(camera_pipewire
     CASES
         capture
         properties_are_freed
+        unplug
+        unplug_before_quit
+        unplug_while_open
 )
 
 # Don't show warnings about the headers of PipeWire.
