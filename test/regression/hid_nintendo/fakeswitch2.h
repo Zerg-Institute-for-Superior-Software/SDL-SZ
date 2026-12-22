@@ -28,6 +28,7 @@ typedef struct FakeSwitch2
     Uint8 report_format; /* The format of the input reports that SDL has asked for */
 
     /* What the next input report says */
+    Uint8 buttons[3]; /* Only in the format that SDL has asked for */
     int stick_x; /* 0 - 4095 from left to right if the controller is upright. A new controller has this in the center. */
     int stick_y; /* 0 - 4095 from the bottom to the top */
     Uint32 clock; /* The time of the motion data in the unified format, or 0 if there is none */

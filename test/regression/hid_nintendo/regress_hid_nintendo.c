@@ -590,6 +590,58 @@ static void switch_unplug_while_opening(void)
     CHECK_INT(CountCorruptedBlocks(), 0);
 }
 
+/* The player holds A, up on the dpad and left on the left stick all the time, while the game opens the
+ * controller, closes it and opens it again */
+static void CheckHeldInput(FakeHidDevice *device, const Uint8 *report, int size)
+{
+    int i;
+
+    InitJoysticks();
+    for (i = 0; i < 2; ++i) {
+        SDL_Gamepad *gamepad = OpenGamepad(device);
+
+        FakeHid_QueuePacket(device, report, size);
+        CHECK(WaitForReads(device));
+        CHECK(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+        CHECK(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP));
+        CHECK(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX) < -30000);
+        CHECK(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH));
+        CHECK(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN));
+        CHECK(SDL_abs(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY)) < 1000);
+        SDL_CloseGamepad(gamepad);
+    }
+}
+
+static void switch_held_while_opening(void)
+{
+    static const Uint8 report[49] = { 0x30, 0, 0x80, 0x08, 0x00, 0x02, 0x00, 0x00, 0x80, 0x00, 0x08, 0x80 };
+    static FakeSwitch pro;
+
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    CheckHeldInput(&pro.hid, report, sizeof(report));
+}
+
+static void switch_simple_report_held_while_opening(void)
+{
+    /* Up is 0 here */
+    static const Uint8 report[] = { 0x3F, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x80, 0x00, 0x80 };
+    static FakeSwitch pro;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, true);
+    CheckHeldInput(&pro.hid, report, sizeof(report));
+}
+
+static void switch_input_only_held_while_opening(void)
+{
+    /* Up and left are both 0 here */
+    static const Uint8 report[8] = { 0x04, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x00 };
+    static FakeSwitch pad;
+
+    FakeSwitch_Plug(&pad, FAKESWITCH_INPUT_ONLY, false);
+    CheckHeldInput(&pad.hid, report, sizeof(report));
+}
+
 /* ---------------------------------------------------------------------------
  * Nintendo Switch 2
  * ------------------------------------------------------------------------- */
@@ -791,6 +843,36 @@ static void switch2_sensor_timestamps(void)
     CheckSensorTimestamps(50000);
 }
 
+static void switch2_held_while_opening(void)
+{
+    static FakeSwitch2 pro;
+    SDL_Gamepad *gamepad;
+    int i;
+
+    FakeSwitch2_Plug(&pro, FAKESWITCH2_PRO);
+    InitJoysticks();
+    pro.buttons[0] = 0x02; /* A */
+    pro.buttons[1] = 0x08; /* Up */
+    for (i = 0; i < 2; ++i) {
+        gamepad = OpenGamepad(&pro.hid);
+        FakeSwitch2_SendReport(&pro);
+        SDL_UpdateGamepads();
+        CHECK(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+        CHECK(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP));
+        CHECK(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH));
+        SDL_CloseGamepad(gamepad);
+    }
+
+    /* Or the player releases them while the game isn't looking */
+    SDL_zeroa(pro.buttons);
+    gamepad = OpenGamepad(&pro.hid);
+    FakeSwitch2_SendReport(&pro);
+    SDL_UpdateGamepads();
+    CHECK(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+    CHECK(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP));
+    SDL_CloseGamepad(gamepad);
+}
+
 #define SWITCH2_CASE(name) { #name, name }
 #else
 static void NoLibUSB(void)
@@ -939,11 +1021,15 @@ static const RegressionCase cases[] = {
     { "switch_enhanced_reports_hint", switch_enhanced_reports_hint },
     { "switch_home_led_hint", switch_home_led_hint },
     { "switch_unplug_while_opening", switch_unplug_while_opening },
+    { "switch_held_while_opening", switch_held_while_opening },
+    { "switch_simple_report_held_while_opening", switch_simple_report_held_while_opening },
+    { "switch_input_only_held_while_opening", switch_input_only_held_while_opening },
     SWITCH2_CASE(switch2_player_led_hint),
     SWITCH2_CASE(switch2_gyro_speed),
     SWITCH2_CASE(switch2_gyro_enabled_again),
     SWITCH2_CASE(switch2_joycon_right_stick),
     SWITCH2_CASE(switch2_sensor_timestamps),
+    SWITCH2_CASE(switch2_held_while_opening),
     { "wii_change_extension", wii_change_extension },
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },

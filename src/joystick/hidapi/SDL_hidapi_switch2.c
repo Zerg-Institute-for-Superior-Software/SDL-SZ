@@ -660,6 +660,8 @@ static bool HIDAPI_DriverSwitch2_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joy
     joystick->naxes = SDL_GAMEPAD_AXIS_COUNT;
     joystick->nhats = 1;
 
+    SDL_zeroa(ctx->last_state);
+
     ctx->rumble_hi_freq = 0x187;
     ctx->rumble_lo_freq = 0x112;
 

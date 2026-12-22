@@ -112,6 +112,12 @@ void FakeSwitch_Plug(FakeSwitch *controller, Uint16 product_id, bool bluetooth)
         controller->hid.name = L"Pro Controller";
         controller->type = 3;
         break;
+    case FAKESWITCH_INPUT_ONLY:
+        controller->hid.path = "fake-switch-input-only";
+        controller->hid.name = L"HORIPAD S";
+        controller->hid.vendor_id = 0x0f0d;
+        controller->hid.HandleWrite = NULL;
+        break;
     default:
         SDL_Log("Unknown controller");
         SDL_abort();

@@ -44,6 +44,7 @@ typedef struct FakeSwitch
 #define FAKESWITCH_JOYCON_LEFT  0x2006
 #define FAKESWITCH_JOYCON_RIGHT 0x2007
 #define FAKESWITCH_PRO          0x2009
+#define FAKESWITCH_INPUT_ONLY   0x00C1 /* The HORIPAD for Nintendo Switch, which doesn't know any commands */
 
 /* The path of the device that SDL makes from a left and a right Joy-Con */
 #define FAKESWITCH_PAIR_PATH "nintendo_joycons_combined"
