@@ -304,6 +304,7 @@ static SDL_AsyncIOTask *liburing_asyncioqueue_get_results(void *userdata)
     LibUringAsyncIOQueueData *queuedata = (LibUringAsyncIOQueueData *) userdata;
 
     // have to hold a lock because otherwise two threads will get the same cqe until we mark it "seen". Copy and mark it right away, then process further.
+    // This keeps the lock while processing, because the two cqes of a flushing close share a task, and another thread might get the second one.
     SDL_LockMutex(queuedata->cqe_lock);
     struct io_uring_cqe *cqe = NULL;
     const int rc = liburing.io_uring_peek_cqe(&queuedata->ring, &cqe);
@@ -316,9 +317,10 @@ static SDL_AsyncIOTask *liburing_asyncioqueue_get_results(void *userdata)
     struct io_uring_cqe cqe_copy;
     SDL_copyp(&cqe_copy, cqe);  // this is only a few bytes.
     liburing.io_uring_cqe_seen(&queuedata->ring, cqe);  // let io_uring use this slot again.
+    SDL_AsyncIOTask *task = ProcessCQE(queuedata, &cqe_copy);
     SDL_UnlockMutex(queuedata->cqe_lock);
 
-    return ProcessCQE(queuedata, &cqe_copy);
+    return task;
 }
 
 static SDL_AsyncIOTask *liburing_asyncioqueue_wait_results(void *userdata, Sint32 timeoutMS)

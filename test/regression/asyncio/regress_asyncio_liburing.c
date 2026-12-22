@@ -226,7 +226,102 @@ static void large_transfers(void)
     SDL_Quit();
 }
 
+static struct
+{
+    SDL_AsyncIOQueue *queue;
+    SDL_AtomicInt round;     /* the threads start when this changes */
+    SDL_AtomicInt arrived;   /* how many threads are in ProcessCQE() */
+    SDL_AtomicInt finished;
+    SDL_AtomicInt results;
+} race;
+
+/* ProcessCQE() calls this first. Lets both threads continue at the same moment, if both can be here at once. */
+static void WaitForOtherThread(void *task)
+{
+    const Uint64 timeout = SDL_GetTicksNS() + SDL_MS_TO_NS(1);
+    (void)task;
+    SDL_AddAtomicInt(&race.arrived, 1);
+    while (SDL_GetAtomicInt(&race.arrived) < 2 && SDL_GetTicksNS() < timeout) {
+    }
+}
+
+static int SDLCALL CollectResults(void *userdata)
+{
+    int round = 0;
+    (void)userdata;
+    for (;;) {
+        SDL_AsyncIOOutcome outcome;
+        while (SDL_GetAtomicInt(&race.round) == round) {
+            SDL_CPUPauseInstruction();
+        }
+        round = SDL_GetAtomicInt(&race.round);
+        if (round < 0) {
+            return 0;
+        }
+        if (SDL_GetAsyncIOResult(race.queue, &outcome)) {
+            SDL_AddAtomicInt(&race.results, 1);
+        }
+        SDL_AddAtomicInt(&race.finished, 1);
+    }
+}
+
+/* Closing a file with a flush is two requests to the kernel, and two threads can get their results at the same time */
+static void flush_close_from_two_threads(void)
+{
+    const char *name = "regress_asyncio_close.tmp";
+    SDL_Thread *threads[2];
+    LibUringAsyncIOQueueData *data;
+    int i;
+    int lost = 0;
+
+    race.queue = CreateQueue();
+    data = (LibUringAsyncIOQueueData *)race.queue->userdata;
+    TsanAcquire = WaitForOtherThread;
+    REQUIRE(SDL_SaveFile(name, "1", 1));
+    for (i = 0; i < 2; ++i) {
+        threads[i] = SDL_CreateThread(CollectResults, "collect", NULL);
+        REQUIRE(threads[i] != NULL);
+    }
+
+    for (i = 1; i <= 200; ++i) {
+        SDL_AsyncIO *file = SDL_AsyncIOFromFile(name, "r+");
+        SDL_AsyncIOOutcome outcome;
+        REQUIRE(file != NULL);
+        SDL_SetAtomicInt(&race.arrived, 0);
+        SDL_SetAtomicInt(&race.finished, 0);
+        SDL_SetAtomicInt(&race.results, 0);
+        REQUIRE(SDL_CloseAsyncIO(file, true, race.queue, NULL));
+        while (io_uring_cq_ready(&data->ring) < 2) {
+            SDL_DelayNS(1000);
+        }
+        SDL_SetAtomicInt(&race.round, i);
+        while (SDL_GetAtomicInt(&race.finished) < 2) {
+            SDL_DelayNS(1000);
+        }
+        /* Collect what the threads have left */
+        while (io_uring_cq_ready(&data->ring) > 0) {
+            if (SDL_GetAsyncIOResult(race.queue, &outcome)) {
+                SDL_AddAtomicInt(&race.results, 1);
+            }
+        }
+        if (SDL_GetAtomicInt(&race.results) != 1) {
+            ++lost;
+        }
+    }
+    SDL_SetAtomicInt(&race.round, -1);
+    for (i = 0; i < 2; ++i) {
+        SDL_WaitThread(threads[i], NULL);
+    }
+    CHECK_INT(lost, 0);
+    SDL_RemovePath(name);
+    if (lost == 0) {  /* or this would wait for the lost tasks */
+        SDL_DestroyAsyncIOQueue(race.queue);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
+    { "flush_close_from_two_threads", flush_close_from_two_threads },
     { "large_transfers", large_transfers },
     { "read_from_ended_thread", read_from_ended_thread },
     { NULL, NULL }
