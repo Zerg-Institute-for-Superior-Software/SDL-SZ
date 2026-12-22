@@ -290,6 +290,10 @@ Uint32 SDL_StepBackUTF8(const char *start, const char **pstr)
 #if (SDL_SIZEOF_WCHAR_T == 2)
 static Uint32 StepUTF16(const Uint16 **_str, const size_t slen)
 {
+    if (!slen) {
+        return 0;
+    }
+
     const Uint16 *str = *_str;
     Uint32 cp = (Uint32) *(str++);
     if (cp == 0) {
@@ -297,7 +301,7 @@ static Uint32 StepUTF16(const Uint16 **_str, const size_t slen)
     } else if ((cp >= 0xDC00) && (cp <= 0xDFFF)) {
         cp = SDL_INVALID_UNICODE_CODEPOINT;  // Orphaned second half of surrogate pair
     } else if ((cp >= 0xD800) && (cp <= 0xDBFF)) {  // start of surrogate pair!
-        const Uint32 pair = (Uint32) *str;
+        const Uint32 pair = (slen >= 2) ? (Uint32) *str : 0;
         if ((pair == 0) || ((pair < 0xDC00) || (pair > 0xDFFF))) {
             cp = SDL_INVALID_UNICODE_CODEPOINT;
         } else {
