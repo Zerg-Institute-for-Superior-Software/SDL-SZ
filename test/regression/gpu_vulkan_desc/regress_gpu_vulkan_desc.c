@@ -1206,6 +1206,60 @@ static void out_of_memory_device(void)
     UninstallFailingAllocator();
 }
 
+/* Uses more command buffers at once than the device has prepared anything for */
+static void UseCommandBuffers(SDL_GPUDevice *unused)
+{
+    static const Uint8 data[16];
+    const int count = allocations_left;
+    SDL_GPUCommandBuffer *command_buffers[20];
+    SDL_GPUDevice *device;
+    Uint32 slot;
+    int i;
+
+    (void)unused;
+    allocations_left = -1;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    allocations_left = count;
+
+    for (i = 0; i < SDL_arraysize(command_buffers); ++i) {
+        command_buffers[i] = SDL_AcquireGPUCommandBuffer(device);
+        CHECK(command_buffers[i] != NULL || allocation_failed);
+        for (slot = 0; command_buffers[i] && slot < 2; ++slot) {
+            SDL_PushGPUVertexUniformData(command_buffers[i], slot, data, sizeof(data));
+        }
+    }
+    fake.busy = true;
+    for (i = 0; i < SDL_arraysize(command_buffers); ++i) {
+        if (command_buffers[i]) {
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[i]) || allocation_failed);
+        }
+    }
+    CHECK(SDL_WaitForGPUIdle(device));
+    fake.busy = false;
+
+    allocations_left = -1;
+    for (i = 0; i < 2; ++i) {
+        command_buffers[i] = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffers[i] != NULL);
+        SDL_PushGPUVertexUniformData(command_buffers[i], 0, data, sizeof(data));
+    }
+    for (i = 0; i < 2; ++i) {
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[i]));
+    }
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+}
+
+static void out_of_memory_command_buffers(void)
+{
+    InstallFailingAllocator();
+    FakeVulkan_Init();
+    RunOutOfMemory(UseCommandBuffers, NULL);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1224,6 +1278,7 @@ static const RegressionCase cases[] = {
     { "no_uniform_buffer_for_pipeline", no_uniform_buffer_for_pipeline },
     { "out_of_memory_buffers", out_of_memory_buffers },
     { "out_of_memory_device", out_of_memory_device },
+    { "out_of_memory_command_buffers", out_of_memory_command_buffers },
     { NULL, NULL }
 };
 

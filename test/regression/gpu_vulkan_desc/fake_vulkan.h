@@ -59,6 +59,7 @@ static struct
     /* Set these to change the behavior of the driver */
     const char *failing_function; /* this function returns an error, */
     int failing_after;            /* after this many calls that work */
+    bool busy; /* nothing that was submitted finishes until SDL waits for it */
     Uint32 num_devices;
     VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
@@ -530,7 +531,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkDeviceWaitIdle(VkDevice device)
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetFenceStatus(VkDevice device, VkFence fence)
 {
-    return VK_SUCCESS;
+    return fake.busy ? VK_NOT_READY : VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkResetFences(VkDevice device, uint32_t count, const VkFence *fences)
