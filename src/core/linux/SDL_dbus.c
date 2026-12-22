@@ -771,7 +771,8 @@ void SDL_DBus_PumpEvents(void)
     if (dbus.session_conn) {
         dbus.connection_read_write(dbus.session_conn, 0);
 
-        while (dbus.connection_dispatch(dbus.session_conn) == DBUS_DISPATCH_DATA_REMAINS) {
+        // The callback of a file dialog may shut down D-Bus with SDL_Quit()
+        while (dbus.session_conn && dbus.connection_dispatch(dbus.session_conn) == DBUS_DISPATCH_DATA_REMAINS) {
             // Do nothing, actual work happens in DBus_MessageFilter
             SDL_DelayNS(SDL_US_TO_NS(10));
         }

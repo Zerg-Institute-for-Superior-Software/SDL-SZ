@@ -612,6 +612,49 @@ static void portal_quit_with_open_dialog(void)
     }
 }
 
+static void SDLCALL quit_callback(void *userdata, const char *const *files, int filter)
+{
+    dialog_callback(userdata, files, filter);
+    SDL_Quit();
+    if (*(bool *)userdata) {
+        CHECK(SDL_Init(SDL_INIT_EVENTS));
+        HookDBus();
+    }
+}
+
+/* The application quits because the user has closed the dialog, and can be started again in the same process. */
+static void portal_callback_quits(void)
+{
+    static const char *const uris[] = { "file:///tmp/1", "file:///tmp/2", NULL };
+    int i;
+
+    for (i = 0; i < 6; ++i) {
+        static const ResponseType types[] = { RESPONSE_URIS, RESPONSE_CANCELLED, RESPONSE_WITHOUT_ARGUMENTS };
+        const ResponseType type = types[i / 2];
+        bool restart = (i % 2 != 0);
+
+        start();
+        SDL_zero(result);
+        SDL_ShowOpenFileDialog(quit_callback, &restart, NULL, NULL, 0, NULL, true);
+        send_response(type, uris);
+        match_rule_count = 0;
+        CHECK_INT(result.count, 1);
+        CHECK(result.failed == (type == RESPONSE_WITHOUT_ARGUMENTS));
+        CHECK_INT(result.num_files, (type == RESPONSE_URIS) ? 2 : 0);
+
+        /* SDL still works */
+        if (!restart) {
+            CHECK(!SDL_WasInit(0));
+            REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+            HookDBus();
+        }
+        SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+        open_and_choose("file:///tmp/1", NULL);
+        CHECK_INT(result.num_files, 1);
+        stop();
+    }
+}
+
 static void check_driver_unsupported(void)
 {
     const int dialogs = portal_dialogs;
@@ -759,6 +802,7 @@ static const RegressionCase cases[] = {
     { "portal_save_name", portal_save_name },
     { "portal_bus_ends", portal_bus_ends },
     { "portal_quit_with_open_dialog", portal_quit_with_open_dialog },
+    { "portal_callback_quits", portal_callback_quits },
     { "driver_hint", driver_hint },
     { "zenity_ignored_filter_count", zenity_ignored_filter_count },
     { "zenity_all_files", zenity_all_files },

@@ -22,6 +22,7 @@ add_sdl_regression_test(unixdialog
         portal_save_name
         portal_bus_ends
         portal_quit_with_open_dialog
+        portal_callback_quits
         driver_hint
         zenity_ignored_filter_count
         zenity_all_files

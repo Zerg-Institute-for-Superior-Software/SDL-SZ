@@ -318,8 +318,11 @@ invalid_response:
         signal_data->callback(signal_data->userdata, NULL, -1);
 
 done:
-        dbus->bus_remove_match(conn, signal_data->match_rule, NULL);
-        dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data); // This frees signal_data
+        // The callback may have shut down D-Bus with SDL_Quit(), which removes the filter with its connection
+        if (dbus->session_conn == conn) {
+            dbus->bus_remove_match(conn, signal_data->match_rule, NULL);
+            dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data); // This frees signal_data
+        }
 
         if (path) {
             for (size_t i = 0; i < current; ++i) {
