@@ -1149,6 +1149,9 @@ struct SDL_GPUDevice
     // Store this for SDL_GetGPUShaderFormats()
     SDL_GPUShaderFormat shader_formats;
 
+    // Protects the blit pipelines that the Driver passes to SDL_GPU_FetchBlitPipeline()
+    SDL_Mutex *blit_pipeline_lock;
+
     // Store this for SDL_gpu.c's debug layer
     bool debug_mode;
     bool default_enable_depth_clip;

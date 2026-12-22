@@ -1,0 +1,9 @@
+# The GPU API is built again with a driver from the test. SDL_GPU_PRIVATE is how consoles add their own driver.
+add_sdl_regression_test(gpu_frontend
+    SOURCES
+        regress_gpu_frontend.c
+        "${SDL3_SOURCE_DIR}/src/gpu/SDL_gpu.c"
+    DEFINITIONS SDL_GPU_PRIVATE
+    CASES
+        blit_in_two_threads
+)

@@ -361,9 +361,13 @@ SDL_GPUGraphicsPipeline *SDL_GPU_FetchBlitPipeline(
         return (*blit_pipelines)[source_texture_type].pipeline;
     }
 
+    SDL_LockMutex(device->blit_pipeline_lock);
+
     for (Uint32 i = 0; i < *blit_pipeline_count; i += 1) {
         if ((*blit_pipelines)[i].type == source_texture_type && (*blit_pipelines)[i].format == destination_format) {
-            return (*blit_pipelines)[i].pipeline;
+            pipeline = (*blit_pipelines)[i].pipeline;
+            SDL_UnlockMutex(device->blit_pipeline_lock);
+            return pipeline;
         }
     }
 
@@ -403,6 +407,7 @@ SDL_GPUGraphicsPipeline *SDL_GPU_FetchBlitPipeline(
         &blit_pipeline_create_info);
 
     if (pipeline == NULL) {
+        SDL_UnlockMutex(device->blit_pipeline_lock);
         SDL_SetError("Failed to create GPU pipeline for blit");
         return NULL;
     }
@@ -419,6 +424,8 @@ SDL_GPUGraphicsPipeline *SDL_GPU_FetchBlitPipeline(
     (*blit_pipelines)[*blit_pipeline_count].type = source_texture_type;
     (*blit_pipelines)[*blit_pipeline_count].format = destination_format;
     *blit_pipeline_count += 1;
+
+    SDL_UnlockMutex(device->blit_pipeline_lock);
 
     return pipeline;
 }
@@ -802,8 +809,14 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
         debug_mode = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
         preferLowPower = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, false);
 
+        SDL_Mutex *blit_pipeline_lock = SDL_CreateMutex();
+        if (blit_pipeline_lock == NULL) {
+            return NULL;
+        }
+
         result = selectedBackend->CreateDevice(debug_mode, preferLowPower, props);
         if (result != NULL) {
+            result->blit_pipeline_lock = blit_pipeline_lock;
             result->backend = selectedBackend->name;
             result->debug_mode = debug_mode;
             if (SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, true)) {
@@ -818,6 +831,8 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
             if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, true)) {
                 result->validate_feature_vertex_storage_write_disabled = true;
             }
+        } else {
+            SDL_DestroyMutex(blit_pipeline_lock);
         }
     }
     return result;
@@ -830,7 +845,10 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
 void SDL_DestroyGPUDevice(SDL_GPUDevice *device)
 {
     CHECK_DEVICE_MAGIC(device, );
+
+    SDL_Mutex *blit_pipeline_lock = device->blit_pipeline_lock;
     device->DestroyDevice(device);
+    SDL_DestroyMutex(blit_pipeline_lock);
 }
 
 XrResult SDL_DestroyGPUXRSwapchain(SDL_GPUDevice *device, XrSwapchain swapchain, SDL_GPUTexture **swapchainImages)
