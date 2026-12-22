@@ -5,4 +5,5 @@ add_sdl_regression_test(string_scan
         mismatch_ends_scan
         char_size
         format_after_char
+        digits_beyond_base
 )

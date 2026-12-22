@@ -374,7 +374,6 @@ static size_t SDL_ScanUnsignedLongLongInternal(const char *text, int count, int 
             text += 2;
             radix = 16;
         } else if (radix == 0 && *text == '0' && (text[1] >= '0' && text[1] <= '9')) {
-            ++text;
             radix = 8;
         } else if (radix == 0) {
             radix = 10;
@@ -382,7 +381,7 @@ static size_t SDL_ScanUnsignedLongLongInternal(const char *text, int count, int 
         number_start = text;
         do {
             unsigned long long digit;
-            if (*text >= '0' && *text <= '9') {
+            if (*text >= '0' && *text < '0' + SDL_min(radix, 10)) {
                 digit = *text - '0';
             } else if (radix > 10) {
                 if (*text >= 'A' && *text < 'A' + (radix - 10)) {
@@ -466,7 +465,6 @@ static size_t SDL_ScanUnsignedLongLongInternalW(const wchar_t *text, int count, 
             text += 2;
             radix = 16;
         } else if (radix == 0 && *text == '0' && (text[1] >= '0' && text[1] <= '9')) {
-            ++text;
             radix = 8;
         } else if (radix == 0) {
             radix = 10;
@@ -474,7 +472,7 @@ static size_t SDL_ScanUnsignedLongLongInternalW(const wchar_t *text, int count, 
         number_start = text;
         do {
             unsigned long long digit;
-            if (*text >= '0' && *text <= '9') {
+            if (*text >= '0' && *text < '0' + SDL_min(radix, 10)) {
                 digit = *text - '0';
             } else if (radix > 10) {
                 if (*text >= 'A' && *text < 'A' + (radix - 10)) {

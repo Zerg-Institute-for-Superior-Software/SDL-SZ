@@ -248,11 +248,91 @@ static void format_after_char(void)
     CHECK_INT(value, 'b');
 }
 
+static void digits_beyond_base(void)
+{
+    /* The number ends at the first character that is not a digit in this base */
+    static const struct
+    {
+        const char *text;
+        int base;
+        int value;
+        int length;
+    } numbers[] = {
+        { "129", 8, 10, 2 },
+        { "102", 2, 2, 2 },
+        { "45", 4, 0, 0 },
+        { "19", 9, 1, 1 },
+        { "-778", 8, -63, 3 },
+        { "08", 0, 0, 1 },
+        { " -0189", 0, -1, 4 },
+        { "1a", 10, 1, 1 },
+
+        { "777", 8, 511, 3 },
+        { "0777", 0, 511, 4 },
+        { "00", 0, 0, 2 },
+        { "0", 0, 0, 1 },
+        { "10", 2, 2, 2 },
+        { "89", 10, 89, 2 },
+        { "89", 0, 89, 2 },
+        { "9aB", 11, 109, 2 },
+        { "z9", 36, 1269, 2 },
+        { "0x1fg", 0, 31, 4 }
+    };
+    int first = -1, second = -1;
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(numbers); ++i) {
+        const char *text = numbers[i].text;
+        const int base = numbers[i].base;
+        const int value = numbers[i].value;
+        const int length = numbers[i].length;
+        const int failures = regression_failures;
+        wchar_t wide[16];
+        wchar_t *wide_end;
+        char *end;
+        size_t j;
+
+        for (j = 0; j <= strlen(text); ++j) {
+            wide[j] = (wchar_t)text[j];
+        }
+
+        CHECK_INT(SDL_strtol(text, &end, base), value);
+        CHECK_INT(end - text, length);
+        CHECK(SDL_strtoul(text, &end, base) == (unsigned long)(long)value);
+        CHECK_INT(end - text, length);
+        CHECK_INT(SDL_strtoll(text, &end, base), value);
+        CHECK_INT(end - text, length);
+        CHECK(SDL_strtoull(text, &end, base) == (unsigned long long)(long long)value);
+        CHECK_INT(end - text, length);
+
+        CHECK_INT(SDL_wcstol(wide, &wide_end, base), value);
+        CHECK_INT(wide_end - wide, length);
+        CHECK(SDL_wcstoul(wide, &wide_end, base) == (unsigned long)(long)value);
+        CHECK_INT(wide_end - wide, length);
+        CHECK_INT(SDL_wcstoll(wide, &wide_end, base), value);
+        CHECK_INT(wide_end - wide, length);
+        CHECK(SDL_wcstoull(wide, &wide_end, base) == (unsigned long long)(long long)value);
+        CHECK_INT(wide_end - wide, length);
+
+        if (regression_failures != failures) {
+            printf("... with \"%s\" in base %d\n", text, base);
+        }
+    }
+
+    CHECK_INT(scan("129", "%o%d", &first, &second), 2);
+    CHECK_INT(first, 10);
+    CHECK_INT(second, 9);
+    CHECK_INT(scan("08", "%i%d", &first, &second), 2);
+    CHECK_INT(first, 0);
+    CHECK_INT(second, 8);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
     { "char_size", char_size },
     { "format_after_char", format_after_char },
+    { "digits_beyond_base", digits_beyond_base },
     { NULL, NULL }
 };
 
