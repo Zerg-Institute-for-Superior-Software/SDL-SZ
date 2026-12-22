@@ -9,4 +9,6 @@ add_sdl_regression_test(gpu_d3d12_commands
         other_thread_after_failed_submission
         other_thread_after_failed_wait
         other_thread_after_failed_wait_for_idle
+        wait_for_recycled_fence
+        wait_for_idle_with_recycled_fence
 )

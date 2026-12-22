@@ -433,11 +433,107 @@ static void other_thread_after_failed_wait_for_idle(void)
     DestroyDevice(device);
 }
 
+static int SDLCALL OpenGateLater(void *userdata)
+{
+    SDL_Delay(100);
+    OpenGate((ID3D12Fence *)userdata);
+    return 0;
+}
+
+/* Waits with a gate that is opened while the caller waits. Without fences, this waits until the GPU is idle. */
+static void WaitForGate(SDL_GPUDevice *device, ID3D12Fence *gate, bool wait_all, SDL_GPUFence *const *fences, Uint32 num_fences)
+{
+    SDL_Thread *thread = SDL_CreateThread(OpenGateLater, "gate", gate);
+
+    REQUIRE(thread != NULL);
+    if (fences) {
+        CHECK(SDL_WaitForGPUFences(device, wait_all, fences, num_fences));
+    } else {
+        CHECK(SDL_WaitForGPUIdle(device));
+    }
+    CHECK_INT(ID3D12Fence_GetCompletedValue(gate), 1);
+    SDL_WaitThread(thread, NULL);
+}
+
+#define NUM_RECYCLED_FENCES 3
+
+/* All of these fences get signaled, but the program only waits until one of them is. Then the driver can use them again. */
+static void RecycleFences(SDL_GPUDevice *device)
+{
+    ID3D12Fence *gate = CloseGate();
+    SDL_GPUFence *fences[NUM_RECYCLED_FENCES];
+    int i;
+
+    for (i = 0; i < NUM_RECYCLED_FENCES; ++i) {
+        fences[i] = SubmitAndAcquireFence(device);
+    }
+    WaitForGate(device, gate, false, fences, NUM_RECYCLED_FENCES);
+    for (i = 0; i < NUM_RECYCLED_FENCES; ++i) {
+        while (!SDL_QueryGPUFence(device, fences[i])) {
+            SDL_Delay(1);
+        }
+    }
+    CHECK(SDL_WaitForGPUFences(device, false, fences, NUM_RECYCLED_FENCES));
+    for (i = 0; i < NUM_RECYCLED_FENCES; ++i) {
+        SDL_ReleaseGPUFence(device, fences[i]);
+    }
+    ID3D12Fence_Release(gate);
+}
+
+static void wait_for_recycled_fence(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    int wait_all;
+    int i;
+
+    for (wait_all = 0; wait_all < 2; ++wait_all) {
+        SDL_GPUFence *fences[NUM_RECYCLED_FENCES];
+
+        RecycleFences(device);
+        for (i = 0; i < NUM_RECYCLED_FENCES; ++i) {
+            ID3D12Fence *gate = CloseGate();
+
+            fences[i] = SubmitAndAcquireFence(device);
+            WaitForGate(device, gate, (wait_all == 1), &fences[i], 1);
+            CHECK(SDL_QueryGPUFence(device, fences[i]));
+            ID3D12Fence_Release(gate);
+        }
+        for (i = 0; i < NUM_RECYCLED_FENCES; ++i) {
+            SDL_ReleaseGPUFence(device, fences[i]);
+        }
+    }
+    DestroyDevice(device);
+}
+
+/* The driver takes another fence to wait until the GPU is idle. */
+static void wait_for_idle_with_recycled_fence(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUFence *fences[NUM_RECYCLED_FENCES];
+    int i;
+
+    RecycleFences(device);
+    for (i = 0; i < NUM_RECYCLED_FENCES; ++i) {
+        ID3D12Fence *gate = CloseGate();
+
+        fences[i] = SubmitAndAcquireFence(device);
+        WaitForGate(device, gate, true, NULL, 0);
+        CHECK(SDL_QueryGPUFence(device, fences[i]));
+        ID3D12Fence_Release(gate);
+    }
+    for (i = 0; i < NUM_RECYCLED_FENCES; ++i) {
+        SDL_ReleaseGPUFence(device, fences[i]);
+    }
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
     { "other_thread_after_failed_wait", other_thread_after_failed_wait },
     { "other_thread_after_failed_wait_for_idle", other_thread_after_failed_wait_for_idle },
+    { "wait_for_recycled_fence", wait_for_recycled_fence },
+    { "wait_for_idle_with_recycled_fence", wait_for_idle_with_recycled_fence },
     { NULL, NULL }
 };
 

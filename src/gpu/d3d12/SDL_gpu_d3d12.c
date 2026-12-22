@@ -1652,6 +1652,12 @@ static bool D3D12_QueryFence(
     return ID3D12Fence_GetCompletedValue(d3d12Fence->handle) == D3D12_FENCE_SIGNAL_VALUE;
 }
 
+static bool D3D12_INTERNAL_IsFencePending(D3D12Fence *fence)
+{
+    // The completed value is UINT64_MAX if the device was removed
+    return ID3D12Fence_GetCompletedValue(fence->handle) < D3D12_FENCE_SIGNAL_VALUE;
+}
+
 static void D3D12_INTERNAL_DestroyDescriptorHeap(D3D12DescriptorHeap *descriptorHeap)
 {
     if (!descriptorHeap) {
@@ -9406,8 +9412,9 @@ static bool D3D12_Wait(
             fence->handle,
             D3D12_FENCE_SIGNAL_VALUE);
 
-        // ...and then block on it.
-        if (ID3D12Fence_GetCompletedValue(fence->handle) != D3D12_FENCE_SIGNAL_VALUE) {
+        // ...and then block on it. The event may still be set from an earlier
+        // use of the fence, so only the fence itself tells if we're done.
+        while (D3D12_INTERNAL_IsFencePending(fence)) {
             res = ID3D12Fence_SetEventOnCompletion(
                 fence->handle,
                 D3D12_FENCE_SIGNAL_VALUE,
@@ -9456,30 +9463,46 @@ static bool D3D12_WaitForFences(
 
     SDL_LockMutex(renderer->submitLock);
 
-    for (Uint32 i = 0; i < numFences; i += 1) {
-        fence = (D3D12Fence *)fences[i];
+    // The events may still be set from an earlier use of the fences, so only
+    // the fences themselves tell if we're done.
+    for (;;) {
+        Uint32 numPending = 0;
 
-        res = ID3D12Fence_SetEventOnCompletion(
-            fence->handle,
-            D3D12_FENCE_SIGNAL_VALUE,
-            fence->event);
-        if (FAILED(res)) {
-            SDL_UnlockMutex(renderer->submitLock);
-            CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+        for (Uint32 i = 0; i < numFences; i += 1) {
+            if (D3D12_INTERNAL_IsFencePending((D3D12Fence *)fences[i])) {
+                numPending += 1;
+            }
         }
 
-        events[i] = fence->event;
-    }
+        if (numPending == 0 || (!waitAll && numPending < numFences)) {
+            break;
+        }
 
-    DWORD waitResult = WaitForMultipleObjects(
-        numFences,
-        events,
-        waitAll,
-        INFINITE);
+        for (Uint32 i = 0; i < numFences; i += 1) {
+            fence = (D3D12Fence *)fences[i];
 
-    if (waitResult == WAIT_FAILED) {
-        SDL_UnlockMutex(renderer->submitLock);
-        SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+            res = ID3D12Fence_SetEventOnCompletion(
+                fence->handle,
+                D3D12_FENCE_SIGNAL_VALUE,
+                fence->event);
+            if (FAILED(res)) {
+                SDL_UnlockMutex(renderer->submitLock);
+                CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+            }
+
+            events[i] = fence->event;
+        }
+
+        DWORD waitResult = WaitForMultipleObjects(
+            numFences,
+            events,
+            waitAll,
+            INFINITE);
+
+        if (waitResult == WAIT_FAILED) {
+            SDL_UnlockMutex(renderer->submitLock);
+            SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+        }
     }
 
     bool result = true;
