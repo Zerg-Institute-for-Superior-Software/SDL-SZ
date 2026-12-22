@@ -423,6 +423,15 @@ static void Blit1to4Key(SDL_BlitInfo *info)
     }
 }
 
+// Pixels may have an index that isn't in the palette, it's transparent black like in the lookup tables
+static void GetPaletteColors(const SDL_Palette *palette, SDL_Color colors[256])
+{
+    const int ncolors = SDL_min(palette->ncolors, 256);
+
+    SDL_memcpy(colors, palette->colors, ncolors * sizeof(*colors));
+    SDL_memset(&colors[ncolors], 0, (256 - ncolors) * sizeof(*colors));
+}
+
 static void Blit1toNAlpha(SDL_BlitInfo *info)
 {
     int width = info->dst_w;
@@ -432,7 +441,7 @@ static void Blit1toNAlpha(SDL_BlitInfo *info)
     Uint8 *dst = info->dst;
     int dstskip = info->dst_skip;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
-    const SDL_Color *srcpal = info->src_pal->colors;
+    SDL_Color srcpal[256];
     int dstbpp;
     Uint32 pixelvalue;
     unsigned sR, sG, sB, sA;
@@ -441,6 +450,7 @@ static void Blit1toNAlpha(SDL_BlitInfo *info)
 
     // Set up some basic variables
     dstbpp = dstfmt->bytes_per_pixel;
+    GetPaletteColors(info->src_pal, srcpal);
 
     while (height--) {
         /* *INDENT-OFF* */ // clang-format off
@@ -472,7 +482,7 @@ static void Blit1toNAlphaKey(SDL_BlitInfo *info)
     Uint8 *dst = info->dst;
     int dstskip = info->dst_skip;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
-    const SDL_Color *srcpal = info->src_pal->colors;
+    SDL_Color srcpal[256];
     Uint32 ckey = info->colorkey;
     int dstbpp;
     Uint32 pixelvalue;
@@ -482,6 +492,7 @@ static void Blit1toNAlphaKey(SDL_BlitInfo *info)
 
     // Set up some basic variables
     dstbpp = dstfmt->bytes_per_pixel;
+    GetPaletteColors(info->src_pal, srcpal);
 
     while (height--) {
         /* *INDENT-OFF* */ // clang-format off
