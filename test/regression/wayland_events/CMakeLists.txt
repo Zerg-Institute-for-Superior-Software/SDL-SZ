@@ -17,4 +17,6 @@ add_sdl_regression_test(wayland_events
         axis_stop_without_focus
         destroy_window_during_gesture
         destroy_window_before_frame
+        remove_seat_with_data_device
+        remove_seat_with_text_input
 )

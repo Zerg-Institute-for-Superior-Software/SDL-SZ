@@ -20,7 +20,9 @@
 #include "regression.h"
 
 /* Optional protocols, compiled into SDL */
+extern const struct wl_interface wl_data_device_manager_interface;
 extern const struct wl_interface wp_viewporter_interface;
+extern const struct wl_interface zwp_text_input_manager_v3_interface;
 extern const struct wl_interface zwp_pointer_gestures_v1_interface;
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -422,10 +424,72 @@ static void destroy_window_before_frame(void)
     stop_video();
 }
 
+static void keyboard_enter(struct wl_resource *keyboard, struct wl_resource *surface)
+{
+    struct wl_array keys;
+
+    wl_array_init(&keys);
+    SendEvent(keyboard, "enter", NextSerial(), surface, &keys);
+    SendEvent(keyboard, "modifiers", NextSerial(), 0u, 0u, 0u, 0u);
+}
+
+/* The compositor takes away a seat while its keyboard has the focus, for example when a remote desktop session ends. */
+static void remove_focused_seat(bool text_input)
+{
+    CompositorGlobal *seat;
+    SDL_Window *window;
+
+    if (text_input) {
+        AddGlobal(&zwp_text_input_manager_v3_interface, 1);
+    } else {
+        AddGlobal(&wl_data_device_manager_interface, 3);
+    }
+    seat = AddSeat("seat0", SEAT_KEYBOARD | SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240);
+    if (text_input) {
+        CHECK(SDL_StartTextInput(window));
+    }
+
+    LockCompositor();
+    pointer_enter(FindObject("wl_pointer", 0), get_surface(window), 10.0, 10.0);
+    keyboard_enter(FindObject("wl_keyboard", 0), get_surface(window));
+    UnlockCompositor();
+    settle();
+    CHECK(SDL_GetKeyboardFocus() == window);
+    CHECK(SDL_GetMouseFocus() == window);
+
+    LockCompositor();
+    RemoveGlobal(seat);
+    UnlockCompositor();
+    settle();
+    CHECK(SDL_GetKeyboardFocus() == NULL);
+    CHECK(SDL_GetMouseFocus() == NULL);
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_seat"), 0);
+    CHECK_INT(CountObjects("wl_data_device"), 0);
+    CHECK_INT(CountObjects("zwp_text_input_v3"), 0);
+    UnlockCompositor();
+
+    stop_video();
+}
+
+static void remove_seat_with_data_device(void)
+{
+    remove_focused_seat(false);
+}
+
+static void remove_seat_with_text_input(void)
+{
+    remove_focused_seat(true);
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
     { "destroy_window_before_frame", destroy_window_before_frame },
+    { "remove_seat_with_data_device", remove_seat_with_data_device },
+    { "remove_seat_with_text_input", remove_seat_with_text_input },
     { NULL, NULL }
 };
 

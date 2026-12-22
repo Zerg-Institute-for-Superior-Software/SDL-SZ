@@ -3285,17 +3285,18 @@ void Wayland_ReleaseSeat(Wayland_Seat *seat, bool shutting_down)
 
     SDL_free(seat->name);
 
+    // Removing the focus from a window uses the text input and the data device, so do this first.
+    ReleaseKeyboard(seat);
+    ReleasePointer(seat);
+    ReleaseTouch(seat);
+    DestroyTablet(seat, shutting_down);
+
     Wayland_DestroyDataDevice(seat->data_device);
     Wayland_DestroyPrimarySelectionDevice(seat->primary_selection_device);
 
     if (seat->text_input.zwp_text_input) {
         zwp_text_input_v3_destroy(seat->text_input.zwp_text_input);
     }
-
-    ReleaseKeyboard(seat);
-    ReleasePointer(seat);
-    ReleaseTouch(seat);
-    DestroyTablet(seat, shutting_down);
 
     if (wl_seat_get_version(seat->wl_seat) >= WL_SEAT_RELEASE_SINCE_VERSION) {
         wl_seat_release(seat->wl_seat);
