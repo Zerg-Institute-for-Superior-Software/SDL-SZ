@@ -211,11 +211,61 @@ static void replugged_device_becomes_default(void)
     SDL_Quit();
 }
 
+static void SetDefaultSink(const char *name)
+{
+    FakePulse_Lock();
+    fakepulse.default_sink = name;
+    FakePulse_Unlock();
+    FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SERVER | PA_SUBSCRIPTION_EVENT_CHANGE, 0);
+}
+
+static void server_without_defaults(void)
+{
+    uint32_t i;
+
+    /* no devices, so there are no defaults */
+    InitAudio();
+    CHECK(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL) == 0);
+    CHECK(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, NULL) == 0);
+
+    /* A device is plugged in and becomes the default, both the first and the second time. */
+    AddFakeDevice(fakepulse.sinks, "sink.usb", "Headset", PA_INVALID_INDEX);
+    for (i = 1; i <= 2; i++) {
+        FakePulse_Lock();
+        fakepulse.sinks[0].index = i;
+        FakePulse_Unlock();
+        FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW, i);
+        SetDefaultSink("sink.usb");
+        WAIT_FOR(FindDevice(false, "Headset") && current_audio.default_playback_device_id == FindDevice(false, "Headset"));
+        REQUIRE(FindDevice(false, "Headset") != 0);
+        CHECK_INT(current_audio.default_playback_device_id, FindDevice(false, "Headset"));
+
+        FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_REMOVE, i);
+        SetDefaultSink(NULL);
+        WAIT_FOR(!FindDevice(false, "Headset") && !default_sink_path);
+        REQUIRE(FindDevice(false, "Headset") == 0);
+    }
+    SDL_Quit();
+}
+
+static void server_info_error(void)
+{
+    SetupServer();
+    fakepulse.server_info_error = true;
+    InitAudio();
+    CHECK(FindDevice(false, "Speakers") != 0);
+    CHECK(FindDevice(true, "Microphone") != 0);
+    OpenDefaultDevice();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "remove_source_with_index_of_sink", remove_source_with_index_of_sink },
     { "close_suspended_sink", close_suspended_sink },
     { "close_suspended_source", close_suspended_source },
     { "replugged_device_becomes_default", replugged_device_becomes_default },
+    { "server_without_defaults", server_without_defaults },
+    { "server_info_error", server_info_error },
     { NULL, NULL }
 };
 

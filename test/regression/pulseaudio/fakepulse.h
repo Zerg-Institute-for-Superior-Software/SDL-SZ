@@ -32,8 +32,9 @@ typedef struct FakePulseServer
 {
     FakePulseDevice sinks[FAKEPULSE_MAX_DEVICES];
     FakePulseDevice sources[FAKEPULSE_MAX_DEVICES];
-    const char *default_sink;
-    const char *default_source;
+    const char *default_sink;   /* NULL if there is none */
+    const char *default_source; /* NULL if there is none */
+    bool server_info_error; /* answer with an error when the client asks for the defaults */
     bool suspended; /* sinks and sources don't transfer data, like after "pactl suspend-sink" */
 } FakePulseServer;
 

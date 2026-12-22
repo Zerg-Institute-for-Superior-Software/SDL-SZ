@@ -906,7 +906,17 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
 {
     //SDL_Log("PULSEAUDIO ServerInfoCallback!");
 
-    if (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0)) {
+    if (!i) {  // the server reported an error, keep what we have.
+        PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+        return;
+    }
+
+    // the names are NULL if there is no default, for example because there are no devices.
+    if (!i->default_sink_name) {
+        SDL_free(default_sink_path);
+        default_sink_path = NULL;
+        default_sink_changed = false;
+    } else if (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0)) {
         char *str = SDL_strdup(i->default_sink_name);
         if (str) {
             SDL_free(default_sink_path);
@@ -915,7 +925,11 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
         }
     }
 
-    if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
+    if (!i->default_source_name) {
+        SDL_free(default_source_path);
+        default_source_path = NULL;
+        default_source_changed = false;
+    } else if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
         char *str = SDL_strdup(i->default_source_name);
         if (str) {
             SDL_free(default_source_path);
@@ -1020,8 +1034,8 @@ static int SDLCALL HotplugThread(void *data)
         }
 
         // Update default devices; don't hold the pulse lock during this, since it could deadlock vs a playing device that we're about to lock here.
-        bool check_default_sink = default_sink_changed;
-        bool check_default_source = default_source_changed;
+        bool check_default_sink = default_sink_changed && default_sink_path;
+        bool check_default_source = default_source_changed && default_source_path;
         char *current_default_sink = check_default_sink ? SDL_strdup(default_sink_path) : NULL;
         char *current_default_source = check_default_source ? SDL_strdup(default_source_path) : NULL;
         default_sink_changed = default_source_changed = false;

@@ -152,7 +152,7 @@ static void RunOperation(pa_operation *o)
         SDL_zero(info);
         info.default_sink_name = fakepulse.default_sink;
         info.default_source_name = fakepulse.default_source;
-        o->server_callback(context, &info, o->userdata);
+        o->server_callback(context, fakepulse.server_info_error ? NULL : &info, o->userdata);
         break;
     }
     }
