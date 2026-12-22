@@ -1275,7 +1275,9 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
     ctx->message_iter_close_container(&struct_iter, &dict_iter);
 
     ctx->message_iter_open_container(&struct_iter, DBUS_TYPE_ARRAY, "v", &children_iter);
-    if (!parent_id && menu) {
+    if (!recursion_depth) {
+        // Only the item itself was requested
+    } else if (!parent_id && menu) {
         SDL_ListNode *cursor;
 
         cursor = menu;
@@ -1293,7 +1295,7 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
             MenuAppendItemProperties(ctx, dbus_item, &item_dict);
             ctx->message_iter_close_container(&item_struct, &item_dict);
             ctx->message_iter_open_container(&item_struct, DBUS_TYPE_ARRAY, "v", &item_children);
-            if (item->sub_menu && recursion_depth) {
+            if (item->sub_menu && recursion_depth > 1) {
                 SDL_ListNode *child_cursor;
 
                 child_cursor = item->sub_menu;
@@ -1303,7 +1305,7 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
 
                     child = child_cursor->entry;
                     ctx->message_iter_open_container(&item_children, DBUS_TYPE_VARIANT, "(ia{sv}av)", &child_variant);
-                    MenuAppendItem(ctx, child, &child_variant, recursion_depth - 1);
+                    MenuAppendItem(ctx, child, &child_variant, recursion_depth - 2);
                     ctx->message_iter_close_container(&item_children, &child_variant);
                     child_cursor = child_cursor->next;
                 }
@@ -1336,7 +1338,7 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
                 MenuAppendItemProperties(ctx, dbus_item, &item_dict);
                 ctx->message_iter_close_container(&item_struct, &item_dict);
                 ctx->message_iter_open_container(&item_struct, DBUS_TYPE_ARRAY, "v", &item_children);
-                if (item->sub_menu && recursion_depth) {
+                if (item->sub_menu && recursion_depth > 1) {
                     SDL_ListNode *child_cursor;
 
                     child_cursor = item->sub_menu;
@@ -1346,7 +1348,7 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
 
                         child = child_cursor->entry;
                         ctx->message_iter_open_container(&item_children, DBUS_TYPE_VARIANT, "(ia{sv}av)", &child_variant);
-                        MenuAppendItem(ctx, child, &child_variant, recursion_depth - 1);
+                        MenuAppendItem(ctx, child, &child_variant, recursion_depth - 2);
                         ctx->message_iter_close_container(&item_children, &child_variant);
                         child_cursor = child_cursor->next;
                     }

@@ -244,13 +244,13 @@ static void read_layout_item(DBusMessageIter *iter, Layout *layout, int parent)
     }
 }
 
-/* Asks for a menu item and everything below it. The ID of the menu itself is 0. */
-static bool get_layout(dbus_int32_t id, Layout *layout)
+/* Asks for a menu item and so many levels of the items below it, or all of them if the depth is -1. The ID of the menu
+ * itself is 0. */
+static bool get_layout_to_depth(dbus_int32_t id, dbus_int32_t depth, Layout *layout)
 {
     DBusMessage *call = new_call(MENU_PATH, MENU_INTERFACE, "GetLayout");
     DBusMessage *reply;
     DBusMessageIter iter;
-    const dbus_int32_t depth = -1;
     const char *names[1] = { NULL };
     const char **all_properties = names;
 
@@ -268,6 +268,11 @@ static bool get_layout(dbus_int32_t id, Layout *layout)
     read_layout_item(&iter, layout, -1);
     dbus_message_unref(reply);
     return true;
+}
+
+static bool get_layout(dbus_int32_t id, Layout *layout)
+{
+    return get_layout_to_depth(id, -1, layout);
 }
 
 /* Compares the items below one item, given as a list of labels with a space after each */
@@ -936,6 +941,54 @@ static void layout_of_one_item(void)
     destroy_tray(tray);
 }
 
+/* A panel can ask for a part of the menu, to load a submenu when the user opens it. */
+static void layout_depth(void)
+{
+    /* The items on each level, one of them has a submenu with the next ones */
+    static const char *const labels[] = { "a", "b", "c", "d" };
+    static const int count = SDL_arraysize(labels);
+    dbus_int32_t ids[SDL_arraysize(labels)];
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    Layout layout;
+    int first, depth, i;
+
+    for (i = 0; i < count; ++i) {
+        SDL_TrayEntry *entry = add_entry(menu, labels[i], (i < count - 1) ? SDL_TRAYENTRY_SUBMENU : SDL_TRAYENTRY_BUTTON);
+
+        add_entry(menu, "other", SDL_TRAYENTRY_BUTTON);
+        if (i < count - 1) {
+            menu = SDL_CreateTraySubmenu(entry);
+            REQUIRE(menu != NULL);
+        }
+    }
+    REQUIRE(get_layout(0, &layout));
+    CHECK_INT(layout.count, 1 + 2 * count);
+    for (i = 0; i < count; ++i) {
+        ids[i] = layout.items[find_item(&layout, labels[i])].id;
+    }
+
+    /* The menu itself, and then the items with a submenu */
+    for (first = 0; first < count; ++first) {
+        for (depth = 0; depth <= count + 1; ++depth) {
+            const int levels = SDL_min(depth, count - first);
+            int parent = 0;
+
+            REQUIRE(get_layout_to_depth((first == 0) ? 0 : ids[first - 1], depth, &layout));
+            CHECK_INT(layout.count, 1 + 2 * levels);
+            for (i = 0; i < levels && layout.count == 1 + 2 * levels; ++i) {
+                char expected[32];
+
+                SDL_snprintf(expected, sizeof(expected), "%s other ", labels[first + i]);
+                check_children(&layout, parent, expected);
+                parent = find_item(&layout, labels[first + i]);
+                CHECK(SDL_strcmp(layout.items[parent].children_display, (first + i < count - 1) ? "submenu" : "") == 0);
+            }
+        }
+    }
+    destroy_tray(tray);
+}
+
 static void watch_layout_updates(void)
 {
     DBusError error;
@@ -1307,6 +1360,7 @@ static const RegressionCase cases[] = {
     { "initial_entry_state", initial_entry_state },
     { "entry_list_memory", entry_list_memory },
     { "layout_of_one_item", layout_of_one_item },
+    { "layout_depth", layout_depth },
     { "layout_revision", layout_revision },
     { "layout_revision_with_new_first_item", layout_revision_with_new_first_item },
     { "entries_without_count", entries_without_count },
