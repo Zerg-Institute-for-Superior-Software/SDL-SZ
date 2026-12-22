@@ -6871,6 +6871,92 @@ static int SDLCALL render_testSoftwareViewportAfterResize(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that the viewport and clip rectangle of a render target stay the same if the window is resized
+ *
+ * \sa SDL_SetRenderTarget
+ */
+static int SDLCALL render_testTargetViewportAfterResize(void *arg)
+{
+    const SDL_Rect sizes[] = { { 0, 0, 64, 48 }, { 0, 0, 40, 30 }, { 0, 0, 200, 160 } };
+    const SDL_Rect window_clip = { 2, 3, 20, 10 };
+    const SDL_Rect target_viewport = { 5, 6, 90, 80 };
+    const SDL_Rect target_clip = { 1, 2, 70, 60 };
+    SDL_Window *software_window;
+    SDL_Renderer *software = createWindowRenderer(64, 48, &software_window);
+    SDL_Texture *texture;
+    int i, count;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = SDL_CreateTexture(software, RENDER_COMPARE_FORMAT, SDL_TEXTUREACCESS_TARGET, 100, 100);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+
+    /* The window isn't resized in the first pass */
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        SDL_Surface *pixels;
+
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, &window_clip))
+        CHECK_FUNC(SDL_SetRenderTarget, (software, texture))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetWindowSize, (software_window, sizes[i].w, sizes[i].h))
+        CHECK_FUNC(SDL_SyncWindow, (software_window))
+        SDL_PumpEvents();
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+        checkReadPixels(software, 100, 100, 0xFF0000, "a render target after the window was resized");
+
+        /* The same with a viewport and a clip rectangle */
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderViewport, (software, &target_viewport))
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, &target_clip))
+        CHECK_FUNC(SDL_SetWindowSize, (software_window, sizes[i].w + 10, sizes[i].h + 10))
+        CHECK_FUNC(SDL_SyncWindow, (software_window))
+        SDL_PumpEvents();
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+        CHECK_FUNC(SDL_SetRenderViewport, (software, NULL))
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+        pixels = SDL_RenderReadPixels(software, NULL);
+        SDLTest_AssertCheck(pixels != NULL, "Verify SDL_RenderReadPixels() result: %s", pixels ? "success" : SDL_GetError());
+        if (pixels) {
+            count = countPixels(pixels, 6, 8, 70, 60, 0xFF0000);
+            SDLTest_AssertCheck(count == 70 * 60, "Validate the number of red pixels in the clip rectangle, expected: %d, got: %d", 70 * 60, count);
+            count = countPixels(pixels, 0, 0, 100, 100, 0xFF0000);
+            SDLTest_AssertCheck(count == 70 * 60, "Validate the number of red pixels in the target, expected: %d, got: %d", 70 * 60, count);
+            SDL_DestroySurface(pixels);
+        }
+
+        /* The window still has its own clip rectangle and the whole window as the viewport */
+        CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+        CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+        pixels = SDL_RenderReadPixels(software, NULL);
+        SDLTest_AssertCheck(pixels != NULL, "Verify SDL_RenderReadPixels() result: %s", pixels ? "success" : SDL_GetError());
+        if (pixels) {
+            int w = 0, h = 0;
+            CHECK_FUNC(SDL_GetWindowSizeInPixels, (software_window, &w, &h))
+            SDLTest_AssertCheck(pixels->w == w && pixels->h == h, "Validate the size of the window, expected: %dx%d, got: %dx%d", w, h, pixels->w, pixels->h);
+            count = countPixels(pixels, 0, 0, pixels->w, pixels->h, 0x00FF00);
+            SDLTest_AssertCheck(count == 20 * 10, "Validate the number of green pixels in the window, expected: %d, got: %d", 20 * 10, count);
+            count = countPixels(pixels, 2, 3, 20, 10, 0x00FF00);
+            SDLTest_AssertCheck(count == 20 * 10, "Validate the number of green pixels in the clip rectangle, expected: %d, got: %d", 20 * 10, count);
+            SDL_DestroySurface(pixels);
+        }
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroyWindow(software_window);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7158,6 +7244,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareViewportAfterResize = {
     render_testSoftwareViewportAfterResize, "render_testSoftwareViewportAfterResize", "Tests the software renderer after its window was resized", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestTargetViewportAfterResize = {
+    render_testTargetViewportAfterResize, "render_testTargetViewportAfterResize", "Tests drawing to a render target after the window was resized", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7243,6 +7333,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSetTexturePaletteAfterDraw,
     &renderTestSharedPaletteReferences,
     &renderTestSoftwareViewportAfterResize,
+    &renderTestTargetViewportAfterResize,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

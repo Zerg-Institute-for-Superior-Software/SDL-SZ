@@ -967,7 +967,7 @@ static void UpdateHDRProperties(SDL_Renderer *renderer)
     UpdateColorScale(renderer);
 }
 
-static void UpdateLogicalPresentation(SDL_Renderer *renderer);
+static void UpdateLogicalPresentation(SDL_Renderer *renderer, SDL_RenderViewState *view);
 
 
 int SDL_GetNumRenderDrivers(void)
@@ -1009,10 +1009,7 @@ static bool SDL_RendererEventWatch(void *userdata, SDL_Event *event)
     if (event->type == SDL_EVENT_WINDOW_RESIZED ||
         event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
         event->type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED) {
-            SDL_RenderViewState *view = renderer->view;
-            renderer->view = &renderer->main_view;  // only update the main_view (the window framebuffer) for window changes.
-            UpdateLogicalPresentation(renderer);
-            renderer->view = view;  // put us back on whatever the current render target's actual view is.
+            UpdateLogicalPresentation(renderer, &renderer->main_view);  // only update the main_view (the window framebuffer) for window changes.
     } else if (event->type == SDL_EVENT_WINDOW_HIDDEN) {
         renderer->hidden = true;
     } else if (event->type == SDL_EVENT_WINDOW_SHOWN) {
@@ -3047,9 +3044,8 @@ SDL_Texture *SDL_GetRenderTarget(SDL_Renderer *renderer)
     return (SDL_Texture *) SDL_GetPointerProperty(SDL_GetTextureProperties(renderer->target), SDL_PROP_TEXTURE_PARENT_POINTER, renderer->target);
 }
 
-static void UpdateLogicalPresentation(SDL_Renderer *renderer)
+static void UpdateLogicalPresentation(SDL_Renderer *renderer, SDL_RenderViewState *view)
 {
-    SDL_RenderViewState *view = renderer->view;
     const bool is_main_view = (view == &renderer->main_view);
     const float logical_w = view->logical_w;
     const float logical_h = view->logical_h;
@@ -3177,8 +3173,10 @@ static void UpdateLogicalPresentation(SDL_Renderer *renderer)
     view->pixel_h = (int) view->logical_dst_rect.h;
     UpdatePixelViewport(renderer, view);
     UpdatePixelClipRect(renderer, view);
-    QueueCmdSetViewport(renderer);
-    QueueCmdSetClipRect(renderer);
+    if (view == renderer->view) {
+        QueueCmdSetViewport(renderer);
+        QueueCmdSetClipRect(renderer);
+    }
 }
 
 bool SDL_SetRenderLogicalPresentation(SDL_Renderer *renderer, int w, int h, SDL_RendererLogicalPresentation mode)
@@ -3195,7 +3193,7 @@ bool SDL_SetRenderLogicalPresentation(SDL_Renderer *renderer, int w, int h, SDL_
     }
     view->logical_presentation_mode = mode;
 
-    UpdateLogicalPresentation(renderer);
+    UpdateLogicalPresentation(renderer, view);
 
     return true;
 }
@@ -3234,7 +3232,7 @@ bool SDL_SetRenderLogicalPresentationRect(SDL_Renderer *renderer, const SDL_FRec
         SDL_zero(view->custom_dst_rect);
     }
 
-    UpdateLogicalPresentation(renderer);
+    UpdateLogicalPresentation(renderer, view);
 
     return true;
 }
