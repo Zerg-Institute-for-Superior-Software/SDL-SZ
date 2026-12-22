@@ -338,6 +338,61 @@ static int SDLCALL log_testDebugInvocation(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that empty names in SDL_HINT_LOGGING are ignored
+ */
+static int SDLCALL log_testHintEmptyNames(void *arg)
+{
+    static const struct
+    {
+        const char *hint;
+        const char *equivalent; /* the same without the empty names */
+    } hints[] = {
+        { "", NULL },
+        { "app=", NULL },
+        { "=debug", NULL },
+        { "=", NULL },
+        { "app=,system=debug", "system=debug" },
+        { "system=debug,app=", "system=debug" },
+        { "=debug,*=warn", "*=warn" },
+        { "*=,app=warn", "app=warn" }
+    };
+    static const int categories[] = {
+        SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_CATEGORY_ASSERT, SDL_LOG_CATEGORY_SYSTEM, SDL_LOG_CATEGORY_TEST, SDL_LOG_CATEGORY_CUSTOM
+    };
+    SDL_LogPriority priority;
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(hints); ++i) {
+        SDL_LogPriority expected[SDL_arraysize(categories)];
+        SDL_LogPriority actual[SDL_arraysize(categories)];
+
+        SDL_SetHint(SDL_HINT_LOGGING, hints[i].equivalent);
+        for (j = 0; j < SDL_arraysize(categories); ++j) {
+            expected[j] = SDL_GetLogPriority(categories[j]);
+        }
+
+        SDL_SetHint(SDL_HINT_LOGGING, hints[i].hint);
+        for (j = 0; j < SDL_arraysize(categories); ++j) {
+            actual[j] = SDL_GetLogPriority(categories[j]);
+        }
+
+        /* The messages of the checks must not be filtered */
+        SDL_SetHint(SDL_HINT_LOGGING, NULL);
+        for (j = 0; j < SDL_arraysize(categories); ++j) {
+            SDLTest_AssertCheck(actual[j] == expected[j], "Hint \"%s\": check priority of category %d, expected: %d, got: %d",
+                                hints[i].hint, categories[j], (int)expected[j], (int)actual[j]);
+        }
+    }
+
+    SDL_SetHint(SDL_HINT_LOGGING, "quiet");
+    priority = SDL_GetLogPriority(SDL_LOG_CATEGORY_APPLICATION);
+    SDL_SetHint(SDL_HINT_LOGGING, NULL);
+    SDLTest_AssertCheck(priority > SDL_LOG_PRIORITY_CRITICAL, "Hint \"quiet\": check that nothing is logged, priority is %d", (int)priority);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Log test cases */
@@ -357,9 +412,13 @@ static const SDLTest_TestCaseReference logTestDebugInvocation = {
     log_testDebugInvocation, "log_testDebugInvocation", "Check that the default priorities are the same as with the hint that is documented for them", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference logTestHintEmptyNames = {
+    log_testHintEmptyNames, "log_testHintEmptyNames", "Check that empty names in SDL_HINT_LOGGING are ignored", TEST_ENABLED
+};
+
 /* Sequence of Log test cases */
 static const SDLTest_TestCaseReference *logTests[] = {
-    &logTestHint, &logTestResetHint, &logTestFilterDuringReset, &logTestDebugInvocation, NULL
+    &logTestHint, &logTestResetHint, &logTestFilterDuringReset, &logTestDebugInvocation, &logTestHintEmptyNames, NULL
 };
 
 /* Timer test suite (global) */

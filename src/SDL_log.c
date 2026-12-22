@@ -295,6 +295,10 @@ static bool ParseLogCategory(const char *string, size_t length, int *category)
 {
     int i;
 
+    if (length == 0) {
+        return false;
+    }
+
     if (SDL_isdigit(*string)) {
         *category = SDL_atoi(string);
         return true;
@@ -317,6 +321,10 @@ static bool ParseLogCategory(const char *string, size_t length, int *category)
 static bool ParseLogPriority(const char *string, size_t length, SDL_LogPriority *priority)
 {
     int i;
+
+    if (length == 0) {
+        return false;
+    }
 
     if (SDL_isdigit(*string)) {
         i = SDL_atoi(string);
