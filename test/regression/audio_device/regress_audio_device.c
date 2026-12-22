@@ -1,0 +1,219 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Tests how audio devices are opened, closed and replaced, on a fake backend.
+ * SDL_AUDIO_DRIVER_PRIVATE makes SDL_audio.c use PRIVATEAUDIO_bootstrap, which
+ * is defined here. There are no audio threads, the tests do their work.
+ */
+#include "../../../src/audio/SDL_audio.c"
+
+#include "regression.h"
+
+/* How long to wait for another thread that should be done at once */
+#define TIMEOUT_MS 5000
+
+struct SDL_PrivateAudioData
+{
+    Uint8 *buffer;
+};
+
+/* What the fake hardware does */
+static struct
+{
+    int num_open;  /* the number of open devices */
+    bool post_open_fails;
+} hardware;
+
+static SDL_AudioDevice *speakers;  /* the default playback device */
+static SDL_AudioDevice *headphones;
+static SDL_AudioDevice *microphone;  /* the default recording device */
+
+static bool FAKE_OpenDevice(SDL_AudioDevice *device)
+{
+    device->hidden = (struct SDL_PrivateAudioData *)SDL_calloc(1, sizeof(*device->hidden));
+    REQUIRE(device->hidden != NULL);
+    device->hidden->buffer = (Uint8 *)SDL_calloc(1, device->buffer_size);
+    REQUIRE(device->hidden->buffer != NULL);
+    hardware.num_open++;
+    return true;
+}
+
+static bool FAKE_PostOpenDevice(SDL_AudioDevice *device)
+{
+    if (hardware.post_open_fails) {
+        return SDL_SetError("The fake hardware doesn't start");
+    }
+    return true;
+}
+
+static void FAKE_CloseDevice(SDL_AudioDevice *device)
+{
+    if (device->hidden) {
+        SDL_free(device->hidden->buffer);
+        SDL_free(device->hidden);
+        device->hidden = NULL;
+        hardware.num_open--;
+    }
+}
+
+static Uint8 *FAKE_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
+{
+    return device->hidden->buffer;
+}
+
+static int FAKE_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
+{
+    SDL_memset(buffer, device->silence_value, buflen);
+    return buflen;
+}
+
+static void FAKE_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevice **default_recording)
+{
+    speakers = SDL_AddAudioDevice(false, "Speakers", NULL, NULL, NULL, &speakers);
+    headphones = SDL_AddAudioDevice(false, "Headphones", NULL, NULL, NULL, &headphones);
+    microphone = SDL_AddAudioDevice(true, "Microphone", NULL, NULL, NULL, &microphone);
+    *default_playback = speakers;
+    *default_recording = microphone;
+}
+
+static bool FAKE_Init(SDL_AudioDriverImpl *impl)
+{
+    impl->DetectDevices = FAKE_DetectDevices;
+    impl->OpenDevice = FAKE_OpenDevice;
+    impl->PostOpenDevice = FAKE_PostOpenDevice;
+    impl->CloseDevice = FAKE_CloseDevice;
+    impl->GetDeviceBuf = FAKE_GetDeviceBuf;
+    impl->RecordDevice = FAKE_RecordDevice;
+    impl->ProvidesOwnCallbackThread = true;  /* the tests call the thread functions */
+    impl->HasRecordingSupport = true;
+    return true;
+}
+
+AudioBootStrap PRIVATEAUDIO_bootstrap = {
+    "private", "Fake backend for regression tests", FAKE_Init, false, false
+};
+
+static void StartAudio(void)
+{
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "private", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_AUDIO));
+}
+
+/* A thread that must finish in time */
+typedef struct Helper
+{
+    void (*run)(void);
+    SDL_Semaphore *done;
+    SDL_Thread *thread;
+} Helper;
+
+static int SDLCALL RunHelper(void *userdata)
+{
+    Helper *helper = (Helper *)userdata;
+    helper->run();
+    SDL_SignalSemaphore(helper->done);
+    return 0;
+}
+
+static void StartHelper(Helper *helper, void (*run)(void))
+{
+    helper->run = run;
+    helper->done = SDL_CreateSemaphore(0);
+    REQUIRE(helper->done != NULL);
+    helper->thread = SDL_CreateThread(RunHelper, "helper", helper);
+    REQUIRE(helper->thread != NULL);
+}
+
+static void FinishHelper(Helper *helper)
+{
+    REQUIRE(SDL_WaitSemaphoreTimeout(helper->done, TIMEOUT_MS));  /* if this fails, the thread is stuck */
+    SDL_WaitThread(helper->thread, NULL);
+    SDL_DestroySemaphore(helper->done);
+}
+
+static SDL_AudioDevice *device_to_lock;
+static bool device_was_free;
+
+static void SDL_NO_THREAD_SAFETY_ANALYSIS TryLockDevice(void)
+{
+    device_was_free = SDL_TryLockMutex(device_to_lock->lock);
+    if (device_was_free) {
+        SDL_UnlockMutex(device_to_lock->lock);
+    }
+}
+
+/* Other threads can only use a device while nothing holds its lock */
+static bool IsDeviceFree(SDL_AudioDevice *device)
+{
+    Helper helper;
+
+    device_to_lock = device;
+    StartHelper(&helper, TryLockDevice);
+    FinishHelper(&helper);
+    return device_was_free;
+}
+
+/* Checks that the logical device plays or records on that hardware. */
+static void CheckHardware(SDL_AudioDeviceID id, SDL_AudioDevice *device)
+{
+    const char *name = SDL_GetAudioDeviceName(id);
+
+    if (!name || SDL_strcmp(name, device->name) != 0) {
+        printf("the device is on '%s', expected '%s'\n", name ? name : "(null)", device->name);
+        CHECK(!"wrong hardware");
+    }
+    CHECK(device->currently_opened && device->hidden != NULL);
+}
+
+/* If the new default device doesn't start, everything stays on the old one, and both can still be used. */
+static void default_change_post_open_fails(void)
+{
+    SDL_AudioDeviceID id;
+
+    StartAudio();
+    id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    REQUIRE(id);
+    CheckHardware(id, speakers);
+
+    hardware.post_open_fails = true;
+    SDL_DefaultAudioDeviceChanged(headphones);
+    CheckHardware(id, speakers);
+    CHECK(headphones->hidden == NULL);
+    CHECK_INT(hardware.num_open, 1);
+    CHECK(IsDeviceFree(speakers));
+    CHECK(IsDeviceFree(headphones));
+
+    /* it works the next time */
+    hardware.post_open_fails = false;
+    SDL_DefaultAudioDeviceChanged(speakers);
+    CheckHardware(id, speakers);
+    SDL_DefaultAudioDeviceChanged(headphones);
+    CheckHardware(id, headphones);
+    CHECK(speakers->hidden == NULL);
+    CHECK_INT(hardware.num_open, 1);
+    CHECK(IsDeviceFree(speakers));
+    CHECK(IsDeviceFree(headphones));
+
+    SDL_CloseAudioDevice(id);
+    CHECK_INT(hardware.num_open, 0);
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "default_change_post_open_fails", default_change_post_open_fails },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
