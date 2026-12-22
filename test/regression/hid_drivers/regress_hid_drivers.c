@@ -212,10 +212,106 @@ static void ps4_rumble_and_led_bluetooth(void)
     CheckPS4Effects(SDL_HID_API_BUS_BLUETOOTH);
 }
 
+/* Answers like an Apex 5 controller that lets other applications use it */
+static void AnswerFlydigi(const Uint8 *data, int size)
+{
+    Uint8 answer[32] = { 0x5a, 0xa5 };
+
+    if (size < 4 || data[1] != 0x5a || data[2] != 0xa5) {
+        return;
+    }
+    answer[2] = data[3];
+    switch (data[3]) {
+    case 0x01: /* Which controller it is, wired, and its firmware */
+        answer[5] = 128;
+        answer[6] = 1;
+        answer[15] = 0x71;
+        break;
+    case 0x07: /* Which protocol it uses */
+        break;
+    case 0x10: /* Whether it's available */
+        answer[9] = 1;
+        break;
+    default:
+        return;
+    }
+    FakeHid_QueuePacket(answer, sizeof(answer));
+}
+
+/* Gets the values of the last rumble that SDL has written, if there was a new one */
+static void ReadFlydigiRumble(int *low_frequency, int *high_frequency)
+{
+    FakeHidWrite write;
+
+    while (FakeHid_NextWrite(&write)) {
+        if (write.data[1] == 0x5a && write.data[2] == 0xa5 && write.data[3] == 0x12) {
+            *low_frequency = write.data[5];
+            *high_frequency = write.data[6];
+        }
+    }
+}
+
+static void WaitForFlydigiRumble(int low_frequency, int high_frequency)
+{
+    int i, low = -1, high = -1;
+
+    for (i = 0; i < 2000 && (low != low_frequency || high != high_frequency); ++i) {
+        ReadFlydigiRumble(&low, &high);
+        SDL_UpdateJoysticks();
+        SDL_Delay(1);
+    }
+    CHECK_INT(low, low_frequency);
+    CHECK_INT(high, high_frequency);
+}
+
+static void flydigi_stop_rumble_on_close(void)
+{
+    SDL_Joystick *joystick;
+    Uint64 start;
+    int i, low = -1, high = -1;
+
+    FakeHid_Plug(0x37d7, 0x2501, 0, 0, 0);
+    FakeHid_SetWriteHook(AnswerFlydigi);
+    InitJoysticks();
+    joystick = OpenJoystick();
+
+    for (i = 0; i < 3; ++i) {
+        CHECK(SDL_RumbleJoystick(joystick, 0xffff, 0x8000, 0xffff));
+        WaitForFlydigiRumble(0xff, 0x80);
+
+        if (i == 0) {
+            /* The driver doesn't send these now, because it has just sent something */
+            CHECK(SDL_RumbleJoystick(joystick, 0x4000, 0x4000, 0xffff));
+            CHECK(SDL_RumbleJoystick(joystick, 0, 0, 0));
+        } else if (i == 1) {
+            /* That time is over */
+            SDL_Delay(60);
+            CHECK(SDL_RumbleJoystick(joystick, 0, 0, 0));
+        }
+
+        /* Opening it again must not start with the old rumble */
+        SDL_CloseJoystick(joystick);
+        joystick = OpenJoystick();
+        WaitForFlydigiRumble(0, 0);
+    }
+
+    /* Nothing is written after quitting, and the controller only gets a rumble every 50 ms */
+    start = SDL_GetTicks();
+    CHECK(SDL_RumbleJoystick(joystick, 0xffff, 0x8000, 0xffff));
+    WaitForFlydigiRumble(0xff, 0x80);
+    SDL_CloseJoystick(joystick);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    CHECK(SDL_GetTicks() - start >= 50);
+    ReadFlydigiRumble(&low, &high);
+    CHECK_INT(low, 0);
+    CHECK_INT(high, 0);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
     { "ps4_rumble_and_led_bluetooth", ps4_rumble_and_led_bluetooth },
+    { "flydigi_stop_rumble_on_close", flydigi_stop_rumble_on_close },
     { NULL, NULL }
 };
 
