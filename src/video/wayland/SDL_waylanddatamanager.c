@@ -803,6 +803,8 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
     SDL_WindowData *window = surface ? Wayland_GetWindowDataForOwnedSurface(surface) : NULL;
     data_device->has_mime_file = false;
     data_device->text_mime_type = NULL;
+    data_device->dnd_window = NULL;
+    data_device->dnd_surface = NULL;
 
     data_device->drag_serial = serial;
 
@@ -873,9 +875,6 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)id), wl_fixed_to_int(x), wl_fixed_to_int(y), serial);
         }
     } else {
-        data_device->dnd_window = NULL;
-        data_device->dnd_surface = NULL;
-
         // Decline the offer.
         if (id) {
             wl_data_offer_accept(id, serial, NULL);
@@ -1309,6 +1308,12 @@ void Wayland_RemoveWindowReferencesFromDataDevice(Wayland_DataDevice *data_devic
             Wayland_CancelJob(viddata->job_thread_context, drop->id);
             DestroyDropData(drop);
         }
+    }
+
+    // The drag can still be over the window.
+    if (data_device->dnd_window == window) {
+        data_device->dnd_window = NULL;
+        data_device->dnd_surface = NULL;
     }
 }
 

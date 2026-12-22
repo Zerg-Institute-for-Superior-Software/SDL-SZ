@@ -1,0 +1,281 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Drag and drop, the clipboard and cursors of the Wayland backend, driven by a compositor in this process */
+
+#include "SDL_internal.h"
+
+#include <wayland-client.h>
+
+#include "compositor.h"
+#include "regression.h"
+
+/* Optional protocols, compiled into SDL */
+extern const struct wl_interface wl_data_device_manager_interface;
+extern const struct wl_interface wl_data_offer_interface;
+
+static struct wl_display *get_display(void)
+{
+    return SDL_GetPointerProperty(SDL_GetGlobalProperties(), SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, NULL);
+}
+
+/* Returns when SDL has handled everything that the compositor has sent, and the compositor has handled all requests. */
+static void settle(void)
+{
+    struct wl_display *display = get_display();
+    struct wl_event_queue *queue = wl_display_create_queue(display);
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        REQUIRE(wl_display_roundtrip_queue(display, queue) >= 0);
+        SDL_PumpEvents();
+    }
+    wl_event_queue_destroy(queue);
+}
+
+/* Call this after the compositor has got its globals. */
+static void start_video(void)
+{
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "wayland", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
+
+    ConnectToCompositor();
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        printf("SDL_Init: %s\n", SDL_GetError());
+        REQUIRE(!"SDL_Init() failed");
+    }
+    settle();
+}
+
+static void stop_video(void)
+{
+    settle();
+    CHECK_INT(wl_display_get_error(get_display()), 0);
+    SDL_Quit();
+    StopCompositor();
+}
+
+static SDL_Window *create_window(int w, int h, SDL_WindowFlags flags)
+{
+    SDL_Window *window = SDL_CreateWindow("test", w, h, flags);
+
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_GetWindowSurface(window) != NULL);
+    REQUIRE(SDL_UpdateWindowSurface(window));
+    settle();
+    return window;
+}
+
+static struct wl_resource *get_surface(SDL_Window *window)
+{
+    struct wl_proxy *surface = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+
+    REQUIRE(surface != NULL);
+    return FindObjectByID(wl_proxy_get_id(surface));
+}
+
+/* Tells the client about data of another client. */
+static struct wl_resource *create_offer(const char *mime_type)
+{
+    struct wl_resource *offer = CreateServerObject(&wl_data_offer_interface, 3);
+
+    SendEvent(FindObject("wl_data_device", 0), "data_offer", offer);
+    SendEvent(offer, "offer", mime_type);
+    return offer;
+}
+
+/* The user drags something from another client into the window. */
+static void drag_enter(SDL_Window *window, const char *mime_type)
+{
+    LockCompositor();
+    SendEvent(FindObject("wl_data_device", 0), "enter", NextSerial(), get_surface(window), 10.0, 20.0, create_offer(mime_type));
+    UnlockCompositor();
+    settle();
+}
+
+static void drag_motion(void)
+{
+    LockCompositor();
+    SendEvent(FindObject("wl_data_device", 0), "motion", CompositorTime(), 30.0, 40.0);
+    UnlockCompositor();
+    settle();
+}
+
+static void drag_leave(void)
+{
+    LockCompositor();
+    SendEvent(FindObject("wl_data_device", 0), "leave");
+    UnlockCompositor();
+    settle();
+}
+
+static void drag_drop(void)
+{
+    LockCompositor();
+    SendEvent(FindObject("wl_data_device", 0), "drop");
+    SendEvent(FindObject("wl_data_device", 0), "leave");
+    UnlockCompositor();
+    settle();
+}
+
+static int take_drop_events(SDL_Event *events, int count)
+{
+    return SDL_PeepEvents(events, count, SDL_GETEVENT, SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_POSITION);
+}
+
+static void check_drop_events(SDL_Window *window, const Uint32 *types, int count)
+{
+    SDL_Event events[8];
+    int i;
+
+    CHECK_INT(take_drop_events(events, SDL_arraysize(events)), count);
+    for (i = 0; i < count; ++i) {
+        CHECK_INT(events[i].type, types[i]);
+        CHECK_INT(events[i].drop.windowID, SDL_GetWindowID(window));
+    }
+}
+
+static void drag_across(SDL_Window *window, const char *mime_type)
+{
+    static const Uint32 accepted[] = { SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_POSITION, SDL_EVENT_DROP_COMPLETE };
+    const bool supported = (strcmp(mime_type, "text/uri-list") == 0);
+
+    drag_enter(window, mime_type);
+    drag_motion();
+    drag_leave();
+    check_drop_events(window, accepted, supported ? SDL_arraysize(accepted) : 0);
+}
+
+/* Reads the events of a drop until it's complete. Returns the number of files and texts. */
+static int finish_drop(SDL_Window *window)
+{
+    const Uint64 end = SDL_GetTicks() + 5000;
+    SDL_Event event;
+    int count = 0;
+    int offers;
+
+    do {
+        REQUIRE(SDL_WaitEventTimeout(&event, 5000));
+        if (event.type == SDL_EVENT_DROP_FILE || event.type == SDL_EVENT_DROP_TEXT) {
+            ++count;
+        }
+    } while (event.type != SDL_EVENT_DROP_COMPLETE);
+    CHECK_INT(event.drop.windowID, SDL_GetWindowID(window));
+
+    /* The thread that sent the events is only done with the window when it destroys the offer */
+    do {
+        settle();
+        LockCompositor();
+        offers = CountObjects("wl_data_offer");
+        UnlockCompositor();
+    } while (offers > 0 && SDL_GetTicks() < end);
+    CHECK_INT(offers, 0);
+    return count;
+}
+
+/* An application with two windows gets data that it can't use dragged across one of them. */
+static void declined_drag_after_drag(void)
+{
+    SDL_Window *first, *second;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    first = create_window(320, 240, 0);
+    second = create_window(320, 240, 0);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    drag_across(second, "application/x-unknown");
+    drag_across(first, "text/uri-list");
+    drag_across(second, "application/x-unknown");
+    drag_across(second, "text/uri-list");
+    drag_across(first, "application/x-unknown");
+
+    /* The same after a drop instead of a drag that only passes by */
+    drag_enter(first, "text/uri-list");
+    drag_drop();
+    finish_drop(first);
+    drag_across(second, "application/x-unknown");
+
+    /* The first window isn't there any more */
+    drag_across(first, "text/uri-list");
+    SDL_DestroyWindow(first);
+    drag_across(second, "application/x-unknown");
+    drag_across(second, "text/uri-list");
+
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+    stop_video();
+}
+
+/* The application closes a window that the user drags something across. */
+static void destroy_window_during_drag(void)
+{
+    static const Uint32 entered[] = { SDL_EVENT_DROP_BEGIN, SDL_EVENT_DROP_POSITION };
+    SDL_Window *window, *other;
+    int i;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    other = create_window(320, 240, 0);
+
+    for (i = 0; i < 2; ++i) {
+        window = create_window(320, 240, 0);
+        drag_enter(window, "text/uri-list");
+        check_drop_events(window, entered, SDL_arraysize(entered));
+
+        SDL_DestroyWindow(window);
+        if (i == 0) {
+            drag_leave();
+        } else {
+            drag_motion();
+            drag_drop();
+        }
+        check_drop_events(window, NULL, 0);
+        drag_across(other, "text/uri-list");
+    }
+
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+    stop_video();
+}
+
+static const RegressionCase cases[] = {
+    { "declined_drag_after_drag", declined_drag_after_drag },
+    { "destroy_window_during_drag", destroy_window_during_drag },
+    { NULL, NULL }
+};
+
+/* Keeps the user's session and settings out of the test. This is for libraries too, so it changes the real environment. */
+static void set_environment(void)
+{
+    setenv("WAYLAND_DISPLAY", "regression", 1);
+    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" TEST_DIR "/none", 1);
+    setenv("XCURSOR_PATH", TEST_DIR, 1);
+    setenv("LC_ALL", "C", 1);
+    unsetenv("SDL_IM_MODULE");
+    unsetenv("XCURSOR_SIZE");
+    unsetenv("XCURSOR_THEME");
+    unsetenv("XDG_ACTIVATION_TOKEN");
+    unsetenv("XDG_CURRENT_DESKTOP");
+    unsetenv("XMODIFIERS");
+}
+
+int main(int argc, char *argv[])
+{
+    set_environment();
+    StartCompositor();
+    return RunRegressionCases(argc, argv, cases);
+}
