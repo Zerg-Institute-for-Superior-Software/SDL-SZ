@@ -418,6 +418,75 @@ static void lift_during_overflow(void)
     SDL_Quit();
 }
 
+/* A slot can get a new contact without being empty in between */
+static void replace_contact(void)
+{
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN);
+    AddContact(1, 10, 100, 100);
+    EndPacket();
+    CheckTouches("down 11, ");
+
+    AddContact(1, 11, 200, 200);
+    EndPacket();
+    CheckTouches("up 11, down 12, ");
+    CHECK(HasRightFingers());
+
+    /* The same in two steps, which are in the same packet */
+    RemoveContact(1);
+    AddContact(1, 12, 300, 300);
+    EndPacket();
+    CheckTouches("up 12, down 13, ");
+    CHECK(HasRightFingers());
+
+    MoveContact(1, 400, 400);
+    EndPacket();
+    CheckTouches("");
+    CHECK(HasRightFingers());
+
+    RemoveContact(1);
+    EndPacket();
+    CheckTouches("up 13, ");
+    CHECK(HasRightFingers());
+
+    /* A contact that is gone at the end of its first packet */
+    AddContact(1, 13, 500, 500);
+    RemoveContact(1);
+    EndPacket();
+    CheckTouches("");
+    CHECK(HasRightFingers());
+    SDL_Quit();
+}
+
+static void replace_contact_during_overflow(void)
+{
+    int i;
+
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN);
+    AddContact(0, 10, 100, 100);
+    AddContact(1, 11, 900, 900);
+    EndPacket();
+    CheckTouches("down 11, down 12, ");
+
+    RemoveContact(0);
+    EndPacket();
+    AddContact(0, 12, 200, 200);
+    EndPacket();
+    for (i = 1; i <= QUEUE_SIZE / 2; ++i) {
+        MoveContact(0, 200 + i, 200 + i);
+        EndPacket();
+    }
+    REQUIRE(screen.overflows == 1);
+    CheckTouches("up 11, down 13, ");
+    CHECK(HasRightFingers());
+
+    RemoveContact(0);
+    RemoveContact(1);
+    EndPacket();
+    CheckTouches("up 13, up 12, ");
+    CHECK(HasRightFingers());
+    SDL_Quit();
+}
+
 static void single_touch(void)
 {
     char expected[32];
@@ -472,6 +541,8 @@ static void single_touch(void)
 
 static const RegressionCase cases[] = {
     { "lift_during_overflow", lift_during_overflow },
+    { "replace_contact", replace_contact },
+    { "replace_contact_during_overflow", replace_contact_during_overflow },
     { "single_touch", single_touch },
     { NULL, NULL }
 };
