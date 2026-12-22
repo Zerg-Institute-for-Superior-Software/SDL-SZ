@@ -63,25 +63,38 @@
 #define LCS_GM_GRAPHICS 0x00000002
 #endif
 
+static void SetRlePixel(SDL_Surface *surface, int isRle8, Sint64 x, Sint64 y, Uint8 pixelvalue)
+{
+    const Sint64 ofs = (isRle8 ? x : (x / 2));
+
+    // A broken file can use RLE8 with less than 8 bits per pixel, so the offset needs its own check
+    if (x >= surface->w || ofs >= surface->pitch || y < 0) {
+        return;
+    }
+
+    Uint8 *spot = (Uint8 *)surface->pixels + ((size_t)y * surface->pitch) + (size_t)ofs;
+    if (isRle8) {
+        *spot = pixelvalue;
+    } else if (x & 1) {
+        *spot = (Uint8)((*spot & 0xF0) | (pixelvalue & 0x0F));
+    } else {
+        *spot = (Uint8)((*spot & 0x0F) | (pixelvalue << 4));
+    }
+}
+
 static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
 {
     /*
     | Sets the surface pixels from src.  A bmp image is upside down.
+    | All lengths and offsets in the data are counted in pixels.  For 4-bit
+    | images the pixels of a run alternate between the high and the low half
+    | of a byte, no matter where the run starts.
     */
-    int pitch = surface->pitch;
-    int height = surface->h;
-    Uint8 *start = (Uint8 *)surface->pixels;
-    Uint8 *end = start + ((size_t)height * pitch);
-    Uint8 *bits = end - pitch, *spot;
-    int ofs = 0;
+    Sint64 x = 0;
+    Sint64 y = surface->h - 1;
     Uint8 ch;
-    Uint8 needsPad;
-    const int pixels_per_byte = (isRle8 ? 1 : 2);
-
-#define COPY_PIXEL(x)                \
-    spot = &bits[ofs++];             \
-    if (spot >= start && spot < end) \
-        *spot = (x)
+    Uint8 pixelvalue = 0;
+    int i, length;
 
     for (;;) {
         if (!SDL_ReadU8(src, &ch)) {
@@ -92,15 +105,12 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
         | with two colour indexes to alternate between for the run
         */
         if (ch) {
-            Uint8 pixelvalue;
             if (!SDL_ReadU8(src, &pixelvalue)) {
                 return false;
             }
-            int ich = (int) ch;
-            do {
-                COPY_PIXEL(pixelvalue);
-                ich -= pixels_per_byte;
-            } while (ich > 0);
+            for (i = 0; i < ch; ++i) {
+                SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4));
+            }
         } else {
             /*
             | A leading zero is an escape; it may signal the end of the bitmap,
@@ -112,8 +122,8 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
             }
             switch (ch) {
             case 0: // end of line
-                ofs = 0;
-                bits -= pitch; // go to previous
+                x = 0;
+                --y; // go to previous
                 break;
             case 1:               // end of bitmap
                 return true; // success!
@@ -121,35 +131,23 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
                 if (!SDL_ReadU8(src, &ch)) {
                     return false;
                 }
-                ofs += ch / pixels_per_byte;
-                if (ch & pixels_per_byte) {
-                    ofs++;
-                }
+                x += ch;
                 if (!SDL_ReadU8(src, &ch)) {
                     return false;
                 }
-                bits -= ((size_t)ch * pitch);
+                y -= ch;
                 break;
             default: // no compression
-                // !!! FIXME: this needsPad calculation can probably be simpler than this.
-                if (pixels_per_byte == 1) {
-                    needsPad = (ch & 1) != 0;
-                } else {
-                    needsPad = (((ch + (pixels_per_byte-1)) / pixels_per_byte) & (pixels_per_byte-1)) != 0;
-                }
-
-                int ich = (int) ch;
-                do {
-                    Uint8 pixelvalue;
-                    if (!SDL_ReadU8(src, &pixelvalue)) {
+                for (i = 0; i < ch; ++i) {
+                    if ((isRle8 || !(i & 1)) && !SDL_ReadU8(src, &pixelvalue)) {
                         return false;
                     }
-                    COPY_PIXEL(pixelvalue);
-                    ich -= pixels_per_byte;
-                } while (ich > 0);
+                    SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4));
+                }
 
                 // pad at even boundary
-                if (needsPad && !SDL_ReadU8(src, &ch)) {
+                length = (isRle8 ? ch : ((ch + 1) / 2));
+                if ((length & 1) && !SDL_ReadU8(src, &ch)) {
                     return false;
                 }
                 break;

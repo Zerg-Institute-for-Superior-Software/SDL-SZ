@@ -2142,6 +2142,117 @@ static int SDLCALL surface_testLoadBMPHuge(void *arg)
 }
 
 /**
+ * Tests that run lengths and offsets in RLE compressed BMP files are counted in pixels
+ */
+static int SDLCALL surface_testLoadBMPRLE(void *arg)
+{
+    /* The examples from the "Bitmap Compression" page of the Windows documentation */
+    static const Uint8 rle8_data[] = {
+        3, 0x04, 5, 0x06, 0, 3, 0x45, 0x56, 0x67, 0, 2, 0x78,
+        0, 2, 5, 1,     /* move by 5,1 */
+        2, 0x78,
+        0, 0,           /* end of line */
+        9, 0x1E,
+        0, 1            /* end of bitmap */
+    };
+    static const Uint8 rle8_pixels[3 * 20] = {
+        0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x78, 0x78,
+        0x04, 0x04, 0x04, 0x06, 0x06, 0x06, 0x06, 0x06, 0x45, 0x56, 0x67, 0x78, 0x78, 0, 0, 0, 0, 0, 0, 0
+    };
+    static const Uint8 rle4_data[] = {
+        3, 0x04, 5, 0x06, 0, 6, 0x45, 0x56, 0x67, 0, 4, 0x78,
+        0, 2, 5, 1,     /* move by 5,1 */
+        4, 0x78,
+        0, 0,           /* end of line */
+        9, 0x1E,
+        0, 1            /* end of bitmap */
+    };
+    static const Uint8 rle4_pixels[3 * 27] = {
+        0x1, 0xE, 0x1, 0xE, 0x1, 0xE, 0x1, 0xE, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7, 0x8, 0x7, 0x8,
+        0x0, 0x4, 0x0, 0x0, 0x6, 0x0, 0x6, 0x0, 0x4, 0x5, 0x5, 0x6, 0x6, 0x7, 0x7, 0x8, 0x7, 0x8, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    /* Uncompressed runs with an odd number of pixels, with and without a padding byte, and small offsets */
+    static const Uint8 rle4_odd_data[] = {
+        3, 0x12, 3, 0x34, 0, 3, 0x56, 0x70, 0, 5, 0x89, 0xAB, 0xC0, 0, 1, 0xD0,
+        0, 2, 1, 0,     /* move by 1,0 */
+        2, 0xEF,
+        0, 0,           /* end of line */
+        2, 0x11,
+        0, 2, 2, 0,     /* move by 2,0 */
+        2, 0x99,
+        0, 2, 3, 0,     /* move by 3,0 */
+        10, 0x23,
+        0, 1            /* end of bitmap */
+    };
+    static const Uint8 rle4_odd_pixels[2 * 19] = {
+        0x1, 0x1, 0, 0, 0x9, 0x9, 0, 0, 0, 0x2, 0x3, 0x2, 0x3, 0x2, 0x3, 0x2, 0x3, 0x2, 0x3,
+        0x1, 0x2, 0x1, 0x3, 0x4, 0x3, 0x5, 0x6, 0x7, 0x8, 0x9, 0xA, 0xB, 0xC, 0xD, 0, 0xE, 0xF, 0
+    };
+    /* Runs that go past the right edge are cut off */
+    static const Uint8 rle8_long_data[] = {
+        2, 1,
+        0, 0,
+        3, 2, 0, 9, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0,
+        0, 0,
+        40, 12,
+        0, 1
+    };
+    static const Uint8 rle8_long_pixels[3 * 6] = {
+        12, 12, 12, 12, 12, 12,
+        2, 2, 2, 3, 4, 5,
+        1, 1, 0, 0, 0, 0
+    };
+    static const Uint8 rle4_long_data[] = {
+        2, 0x11,
+        0, 0,
+        3, 0x23, 0, 9, 0x45, 0x67, 0x89, 0xAB, 0xC0, 0,
+        0, 0,
+        40, 0xDE,
+        0, 1
+    };
+    static const Uint8 rle4_long_pixels[3 * 5] = {
+        0xD, 0xE, 0xD, 0xE, 0xD,
+        0x2, 0x3, 0x2, 0x4, 0x5,
+        0x1, 0x1, 0, 0, 0
+    };
+    const struct {
+        const char *description;
+        int width;
+        int height;
+        int bpp;
+        Uint32 compression;
+        const Uint8 *data;
+        size_t data_size;
+        const Uint8 *pixels;
+    } files[] = {
+        { "RLE8 example", 20, 3, 8, BMP_RLE8, rle8_data, sizeof(rle8_data), rle8_pixels },
+        { "RLE4 example", 27, 3, 4, BMP_RLE4, rle4_data, sizeof(rle4_data), rle4_pixels },
+        { "RLE4 with odd runs", 19, 2, 4, BMP_RLE4, rle4_odd_data, sizeof(rle4_odd_data), rle4_odd_pixels },
+        { "RLE8 with long runs", 6, 3, 8, BMP_RLE8, rle8_long_data, sizeof(rle8_long_data), rle8_long_pixels },
+        { "RLE4 with long runs", 5, 3, 4, BMP_RLE4, rle4_long_data, sizeof(rle4_long_data), rle4_long_pixels },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(files); ++i) {
+        SDL_Surface *surface;
+        SDL_IOStream *stream = CreateBMPStream(files[i].width, files[i].height, files[i].bpp, files[i].compression, files[i].data, files[i].data_size);
+        if (stream == NULL) {
+            return TEST_ABORTED;
+        }
+        surface = SDL_LoadBMP_IO(stream, true);
+        SDLTest_AssertCheck(surface != NULL, "%s: verify result from SDL_LoadBMP_IO is not NULL", files[i].description);
+        if (surface != NULL) {
+            CheckIndexedPixels(surface, files[i].pixels, files[i].description);
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -3198,6 +3309,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadBMPHuge = {
     surface_testLoadBMPHuge, "surface_testLoadBMPHuge", "Tests loading BMP files with 2 GB of pixels or more.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadBMPRLE = {
+    surface_testLoadBMPRLE, "surface_testLoadBMPRLE", "Tests loading RLE compressed BMP files.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3327,6 +3442,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestIndex1SaveLoad,
     &surfaceTestLoadBMPRLEUnsetPixels,
     &surfaceTestLoadBMPHuge,
+    &surfaceTestLoadBMPRLE,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
