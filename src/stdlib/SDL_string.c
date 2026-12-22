@@ -1972,7 +1972,6 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
 {
     const char fill = (info && info->pad_zeroes) ? '0' : ' ';
     size_t width = 0;
-    size_t filllen = 0;
     size_t length = 0;
     size_t slen, sz;
 
@@ -1987,21 +1986,27 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
             width += sz - (size_t)info->precision;
         }
 
-        filllen = SDL_min(width, maxlen);
         if (!info->left_justify) {
-            SDL_memset(text, fill, filllen);
-            text += filllen;
-            maxlen -= filllen;
+            const size_t filllen = SDL_min(width, maxlen);
+            if (filllen > 0) {
+                SDL_memset(text, fill, filllen);
+                text += filllen;
+                maxlen -= filllen;
+            }
             length += width;
-            filllen = 0;
+            width = 0;
         }
     }
 
-    SDL_strlcpy(text, string, maxlen);
+    if (maxlen > 0) {
+        SDL_strlcpy(text, string, maxlen);
+    }
     length += sz;
 
-    if (filllen > 0) {
-        SDL_memset(text + sz, fill, filllen);
+    if (width > 0) {
+        if (sz < maxlen) {
+            SDL_memset(text + sz, fill, SDL_min(width, maxlen - sz));
+        }
         length += width;
     }
 
@@ -2209,20 +2214,7 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     num[length] = '\0';
 
     info->precision = -1;
-    length = SDL_PrintString(text, maxlen, info, num);
-
-    if (info->width > 0 && (size_t)info->width > length) {
-        const char fill = info->pad_zeroes ? '0' : ' ';
-        size_t width = info->width - length;
-        size_t filllen, movelen;
-
-        filllen = SDL_min(width, maxlen);
-        movelen = SDL_min(length, (maxlen - filllen));
-        SDL_memmove(&text[filllen], text, movelen);
-        SDL_memset(text, fill, filllen);
-        length += width;
-    }
-    return length;
+    return SDL_PrintString(text, maxlen, info, num);
 }
 
 static size_t SDL_PrintPointer(char *text, size_t maxlen, SDL_FormatInfo *info, const void *value)

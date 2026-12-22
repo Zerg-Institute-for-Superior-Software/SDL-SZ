@@ -1,0 +1,104 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* SDL's own SDL_vsnprintf(), which is used on platforms without HAVE_VSNPRINTF.
+ *
+ * This file defines everything that is in SDL_string.c, so the linker doesn't
+ * take that file from the library and all of SDL uses these functions here.
+ */
+#include "SDL_internal.h"
+
+#undef HAVE_VSNPRINTF
+#include "../../../src/stdlib/SDL_string.c"
+
+#include "regression.h"
+
+/* Prints with every buffer size up to one that is large enough. The result must always be the full
+   length, the text must be cut to fit, and the bytes after the buffer must not change. */
+static void check_format(int line, const char *expected, const char *fmt, ...)
+{
+    char text[1024];
+    const size_t length = strlen(expected);
+    size_t maxlen;
+
+    REQUIRE(length + 1 < sizeof(text));
+
+    for (maxlen = 0; maxlen <= length + 1; ++maxlen) {
+        const char *problem = NULL;
+        int result;
+        size_t i;
+        va_list ap;
+
+        memset(text, '~', sizeof(text));
+        va_start(ap, fmt);
+        result = SDL_vsnprintf(text, maxlen, fmt, ap);
+        va_end(ap);
+
+        for (i = maxlen; i < sizeof(text); ++i) {
+            if (text[i] != '~') {
+                problem = "writes after the buffer";
+            }
+        }
+        if (maxlen > 0) {
+            const size_t fits = SDL_min(length, maxlen - 1);
+            if (memcmp(text, expected, fits) != 0 || text[fits] != '\0') {
+                problem = "wrong text";
+            }
+        }
+        if (result != (int)length) {
+            problem = "wrong result";
+        }
+        if (problem) {
+            ++regression_failures;
+            text[maxlen > 0 ? (maxlen - 1) : 0] = '\0';
+            printf("%s:%d: check failed: \"%s\" with a buffer of %d bytes: %s: %d \"%s\", expected %d \"%s\"\n",
+                   __FILE__, line, fmt, (int)maxlen, problem, result, text, (int)length, expected);
+            fflush(stdout);
+            return;
+        }
+    }
+}
+
+/* CHECK_FORMAT(expected text, format, arguments...) */
+#define CHECK_FORMAT(...) check_format(__LINE__, __VA_ARGS__)
+
+static void left_justify_truncated(void)
+{
+    char longtext[121];
+    char *text = NULL;
+
+    CHECK_FORMAT("name  ", "%-6s", "name");
+    CHECK_FORMAT("name      |", "%-10s|", "name");
+    CHECK_FORMAT("1.5     |", "%-8.1f|", 1.5);
+    CHECK_FORMAT("name", "%-4s", "name");
+    CHECK_FORMAT("name", "%-2s", "name");
+    CHECK_FORMAT("      name|", "%10s|", "name");
+
+    /* SDL_asprintf() trusts the length that it gets for a buffer that is too small */
+    memset(longtext, 'x', sizeof(longtext) - 1);
+    longtext[sizeof(longtext) - 1] = '\0';
+    CHECK_INT(SDL_asprintf(&text, "%s%-20s|", longtext, "name"), 120 + 20 + 1);
+    REQUIRE(text != NULL);
+    CHECK_INT(strlen(text), 120 + 20 + 1);
+    CHECK(strcmp(text + 120, "name                |") == 0);
+    SDL_free(text);
+}
+
+static const RegressionCase cases[] = {
+    { "left_justify_truncated", left_justify_truncated },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

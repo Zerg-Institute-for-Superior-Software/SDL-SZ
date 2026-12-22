@@ -1,0 +1,5 @@
+add_sdl_regression_test(snprintf
+    SOURCES regress_snprintf.c
+    CASES
+        left_justify_truncated
+)
