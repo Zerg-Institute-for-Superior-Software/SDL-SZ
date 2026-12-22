@@ -1336,6 +1336,9 @@ static int hotplug_device_process(snd_ctl_t *ctl, snd_ctl_card_info_t *ctl_card_
     const bool recording = direction == SND_PCM_STREAM_CAPTURE ? true : false; // used for the unicity of the device
     bool isstack;
     snd_pcm_info_t *pcm_info = (snd_pcm_info_t *)SDL_small_alloc(Uint8, ALSA_snd_pcm_info_sizeof(), &isstack);
+    if (!pcm_info) {
+        return -1;
+    }
     SDL_memset(pcm_info, 0, ALSA_snd_pcm_info_sizeof());
 
     ALSA_snd_pcm_info_set_stream(pcm_info, direction);

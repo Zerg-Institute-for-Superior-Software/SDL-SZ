@@ -26,6 +26,7 @@
 #include "audio/SDL_audio.c"
 #include "audio/alsa/SDL_alsa_audio.c"
 
+#include "../testautomation_memory.h"
 #include "checkedmemory.h"
 #include "fakealsa.h"
 #include "regression.h"
@@ -337,6 +338,37 @@ static void card_list_fails(void)
     QuitAudio();
 }
 
+static void scan_without_memory(void)
+{
+    bool failed = true;
+    int i;
+
+    SetupCards();
+    InitAudio();
+
+    /* Every allocation of the scan that finds the headset fails once. The next scan makes up for it. */
+    for (i = 0; failed; i++) {
+        PlugInHeadset();
+        FailAllocation(i);
+        ScanCards();
+        failed = RestoreAllocations();
+        CHECK_INT(fakealsa.num_open_ctls, 0);
+
+        ScanCards();
+        CHECK_INT(FindDevices(false, "USB Headset", NULL), 1);
+        CHECK_INT(FindDevices(true, "USB Headset", NULL), 1);
+        CHECK_INT(FindDevices(false, "Built-in", NULL), 1);
+        CHECK_INT(FindDevices(true, "Built-in", NULL), 1);
+
+        FakeALSA_Unplug(1);
+        ScanCards();
+        CHECK_INT(FindDevices(false, "USB Headset", NULL), 0);
+        CHECK_INT(FindDevices(true, "USB Headset", NULL), 0);
+    }
+    CHECK(i > 1);
+    QuitAudio();
+}
+
 static void replug_while_open(void)
 {
     SDL_AudioDeviceID logical[10];
@@ -582,6 +614,7 @@ static const RegressionCase cases[] = {
     { "suspend", suspend },
     { "card_unplugged_during_scan", card_unplugged_during_scan },
     { "card_list_fails", card_list_fails },
+    { "scan_without_memory", scan_without_memory },
     { "replug_while_open", replug_while_open },
     { "subdevices", subdevices },
     { "unsupported_channel_count", unsupported_channel_count },
