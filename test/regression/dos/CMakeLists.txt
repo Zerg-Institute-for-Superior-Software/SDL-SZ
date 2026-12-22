@@ -26,6 +26,11 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+add_dos_regression_test(joystick
+    CASES
+        axes_after_restart
+)
+
 include(CheckSymbolExists)
 
 check_symbol_exists(makecontext "ucontext.h" HAVE_MAKECONTEXT)

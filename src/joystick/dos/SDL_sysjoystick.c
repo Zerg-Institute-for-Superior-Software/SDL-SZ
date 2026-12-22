@@ -134,6 +134,8 @@ static bool DOS_JoystickInit(void)
 {
     const char *name = "DOS Gameport Joystick";
 
+    dos_joystick_next_poll_ns = 0; /* SDL_GetTicksNS() starts at 0 again after SDL_Quit() */
+
     if (!ProbeGameport()) {
         return true;
     }
