@@ -1638,9 +1638,17 @@ void SDL_DestroyAudioStream(SDL_AudioStream *stream)
 
     const bool simplified = stream->simplified;
     if (simplified) {
+        // Another thread might close the device at any time, which unbinds the stream and frees the device, so this needs the lock.
+        SDL_AudioDeviceID devid = 0;
+        SDL_LockMutex(stream->lock);
         if (stream->bound_device) {
             SDL_assert(stream->bound_device->simplified);
-            SDL_CloseAudioDevice(stream->bound_device->instance_id);  // this will unbind the stream.
+            devid = stream->bound_device->instance_id;
+        }
+        SDL_UnlockMutex(stream->lock);
+
+        if (devid) {
+            SDL_CloseAudioDevice(devid);  // this will unbind the stream.
         }
     } else {
         SDL_UnbindAudioStream(stream);
