@@ -174,7 +174,7 @@ int SDL_SYS_HapticMouse(void)
 
     // Grab the first mouse haptic device we find.
     for (item = SDL_hapticlist; item; item = item->next) {
-        if (item->capabilities.dwDevType == DI8DEVCLASS_POINTER) {
+        if (GET_DIDEVICE_TYPE(item->capabilities.dwDevType) == DI8DEVTYPE_MOUSE) {
             return index;
         }
         ++index;

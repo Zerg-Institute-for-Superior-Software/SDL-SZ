@@ -14,4 +14,5 @@ add_sdl_regression_test(dinput
         effect_duration
         effect_repeat_interval
         unplug_frees_haptic
+        haptic_mouse
 )

@@ -413,6 +413,28 @@ static void unplug_frees_haptic(void)
     CHECK(SDL_SetMemoryFunctions(real_malloc, real_calloc, real_realloc, real_free));
 }
 
+static void haptic_mouse(void)
+{
+    SDL_Haptic *haptic;
+
+    /* A wheel isn't a mouse */
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    CHECK_INT(CountHaptics(), 1);
+    CHECK(!SDL_IsMouseHaptic());
+    CHECK(SDL_OpenHapticFromMouse() == NULL);
+    SDL_Quit();
+
+    FakeDInput_Attach(&fake_mouse, true);
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    CHECK_INT(CountHaptics(), 2);
+    CHECK(SDL_IsMouseHaptic());
+    haptic = SDL_OpenHapticFromMouse();
+    REQUIRE(haptic != NULL);
+    CHECK(SDL_strcmp(SDL_GetHapticName(haptic), "Fake Mouse") == 0);
+    SDL_CloseHaptic(haptic);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "open_haptic_next_to_hidapi", open_haptic_next_to_hidapi },
     { "effects_are_released", effects_are_released },
@@ -421,6 +443,7 @@ static const RegressionCase cases[] = {
     { "effect_duration", effect_duration },
     { "effect_repeat_interval", effect_repeat_interval },
     { "unplug_frees_haptic", unplug_frees_haptic },
+    { "haptic_mouse", haptic_mouse },
     { NULL, NULL }
 };
 
