@@ -136,6 +136,35 @@ static void Clear(SDL_Renderer *renderer, Uint32 rgb)
     REQUIRE(SDL_RenderClear(renderer));
 }
 
+static SDL_Texture *CreateSolidTexture(SDL_Renderer *renderer, SDL_PixelFormat format, int w, int h, Uint32 pixel)
+{
+    SDL_Texture *texture = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STATIC, w, h);
+    SDL_Surface *surface = SDL_CreateSurface(w, h, format);
+
+    REQUIRE(texture != NULL);
+    REQUIRE(surface != NULL);
+    REQUIRE(SDL_FillSurfaceRect(surface, NULL, pixel));
+    REQUIRE(SDL_UpdateTexture(texture, NULL, surface->pixels, surface->pitch));
+    SDL_DestroySurface(surface);
+    return texture;
+}
+
+/* A palette that has the same color everywhere */
+static SDL_Palette *CreateSolidPalette(Uint8 r, Uint8 g, Uint8 b)
+{
+    SDL_Palette *palette = SDL_CreatePalette(256);
+    SDL_Color colors[256];
+    int i;
+
+    REQUIRE(palette != NULL);
+    for (i = 0; i < SDL_arraysize(colors); ++i) {
+        const SDL_Color color = { r, g, b, 255 };
+        colors[i] = color;
+    }
+    REQUIRE(SDL_SetPaletteColors(palette, colors, 0, SDL_arraysize(colors)));
+    return palette;
+}
+
 /* Replaces an OpenGL function in all renderers that are created later. With several replacements for one
  * function, the first one is used. */
 typedef struct
@@ -607,6 +636,81 @@ static void read_pixels_outside_output(void)
     REQUIRE(SDL_SetMemoryFunctions(real_malloc, calloc_func, realloc_func, free_func));
 }
 
+/* Creates two renderers, the context of the second one is current afterwards */
+static void CreateTwoRenderers(SDL_Renderer **a, SDL_Renderer **b)
+{
+    *a = CreateRenderer();
+    *b = CreateRenderer();
+}
+
+static void MakeCurrent(SDL_Renderer *renderer, Uint32 rgb)
+{
+    Clear(renderer, rgb);
+    REQUIRE(SDL_FlushRenderer(renderer));
+    if (SDL_strcmp(driver, "software") != 0) {
+        REQUIRE(SDL_GL_GetCurrentWindow() == SDL_GetRenderWindow(renderer));
+    }
+}
+
+static SDL_Texture *CreateIndexedTexture(SDL_Renderer *renderer, SDL_Palette *palette)
+{
+    static const Uint8 pixels[16 * 16];
+    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_INDEX8, SDL_TEXTUREACCESS_STATIC, 16, 16);
+
+    REQUIRE(texture != NULL);
+    REQUIRE(SDL_UpdateTexture(texture, NULL, pixels, 16));
+    REQUIRE(SDL_SetTexturePalette(texture, palette));
+    return texture;
+}
+
+static void CheckPalettesOfTwoRenderers(void)
+{
+    SDL_Palette *red = CreateSolidPalette(255, 0, 0);
+    SDL_Palette *blue = CreateSolidPalette(0, 0, 255);
+    SDL_Renderer *a, *b;
+    SDL_Texture *indexed, *textures[8];
+    int i;
+
+    CreateTwoRenderers(&a, &b);
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        textures[i] = CreateSolidTexture(b, SDL_PIXELFORMAT_RGBA32, 16, 16, 0xffffffff);
+    }
+
+    /* Create a palette of A while B is current */
+    indexed = CreateIndexedTexture(a, NULL);
+    MakeCurrent(b, 0x000000);
+    REQUIRE(SDL_SetTexturePalette(indexed, red));
+    REQUIRE(SDL_RenderTexture(a, indexed, NULL, NULL));
+    CHECK_PIXEL(a, 5, 5, 0xff0000);
+
+    /* Replace it, so that it is destroyed */
+    MakeCurrent(b, 0x000000);
+    REQUIRE(SDL_SetTexturePalette(indexed, blue));
+    REQUIRE(SDL_RenderTexture(a, indexed, NULL, NULL));
+    CHECK_PIXEL(a, 5, 5, 0x0000ff);
+
+    /* Destroy the other one with its texture */
+    MakeCurrent(b, 0x000000);
+    SDL_DestroyTexture(indexed);
+
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        Clear(b, 0x000000);
+        REQUIRE(SDL_RenderTexture(b, textures[i], NULL, NULL));
+        CHECK_PIXEL(b, 5, 5, 0xffffff);
+    }
+
+    DestroyRenderer(a);
+    DestroyRenderer(b);
+    SDL_DestroyPalette(red);
+    SDL_DestroyPalette(blue);
+}
+
+/* Palettes were created and destroyed in the OpenGL context that happened to be current */
+static void palettes_of_two_renderers(void)
+{
+    RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckPalettesOfTwoRenderers);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -614,6 +718,7 @@ int main(int argc, char *argv[])
         { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
         { "lock_part_of_updated_texture", lock_part_of_updated_texture },
         { "read_pixels_outside_output", read_pixels_outside_output },
+        { "palettes_of_two_renderers", palettes_of_two_renderers },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

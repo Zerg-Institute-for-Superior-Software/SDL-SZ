@@ -15,4 +15,5 @@ add_sdl_regression_test(render_gl
         lock_part_of_yuv_texture
         lock_part_of_updated_texture
         read_pixels_outside_output
+        palettes_of_two_renderers
 )

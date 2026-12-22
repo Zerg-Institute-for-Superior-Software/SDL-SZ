@@ -1658,6 +1658,8 @@ static bool GLES2_CreatePalette(SDL_Renderer *renderer, SDL_TexturePalette *pale
     }
     palette->internal = palettedata;
 
+    GLES2_ActivateRenderer(renderer);
+
     data->drawstate.texture = NULL; // we trash this state.
 
     data->glGenTextures(1, &palettedata->texture);
@@ -1695,6 +1697,8 @@ static void GLES2_DestroyPalette(SDL_Renderer *renderer, SDL_TexturePalette *pal
     GLES2_PaletteData *palettedata = (GLES2_PaletteData *)palette->internal;
 
     if (palettedata) {
+        GLES2_ActivateRenderer(renderer);
+
         data->glDeleteTextures(1, &palettedata->texture);
         SDL_free(palettedata);
     }

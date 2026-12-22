@@ -473,6 +473,8 @@ static bool GL_CreatePalette(SDL_Renderer *renderer, SDL_TexturePalette *palette
     }
     palette->internal = palettedata;
 
+    GL_ActivateRenderer(renderer);
+
     data->drawstate.texture = NULL; // we trash this state.
 
     const GLenum textype = data->textype;
@@ -511,6 +513,8 @@ static void GL_DestroyPalette(SDL_Renderer *renderer, SDL_TexturePalette *palett
     GL_PaletteData *palettedata = (GL_PaletteData *)palette->internal;
 
     if (palettedata) {
+        GL_ActivateRenderer(renderer);
+
         data->glDeleteTextures(1, &palettedata->texture);
         SDL_free(palettedata);
     }
