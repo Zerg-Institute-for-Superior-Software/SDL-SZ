@@ -159,6 +159,31 @@ static void precision_leading_zero(void)
     CHECK_FORMAT("id=0000045e name=pad", "id=%.08x name=%s", 0x45eu, "pad");
 }
 
+static void zero_without_precision(void)
+{
+    /* A precision of zero means that the number zero has no digits */
+    CHECK_FORMAT("[]", "[%.0d]", 0);
+    CHECK_FORMAT("[]", "[%.d]", 0);
+    CHECK_FORMAT("[]", "[%.*u]", 0, 0u);
+    CHECK_FORMAT("[]", "[%.0x]", 0u);
+    CHECK_FORMAT("[]", "[%.0lld]", 0LL);
+    CHECK_FORMAT("[]", "[%.0llX]", 0ULL);
+    CHECK_FORMAT("[+]", "[%+.0d]", 0);
+    CHECK_FORMAT("[ ]", "[% .0d]", 0);
+    CHECK_FORMAT("[    ]", "[%4.0d]", 0);
+    CHECK_FORMAT("[    ]", "[%04.0d]", 0);
+    CHECK_FORMAT("[    ]", "[%-4.0d]", 0);
+    CHECK_FORMAT("[  -4]", "[%4.0d]", -4);
+
+    /* All others have at least one */
+    CHECK_FORMAT("[0]", "[%d]", 0);
+    CHECK_FORMAT("[0]", "[%.1d]", 0);
+    CHECK_FORMAT("[0]", "[%.*d]", -1, 0);
+    CHECK_FORMAT("[000]", "[%.3x]", 0u);
+    CHECK_FORMAT("[10]", "[%.0d]", 10);
+    CHECK_FORMAT("[0]", "[%.0f]", 0.0);
+}
+
 static void left_justify_hex_case(void)
 {
     /* Six characters and the null terminator fit exactly, the rest belongs to someone else */
@@ -562,6 +587,7 @@ static const RegressionCase cases[] = {
     { "float_large_precision", float_large_precision },
     { "char_truncated", char_truncated },
     { "precision_leading_zero", precision_leading_zero },
+    { "zero_without_precision", zero_without_precision },
     { "left_justify_hex_case", left_justify_hex_case },
     { "width_with_precision", width_with_precision },
     { "precision_without_terminator", precision_without_terminator },

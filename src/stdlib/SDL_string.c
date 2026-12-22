@@ -2155,6 +2155,9 @@ static void SDL_IntPrecisionAdjust(char *num, size_t maxlen, SDL_FormatInfo *inf
         ++num;
         --maxlen;
     }
+    if (info->precision == 0 && *num == '0') {
+        *num = '\0'; // with a precision of zero, the number zero has no digits.
+    }
     sz = SDL_strlen(num);
     if (info->precision > 0 && sz < (size_t)info->precision) {
         pad = (size_t)info->precision - sz;

@@ -5,6 +5,7 @@ add_sdl_regression_test(snprintf
         float_large_precision
         char_truncated
         precision_leading_zero
+        zero_without_precision
         left_justify_hex_case
         width_with_precision
         precision_without_terminator
