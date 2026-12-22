@@ -515,6 +515,45 @@ static void portal_save_name(void)
     stop();
 }
 
+static void check_driver_unsupported(void)
+{
+    const int dialogs = portal_dialogs;
+
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "unsupported");
+    SDL_zero(result);
+    SDL_ClearError();
+    SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, NULL, false);
+    CHECK_INT(result.count, 1);
+    CHECK(result.failed);
+    CHECK(SDL_strstr(result.error, "File dialog driver unsupported") != NULL);
+    CHECK_INT(portal_dialogs, dialogs);
+}
+
+/* The hint can be set at any time */
+static void driver_hint(void)
+{
+    start();
+
+    check_driver_unsupported();
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+    open_and_choose("file:///tmp/1", NULL);
+    CHECK_INT(portal_dialogs, 1);
+    check_driver_unsupported();
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+    open_and_choose("file:///tmp/1", NULL);
+    CHECK_INT(portal_dialogs, 2);
+
+    SDL_Quit();
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    HookDBus();
+    check_driver_unsupported();
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+    open_and_choose("file:///tmp/1", NULL);
+    CHECK_INT(portal_dialogs, 3);
+
+    stop();
+}
+
 static void start_zenity(void)
 {
     if (access(TEST_BIN_DIR "/zenity", X_OK) != 0) {
@@ -592,6 +631,7 @@ static const RegressionCase cases[] = {
     { "portal_request_fails", portal_request_fails },
     { "portal_match_rules", portal_match_rules },
     { "portal_save_name", portal_save_name },
+    { "driver_hint", driver_hint },
     { "zenity_ignored_filter_count", zenity_ignored_filter_count },
     { "zenity_all_files", zenity_all_files },
     { NULL, NULL }

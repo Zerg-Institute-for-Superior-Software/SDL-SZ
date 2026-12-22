@@ -24,58 +24,31 @@
 #include "./SDL_portaldialog.h"
 #include "./SDL_zenitydialog.h"
 
-static void (*detected_function)(SDL_FileDialogType type, SDL_DialogFileCallback callback, void *userdata, SDL_PropertiesID props) = NULL;
-
-void SDLCALL hint_callback(void *userdata, const char *name, const char *oldValue, const char *newValue);
-
-static void set_callback(void)
+void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFileCallback callback, void *userdata, SDL_PropertiesID props)
 {
-    static bool is_set = false;
+    static bool zenity_present = false;
 
-    if (is_set == false) {
-        is_set = true;
-        SDL_AddHintCallback(SDL_HINT_FILE_DIALOG_DRIVER, hint_callback, NULL);
-    }
-}
-
-// Returns non-zero on success, 0 on failure
-static int detect_available_methods(const char *value)
-{
-    const char *driver = value ? value : SDL_GetHint(SDL_HINT_FILE_DIALOG_DRIVER);
-
-    set_callback();
+    // The hint can be set at any time, so check it for each dialog
+    const char *driver = SDL_GetHint(SDL_HINT_FILE_DIALOG_DRIVER);
 
     if (driver == NULL || SDL_strcmp(driver, "portal") == 0) {
         if (SDL_Portal_detect()) {
-            detected_function = SDL_Portal_ShowFileDialogWithProperties;
-            return 1;
+            SDL_Portal_ShowFileDialogWithProperties(type, callback, userdata, props);
+            return;
         }
     }
 
     if (driver == NULL || SDL_strcmp(driver, "zenity") == 0) {
-        if (SDL_Zenity_detect()) {
-            detected_function = SDL_Zenity_ShowFileDialogWithProperties;
-            return 2;
+        // This starts a process, so don't do it again after it was found
+        if (!zenity_present) {
+            zenity_present = SDL_Zenity_detect();
+        }
+        if (zenity_present) {
+            SDL_Zenity_ShowFileDialogWithProperties(type, callback, userdata, props);
+            return;
         }
     }
 
     SDL_SetError("File dialog driver unsupported (supported values for SDL_HINT_FILE_DIALOG_DRIVER are 'zenity' and 'portal')");
-    return 0;
-}
-
-void SDLCALL hint_callback(void *userdata, const char *name, const char *oldValue, const char *newValue)
-{
-    detect_available_methods(newValue);
-}
-
-void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFileCallback callback, void *userdata, SDL_PropertiesID props)
-{
-    // Call detect_available_methods() again each time in case the situation changed
-    if (!detected_function && !detect_available_methods(NULL)) {
-        // SetError() done by detect_available_methods()
-        callback(userdata, NULL, -1);
-        return;
-    }
-
-    detected_function(type, callback, userdata, props);
+    callback(userdata, NULL, -1);
 }

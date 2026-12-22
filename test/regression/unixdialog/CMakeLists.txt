@@ -20,6 +20,7 @@ add_sdl_regression_test(unixdialog
         portal_request_fails
         portal_match_rules
         portal_save_name
+        driver_hint
         zenity_ignored_filter_count
         zenity_all_files
 )
