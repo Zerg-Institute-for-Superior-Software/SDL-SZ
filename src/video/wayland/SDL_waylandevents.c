@@ -3048,6 +3048,13 @@ static void tablet_tool_handle_frame(void *data, struct zwp_tablet_tool_v2 *tool
         return;  // Not a pen we report on.
     }
 
+    if (!sdltool->focus && !sdltool->frame.in_proximity &&
+        !(SDL_GetPenStatus(instance_id, NULL, 0) & SDL_PEN_INPUT_IN_PROXIMITY)) {
+        // The window was destroyed under the pen, so there is nothing to report until it enters another one.
+        SDL_zero(sdltool->frame);
+        return;
+    }
+
     const Uint64 timestamp = AdjustEventTimestampBase(EventTimestampMSToNS(time));
     SDL_Window *window = sdltool->focus ? sdltool->focus->sdlwindow : NULL;
     const bool is_eraser = sdltool->info.subtype == SDL_PEN_TYPE_ERASER;
@@ -3278,9 +3285,18 @@ void Wayland_RemoveWindowReferencesFromSeats(SDL_VideoData *display, SDL_WindowD
                 tool->focus = NULL;
                 Wayland_UpdateTabletToolCursor(tool);
                 if (tool->instance_id) {
-                    SDL_RemovePenDevice(0, window->sdlwindow, tool->instance_id);
-                    tool->instance_id = 0;
+                    // The tool itself is still there and can enter other windows.
+                    if (SDL_GetPenStatus(tool->instance_id, NULL, 0) & SDL_PEN_INPUT_DOWN) {
+                        SDL_SendPenTouch(0, tool->instance_id, window->sdlwindow, tool->info.subtype == SDL_PEN_TYPE_ERASER, false);
+                    }
+                    SDL_SendPenProximity(0, tool->instance_id, window->sdlwindow, false, true);
+
+                    // Releasing the emulated mouse buttons can give the mouse focus to the window.
+                    if (SDL_GetMouseFocus() == window->sdlwindow) {
+                        SDL_SetMouseFocus(NULL);
+                    }
                 }
+                SDL_zero(tool->frame);
             }
         }
 

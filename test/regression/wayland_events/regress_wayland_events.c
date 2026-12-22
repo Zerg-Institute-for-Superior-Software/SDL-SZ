@@ -26,6 +26,9 @@ extern const struct wl_interface xdg_activation_v1_interface;
 extern const struct wl_interface zwp_primary_selection_device_manager_v1_interface;
 extern const struct wl_interface zwp_text_input_manager_v3_interface;
 extern const struct wl_interface zwp_pointer_gestures_v1_interface;
+extern const struct wl_interface zwp_tablet_manager_v2_interface;
+extern const struct wl_interface zwp_tablet_tool_v2_interface;
+extern const struct wl_interface zwp_tablet_v2_interface;
 
 #if defined(__SANITIZE_ADDRESS__)
 #define HAVE_ASAN
@@ -664,6 +667,165 @@ static void key_after_smaller_keymap(void)
     stop_video();
 }
 
+static struct wl_resource *tablet, *tablet_tool;
+
+static void add_tablet(void)
+{
+    struct wl_resource *seat = FindObject("zwp_tablet_seat_v2", 0);
+
+    tablet = CreateServerObject(&zwp_tablet_v2_interface, 1);
+    SendEvent(seat, "tablet_added", tablet);
+    SendEvent(tablet, "name", "tablet");
+    SendEvent(tablet, "done");
+    tablet_tool = CreateServerObject(&zwp_tablet_tool_v2_interface, 1);
+    SendEvent(seat, "tool_added", tablet_tool);
+    SendEvent(tablet_tool, "type", 0x140u); /* A pen */
+    SendEvent(tablet_tool, "capability", 2u); /* Pressure */
+    SendEvent(tablet_tool, "done");
+}
+
+static void pen_frame(void)
+{
+    SendEvent(tablet_tool, "frame", CompositorTime());
+}
+
+static void pen_enter(SDL_Window *window, double x, double y)
+{
+    SendEvent(tablet_tool, "proximity_in", NextSerial(), tablet, get_surface(window));
+    SendEvent(tablet_tool, "motion", x, y);
+    pen_frame();
+}
+
+static void pen_down(void)
+{
+    SendEvent(tablet_tool, "down", NextSerial());
+    SendEvent(tablet_tool, "pressure", 30000u);
+    pen_frame();
+}
+
+static void pen_up(void)
+{
+    SendEvent(tablet_tool, "up");
+    pen_frame();
+}
+
+static void pen_leave(void)
+{
+    SendEvent(tablet_tool, "proximity_out");
+    pen_frame();
+}
+
+static void check_pen_stroke(SDL_Window *window)
+{
+    static const Uint32 expected[] = {
+        SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_MOTION, SDL_EVENT_PEN_DOWN, SDL_EVENT_PEN_UP, SDL_EVENT_PEN_PROXIMITY_OUT
+    };
+    SDL_Event events[16];
+    int i, count;
+
+    LockCompositor();
+    pen_enter(window, 30.0, 40.0);
+    pen_down();
+    pen_up();
+    pen_leave();
+    UnlockCompositor();
+    settle();
+    count = SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_MOTION);
+    CHECK_INT(count, SDL_arraysize(expected));
+    for (i = 0; i < count && i < (int)SDL_arraysize(expected); ++i) {
+        CHECK_INT(events[i].type, expected[i]);
+        CHECK_INT(events[i].pproximity.windowID, SDL_GetWindowID(window));
+    }
+}
+
+static int take_pen_events(void)
+{
+    SDL_Event events[16];
+    return SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS);
+}
+
+/* The user closes a window with a keyboard shortcut while the pen is over it. */
+static void destroy_window_under_pen(void)
+{
+    SDL_Window *window, *other;
+
+    AddGlobal(&zwp_tablet_manager_v2_interface, 1);
+    AddSeat("seat0", 0, 8);
+    start_video();
+    window = create_window(320, 240);
+    other = create_window(320, 240);
+    LockCompositor();
+    add_tablet();
+    UnlockCompositor();
+    check_pen_stroke(other);
+
+    LockCompositor();
+    pen_enter(window, 10.0, 20.0);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_PEN_PROXIMITY_IN), 1);
+    CHECK_INT(take_events(SDL_EVENT_PEN_PROXIMITY_OUT), 0);
+    take_pen_events();
+
+    SDL_DestroyWindow(window);
+    CHECK_INT(take_events(SDL_EVENT_PEN_PROXIMITY_OUT), 1);
+    CHECK_INT(take_pen_events(), 0);
+    LockCompositor();
+    SendEvent(tablet_tool, "pressure", 10u);
+    pen_frame();
+    pen_leave();
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_pen_events(), 0);
+
+    check_pen_stroke(other);
+    stop_video();
+}
+
+static void destroy_window_during_pen_stroke(void)
+{
+    SDL_Window *window, *other;
+
+    AddGlobal(&zwp_tablet_manager_v2_interface, 1);
+    AddSeat("seat0", 0, 8);
+    start_video();
+    window = create_window(320, 240);
+    other = create_window(320, 240);
+
+    LockCompositor();
+    add_tablet();
+    pen_enter(window, 10.0, 20.0);
+    pen_down();
+    SendEvent(tablet_tool, "button", NextSerial(), 0x14bu, 1u); /* BTN_STYLUS */
+    pen_frame();
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_PEN_DOWN), 1);
+    CHECK_INT(take_events(SDL_EVENT_PEN_BUTTON_DOWN), 1);
+    CHECK_INT(take_events(SDL_EVENT_MOUSE_BUTTON_DOWN), 2);
+    CHECK(SDL_GetMouseFocus() == window);
+    take_pen_events();
+
+    SDL_DestroyWindow(window);
+    CHECK_INT(take_events(SDL_EVENT_PEN_UP), 1);
+    CHECK_INT(take_events(SDL_EVENT_PEN_BUTTON_UP), 1);
+    CHECK_INT(take_events(SDL_EVENT_PEN_PROXIMITY_OUT), 1);
+    CHECK_INT(take_events(SDL_EVENT_MOUSE_BUTTON_UP), 2);
+    CHECK_INT(take_pen_events(), 0);
+    CHECK(SDL_GetMouseFocus() == NULL);
+
+    LockCompositor();
+    SendEvent(tablet_tool, "button", NextSerial(), 0x14bu, 0u);
+    pen_up();
+    pen_leave();
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_pen_events(), 0);
+
+    check_pen_stroke(other);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -674,6 +836,8 @@ static const RegressionCase cases[] = {
     { "remove_clipboard_seat", remove_clipboard_seat },
     { "remove_primary_selection_seat", remove_primary_selection_seat },
     { "key_after_smaller_keymap", key_after_smaller_keymap },
+    { "destroy_window_under_pen", destroy_window_under_pen },
+    { "destroy_window_during_pen_stroke", destroy_window_during_pen_stroke },
     { NULL, NULL }
 };
 
