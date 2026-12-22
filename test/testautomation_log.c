@@ -220,6 +220,70 @@ static int SDLCALL log_testResetHint(void *arg)
     return TEST_COMPLETED;
 }
 
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int calls;
+    SDL_LogPriority lowest[SDL_LOG_CATEGORY_GPU + 1];
+} logging_memory;
+
+/* Uses the log like another thread could do it at this moment */
+static void *SDLCALL LoggingMalloc(size_t size)
+{
+    if (SDL_GetCurrentThreadID() == logging_memory.thread) {
+        int i;
+
+        ++logging_memory.calls;
+        for (i = 0; i < SDL_arraysize(logging_memory.lowest); ++i) {
+            const SDL_LogPriority priority = SDL_GetLogPriority(i);
+            if (priority < logging_memory.lowest[i]) {
+                logging_memory.lowest[i] = priority;
+            }
+        }
+        SDL_LogTrace(SDL_LOG_CATEGORY_APPLICATION, "test");
+    }
+    return logging_memory.malloc_func(size);
+}
+
+/**
+ * Check that messages are still filtered while the priorities are reset
+ */
+static int SDLCALL log_testFilterDuringReset(void *arg)
+{
+    SDL_LogPriority expected[SDL_arraysize(logging_memory.lowest)];
+    int i, messages;
+
+    /* The priority of a custom category is allocated, so LoggingMalloc() is called in the middle of the reset */
+    SDL_SetHint(SDL_HINT_LOGGING, "1000=debug");
+    for (i = 0; i < SDL_arraysize(expected); ++i) {
+        expected[i] = SDL_GetLogPriority(i);
+        logging_memory.lowest[i] = expected[i];
+    }
+    logging_memory.calls = 0;
+    logging_memory.thread = SDL_GetCurrentThreadID();
+
+    EnableTestLog(&messages);
+    SDL_GetMemoryFunctions(&logging_memory.malloc_func, &logging_memory.calloc_func, &logging_memory.realloc_func, &logging_memory.free_func);
+    SDL_SetMemoryFunctions(LoggingMalloc, logging_memory.calloc_func, logging_memory.realloc_func, logging_memory.free_func);
+    SDL_ResetLogPriorities();
+    SDL_SetMemoryFunctions(logging_memory.malloc_func, logging_memory.calloc_func, logging_memory.realloc_func, logging_memory.free_func);
+    DisableTestLog();
+    SDL_SetHint(SDL_HINT_LOGGING, NULL);
+
+    SDLTest_AssertCheck(logging_memory.calls > 0, "Check that memory was allocated during the reset, got: %d calls", logging_memory.calls);
+    for (i = 0; i < SDL_arraysize(expected); ++i) {
+        SDLTest_AssertCheck(logging_memory.lowest[i] == expected[i], "Check priority of category %d during the reset, expected: %d, got: %d",
+                            i, (int)expected[i], (int)logging_memory.lowest[i]);
+    }
+    SDLTest_AssertCheck(messages == 0, "Check number of trace messages during the reset, expected: 0, got: %d", messages);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Log test cases */
@@ -231,9 +295,13 @@ static const SDLTest_TestCaseReference logTestResetHint = {
     log_testResetHint, "log_testResetHint", "Check that resetting SDL_HINT_LOGGING restores the default priorities", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference logTestFilterDuringReset = {
+    log_testFilterDuringReset, "log_testFilterDuringReset", "Check that messages are still filtered while the priorities are reset", TEST_ENABLED
+};
+
 /* Sequence of Log test cases */
 static const SDLTest_TestCaseReference *logTests[] = {
-    &logTestHint, &logTestResetHint, NULL
+    &logTestHint, &logTestResetHint, &logTestFilterDuringReset, NULL
 };
 
 /* Timer test suite (global) */

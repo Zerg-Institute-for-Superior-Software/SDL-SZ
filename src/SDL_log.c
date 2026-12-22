@@ -346,20 +346,24 @@ static bool ParseLogPriority(const char *string, size_t length, SDL_LogPriority 
     return false;
 }
 
-static void ParseLogPriorities(const char *hint)
+static void ParseLogPriorities(const char *hint, SDL_LogPriority *priorities)
 {
     const char *name, *next;
     int category = DEFAULT_CATEGORY;
     SDL_LogPriority priority = SDL_LOG_PRIORITY_INVALID;
 
+    SDL_LockMutex(SDL_log_lock);
+
     if (SDL_strchr(hint, '=') == NULL) {
         if (ParseLogPriority(hint, SDL_strlen(hint), &priority)) {
-            SDL_SetLogPriorities(priority);
+            SDL_log_default_priority = priority;
+            for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
+                priorities[i] = priority;
+            }
         }
+        SDL_UnlockMutex(SDL_log_lock);
         return;
     }
-
-    SDL_LockMutex(SDL_log_lock);
 
     for (name = hint; name; name = next) {
         const char *sep = SDL_strchr(name, '=');
@@ -382,11 +386,13 @@ static void ParseLogPriorities(const char *hint)
             if (ParseLogPriority(value, len, &priority)) {
                 if (category == DEFAULT_CATEGORY) {
                     for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
-                        if (SDL_log_priorities[i] == SDL_LOG_PRIORITY_INVALID) {
-                            SDL_log_priorities[i] = priority;
+                        if (priorities[i] == SDL_LOG_PRIORITY_INVALID) {
+                            priorities[i] = priority;
                         }
                     }
                     SDL_log_default_priority = priority;
+                } else if (category >= 0 && category < SDL_arraysize(SDL_log_priorities)) {
+                    priorities[category] = priority;
                 } else {
                     SDL_SetLogPriority(category, priority);
                 }
@@ -406,48 +412,55 @@ void SDL_ResetLogPriorities(void)
         const char *env = SDL_getenv("DEBUG_INVOCATION");
         bool debug = (env && *env && *env != '0');
 
+        // SDL_GetLogPriority() reads SDL_log_priorities without the lock, so only store the final values there
+        SDL_LogPriority priorities[SDL_arraysize(SDL_log_priorities)];
+
         CleanupLogPriorities();
 
         SDL_log_default_priority = SDL_LOG_PRIORITY_INVALID;
         for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
-            SDL_log_priorities[i] = SDL_LOG_PRIORITY_INVALID;
+            priorities[i] = SDL_LOG_PRIORITY_INVALID;
         }
 
         const char *hint = SDL_GetHint(SDL_HINT_LOGGING);
         if (hint) {
-            ParseLogPriorities(hint);
+            ParseLogPriorities(hint, priorities);
         }
 
         if (SDL_log_default_priority == SDL_LOG_PRIORITY_INVALID) {
             SDL_log_default_priority = SDL_LOG_PRIORITY_ERROR;
         }
         for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
-            if (SDL_log_priorities[i] != SDL_LOG_PRIORITY_INVALID) {
+            if (priorities[i] != SDL_LOG_PRIORITY_INVALID) {
                 continue;
             }
 
             switch (i) {
             case SDL_LOG_CATEGORY_APPLICATION:
                 if (debug) {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
+                    priorities[i] = SDL_LOG_PRIORITY_DEBUG;
                 } else {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_INFO;
+                    priorities[i] = SDL_LOG_PRIORITY_INFO;
                 }
                 break;
             case SDL_LOG_CATEGORY_ASSERT:
-                SDL_log_priorities[i] = SDL_LOG_PRIORITY_WARN;
+                priorities[i] = SDL_LOG_PRIORITY_WARN;
                 break;
             case SDL_LOG_CATEGORY_TEST:
-                SDL_log_priorities[i] = SDL_LOG_PRIORITY_VERBOSE;
+                priorities[i] = SDL_LOG_PRIORITY_VERBOSE;
                 break;
             default:
                 if (debug) {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
+                    priorities[i] = SDL_LOG_PRIORITY_DEBUG;
                 } else {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_ERROR;
+                    priorities[i] = SDL_LOG_PRIORITY_ERROR;
                 }
                 break;
             }
+        }
+
+        for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
+            SDL_log_priorities[i] = priorities[i];
         }
     }
     SDL_UnlockMutex(SDL_log_lock);
