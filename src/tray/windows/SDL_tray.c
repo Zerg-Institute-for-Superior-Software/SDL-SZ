@@ -131,6 +131,26 @@ static SDL_TrayEntry *find_entry_in_menu(SDL_TrayMenu *menu, UINT_PTR id)
     return NULL;
 }
 
+static UINT_PTR get_next_entry_id(SDL_TrayMenu *menu)
+{
+    static UINT_PTR last_id = 0;
+
+    while (menu->parent_entry) {
+        menu = menu->parent_entry->parent;
+    }
+
+    // WM_COMMAND only has 16 bits for the ID, so reuse the ones that are free in this tray
+    for (int i = 0; i < 0xFFFF; i++) {
+        last_id = (last_id % 0xFFFF) + 1;
+        if (!find_entry_in_menu(menu, last_id)) {
+            return last_id;
+        }
+    }
+
+    SDL_SetError("Too many tray entries");
+    return 0;
+}
+
 static SDL_TrayEntry *find_entry_with_id(SDL_Tray *tray, UINT_PTR id)
 {
     if (!tray->menu) {
@@ -716,7 +736,12 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
 
         entry->id = (UINT_PTR) entry->submenu->hMenu;
     } else {
-        entry->id = get_next_id();
+        entry->id = get_next_entry_id(menu);
+        if (!entry->id) {
+            SDL_free(entry);
+            SDL_free(label_w);
+            return NULL;
+        }
     }
 
     SDL_TrayEntry **new_entries = (SDL_TrayEntry **)SDL_realloc(menu->entries, (menu->nEntries + 2) * sizeof(*new_entries));

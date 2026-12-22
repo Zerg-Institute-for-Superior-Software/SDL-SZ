@@ -207,11 +207,58 @@ static void separator_label(void)
     destroy_tray(tray);
 }
 
+static void SDLCALL count_selection(void *userdata, SDL_TrayEntry *entry)
+{
+    (void)entry;
+    ++*(int *)userdata;
+}
+
+/* Sends the message that the window gets when the user selects an entry */
+static void select_entry(SDL_Tray *tray, SDL_TrayMenu *menu, int pos)
+{
+    const UINT id = GetMenuItemID(menu->hMenu, pos);
+    SendMessage(tray->hwnd, WM_COMMAND, MAKEWPARAM(LOWORD(id), 0), 0);
+}
+
+static void many_new_entries(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *quit = SDL_InsertTrayEntryAt(menu, -1, "Quit", SDL_TRAYENTRY_BUTTON);
+    SDL_TrayMenu *submenu = SDL_CreateTraySubmenu(SDL_InsertTrayEntryAt(menu, -1, "Submenu", SDL_TRAYENTRY_SUBMENU));
+    int quit_selected = 0;
+    int status_selected = 0;
+    int expected = 0;
+    int i;
+
+    REQUIRE(quit != NULL && submenu != NULL);
+    SDL_SetTrayEntryCallback(quit, count_selection, &quit_selected);
+
+    /* Menu messages have 16 bits for the ID, so replace an entry more often than that */
+    for (i = 0; i < 0x10000 + 100; ++i) {
+        SDL_TrayEntry *status = SDL_InsertTrayEntryAt(submenu, -1, "Status", SDL_TRAYENTRY_BUTTON);
+
+        REQUIRE(status != NULL);
+        if (i < 10 || i > 0x10000 - 100) {
+            SDL_SetTrayEntryCallback(status, count_selection, &status_selected);
+            select_entry(tray, submenu, 0);
+            select_entry(tray, menu, 0);
+            ++expected;
+        }
+        SDL_RemoveTrayEntry(status);
+    }
+    CHECK_INT(quit_selected, expected);
+    CHECK_INT(status_selected, expected);
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
     { "submenu_position", submenu_position },
     { "null_label", null_label },
     { "separator_label", separator_label },
+    { "many_new_entries", many_new_entries },
     { NULL, NULL }
 };
 

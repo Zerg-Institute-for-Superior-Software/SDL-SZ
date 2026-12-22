@@ -6,5 +6,6 @@ if(WIN32)
             submenu_position
             null_label
             separator_label
+            many_new_entries
     )
 endif()
