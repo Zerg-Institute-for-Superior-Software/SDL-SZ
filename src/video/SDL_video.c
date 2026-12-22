@@ -2068,7 +2068,9 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
                     SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_ENTER_FULLSCREEN, 0, 0);
                 }
             } else if (ret == SDL_FULLSCREEN_FAILED) {
+                // Leaving fullscreen only restores a display that the window was fullscreen on
                 display->fullscreen_active = false;
+                SDL_SetDisplayModeForDisplay(display, NULL);
                 goto error;
             }
         }

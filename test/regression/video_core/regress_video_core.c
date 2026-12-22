@@ -35,6 +35,9 @@ static Monitor monitors[2];
 /* Whether the native window is fullscreen */
 static bool native_fullscreen;
 
+/* Lets the driver fail to make a window fullscreen */
+static bool refuse_fullscreen;
+
 static Monitor *FindMonitor(SDL_VideoDisplay *display)
 {
     int i;
@@ -93,6 +96,10 @@ static SDL_FullscreenResult TEST_SetWindowFullscreen(SDL_VideoDevice *_this, SDL
 {
     SDL_Rect rect = window->windowed;
 
+    if (fullscreen && refuse_fullscreen) {
+        SDL_SetError("refused");
+        return SDL_FULLSCREEN_FAILED;
+    }
     if (fullscreen) {
         REQUIRE(TEST_GetDisplayBounds(_this, display, &rect));
     }
@@ -237,9 +244,46 @@ static void move_exclusive_fullscreen_window(void)
     SDL_Quit();
 }
 
+/* The driver can't make the window fullscreen, but the mode of the monitor was changed before that. */
+static void fullscreen_refused_by_driver(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 0, 640, 480));
+    refuse_fullscreen = true;
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK(SDL_strcmp(SDL_GetError(), "refused") == 0);
+    refuse_fullscreen = false;
+    CHECK(!IsFullscreen(window));
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->w, DESKTOP_W);
+
+    /* The same with a window that is fullscreen on the first monitor and shall go to the second one */
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, 640);
+    refuse_fullscreen = true;
+    SetFullscreenMode(window, 1, 640, 480);
+    refuse_fullscreen = false;
+    CHECK(!IsFullscreen(window));
+    CHECK(!native_fullscreen);
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    CHECK_INT(monitors[1].w, DESKTOP_W);
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[1].id)->w, DESKTOP_W);
+
+    /* New desktop modes aren't ignored */
+    ReportDesktopSize(1, 800, 600);
+    CHECK_INT(GetDesktopWidth(1), 800);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
+    { "fullscreen_refused_by_driver", fullscreen_refused_by_driver },
     { NULL, NULL }
 };
 
