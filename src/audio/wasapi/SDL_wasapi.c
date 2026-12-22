@@ -190,21 +190,111 @@ static void AudioDeviceDisconnected(SDL_AudioDevice *device)
     WASAPI_DisconnectDevice(device);
 }
 
-static bool mgmtthrtask_DefaultAudioDeviceChanged(void *userdata)
+// SDL_DefaultAudioDeviceChanged() takes device locks and waits for audio threads to finish. The threads that own these
+//  locks, and the audio threads, might be blocked until the management thread did something for them, so changes of the
+//  default device can't run there. They have a thread of their own.
+
+typedef struct DefaultDeviceChange
 {
-    SDL_AudioDevice *device = (SDL_AudioDevice *) userdata;
-    SDL_DefaultAudioDeviceChanged(device);
-    UnrefPhysicalAudioDevice(device);  // make sure this lived until the task completes.
-    return true;
+    SDL_AudioDevice *device;
+    struct DefaultDeviceChange *next;
+} DefaultDeviceChange;
+
+static SDL_Thread *DefaultDeviceThread = NULL;
+static DefaultDeviceChange *DefaultDeviceChanges = NULL;  // the oldest one is first.
+static SDL_Mutex *DefaultDeviceLock = NULL;
+static SDL_Condition *DefaultDeviceCondition = NULL;
+static bool DefaultDeviceShutdown = false;
+
+static int SDLCALL DefaultDeviceThreadEntry(void *userdata)
+{
+    SDL_LockMutex(DefaultDeviceLock);
+    while (DefaultDeviceChanges || !DefaultDeviceShutdown) {
+        DefaultDeviceChange *change = DefaultDeviceChanges;
+        if (!change) {
+            SDL_WaitCondition(DefaultDeviceCondition, DefaultDeviceLock);  // block until there's something to do.
+        } else {
+            const bool shutdown = DefaultDeviceShutdown;
+            DefaultDeviceChanges = change->next;
+            SDL_UnlockMutex(DefaultDeviceLock);
+            if (!shutdown) {  // don't bother opening another device if they are all about to be closed.
+                SDL_DefaultAudioDeviceChanged(change->device);
+            }
+            UnrefPhysicalAudioDevice(change->device);
+            SDL_free(change);
+            SDL_LockMutex(DefaultDeviceLock);
+        }
+    }
+    SDL_UnlockMutex(DefaultDeviceLock);
+    return 0;
 }
 
 static void DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
 {
     // don't wait on this, IMMDevice's own thread needs to return or everything will deadlock.
     if (new_default_device) {
-        RefPhysicalAudioDevice(new_default_device);  // make sure this lives until the task completes.
-        WASAPI_ProxyToManagementThread(mgmtthrtask_DefaultAudioDeviceChanged, new_default_device, NULL);
+        DefaultDeviceChange *change = (DefaultDeviceChange *)SDL_malloc(sizeof(*change));
+        if (!change) {
+            return;
+        }
+        change->device = new_default_device;
+        change->next = NULL;
+
+        SDL_LockMutex(DefaultDeviceLock);
+        if (DefaultDeviceShutdown) {
+            SDL_free(change);
+        } else {
+            RefPhysicalAudioDevice(new_default_device);  // make sure this lives until the change is done.
+            DefaultDeviceChange **tail = &DefaultDeviceChanges;
+            while (*tail) {
+                tail = &(*tail)->next;
+            }
+            *tail = change;
+            SDL_SignalCondition(DefaultDeviceCondition);
+        }
+        SDL_UnlockMutex(DefaultDeviceLock);
     }
+}
+
+// this needs the management thread to keep running, because a change that already started will be completed.
+static void StopDefaultDeviceThread(void)
+{
+    if (DefaultDeviceThread) {
+        SDL_LockMutex(DefaultDeviceLock);
+        DefaultDeviceShutdown = true;
+        SDL_SignalCondition(DefaultDeviceCondition);
+        SDL_UnlockMutex(DefaultDeviceLock);
+        SDL_WaitThread(DefaultDeviceThread, NULL);
+        DefaultDeviceThread = NULL;
+    }
+}
+
+// IMMDevice must not send notifications anymore when this is called.
+static void DeinitDefaultDeviceThread(void)
+{
+    StopDefaultDeviceThread();
+    SDL_assert(DefaultDeviceChanges == NULL);
+
+    SDL_DestroyCondition(DefaultDeviceCondition);
+    SDL_DestroyMutex(DefaultDeviceLock);
+    DefaultDeviceCondition = NULL;
+    DefaultDeviceLock = NULL;
+}
+
+static bool InitDefaultDeviceThread(void)
+{
+    DefaultDeviceShutdown = false;
+    DefaultDeviceLock = SDL_CreateMutex();
+    DefaultDeviceCondition = SDL_CreateCondition();
+    if (DefaultDeviceLock && DefaultDeviceCondition) {
+        DefaultDeviceThread = SDL_CreateThreadWithStackSize(DefaultDeviceThreadEntry, "SDLWASAPIDefault", 256 * 1024, NULL);
+    }
+
+    if (!DefaultDeviceThread) {
+        DeinitDefaultDeviceThread();
+        return false;
+    }
+    return true;
 }
 
 static void StopWasapiHotplug(void)
@@ -973,18 +1063,24 @@ static bool mgmtthrtask_DeinitializeStart(void *userdata)
 
 static void WASAPI_DeinitializeStart(void)
 {
+    StopDefaultDeviceThread();  // before the hotplug support goes away, which it needs to open devices.
+
     bool rc;
     WASAPI_ProxyToManagementThread(mgmtthrtask_DeinitializeStart, NULL, &rc);
 }
 
 static void WASAPI_Deinitialize(void)
 {
+    DeinitDefaultDeviceThread();
     DeinitManagementThread();
 }
 
 static bool WASAPI_Init(SDL_AudioDriverImpl *impl)
 {
     if (!InitManagementThread()) {
+        return false;
+    } else if (!InitDefaultDeviceThread()) {
+        DeinitManagementThread();
         return false;
     }
 
