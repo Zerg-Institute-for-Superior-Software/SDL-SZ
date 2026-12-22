@@ -1347,7 +1347,9 @@ static void ReleaseDisplay(SDL_VideoDisplay *display, bool send_event)
          * so ensure that no window continues to hold a reference to a removed output.
          */
         for (SDL_Window *window = SDL_GetVideoDevice()->windows; window; window = window->next) {
-            Wayland_RemoveOutputFromWindow(window->internal, display_data);
+            if (window->internal) {
+                Wayland_RemoveOutputFromWindow(window->internal, display_data);
+            }
         }
 
         SDL_free(display_data->wl_output_name);
@@ -1423,7 +1425,7 @@ static void handle_xdg_session_replaced(void *data, struct xdg_session_v1 *xdg_s
     for (SDL_Window *w = viddev->windows; w; w = w->next) {
         SDL_WindowData *d = w->internal;
 
-        if (d->xdg_toplevel_session) {
+        if (d && d->xdg_toplevel_session) {
             xdg_toplevel_session_v1_destroy(d->xdg_toplevel_session);
             d->xdg_toplevel_session = NULL;
 

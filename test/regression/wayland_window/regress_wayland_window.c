@@ -18,12 +18,16 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "../../../src/video/SDL_sysvideo.h"
 #include "compositor.h"
 #include "regression.h"
 
 /* Optional protocols, compiled into SDL */
 extern const struct wl_interface wp_color_manager_v1_interface;
+extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface xdg_activation_v1_interface;
+extern const struct wl_interface xdg_session_manager_v1_interface;
+extern const struct wl_interface zxdg_output_manager_v1_interface;
 
 /* libwayland doesn't free an object that is destroyed while an event with it is in a queue. Objects that wait
  * for an answer from the compositor aren't freed either when the connection ends. */
@@ -68,6 +72,16 @@ static void start_video(void)
         REQUIRE(!"SDL_Init() failed");
     }
     settle();
+}
+
+/* OpenGL windows don't need a graphics driver after this. */
+static void use_fake_egl(void)
+{
+#ifndef SDL_VIDEO_OPENGL_EGL
+    SKIP("SDL was built without EGL");
+#endif
+    SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, FAKE_EGL);
+    SDL_SetHint(SDL_HINT_EGL_LIBRARY, FAKE_EGL);
 }
 
 static void stop_video(void)
@@ -358,6 +372,193 @@ static void icc_profile_files(void)
     }
 }
 
+/* Something that happens when the surface of a window is destroyed */
+static void (*action)(void);
+static CompositorGlobal *output;
+
+static void handle_surface_destruction(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (action && strcmp(interface, "wl_surface") == 0 && strcmp(request, "destroy") == 0) {
+        action();
+        action = NULL;
+    }
+}
+
+static void move_output(void)
+{
+    SendEvent(FindObject("wl_output", 1), "geometry", OUTPUT_WIDTH, 100, 600, 340, 0, "SDL", "test output", 0);
+    SendEvent(FindObject("wl_output", 1), "done");
+}
+
+static void remove_output(void)
+{
+    RemoveGlobal(output);
+}
+
+static void scale_output(void)
+{
+    SendEvent(FindObject("wl_output", 1), "scale", 2);
+    SendEvent(FindObject("wl_output", 1), "done");
+}
+
+static void replace_session(void)
+{
+    SendEvent(FindObject("xdg_session_v1", 0), "replaced");
+}
+
+static void resize_first_window(void)
+{
+    struct wl_array states;
+
+    wl_array_init(&states);
+    SendEvent(FindObject("xdg_toplevel", 0), "configure", 400, 300, &states);
+    SendEvent(FindObject("xdg_surface", 0), "configure", NextSerial());
+    wl_array_release(&states);
+}
+
+static void finish_frames(void)
+{
+    HoldFrames(false);
+}
+
+static SDL_Window *start_recreation_test(void)
+{
+    SDL_Window *window;
+
+    objects_leak = true;
+    use_fake_egl();
+    output = AddOutput("TEST-2", OUTPUT_WIDTH, 0, 1280, 720, 1);
+    start_video();
+    window = create_window(320, 240);
+
+    LockCompositor();
+    SendEvent(get_surface(window), "enter", FindObject("wl_output", 1));
+    UnlockCompositor();
+    settle();
+    CHECK_INT(SDL_GetDisplayForWindow(window), get_second_display());
+    return window;
+}
+
+/* Renderers do this when they are created for a window without OpenGL. The events of the action are handled
+ * while EGL is loaded, when the old window is gone and the new one doesn't exist yet. */
+static void recreate_window(SDL_Window *window, void (*new_action)(void))
+{
+    SDL_GLContext context;
+
+    LockCompositor();
+    action = new_action;
+    SetRequestHook(handle_surface_destruction);
+    UnlockCompositor();
+    CHECK(SDL_RecreateWindow(window, SDL_WINDOW_OPENGL));
+    CHECK(action == NULL);
+
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_OPENGL) != 0);
+    context = SDL_GL_CreateContext(window);
+    CHECK(context != NULL);
+    CHECK(SDL_GL_SwapWindow(window));
+
+    LockCompositor();
+    SendEvent(get_surface(window), "enter", FindObject("wl_output", 0));
+    UnlockCompositor();
+    settle();
+    CHECK_INT(SDL_GetDisplayForWindow(window), SDL_GetPrimaryDisplay());
+    SDL_GL_DestroyContext(context);
+}
+
+static void move_output_during_recreation(void)
+{
+    SDL_Rect bounds = { 0, 0, 0, 0 };
+
+    recreate_window(start_recreation_test(), move_output);
+    CHECK(SDL_GetDisplayBounds(get_second_display(), &bounds));
+    CHECK_INT(bounds.y, 100);
+    stop_video();
+}
+
+static void remove_output_during_recreation(void)
+{
+    recreate_window(start_recreation_test(), remove_output);
+    CHECK_INT(get_second_display(), 0);
+    stop_video();
+}
+
+static void scale_output_during_recreation(void)
+{
+    SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, "1");
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddGlobal(&zxdg_output_manager_v1_interface, 3);
+    recreate_window(start_recreation_test(), scale_output);
+    CHECK(SDL_GetDisplayContentScale(get_second_display()) == 2.0f);
+    stop_video();
+}
+
+static void replace_session_during_recreation(void)
+{
+    SDL_Window *window;
+
+    AddGlobal(&xdg_session_manager_v1_interface, 1);
+    SDL_SetStringProperty(SDL_GetGlobalProperties(), SDL_PROP_GLOBAL_VIDEO_WAYLAND_SESSION_ID_STRING, "session");
+    window = start_recreation_test();
+    SDL_SetStringProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_WINDOW_ID_STRING, "window");
+    CHECK(SDL_HideWindow(window));
+    CHECK(SDL_ShowWindow(window));
+    draw(window);
+    LockCompositor();
+    CHECK_INT(CountObjects("xdg_session_v1"), 1);
+    UnlockCompositor();
+
+    recreate_window(window, replace_session);
+    LockCompositor();
+    CHECK_INT(CountObjects("xdg_session_v1"), 0);
+    UnlockCompositor();
+    stop_video();
+}
+
+static void resize_parent_during_recreation(void)
+{
+    SDL_Window *parent = start_recreation_test();
+    SDL_Window *child = create_window(100, 100);
+    int w = 0, h = 0;
+
+    LockCompositor();
+    HoldFrames(false); /* The parent has to be on the screen before the child can be shown */
+    UnlockCompositor();
+    settle();
+
+    CHECK(SDL_SetWindowResizable(parent, true));
+    CHECK(SDL_SetWindowParent(child, parent));
+    recreate_window(child, resize_first_window);
+    CHECK(SDL_GetWindowSize(parent, &w, &h));
+    CHECK(w == 400 && h == 300);
+    stop_video();
+}
+
+static void show_parent_during_recreation(void)
+{
+    SDL_Window *parent = start_recreation_test();
+    SDL_Window *child;
+
+    CHECK(SDL_HideWindow(parent));
+    LockCompositor();
+    HoldFrames(true);
+    UnlockCompositor();
+    CHECK(SDL_ShowWindow(parent));
+    draw(parent);
+    child = SDL_CreateWindow("child", 100, 100, SDL_WINDOW_HIDDEN);
+    REQUIRE(child != NULL);
+    CHECK(SDL_SetWindowParent(child, parent));
+    CHECK(SDL_ShowWindow(child));
+    LockCompositor();
+    CHECK_INT(CountObjects("xdg_toplevel"), 1); /* It waits for its parent */
+    UnlockCompositor();
+
+    recreate_window(child, finish_frames);
+    LockCompositor();
+    CHECK_INT(CountObjects("xdg_toplevel"), 2);
+    UnlockCompositor();
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -367,6 +568,12 @@ static const RegressionCase cases[] = {
     { "disconnect_before_open_url", disconnect_before_open_url },
     { "disconnect_during_color_request", disconnect_during_color_request },
     { "icc_profile_files", icc_profile_files },
+    { "move_output_during_recreation", move_output_during_recreation },
+    { "remove_output_during_recreation", remove_output_during_recreation },
+    { "scale_output_during_recreation", scale_output_during_recreation },
+    { "replace_session_during_recreation", replace_session_during_recreation },
+    { "resize_parent_during_recreation", resize_parent_during_recreation },
+    { "show_parent_during_recreation", show_parent_during_recreation },
     { NULL, NULL }
 };
 

@@ -82,6 +82,9 @@ void SetICCProfile(int fd, uint32_t size);
  * struct wl_array * and int (for file descriptors) arguments. Does nothing if the object is too old for the event. */
 void SendEvent(struct wl_resource *resource, const char *event, ...);
 
+/* Lets the clients wait for their frame callbacks, or sends all those that are due. */
+void HoldFrames(bool hold);
+
 /* Calls a function for every request, before the compositor handles it. */
 typedef void (*RequestHook)(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args);
 void SetRequestHook(RequestHook hook);

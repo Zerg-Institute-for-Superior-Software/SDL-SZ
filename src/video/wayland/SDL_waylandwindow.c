@@ -688,7 +688,9 @@ static void ConfigureWindowGeometry(SDL_Window *window)
 
         // Ensure that child popup windows are still in bounds.
         for (SDL_Window *child = window->first_child; child; child = child->next_sibling) {
-            RepositionPopup(child, true);
+            if (child->internal) {
+                RepositionPopup(child, true);
+            }
         }
     }
 
@@ -799,7 +801,8 @@ void Wayland_UpdateWindowPosition(SDL_Window *window)
     SDL_WindowData *wind = window->internal;
     SDL_DisplayData *display;
 
-    if (wind->outputs && wind->num_outputs) {
+    // Events can be dispatched while a window is being recreated, when it has no internal data.
+    if (wind && wind->outputs && wind->num_outputs) {
         display = wind->outputs[wind->num_outputs - 1];
     } else {
         // A window may not be on any displays if minimized.
@@ -956,6 +959,9 @@ static void surface_frame_done(void *data, struct wl_callback *cb, uint32_t time
 
         // If any child windows are waiting on this window to be shown, show them now
         for (SDL_Window *w = wind->sdlwindow->first_child; w; w = w->next_sibling) {
+            if (!w->internal) {
+                continue; // The window is being recreated, and will be shown after that.
+            }
             if (w->internal->shell_surface_status == WAYLAND_SHELL_SURFACE_STATUS_SHOW_PENDING) {
                 Wayland_ShowWindow(SDL_GetVideoDevice(), w);
             } else if (w->internal->reparenting_required) {
@@ -2232,7 +2238,7 @@ static void RegisterToplevelForSession(SDL_WindowData *data)
                     // Windows added to a session must not have a duplicate ID string, or a protocol error will result.
                     for (SDL_Window *w = viddev->windows; w; w = w->next) {
                         SDL_WindowData *d = w->internal;
-                        if (d->session_id && SDL_strcmp(d->session_id, id) == 0) {
+                        if (d && d->session_id && SDL_strcmp(d->session_id, id) == 0) {
                             SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Duplicate window ID string %s found; window will not be added to session", id);
                             return;
                         }
@@ -3472,6 +3478,10 @@ float Wayland_GetWindowContentScale(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_WindowData *wind = window->internal;
 
+    if (!wind) {
+        return window->display_scale; // The window is being recreated, and will get its scale then.
+    }
+
     if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY || wind->scale_to_display || wind->fullscreen_exclusive) {
         return (float)wind->scale_factor;
     }
@@ -3809,9 +3819,12 @@ bool Wayland_SuspendScreenSaver(SDL_VideoDevice *_this)
        be able to inhibit idle once the first window is created.
     */
     if (data->idle_inhibit_manager) {
-        SDL_Window *window = _this->windows;
-        while (window) {
+        for (SDL_Window *window = _this->windows; window; window = window->next) {
             SDL_WindowData *win_data = window->internal;
+
+            if (!win_data) {
+                continue; // The window is being recreated, and will get its inhibitor then.
+            }
 
             if (_this->suspend_screensaver && !win_data->idle_inhibitor) {
                 win_data->idle_inhibitor =
@@ -3821,8 +3834,6 @@ bool Wayland_SuspendScreenSaver(SDL_VideoDevice *_this)
                 zwp_idle_inhibitor_v1_destroy(win_data->idle_inhibitor);
                 win_data->idle_inhibitor = NULL;
             }
-
-            window = window->next;
         }
     }
 

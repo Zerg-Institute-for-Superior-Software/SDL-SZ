@@ -74,6 +74,7 @@ static RequestHook request_hook;
 static uint32_t last_serial;
 static int icc_fd = -1;
 static uint32_t icc_size;
+static bool frames_held;
 static pthread_mutex_t mutex;
 static pthread_t thread;
 static bool stopping;
@@ -468,6 +469,14 @@ static void FinishFrames(void)
     }
 }
 
+void HoldFrames(bool hold)
+{
+    frames_held = hold;
+    if (!hold) {
+        FinishFrames();
+    }
+}
+
 static void *RunCompositor(void *unused)
 {
     struct wl_event_loop *loop = wl_display_get_event_loop(display);
@@ -480,7 +489,7 @@ static void *RunCompositor(void *unused)
 
         LockCompositor();
         wl_event_loop_dispatch(loop, 0);
-        if (CompositorTime() - last_frame >= 10) {
+        if (!frames_held && CompositorTime() - last_frame >= 10) {
             last_frame = CompositorTime();
             FinishFrames();
         }
