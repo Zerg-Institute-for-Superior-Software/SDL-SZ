@@ -1478,6 +1478,55 @@ static int SDLCALL joystick_testMappingWithoutLastComma(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Buttons that are bound to an axis that the joystick doesn't have are not pressed.
+ */
+static int SDLCALL joystick_testButtonFromMissingAxis(void *arg)
+{
+    static const SDL_GamepadButton missing[] = {
+        SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_BACK
+    };
+    SDL_VirtualJoystickDesc desc;
+    SDL_JoystickID device_id;
+    SDL_Gamepad *gamepad;
+    int i;
+
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+    desc.naxes = 2;
+    desc.nbuttons = 2;
+    desc.name = "Virtual two-axis joystick";
+    device_id = SDL_AttachVirtualJoystick(&desc);
+    SDLTest_AssertCheck(device_id != 0, "SDL_AttachVirtualJoystick()");
+
+    /* "start" is bound to an axis that exists, "back" to a missing axis and a button */
+    AddMappingForGUID(SDL_GetJoystickGUIDForID(device_id), "Missing axes,a:b0,leftshoulder:a2,rightshoulder:a5~,dpleft:-a2,back:a5,back:b1,start:a1,");
+    gamepad = SDL_OpenGamepad(device_id);
+    SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad()");
+    if (gamepad) {
+        SDL_Joystick *joystick = SDL_GetGamepadJoystick(gamepad);
+
+        for (i = 0; i < (int)SDL_arraysize(missing); ++i) {
+            SDLTest_AssertCheck(!SDL_GetGamepadButton(gamepad, missing[i]), "Button \"%s\" should not be pressed", SDL_GetGamepadStringForButton(missing[i]));
+        }
+
+        SDL_SetJoystickVirtualAxis(joystick, 1, 32767);
+        SDL_SetJoystickVirtualButton(joystick, 1, true);
+        SDL_UpdateJoysticks();
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START), "Axis 1 should press button \"start\"");
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK), "Joystick button 1 should press button \"back\"");
+
+        SDL_SetJoystickVirtualAxis(joystick, 1, -32768);
+        SDL_SetJoystickVirtualButton(joystick, 1, false);
+        SDL_UpdateJoysticks();
+        SDLTest_AssertCheck(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_START), "Axis 1 should release button \"start\"");
+        SDLTest_AssertCheck(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK), "Joystick button 1 should release button \"back\"");
+    }
+    CloseVirtualGamepad(gamepad, device_id);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1542,6 +1591,9 @@ static const SDLTest_TestCaseReference joystickTestButtonFromSeveralInputs = {
 static const SDLTest_TestCaseReference joystickTestMappingWithoutLastComma = {
     joystick_testMappingWithoutLastComma, "joystick_testMappingWithoutLastComma", "Test adding mappings that don't end with a comma", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestButtonFromMissingAxis = {
+    joystick_testButtonFromMissingAxis, "joystick_testButtonFromMissingAxis", "Test gamepad buttons that are bound to a missing axis", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1565,6 +1617,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestOutputsFromButtons,
     &joystickTestButtonFromSeveralInputs,
     &joystickTestMappingWithoutLastComma,
+    &joystickTestButtonFromMissingAxis,
     NULL
 };
 

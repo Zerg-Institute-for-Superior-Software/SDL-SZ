@@ -3862,6 +3862,11 @@ bool SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button)
                 if (binding->input_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
                     bool valid_input_range;
 
+                    // Missing axes return zero, which is above the threshold for the whole axis
+                    if (binding->input.axis.axis < 0 || binding->input.axis.axis >= gamepad->joystick->naxes) {
+                        continue;
+                    }
+
                     int value = SDL_GetJoystickAxis(gamepad->joystick, binding->input.axis.axis);
                     int threshold = binding->input.axis.axis_min + (binding->input.axis.axis_max - binding->input.axis.axis_min) / 2;
                     if (binding->input.axis.axis_min < binding->input.axis.axis_max) {
