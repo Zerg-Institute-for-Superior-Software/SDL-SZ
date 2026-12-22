@@ -52,7 +52,7 @@ static bool IsPacked4Format(Uint32 format)
  */
 bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, size_t *pitch)
 {
-    int sz_plane = 0, sz_plane_chroma = 0, sz_plane_packed = 0;
+    size_t sz_plane = 0, sz_plane_chroma = 0, sz_plane_packed = 0;
 
     if (IsPlanar1x1Format(format)) {
         /* sz_plane == w * h * bpp; */
@@ -63,7 +63,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
         if (!SDL_size_mul_check_overflow(s1, SDL_BYTESPERPIXEL(format), &s1)) {
             return SDL_SetError("width * height * bpp would overflow");
         }
-        sz_plane = (int)s1;
+        sz_plane = s1;
         sz_plane_chroma = sz_plane;
     } else if (IsPlanar2x2Format(format)) {
         {
@@ -75,7 +75,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_mul_check_overflow(s1, SDL_BYTESPERPIXEL(format), &s1)) {
                 return SDL_SetError("width * height * bpp would overflow");
             }
-            sz_plane = (int)s1;
+            sz_plane = s1;
         }
 
         {
@@ -95,7 +95,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_mul_check_overflow(s3, SDL_BYTESPERPIXEL(format), &s3)) {
                 return SDL_SetError("width * height * bpp would overflow");
             }
-            sz_plane_chroma = (int)s3;
+            sz_plane_chroma = s3;
         }
     } else if (IsPacked4Format(format)) {
         /* sz_plane_packed == ((w + 1) / 2) * h; */
@@ -107,7 +107,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
         if (!SDL_size_mul_check_overflow(s1, h, &s2)) {
             return SDL_SetError("width * height would overflow");
         }
-        sz_plane_packed = (int) s2;
+        sz_plane_packed = s2;
     } else {
         return SDL_Unsupported();
     }
@@ -120,7 +120,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
     case SDL_PIXELFORMAT_I4FL: /**< Planar mode: Y + U + V  (3 planes) */
 
         if (pitch) {
-            *pitch = w * SDL_BYTESPERPIXEL(format);
+            *pitch = (size_t)w * SDL_BYTESPERPIXEL(format);
         }
 
         if (size) {
@@ -132,7 +132,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_add_check_overflow(s1, sz_plane_chroma, &s2)) {
                 return SDL_SetError("Y + U + V would overflow");
             }
-            *size = (int)s2;
+            *size = s2;
         }
         break;
 
@@ -159,7 +159,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_mul_check_overflow(sz_plane_packed, 4, &s1)) {
                 return SDL_SetError("plane * 4 would overflow");
             }
-            *size = (int) s1;
+            *size = s1;
         }
         break;
 
@@ -167,7 +167,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
     case SDL_PIXELFORMAT_NV21: /**< Planar mode: Y + V/U interleaved  (2 planes) */
     case SDL_PIXELFORMAT_P010: /**< Planar mode: Y + U/V interleaved, 10 bit  (2 planes) */
         if (pitch) {
-            *pitch = w * SDL_BYTESPERPIXEL(format);
+            *pitch = (size_t)w * SDL_BYTESPERPIXEL(format);
         }
 
         if (size) {
@@ -179,12 +179,17 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_add_check_overflow(s1, sz_plane_chroma, &s2)) {
                 return SDL_SetError("Y + U + V would overflow");
             }
-            *size = (int) s2;
+            *size = s2;
         }
         break;
 
     default:
         return SDL_Unsupported();
+    }
+
+    // The pitch and the offsets of the planes are stored as int
+    if ((size && *size > SDL_MAX_SINT32) || (pitch && *pitch > SDL_MAX_SINT32)) {
+        return SDL_SetError("YUV size would overflow");
     }
 
     return true;

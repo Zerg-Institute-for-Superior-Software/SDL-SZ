@@ -2675,6 +2675,71 @@ static int SDLCALL surface_testConvertColorkeyWideFormat(void *arg)
 }
 
 /**
+ * Tests that creating a YUV surface fails if it is too large, instead of creating a small buffer
+ */
+static int SDLCALL surface_testCreateYUVHuge(void *arg)
+{
+    const struct {
+        SDL_PixelFormat format;
+        int w, h;
+    } tests[] = {
+        /* A plane needs a multiple of 4 GB */
+        { SDL_PIXELFORMAT_I444, 65536, 65536 },
+        { SDL_PIXELFORMAT_I4FL, 65536, 32768 },
+        { SDL_PIXELFORMAT_IYUV, 131072, 131072 },
+        { SDL_PIXELFORMAT_YV12, 131072, 131072 },
+        { SDL_PIXELFORMAT_I0FL, 131072, 65536 },
+        { SDL_PIXELFORMAT_NV12, 131072, 131072 },
+        { SDL_PIXELFORMAT_NV21, 131072, 131072 },
+        { SDL_PIXELFORMAT_P010, 131072, 65536 },
+        /* Every plane has less than 2 GB, but all of them together have 4 GB and 61922 bytes */
+        { SDL_PIXELFORMAT_I444, 37838, 37837 },
+        /* The number of pixel pairs is a multiple of 4 GB */
+        { SDL_PIXELFORMAT_YUY2, 131072, 65536 },
+        /* The size of the pixel pairs is a multiple of 4 GB */
+        { SDL_PIXELFORMAT_YUY2, 65536, 32768 },
+        { SDL_PIXELFORMAT_UYVY, 65536, 32768 },
+        { SDL_PIXELFORMAT_YVYU, 65536, 32768 },
+    };
+    const struct {
+        SDL_PixelFormat format;
+        int pitch;
+        size_t size;
+    } small_tests[] = {
+        /* The size of a surface with 5x3 pixels */
+        { SDL_PIXELFORMAT_I444, 5, 3 * 5 * 3 },
+        { SDL_PIXELFORMAT_I4FL, 10, 3 * 10 * 3 },
+        { SDL_PIXELFORMAT_IYUV, 5, 5 * 3 + 2 * 3 * 2 },
+        { SDL_PIXELFORMAT_I0FL, 10, 10 * 3 + 2 * 6 * 2 },
+        { SDL_PIXELFORMAT_NV12, 5, 5 * 3 + 6 * 2 },
+        { SDL_PIXELFORMAT_P010, 10, 10 * 3 + 12 * 2 },
+        { SDL_PIXELFORMAT_YUY2, 12, 12 * 3 },
+    };
+    SDL_Surface *surface;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_ClearError();
+        surface = SDL_CreateSurface(tests[i].w, tests[i].h, tests[i].format);
+        SDLTest_AssertCheck(surface == NULL, "SDL_CreateSurface(%d, %d, %s) should fail", tests[i].w, tests[i].h, SDL_GetPixelFormatName(tests[i].format));
+        SDLTest_AssertCheck(*SDL_GetError() != '\0', "There should be an error message, got: '%s'", SDL_GetError());
+        SDL_DestroySurface(surface);
+    }
+
+    for (i = 0; i < SDL_arraysize(small_tests); ++i) {
+        surface = SDL_CreateSurface(5, 3, small_tests[i].format);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(5, 3, %s)", SDL_GetPixelFormatName(small_tests[i].format));
+        if (surface) {
+            SDLTest_AssertCheck(surface->pitch == small_tests[i].pitch, "Pitch, expected: %d, got: %d", small_tests[i].pitch, surface->pitch);
+            SDL_memset(surface->pixels, 0x80, small_tests[i].size);
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -6383,6 +6448,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertColorkeyWideFormat = {
     surface_testConvertColorkeyWideFormat, "surface_testConvertColorkeyWideFormat", "Tests converting surfaces with a colorkey to formats with more than 4 bytes per pixel.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestCreateYUVHuge = {
+    surface_testCreateYUVHuge, "surface_testCreateYUVHuge", "Tests creating YUV surfaces that are too large.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -6591,6 +6660,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertToPaletteOutOfMemory,
     &surfaceTestConvertPaletteAllocationFailure,
     &surfaceTestConvertColorProperties,
+    &surfaceTestCreateYUVHuge,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
