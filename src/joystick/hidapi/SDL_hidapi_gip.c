@@ -921,7 +921,7 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
             }
 
             count = bytes[buffer_offset];
-            count |= bytes[buffer_offset];
+            count |= bytes[buffer_offset + 1] << 8;
             buffer_offset += 2;
             if (buffer_offset + count > length) {
                 return false;

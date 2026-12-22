@@ -120,6 +120,7 @@ typedef struct GIPController
     Uint8 firmware_minor;
     const char *type;
     const GUID *interfaces[4];
+    const char *second_type;
 } GIPController;
 
 static void SendGIPHello(const GIPController *controller)
@@ -144,9 +145,10 @@ static void SendGIPMetadata(const GIPController *controller)
         GIP_CMD_PROTO_CONTROL, GIP_CMD_HELLO_DEVICE, GIP_CMD_STATUS_DEVICE, GIP_CMD_METADATA,
         GIP_CMD_GUIDE_BUTTON, GIP_CMD_HID_REPORT, GIP_CMD_EXTENDED
     };
-    Uint8 metadata[256] = { 0 };
+    const char *types[2] = { controller->type, controller->second_type };
+    const int num_types = controller->second_type ? 2 : 1;
+    Uint8 metadata[512] = { 0 };
     Uint8 *device = &metadata[16];
-    const int type_length = (int)SDL_strlen(controller->type);
     int length = 16;
     int i;
 
@@ -156,25 +158,31 @@ static void SendGIPMetadata(const GIPController *controller)
     length += sizeof(in_messages);
 
     device[10] = (Uint8)length;
-    device[length++] = 1;
-    device[length] = (Uint8)type_length;
-    length += 2;
-    SDL_memcpy(&device[length], controller->type, type_length);
-    length += type_length;
+    device[length++] = (Uint8)num_types;
+    for (i = 0; i < num_types; ++i) {
+        const int type_length = (int)SDL_strlen(types[i]);
+        device[length++] = (Uint8)type_length;
+        device[length++] = (Uint8)(type_length >> 8);
+        SDL_memcpy(&device[length], types[i], type_length);
+        length += type_length;
+    }
 
     device[12] = (Uint8)length;
+    device[13] = (Uint8)(length >> 8);
     for (i = 0; i < SDL_arraysize(controller->interfaces) && controller->interfaces[i]; ++i) {
         SDL_memcpy(&device[length + 1 + i * 16], controller->interfaces[i], 16);
     }
     device[length++] = (Uint8)i;
     length += i * 16;
     device[0] = (Uint8)length;
+    device[1] = (Uint8)(length >> 8);
 
     metadata[0] = 16; /* The size of this header */
     metadata[2] = 1;  /* Version 1.0 */
     length += 16;
     length += 1; /* No vendor messages */
     metadata[14] = (Uint8)length;
+    metadata[15] = (Uint8)(length >> 8);
     SendGIP(GIP_CMD_METADATA, SYSTEM, metadata, length);
 }
 
@@ -1008,6 +1016,24 @@ static void gip_padded_packets(void)
     CHECK(SDL_GetJoystickButton(joystick, share));
 }
 
+static void gip_long_type_name(void)
+{
+    char long_name[301];
+    GIPController controller = {
+        0x0e6f, 0x0170, 1, 0, NULL, { &GUID_IController, &GUID_PDP_Guitar }
+    };
+    SDL_Joystick *joystick;
+
+    /* The name that SDL knows comes after one with a length of more than a byte */
+    SDL_memset(long_name, 'x', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+    controller.type = long_name;
+    controller.second_type = "PDP.Xbox.Guitar.Jaguar";
+
+    joystick = OpenGIPController(&controller);
+    CHECK_INT(SDL_GetJoystickType(joystick), SDL_JOYSTICK_TYPE_GUITAR);
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -1251,6 +1277,7 @@ static const RegressionCase cases[] = {
     { "gip_retries_per_message", gip_retries_per_message },
     { "gip_early_end_marker", gip_early_end_marker },
     { "gip_padded_packets", gip_padded_packets },
+    { "gip_long_type_name", gip_long_type_name },
     { NULL, NULL }
 };
 

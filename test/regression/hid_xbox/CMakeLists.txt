@@ -35,4 +35,5 @@ add_sdl_regression_test(hid_xbox
         gip_retries_per_message
         gip_early_end_marker
         gip_padded_packets
+        gip_long_type_name
 )
