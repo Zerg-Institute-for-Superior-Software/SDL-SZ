@@ -9,4 +9,9 @@ add_sdl_regression_test(camera
         failed_open_in_backend
         failed_open_without_surfaces
         failed_open_without_thread
+        failed_open_with_callback_thread
+        close_during_callback
+        close_waits_for_callback_thread
+        open_during_close
+        open_during_close_unplugged
 )

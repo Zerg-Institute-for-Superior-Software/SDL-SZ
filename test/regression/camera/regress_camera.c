@@ -38,6 +38,23 @@ static SDL_Thread *TestCreateThread(SDL_ThreadFunction fn, const char *name, voi
 #undef SDL_CreateThread
 #define SDL_CreateThread TestCreateThread
 
+static void (*conversion_hook)(void); /* called when a frame is about to be converted, without the lock of the camera */
+
+static bool TestConvertPixelsAndColorspace(int width, int height,
+                                           SDL_PixelFormat src_format, SDL_Colorspace src_colorspace, SDL_PropertiesID src_properties, const void *src, int src_pitch,
+                                           SDL_PixelFormat dst_format, SDL_Colorspace dst_colorspace, SDL_PropertiesID dst_properties, void *dst, int dst_pitch)
+{
+    if (conversion_hook) {
+        conversion_hook();
+    }
+    return SDL_ConvertPixelsAndColorspace(width, height,
+                                          src_format, src_colorspace, src_properties, src, src_pitch,
+                                          dst_format, dst_colorspace, dst_properties, dst, dst_pitch);
+}
+
+#undef SDL_ConvertPixelsAndColorspace
+#define SDL_ConvertPixelsAndColorspace TestConvertPixelsAndColorspace
+
 #include "camera/SDL_camera.c"
 
 #include "regression.h"
@@ -87,6 +104,11 @@ typedef struct FakeCamera
     FakeFailure failure;  /* what goes wrong when it is opened */
     SDL_AtomicInt lost;   /* somebody has pulled the plug */
 
+    SDL_Thread *thread;   /* the thread of the platform, if the backend has one */
+    SDL_AtomicInt stop;
+    SDL_Semaphore *called;  /* the thread is about to call SDL */
+    SDL_Semaphore *stopped; /* the thread won't call SDL again */
+
     SDL_Camera *device;   /* NULL if SDL doesn't know it, or not any longer */
     int num_opened;
     int num_closed;
@@ -97,6 +119,45 @@ struct SDL_PrivateCameraData
 {
     FakeCamera *camera;
 };
+
+/* The backends for Android and macOS, for example, get the frames on a thread of the platform. Set this before
+   StartCameras() for a backend that works like that. */
+static bool has_callback_thread;
+static bool close_joins_thread; /* CloseDevice doesn't return before the last callback is done */
+static void (*close_hook)(void); /* called by CloseDevice */
+
+static int SDLCALL CallbackThread(void *data)
+{
+    FakeCamera *camera = (FakeCamera *)data;
+
+    while (!SDL_GetAtomicInt(&camera->stop)) {
+        SDL_SignalSemaphore(camera->called);
+        SDL_CameraThreadIterate(camera->device);
+        SDL_Delay(1);
+    }
+    SDL_SignalSemaphore(camera->stopped);
+    return 0;
+}
+
+static void StartCallbackThread(FakeCamera *camera)
+{
+    SDL_SetAtomicInt(&camera->stop, 0);
+    camera->called = SDL_CreateSemaphore(0);
+    camera->stopped = SDL_CreateSemaphore(0);
+    camera->thread = SDL_CreateThread(CallbackThread, "platform", camera);
+    REQUIRE(camera->thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(camera->called, 5000));
+}
+
+static void JoinCallbackThread(FakeCamera *camera)
+{
+    /* SDL must not block it, for example by waiting for CloseDevice with a lock that the callback needs */
+    REQUIRE(SDL_WaitSemaphoreTimeout(camera->stopped, 3000));
+    SDL_WaitThread(camera->thread, NULL);
+    camera->thread = NULL;
+    SDL_DestroySemaphore(camera->called);
+    SDL_DestroySemaphore(camera->stopped);
+}
 
 static bool FAKE_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
 {
@@ -116,6 +177,9 @@ static bool FAKE_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
     }
 
     SDL_CameraPermissionOutcome(device, true);
+    if (has_callback_thread) {
+        StartCallbackThread(camera);
+    }
     out_of_memory = (camera->failure == FAILURE_OF_MEMORY);
     no_threads = (camera->failure == FAILURE_OF_THREAD);
     return true;
@@ -124,7 +188,15 @@ static bool FAKE_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
 static void FAKE_CloseDevice(SDL_Camera *device)
 {
     if (device->hidden) {
-        device->hidden->camera->num_closed++;
+        FakeCamera *camera = device->hidden->camera;
+        if (close_hook) {
+            close_hook();
+        }
+        SDL_SetAtomicInt(&camera->stop, 1);
+        if (camera->thread && close_joins_thread) {
+            JoinCallbackThread(camera);
+        }
+        camera->num_closed++;
         SDL_free(device->hidden);
         device->hidden = NULL;
     }
@@ -179,6 +251,7 @@ static bool FAKE_Init(SDL_CameraDriverImpl *impl)
     impl->ReleaseFrame = FAKE_ReleaseFrame;
     impl->FreeDeviceHandle = FAKE_FreeDeviceHandle;
     impl->Deinitialize = FAKE_Deinitialize;
+    impl->ProvidesOwnCallbackThread = has_callback_thread;
     return true;
 }
 
@@ -321,11 +394,160 @@ static void failed_open_without_thread(void)
     CheckFailedOpen(FAILURE_OF_THREAD);
 }
 
+static void failed_open_with_callback_thread(void)
+{
+    has_callback_thread = true;
+    close_joins_thread = true;
+    CheckFailedOpen(FAILURE_OF_MEMORY);
+}
+
+static SDL_Semaphore *converting;
+static SDL_Semaphore *closed;
+
+static void CheckNotClosedDuringConversion(void)
+{
+    conversion_hook = NULL;
+    SDL_SignalSemaphore(converting);
+    REQUIRE(!SDL_WaitSemaphoreTimeout(closed, 300));
+}
+
+static void CheckCloseDuringConversion(void)
+{
+    FakeCamera camera = { "Camera", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } };
+    const SDL_CameraSpec spec = { SDL_PIXELFORMAT_NV12, SDL_COLORSPACE_UNKNOWN, 16, 8, 30, 1 };
+    SDL_Camera *device;
+    SDL_Surface *frame;
+    int i;
+
+    converting = SDL_CreateSemaphore(0);
+    closed = SDL_CreateSemaphore(0);
+    has_callback_thread = true;
+    StartCameras();
+    PlugCamera(&camera);
+
+    for (i = 0; i < 2; i++) {
+        conversion_hook = CheckNotClosedDuringConversion;
+        device = SDL_OpenCamera(camera.device->instance_id, &spec);
+        REQUIRE(device != NULL);
+        REQUIRE(SDL_WaitSemaphoreTimeout(converting, 5000));
+        SDL_CloseCamera(device);
+        SDL_SignalSemaphore(closed);
+        if (!close_joins_thread) {
+            JoinCallbackThread(&camera);
+        }
+        CHECK_INT(camera.num_closed, i + 1);
+        SDL_WaitSemaphore(closed);
+    }
+
+    /* it still works */
+    device = SDL_OpenCamera(camera.device->instance_id, &spec);
+    REQUIRE(device != NULL);
+    frame = WaitForFrame(device);
+    CHECK(frame != NULL);
+    SDL_ReleaseCameraFrame(device, frame);
+    SDL_CloseCamera(device);
+    if (!close_joins_thread) {
+        JoinCallbackThread(&camera);
+    }
+
+    SDL_Quit();
+    CHECK_INT(camera.num_freed, 1);
+    SDL_free(camera.pixels);
+    SDL_DestroySemaphore(converting);
+    SDL_DestroySemaphore(closed);
+}
+
+static void close_during_callback(void)
+{
+    CheckCloseDuringConversion();
+}
+
+static void close_waits_for_callback_thread(void)
+{
+    close_joins_thread = true;
+    CheckCloseDuringConversion();
+}
+
+static SDL_Thread *opening_thread;
+
+static int SDLCALL OpenDuringCloseThread(void *data)
+{
+    FakeCamera *camera = (FakeCamera *)data;
+    SDL_Camera *device = SDL_OpenCamera(camera->device->instance_id, NULL);
+    SDL_Surface *frame;
+
+    if (SDL_GetAtomicInt(&camera->lost)) {
+        CHECK(device == NULL);
+        return 0;
+    }
+    REQUIRE(device != NULL);
+    CHECK_INT(camera->num_closed, 1);
+    frame = WaitForFrame(device);
+    CHECK(frame != NULL);
+    SDL_ReleaseCameraFrame(device, frame);
+    SDL_CloseCamera(device);
+    return 0;
+}
+
+static FakeCamera reopened_camera = { "Camera", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } };
+
+static bool lose_reopened_camera;
+
+static void OpenDuringClose(void)
+{
+    close_hook = NULL;
+    SDL_SetAtomicInt(&reopened_camera.lost, lose_reopened_camera);
+    opening_thread = SDL_CreateThread(OpenDuringCloseThread, "open", &reopened_camera);
+    REQUIRE(opening_thread != NULL);
+    SDL_Delay(50);
+    if (lose_reopened_camera) {
+        SDL_CameraDisconnected(reopened_camera.device);
+    }
+}
+
+static void CheckOpenDuringClose(bool lost)
+{
+    SDL_Camera *device;
+
+    StartCameras();
+    device = SDL_OpenCamera(PlugCamera(&reopened_camera), NULL);
+    REQUIRE(device != NULL);
+    REQUIRE(WaitForFrame(device) != NULL);
+    close_hook = OpenDuringClose;
+    lose_reopened_camera = lost;
+    SDL_CloseCamera(device);
+    SDL_WaitThread(opening_thread, NULL);
+    CHECK_INT(reopened_camera.num_opened, lost ? 1 : 2);
+    CHECK_INT(reopened_camera.num_closed, reopened_camera.num_opened);
+    CHECK_INT(reopened_camera.num_freed, lost ? 1 : 0);
+
+    SDL_Quit();
+    CHECK_INT(reopened_camera.num_freed, 1);
+    SDL_free(reopened_camera.pixels);
+}
+
+/* The other thread has to wait until the camera is closed */
+static void open_during_close(void)
+{
+    CheckOpenDuringClose(false);
+}
+
+/* There is nothing left to open if it's unplugged at that time */
+static void open_during_close_unplugged(void)
+{
+    CheckOpenDuringClose(true);
+}
+
 static const RegressionCase cases[] = {
     { "failed_open_before_backend", failed_open_before_backend },
     { "failed_open_in_backend", failed_open_in_backend },
     { "failed_open_without_surfaces", failed_open_without_surfaces },
     { "failed_open_without_thread", failed_open_without_thread },
+    { "failed_open_with_callback_thread", failed_open_with_callback_thread },
+    { "close_during_callback", close_during_callback },
+    { "close_waits_for_callback_thread", close_waits_for_callback_thread },
+    { "open_during_close", open_during_close },
+    { "open_during_close_unplugged", open_during_close_unplugged },
     { NULL, NULL }
 };
 

@@ -240,22 +240,45 @@ static void ObtainPhysicalCameraObj(SDL_Camera *device);
 static void ReleaseCamera(SDL_Camera *device);
 
 
+// Call this with the device locked (once!). If another thread is closing the camera, this waits until that is done.
+static void WaitForCameraClose(SDL_Camera *device)
+{
+    while (device->closing) {
+        SDL_WaitCondition(device->close_cond, device->lock);
+    }
+}
+
+// Don't hold the device lock when calling this, as the camera's thread needs it to finish.
 static void ClosePhysicalCamera(SDL_Camera *device)
 {
     if (!device || (device->hidden == NULL)) {
         return;  // device is not open.
     }
 
-    SDL_SetAtomicInt(&device->shutdown, 1);
+    ObtainPhysicalCameraObj(device);
+    WaitForCameraClose(device);
+    if (device->hidden == NULL) {
+        ReleaseCamera(device);
+        return;  // another thread has just closed it.
+    }
 
-// !!! FIXME: the close_cond stuff from audio might help the race condition here.
+    SDL_SetAtomicInt(&device->shutdown, 1);
+    device->closing = true;
+
+    // the platform's own thread might still work on a frame, wait until it's done with our surfaces.
+    while (device->iterating) {
+        SDL_WaitCondition(device->close_cond, device->lock);
+    }
+
+    // don't hold the lock while waiting for a thread, it needs the lock to finish.
+    SDL_UnlockMutex(device->lock);
 
     if (device->thread != NULL) {
         SDL_WaitThread(device->thread, NULL);
         device->thread = NULL;
     }
 
-    ObtainPhysicalCameraObj(device);
+    SDL_LockMutex(device->lock);
 
     // release frames that are queued up somewhere...
     if (!device->needs_conversion && !device->needs_scaling) {
@@ -267,7 +290,10 @@ static void ClosePhysicalCamera(SDL_Camera *device)
         }
     }
 
+    SDL_UnlockMutex(device->lock);
     camera_driver.impl.CloseDevice(device);
+    SDL_LockMutex(device->lock);
+
     device->hidden = NULL;  // just in case backend didn't reset this.
 
     SDL_DestroyProperties(device->props);
@@ -294,6 +320,10 @@ static void ClosePhysicalCamera(SDL_Camera *device)
     device->adjust_timestamp = 0;
 
     SDL_zero(device->spec);
+
+    device->closing = false;
+    SDL_BroadcastCondition(device->close_cond);
+
     UnrefPhysicalCamera(device);  // we're closed, release a reference.
 
     ReleaseCamera(device);
@@ -455,8 +485,17 @@ SDL_Camera *SDL_AddCamera(const char *name, SDL_CameraPosition position, int num
         return NULL;
     }
 
+    device->close_cond = SDL_CreateCondition();
+    if (!device->close_cond) {
+        SDL_DestroyMutex(device->lock);
+        SDL_free(device->name);
+        SDL_free(device);
+        return NULL;
+    }
+
     device->all_specs = (SDL_CameraSpec *)SDL_calloc(num_specs + 1, sizeof (*specs));
     if (!device->all_specs) {
+        SDL_DestroyCondition(device->close_cond);
         SDL_DestroyMutex(device->lock);
         SDL_free(device->name);
         SDL_free(device);
@@ -504,6 +543,7 @@ SDL_Camera *SDL_AddCamera(const char *name, SDL_CameraPosition position, int num
     if (SDL_InsertIntoHashTable(camera_driver.device_hash, (const void *) (uintptr_t) device->instance_id, device, false)) {
         SDL_AddAtomicInt(&camera_driver.device_count, 1);
     } else {
+        SDL_DestroyCondition(device->close_cond);
         SDL_DestroyMutex(device->lock);
         SDL_free(device->all_specs);
         SDL_free(device->name);
@@ -888,6 +928,7 @@ bool SDL_CameraThreadIterate(SDL_Camera *device)
 
     // we can let go of the lock once we've tried to grab a frame of video and maybe moved the output frame off the empty list.
     // this lets us chew up the CPU for conversion and scaling without blocking other threads.
+    device->iterating++;  // ...but the device can't be closed until we're done.
     SDL_UnlockMutex(device->lock);
 
     if (failed) {
@@ -956,6 +997,11 @@ bool SDL_CameraThreadIterate(SDL_Camera *device)
             SDL_UnlockMutex(device->lock);
         }
     }
+
+    SDL_LockMutex(device->lock);
+    device->iterating--;
+    SDL_BroadcastCondition(device->close_cond);
+    SDL_UnlockMutex(device->lock);
 
     return true;  // always go on if not shutting down, even if device failed.
 }
@@ -1309,12 +1355,14 @@ static void ChooseBestCameraSpec(SDL_Camera *device, const SDL_CameraSpec *spec,
 // Cleans up after SDL_OpenCamera() has failed. This releases the device.
 static void AbortOpenCamera(SDL_Camera *device)
 {
-    if (device->hidden != NULL) {
+    const bool needs_close = (device->hidden != NULL);  // check this now, another thread might open the camera once it's unlocked.
+    SDL_SetAtomicInt(&device->shutdown, 1);  // the platform's own thread might be waiting for the lock to give us the first frame.
+    ReleaseCamera(device);
+    if (needs_close) {
         ClosePhysicalCamera(device);  // in case anything is half-initialized. This also releases the reference that open devices hold.
     } else {
         UnrefPhysicalCamera(device);
     }
-    ReleaseCamera(device);
 }
 
 SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
@@ -1324,9 +1372,17 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
         return NULL;
     }
 
+    WaitForCameraClose(device);
+
     if (device->hidden != NULL) {
         ReleaseCamera(device);
         SDL_SetError("Camera already opened");  // we may remove this limitation at some point.
+        return NULL;
+    }
+
+    if (SDL_GetAtomicInt(&device->zombie)) {  // it was still in the list because another thread hadn't closed it yet.
+        ReleaseCamera(device);
+        SDL_SetError("Camera was disconnected");
         return NULL;
     }
 
@@ -1586,6 +1642,7 @@ static void SDLCALL DestroyCameraHashItem(void *userdata, const void *key, const
 
     ClosePhysicalCamera(device);
     camera_driver.impl.FreeDeviceHandle(device);
+    SDL_DestroyCondition(device->close_cond);
     SDL_DestroyMutex(device->lock);
     SDL_free(device->all_specs);
     SDL_free(device->name);
