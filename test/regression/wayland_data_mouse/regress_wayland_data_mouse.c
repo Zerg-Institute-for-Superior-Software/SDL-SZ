@@ -25,6 +25,8 @@
 
 #ifdef HAVE_TEST_BUS
 #include "testbus.h"
+
+#include "core/linux/SDL_dbus.h"
 #endif
 
 /* Optional protocols, compiled into SDL */
@@ -613,10 +615,20 @@ static void enter_window(SDL_Window *window)
     CHECK(SDL_GetMouseFocus() == window);
 }
 
+/* The cursor in this window is watched from now on. */
+static SDL_Window *create_watched_window(void)
+{
+    SDL_Window *window = create_window(320, 240, 0);
+
+    LockCompositor();
+    SDL_zero(cursor);
+    SetRequestHook(watch_cursor);
+    UnlockCompositor();
+    return window;
+}
+
 static SDL_Window *start_cursor_test(const char *theme)
 {
-    SDL_Window *window;
-
     if (theme) {
         setenv("XCURSOR_THEME", theme, 1);
     }
@@ -624,11 +636,7 @@ static SDL_Window *start_cursor_test(const char *theme)
     AddGlobal(&wp_viewporter_interface, 1);
     AddSeat("seat0", SEAT_POINTER, 8);
     start_video();
-    window = create_window(320, 240, 0);
-    LockCompositor();
-    SetRequestHook(watch_cursor);
-    UnlockCompositor();
-    return window;
+    return create_watched_window();
 }
 
 /* The user moves the window to a display with another scale, or changes the scale of the display. */
@@ -981,6 +989,67 @@ static void change_animated_cursor_theme(void)
     stop_video();
 }
 
+static int seen_signals;
+
+static DBusHandlerResult count_signals(DBusConnection *connection, DBusMessage *message, void *data)
+{
+    if (dbus_message_is_signal(message, "org.freedesktop.portal.Settings", "SettingChanged")) {
+        ++seen_signals;
+    }
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+/* The application restarts the video subsystem, and keeps the event subsystem. */
+static void change_theme_after_video_restart(void)
+{
+    static const ThemeImage images[] = { { 24, 0, 1 }, { 24, 0, 2 } };
+    static const char *const themes[] = { "first", "second" };
+    static const char *const match = "type='signal',interface='org.freedesktop.portal.Settings'";
+    const Uint64 end = SDL_GetTicks() + 10000;
+    DBusConnection *connection;
+    bool connected;
+
+    create_theme(themes[0], &images[0], 1);
+    create_theme(themes[1], &images[1], 1);
+    start_settings_portal(themes[0]);
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    enter_window(start_cursor_test(NULL));
+    check_cursor(1, 24, 24);
+    LockCompositor();
+    SetRequestHook(NULL);
+    UnlockCompositor();
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
+    /* Without video, nothing in SDL handles the signal, so it gets to a filter that was added later */
+    connection = SDL_DBus_GetContext()->session_conn;
+    dbus_bus_add_match(connection, match, NULL);
+    REQUIRE(dbus_connection_add_filter(connection, count_signals, NULL, NULL));
+    dbus_connection_flush(connection);
+    change_theme_setting(themes[1]);
+    while (seen_signals == 0 && SDL_GetTicks() < end) {
+        SDL_PumpEvents();
+        SDL_Delay(1);
+    }
+    CHECK_INT(seen_signals, 1);
+    dbus_connection_remove_filter(connection, count_signals, NULL);
+    dbus_bus_remove_match(connection, match, NULL);
+
+    do {
+        SDL_Delay(1);
+        LockCompositor();
+        connected = (CountObjects("wl_compositor") > 0);
+        UnlockCompositor();
+    } while (connected);
+    start_video();
+    enter_window(create_watched_window());
+    check_cursor(2, 24, 24);
+    change_theme_setting(themes[0]);
+    wait_for_cursor(1);
+
+    StopTestService();
+    stop_video();
+}
+
 #endif /* HAVE_TEST_BUS */
 
 static const RegressionCase cases[] = {
@@ -996,6 +1065,7 @@ static const RegressionCase cases[] = {
 #ifdef HAVE_TEST_BUS
     { "change_cursor_theme", change_cursor_theme },
     { "change_animated_cursor_theme", change_animated_cursor_theme },
+    { "change_theme_after_video_restart", change_theme_after_video_restart },
 #endif
     { NULL, NULL }
 };

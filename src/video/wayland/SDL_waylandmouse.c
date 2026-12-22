@@ -128,6 +128,11 @@ static void ReloadCursorThemes(SDL_VideoData *vdata);
 #define CURSOR_SIGNAL_NAME "SettingChanged"
 #define CURSOR_SIZE_KEY    "cursor-size"
 #define CURSOR_THEME_KEY   "cursor-theme"
+#define CURSOR_SIGNAL_RULE                                 \
+    "type='signal', interface='" CURSOR_INTERFACE "',"     \
+    "member='" CURSOR_SIGNAL_NAME "', arg0='" CURSOR_NAMESPACE "'"
+
+static bool dbus_cursor_filter_added;
 
 static DBusMessage *ReadDBusProperty(SDL_DBusContext *dbus, const char *key)
 {
@@ -285,17 +290,23 @@ static void InitDBusCursorProperties(SDL_VideoData *vdata)
 
     // Only add the filter if at least one of the settings we want is present.
     if (add_filter) {
-        dbus->bus_add_match(dbus->session_conn,
-                            "type='signal', interface='" CURSOR_INTERFACE "',"
-                            "member='" CURSOR_SIGNAL_NAME "', arg0='" CURSOR_NAMESPACE "'",
-                            NULL);
-        dbus->connection_add_filter(dbus->session_conn, &DBusCursorMessageFilter, vdata, NULL);
+        dbus->bus_add_match(dbus->session_conn, CURSOR_SIGNAL_RULE, NULL);
+        dbus_cursor_filter_added = dbus->connection_add_filter(dbus->session_conn, &DBusCursorMessageFilter, vdata, NULL);
         dbus->connection_flush(dbus->session_conn);
     }
 }
 
-static void FinishDBusCursorProperties(void)
+static void FinishDBusCursorProperties(SDL_VideoData *vdata)
 {
+    if (dbus_cursor_filter_added) {
+        SDL_DBusContext *dbus = SDL_DBus_GetContext();
+        if (dbus) {
+            dbus->bus_remove_match(dbus->session_conn, CURSOR_SIGNAL_RULE, NULL);
+            dbus->connection_remove_filter(dbus->session_conn, &DBusCursorMessageFilter, vdata);
+        }
+        dbus_cursor_filter_added = false;
+    }
+
     SDL_free(dbus_cursor_theme);
     dbus_cursor_theme = NULL;
 }
@@ -1486,7 +1497,7 @@ void Wayland_FiniMouse(SDL_VideoData *data)
     FreeCursorThemes(data);
 
 #ifdef SDL_USE_LIBDBUS
-    FinishDBusCursorProperties();
+    FinishDBusCursorProperties(data);
 #endif
 }
 

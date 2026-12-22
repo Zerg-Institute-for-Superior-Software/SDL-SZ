@@ -23,6 +23,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HAVE_DBUS)
         set(dbus_cases
             change_cursor_theme
             change_animated_cursor_theme
+            change_theme_after_video_restart
         )
     endif()
 endif()
