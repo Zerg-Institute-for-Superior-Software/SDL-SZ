@@ -6715,6 +6715,10 @@ void SDL_DestroyGPURenderState(SDL_GPURenderState *state)
 
     FlushRenderCommandsIfGPURenderStateNeeded(state);
 
+    if (state->renderer->DestroyGPURenderState && !state->renderer->destroyed) {
+        state->renderer->DestroyGPURenderState(state->renderer, state);
+    }
+
     if (state->num_uniform_buffers > 0) {
         for (int i = 0; i < state->num_uniform_buffers; i++) {
             SDL_free(state->uniform_buffers[i].data);

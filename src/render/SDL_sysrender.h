@@ -280,6 +280,7 @@ struct SDL_Renderer
     SDL_Surface *(*RenderReadPixels)(SDL_Renderer *renderer, const SDL_Rect *rect);
     bool (*RenderPresent)(SDL_Renderer *renderer);
     void (*DestroyTexture)(SDL_Renderer *renderer, SDL_Texture *texture);
+    void (*DestroyGPURenderState)(SDL_Renderer *renderer, SDL_GPURenderState *state);
 
     void (*DestroyRenderer)(SDL_Renderer *renderer);
 

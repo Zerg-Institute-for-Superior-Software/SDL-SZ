@@ -57,6 +57,37 @@ void GPU_DestroyPipelineCache(GPU_PipelineCache *cache)
     SDL_DestroyHashTable(cache->table);
 }
 
+typedef struct FindRenderStateData
+{
+    const SDL_GPURenderState *state;
+    const void *key;
+} FindRenderStateData;
+
+static bool SDLCALL FindPipelineOfRenderState(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    FindRenderStateData *data = (FindRenderStateData *)userdata;
+    if (((const GPU_PipelineParameters *)key)->custom_state == data->state) {
+        data->key = key;
+        return false; // stop iterating
+    }
+    return true;
+}
+
+void GPU_RemovePipelinesOfRenderState(GPU_PipelineCache *cache, const SDL_GPURenderState *state)
+{
+    FindRenderStateData data;
+    data.state = state;
+
+    // The table can't be changed while iterating
+    do {
+        data.key = NULL;
+        SDL_IterateHashTable(cache->table, FindPipelineOfRenderState, &data);
+        if (data.key) {
+            SDL_RemoveFromHashTable(cache->table, data.key);
+        }
+    } while (data.key);
+}
+
 static SDL_GPUGraphicsPipeline *MakePipeline(SDL_GPUDevice *device, GPU_Shaders *shaders, const GPU_PipelineParameters *params)
 {
     SDL_GPUColorTargetDescription ad;

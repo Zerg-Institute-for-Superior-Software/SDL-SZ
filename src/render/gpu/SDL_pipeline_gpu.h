@@ -33,7 +33,7 @@ typedef struct GPU_PipelineParameters
     GPU_VertexShaderID vert_shader;
     SDL_GPUTextureFormat attachment_format;
     SDL_GPUPrimitiveType primitive_type;
-    SDL_GPUShader *custom_frag_shader;
+    const SDL_GPURenderState *custom_state; // not the shader, a new one can have the address of a released one
 } GPU_PipelineParameters;
 
 typedef struct GPU_PipelineCache
@@ -43,6 +43,7 @@ typedef struct GPU_PipelineCache
 
 extern bool GPU_InitPipelineCache(GPU_PipelineCache *cache, SDL_GPUDevice *device);
 extern void GPU_DestroyPipelineCache(GPU_PipelineCache *cache);
+extern void GPU_RemovePipelinesOfRenderState(GPU_PipelineCache *cache, const SDL_GPURenderState *state);
 extern SDL_GPUGraphicsPipeline *GPU_GetPipeline(GPU_PipelineCache *cache, GPU_Shaders *shaders, SDL_GPUDevice *device, const GPU_PipelineParameters *params);
 
 #endif // SDL_pipeline_gpu_h_

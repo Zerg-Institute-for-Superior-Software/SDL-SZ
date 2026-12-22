@@ -1169,7 +1169,7 @@ static void Draw(
     pipe_params.vert_shader = v_shader;
     pipe_params.frag_shader = f_shader;
     pipe_params.primitive_type = prim;
-    pipe_params.custom_frag_shader = custom_frag_shader;
+    pipe_params.custom_state = custom_state;
 
     if (data->state.render_target) {
         pipe_params.attachment_format = ((GPU_TextureData *)data->state.render_target->internal)->format;
@@ -1251,6 +1251,13 @@ static void Draw(
     SetViewportAndScissor(data);
 
     SDL_DrawGPUPrimitives(pass, num_verts, 1, 0, 0);
+}
+
+static void GPU_DestroyRenderState(SDL_Renderer *renderer, SDL_GPURenderState *state)
+{
+    GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+
+    GPU_RemovePipelinesOfRenderState(&data->pipeline_cache, state);
 }
 
 static void ReleaseVertexBuffer(GPU_RenderData *data)
@@ -1888,6 +1895,7 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
     renderer->RenderReadPixels = GPU_RenderReadPixels;
     renderer->RenderPresent = GPU_RenderPresent;
     renderer->DestroyTexture = GPU_DestroyTexture;
+    renderer->DestroyGPURenderState = GPU_DestroyRenderState;
     renderer->DestroyRenderer = GPU_DestroyRenderer;
     renderer->SetVSync = GPU_SetVSync;
 #ifdef SDL_PLATFORM_GDK
