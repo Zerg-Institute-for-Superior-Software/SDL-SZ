@@ -225,11 +225,89 @@ static void more_than_128_buttons(void)
     SDL_Quit();
 }
 
+/* Creates an effect of each type with these times, the parameters for DirectInput have to be the expected ones */
+static void CheckTimes(SDL_Haptic *haptic, Uint32 length, Uint16 delay, DWORD expected_duration, DWORD expected_delay)
+{
+    static Uint16 custom_data[2] = { 0x1000, 0x2000 };
+    static const Uint16 types[] = { SDL_HAPTIC_CONSTANT, SDL_HAPTIC_SINE, SDL_HAPTIC_SPRING, SDL_HAPTIC_RAMP, SDL_HAPTIC_CUSTOM };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        SDL_HapticEffect effect;
+        SDL_HapticEffectID id;
+
+        SDL_zero(effect);
+        effect.type = types[i];
+        effect.constant.direction.type = SDL_HAPTIC_CARTESIAN;
+        effect.constant.direction.dir[0] = 1;
+#define SET_TIMES(member)           \
+    effect.member.length = length;  \
+    effect.member.delay = delay
+        switch (types[i]) {
+        case SDL_HAPTIC_CONSTANT:
+            SET_TIMES(constant);
+            break;
+        case SDL_HAPTIC_SINE:
+            SET_TIMES(periodic);
+            break;
+        case SDL_HAPTIC_SPRING:
+            SET_TIMES(condition);
+            break;
+        case SDL_HAPTIC_RAMP:
+            SET_TIMES(ramp);
+            break;
+        default:
+            SET_TIMES(custom);
+            effect.custom.channels = 1;
+            effect.custom.samples = SDL_arraysize(custom_data);
+            effect.custom.data = custom_data;
+            break;
+        }
+#undef SET_TIMES
+        SDL_zero(fake_last_effect);
+        id = SDL_CreateHapticEffect(haptic, &effect);
+        REQUIRE(id >= 0);
+        if (fake_last_effect.dwDuration != expected_duration || fake_last_effect.dwStartDelay != expected_delay) {
+            printf("effect type 0x%x, length %u: duration %u instead of %u, start delay %u instead of %u\n", types[i], (unsigned int)length,
+                   (unsigned int)fake_last_effect.dwDuration, (unsigned int)expected_duration,
+                   (unsigned int)fake_last_effect.dwStartDelay, (unsigned int)expected_delay);
+            CHECK(!"the times of the effect are right");
+        }
+        SDL_DestroyHapticEffect(haptic, id);
+    }
+}
+
+static void effect_duration(void)
+{
+    SDL_Joystick *joystick;
+    SDL_Haptic *haptic;
+
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    joystick = OpenWheel();
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL);
+
+    /* DirectInput has microseconds */
+    CheckTimes(haptic, 0, 0, 0, 0);
+    CheckTimes(haptic, 1000, 50, 1000000, 50000);
+    CheckTimes(haptic, 4294967, 0xFFFF, 4294967000u, 65535000);
+    CheckTimes(haptic, SDL_HAPTIC_INFINITY, 0, INFINITE, 0);
+
+    /* These don't fit, and get the longest duration there is */
+    CheckTimes(haptic, 4294968, 0, 4294967000u, 0);
+    CheckTimes(haptic, SDL_HAPTIC_INFINITY - 1, 0, 4294967000u, 0);
+
+    SDL_CloseHaptic(haptic);
+    SDL_CloseJoystick(joystick);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "open_haptic_next_to_hidapi", open_haptic_next_to_hidapi },
     { "effects_are_released", effects_are_released },
     { "more_than_two_sliders", more_than_two_sliders },
     { "more_than_128_buttons", more_than_128_buttons },
+    { "effect_duration", effect_duration },
     { NULL, NULL }
 };
 
