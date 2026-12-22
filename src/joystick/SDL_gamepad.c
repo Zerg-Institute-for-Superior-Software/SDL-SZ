@@ -2763,6 +2763,13 @@ bool SDL_ReloadGamepadMappings(void)
     SDL_QuitGamepadMappings();
     SDL_InitGamepadMappings();
 
+    // Create the automatic mappings again, and remember which joysticks are gamepads for when they are removed
+    if (s_mappingChangeTracker && s_mappingChangeTracker->joysticks) {
+        for (int i = 0; s_mappingChangeTracker->joysticks[i]; ++i) {
+            SDL_IsGamepad(s_mappingChangeTracker->joysticks[i]);
+        }
+    }
+
     PopMappingChangeTracking();
 
     SDL_UnlockJoysticks();

@@ -928,6 +928,108 @@ static int SDLCALL joystick_testAutomaticMappingAllocationFailure(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    int added;
+    int removed;
+    int remapped;
+} GamepadEvents;
+
+/* Update the joysticks and take all gamepad events from the queue, only those of this device are counted */
+static void GetGamepadEvents(SDL_JoystickID device_id, GamepadEvents *events)
+{
+    SDL_Event event;
+
+    SDL_zerop(events);
+    SDL_UpdateJoysticks();
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_GAMEPAD_AXIS_MOTION, SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED) == 1) {
+        switch (event.type) {
+        case SDL_EVENT_GAMEPAD_ADDED:
+            events->added += (event.gdevice.which == device_id);
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            events->removed += (event.gdevice.which == device_id);
+            break;
+        case SDL_EVENT_GAMEPAD_REMAPPED:
+            events->remapped += (event.gdevice.which == device_id);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/**
+ * Resetting the mapping database only removes the gamepads that have no mapping afterwards.
+ *
+ * \sa SDL_ReloadGamepadMappings
+ */
+static int SDLCALL joystick_testReloadMappingsEvents(void *arg)
+{
+    static const struct
+    {
+        const char *desc;
+        SDL_JoystickType type;
+        const char *mapping;
+        bool in_hint; /* The mapping comes from a hint, so it's loaded again */
+        bool open;
+        bool stays;
+    } devices[] = {
+        { "gamepad with an automatic mapping", SDL_JOYSTICK_TYPE_GAMEPAD, NULL, false, false, true },
+        { "open gamepad with an automatic mapping", SDL_JOYSTICK_TYPE_GAMEPAD, NULL, false, true, true },
+        { "gamepad with a mapping from a hint", SDL_JOYSTICK_TYPE_FLIGHT_STICK, "Hint,a:b0,b:b1,", true, false, true },
+        { "open gamepad with a mapping from a hint", SDL_JOYSTICK_TYPE_FLIGHT_STICK, "Hint,a:b0,b:b1,", true, true, true },
+        { "gamepad with an added mapping", SDL_JOYSTICK_TYPE_THROTTLE, "Added,a:b0,b:b1,", false, false, false },
+        { "open gamepad with an added mapping", SDL_JOYSTICK_TYPE_THROTTLE, "Added,a:b0,b:b1,", false, true, false }
+    };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(devices); ++i) {
+        SDL_JoystickID device_id;
+        SDL_Gamepad *gamepad = NULL;
+        GamepadEvents events;
+
+        if (devices[i].mapping) {
+            char guid[33], mapping[128];
+
+            device_id = AttachVirtualDevice(devices[i].type);
+            SDL_GUIDToString(SDL_GetJoystickGUIDForID(device_id), guid, sizeof(guid));
+            SDL_DetachVirtualJoystick(device_id);
+            SDL_snprintf(mapping, sizeof(mapping), "%s,%s", guid, devices[i].mapping);
+            if (devices[i].in_hint) {
+                SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG, mapping);
+                SDL_ReloadGamepadMappings();
+            } else {
+                SDL_AddGamepadMapping(mapping);
+            }
+        }
+
+        device_id = AttachVirtualDevice(devices[i].type);
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.added == 1, "Attaching a %s: %d SDL_EVENT_GAMEPAD_ADDED (expected 1)", devices[i].desc, events.added);
+        if (devices[i].open) {
+            gamepad = SDL_OpenGamepad(device_id);
+            SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad()");
+        }
+
+        SDLTest_AssertCheck(SDL_ReloadGamepadMappings(), "SDL_ReloadGamepadMappings()");
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.removed == (devices[i].stays ? 0 : 1), "Reloading the mappings with a %s: %d SDL_EVENT_GAMEPAD_REMOVED (expected %d)",
+                            devices[i].desc, events.removed, devices[i].stays ? 0 : 1);
+        SDLTest_AssertCheck(events.added == 0, "Reloading the mappings with a %s: %d SDL_EVENT_GAMEPAD_ADDED (expected 0)", devices[i].desc, events.added);
+
+        /* Don't ask if it is a gamepad before this, SDL has to know it already */
+        SDL_DetachVirtualJoystick(device_id);
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.removed == (devices[i].stays ? 1 : 0), "Detaching a %s: %d SDL_EVENT_GAMEPAD_REMOVED (expected %d)",
+                            devices[i].desc, events.removed, devices[i].stays ? 1 : 0);
+        SDL_CloseGamepad(gamepad);
+        SDL_ResetHint(SDL_HINT_GAMECONTROLLERCONFIG);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -968,6 +1070,9 @@ static const SDLTest_TestCaseReference joystickTestMappingAllocationFailure = {
 static const SDLTest_TestCaseReference joystickTestAutomaticMappingAllocationFailure = {
     joystick_testAutomaticMappingAllocationFailure, "joystick_testAutomaticMappingAllocationFailure", "Test connecting gamepads without enough memory", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestReloadMappingsEvents = {
+    joystick_testReloadMappingsEvents, "joystick_testReloadMappingsEvents", "Test the gamepad events after resetting the mappings", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -983,6 +1088,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestMappingLongElement,
     &joystickTestMappingAllocationFailure,
     &joystickTestAutomaticMappingAllocationFailure,
+    &joystickTestReloadMappingsEvents,
     NULL
 };
 
