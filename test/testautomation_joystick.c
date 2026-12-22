@@ -936,6 +936,8 @@ typedef struct
     int down[SDL_GAMEPAD_BUTTON_COUNT];
     int up[SDL_GAMEPAD_BUTTON_COUNT];
     int buttons; /* All button events */
+    int moved[SDL_GAMEPAD_AXIS_COUNT];
+    Sint16 position[SDL_GAMEPAD_AXIS_COUNT]; /* The value in the last event */
 } GamepadEvents;
 
 /* Update the joysticks and take all gamepad events from the queue, only those of this device are counted */
@@ -955,6 +957,12 @@ static void GetGamepadEvents(SDL_JoystickID device_id, GamepadEvents *events)
             break;
         case SDL_EVENT_GAMEPAD_REMAPPED:
             events->remapped += (event.gdevice.which == device_id);
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            if (event.gaxis.which == device_id && event.gaxis.axis < SDL_GAMEPAD_AXIS_COUNT) {
+                ++events->moved[event.gaxis.axis];
+                events->position[event.gaxis.axis] = event.gaxis.value;
+            }
             break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -1233,6 +1241,63 @@ static int SDLCALL joystick_testButtonFromAxis(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * The events of outputs that are bound to several directions of a hat match the state of the gamepad.
+ */
+static int SDLCALL joystick_testOutputsFromHat(void *arg)
+{
+    static const char *mappings[] = {
+        "*,Hat,a:b0,x:h0.1,x:h0.2,-lefty:h0.1,+leftx:h0.2,+lefty:h0.4,-leftx:h0.8,",
+        "*,Reversed hat,a:b0,-leftx:h0.8,+lefty:h0.4,+leftx:h0.2,-lefty:h0.1,x:h0.2,x:h0.1,"
+    };
+    static const Uint8 hats[] = {
+        SDL_HAT_LEFT, SDL_HAT_RIGHT, SDL_HAT_LEFT, SDL_HAT_CENTERED,
+        SDL_HAT_UP, SDL_HAT_RIGHTUP, SDL_HAT_RIGHT, SDL_HAT_RIGHTDOWN, SDL_HAT_DOWN, SDL_HAT_LEFTDOWN, SDL_HAT_LEFT, SDL_HAT_LEFTUP, SDL_HAT_CENTERED,
+        SDL_HAT_LEFTUP, SDL_HAT_RIGHTDOWN, SDL_HAT_LEFTUP, SDL_HAT_CENTERED
+    };
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(mappings); ++i) {
+        SDL_JoystickID device_id = 0;
+        SDL_Gamepad *gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678, mappings[i], &device_id);
+        Sint16 leftx = 0, lefty = 0;
+        bool pressed = false;
+
+        SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with mapping %s", mappings[i]);
+        for (j = 0; gamepad && j < (int)SDL_arraysize(hats); ++j) {
+            const Sint16 expected_leftx = (hats[j] & SDL_HAT_RIGHT) ? 32767 : (hats[j] & SDL_HAT_LEFT) ? -32768 : 0;
+            const Sint16 expected_lefty = (hats[j] & SDL_HAT_DOWN) ? 32767 : (hats[j] & SDL_HAT_UP) ? -32768 : 0;
+            const bool expected_pressed = (hats[j] & (SDL_HAT_UP | SDL_HAT_RIGHT)) != 0;
+            GamepadEvents events;
+
+            SDL_SetJoystickVirtualHat(SDL_GetGamepadJoystick(gamepad), 0, hats[j]);
+            GetGamepadEvents(device_id, &events);
+            if (events.moved[SDL_GAMEPAD_AXIS_LEFTX]) {
+                leftx = events.position[SDL_GAMEPAD_AXIS_LEFTX];
+            }
+            if (events.moved[SDL_GAMEPAD_AXIS_LEFTY]) {
+                lefty = events.position[SDL_GAMEPAD_AXIS_LEFTY];
+            }
+            SDLTest_AssertCheck(leftx == expected_leftx && lefty == expected_lefty, "Hat 0x%x, last axis events: %d,%d (expected %d,%d)",
+                                hats[j], leftx, lefty, expected_leftx, expected_lefty);
+            SDLTest_AssertCheck(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX) == expected_leftx && SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY) == expected_lefty,
+                                "Hat 0x%x, SDL_GetGamepadAxis() should have the same values", hats[j]);
+
+            if (expected_pressed) {
+                SDLTest_AssertCheck(events.up[SDL_GAMEPAD_BUTTON_WEST] == 0 && (pressed || events.down[SDL_GAMEPAD_BUTTON_WEST] == 1),
+                                    "Hat 0x%x, button \"x\" is held: %d down and %d up events", hats[j], events.down[SDL_GAMEPAD_BUTTON_WEST], events.up[SDL_GAMEPAD_BUTTON_WEST]);
+            } else {
+                SDLTest_AssertCheck(events.down[SDL_GAMEPAD_BUTTON_WEST] == 0 && (!pressed || events.up[SDL_GAMEPAD_BUTTON_WEST] > 0),
+                                    "Hat 0x%x, button \"x\" is not held: %d down and %d up events", hats[j], events.down[SDL_GAMEPAD_BUTTON_WEST], events.up[SDL_GAMEPAD_BUTTON_WEST]);
+            }
+            pressed = expected_pressed;
+        }
+        CloseVirtualGamepad(gamepad, device_id);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1285,6 +1350,9 @@ static const SDLTest_TestCaseReference joystickTestIsGamepadWithUnusedID = {
 static const SDLTest_TestCaseReference joystickTestButtonFromAxis = {
     joystick_testButtonFromAxis, "joystick_testButtonFromAxis", "Test the events of gamepad buttons that are bound to an axis", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestOutputsFromHat = {
+    joystick_testOutputsFromHat, "joystick_testOutputsFromHat", "Test the events of gamepad axes and buttons that are bound to a hat", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1304,6 +1372,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestAddDefaultMapping,
     &joystickTestIsGamepadWithUnusedID,
     &joystickTestButtonFromAxis,
+    &joystickTestOutputsFromHat,
     NULL
 };
 

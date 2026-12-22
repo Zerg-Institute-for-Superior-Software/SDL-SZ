@@ -247,9 +247,10 @@ static bool HasSameOutput(SDL_GamepadBinding *a, SDL_GamepadBinding *b)
 
 static void ResetOutput(Uint64 timestamp, SDL_Gamepad *gamepad, SDL_GamepadBinding *bind)
 {
+    // Another binding with the same output can still be active
     if (bind->output_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
-        SDL_SendGamepadAxis(timestamp, gamepad, bind->output.axis.axis, 0);
-    } else {
+        SDL_SendGamepadAxis(timestamp, gamepad, bind->output.axis.axis, SDL_GetGamepadAxis(gamepad, bind->output.axis.axis));
+    } else if (!SDL_GetGamepadButton(gamepad, bind->output.button)) {
         SDL_SendGamepadButton(timestamp, gamepad, bind->output.button, false);
     }
 }
