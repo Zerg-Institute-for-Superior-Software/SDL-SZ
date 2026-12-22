@@ -306,7 +306,7 @@ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, 
                 WIN_SetError("Error reading from datastream");
                 break;
             }
-            return 0;  // !!! FIXME: this should return the bytes read from any readahead we finished out before this (the `iodata->left > 0` code above). In that case, fail on the next read.
+            return total_read;  // there may be data from the read-ahead buffer. The next read will fail then.
         } else if (bytes == 0) {
             *status = SDL_IO_STATUS_EOF;
         }
@@ -330,7 +330,7 @@ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, 
                 WIN_SetError("Error reading from datastream");
                 break;
             }
-            return 0;  // !!! FIXME: this should return the bytes read from any readahead we finished out before this (the `iodata->left > 0` code above). In that case, fail on the next read.
+            return total_read;  // there may be data from the read-ahead buffer. The next read will fail then.
         } else if (bytes == 0) {
             *status = SDL_IO_STATUS_EOF;
         }

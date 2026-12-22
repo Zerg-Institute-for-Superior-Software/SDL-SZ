@@ -109,6 +109,44 @@ static void pipe_small_writes(void)
     }
 }
 
+static void pipe_record_reads(void)
+{
+    static const size_t last_sizes[] = { 16, 2000 };
+    Uint8 data[100];
+    Uint8 buffer[2100];
+    int i;
+
+    FillPattern(data, sizeof(data));
+    for (i = 0; i < SDL_arraysize(last_sizes); ++i) {
+        HANDLE write_end;
+        SDL_IOStream *io = OpenPipe("rb", &write_end);
+        DWORD written = 0;
+
+        printf("the last read asks for %d bytes\n", (int)last_sizes[i]);
+        REQUIRE(WriteFile(write_end, data, 40, &written, NULL) && written == 40);
+        CHECK_INT(SDL_ReadIO(io, buffer, 16), 16);
+        CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_READY);
+        CHECK_INT(SDL_ReadIO(io, buffer + 16, 16), 16);
+        CHECK_INT(SDL_ReadIO(io, buffer + 32, last_sizes[i]), 8);
+        CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_NOT_READY);
+        CHECK(SDL_memcmp(buffer, data, 40) == 0);
+        CHECK_INT(SDL_ReadIO(io, buffer, 16), 0);
+        CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_NOT_READY);
+
+        /* The rest comes in later, and then the other end closes the pipe */
+        REQUIRE(WriteFile(write_end, data + 40, 60, &written, NULL) && written == 60);
+        CloseHandle(write_end);
+        CHECK_INT(SDL_ReadIO(io, buffer + 40, 50), 50);
+        CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_READY);
+        CHECK_INT(SDL_ReadIO(io, buffer + 90, last_sizes[i]), 10);
+        CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_EOF);
+        CHECK(SDL_memcmp(buffer + 40, data + 40, 60) == 0);
+        CHECK_INT(SDL_ReadIO(io, buffer, 16), 0);
+        CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_EOF);
+        CHECK(SDL_CloseIO(io));
+    }
+}
+
 static void disk_short_writes(void)
 {
     static Uint8 data[5000];
@@ -156,6 +194,7 @@ static void disk_short_writes(void)
 
 static const RegressionCase cases[] = {
     { "pipe_small_writes", pipe_small_writes },
+    { "pipe_record_reads", pipe_record_reads },
     { "disk_short_writes", disk_short_writes },
     { NULL, NULL }
 };

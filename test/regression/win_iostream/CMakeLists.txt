@@ -3,6 +3,7 @@ if(WIN32)
         SOURCES regress_win_iostream.c
         CASES
             pipe_small_writes
+            pipe_record_reads
             disk_short_writes
     )
 endif()
