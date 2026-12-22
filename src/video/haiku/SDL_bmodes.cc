@@ -278,7 +278,7 @@ bool HAIKU_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL
 
     // FIXME: Is the first option always going to be the right one?
     uint32 c = 0, i;
-    display_mode *bmode_list;
+    display_mode *bmode_list = NULL;
     bscreen.GetModeList(&bmode_list, &c);
     for (i = 0; i < c; ++i) {
         if (    bmode_list[i].space == bmode->space &&
@@ -289,11 +289,11 @@ bool HAIKU_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL
         }
     }
 
-    if (bscreen.SetMode(bmode) != B_OK) {
+    const status_t status = bscreen.SetMode(bmode);
+    free(bmode_list); // This should NOT be SDL_free()
+    if (status != B_OK) {
         return SDL_SetError("Bad video mode");
     }
-
-    free(bmode_list); // This should NOT be SDL_free()
 
 #ifdef SDL_VIDEO_OPENGL
     /* FIXME: Is there some way to reboot the OpenGL context?  This doesn't

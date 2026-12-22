@@ -800,6 +800,9 @@ struct FakeScreen
     std::vector<display_mode> modes;
     display_mode current;
     std::vector<display_mode> set_modes; /* The parameter of every call of SetMode() */
+    std::vector<void *> mode_lists;      /* The results of GetModeList() that weren't released yet */
+    bool fail_get_mode_list;
+    bool fail_set_mode;
 };
 
 extern FakeScreen fake_screen;
@@ -820,17 +823,24 @@ class BScreen
     status_t GetModeList(display_mode **list, uint32 *count)
     {
         const size_t size = fake_screen.modes.size() * sizeof(display_mode);
+        if (fake_screen.fail_get_mode_list) {
+            return B_ERROR;
+        }
         *list = (display_mode *)malloc(size);
         if (!*list) {
             return B_ERROR;
         }
         memcpy(*list, &fake_screen.modes[0], size);
+        fake_screen.mode_lists.push_back(*list);
         *count = (uint32)fake_screen.modes.size();
         return B_OK;
     }
     status_t SetMode(display_mode *mode)
     {
         fake_screen.set_modes.push_back(*mode);
+        if (fake_screen.fail_set_mode) {
+            return B_ERROR;
+        }
         for (size_t i = 0; i < fake_screen.modes.size(); ++i) {
             if (memcmp(&fake_screen.modes[i], mode, sizeof(*mode)) == 0) {
                 fake_screen.current = *mode;

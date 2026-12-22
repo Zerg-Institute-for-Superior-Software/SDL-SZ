@@ -57,6 +57,7 @@ if(SDL_DUMMYVIDEO)
             "${SDL3_SOURCE_DIR}/src/video/haiku/SDL_bwindow.cc"
         CASES
             exclusive_fullscreen
+            mode_errors
             clipboard_text
             minimum_size
             message_box_buttons

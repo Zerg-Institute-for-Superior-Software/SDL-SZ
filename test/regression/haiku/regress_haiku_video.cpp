@@ -57,8 +57,18 @@ static std::vector<void *> released_lists;
 
 void FreeModeList(void *list)
 {
-    memset(list, 0xA5, fake_screen.modes.size() * sizeof(display_mode));
-    released_lists.push_back(list);
+    if (list) {
+        std::vector<void *> &lists = fake_screen.mode_lists;
+        std::vector<void *>::iterator i = lists.begin();
+
+        while (i != lists.end() && *i != list) {
+            ++i;
+        }
+        REQUIRE(i != lists.end());
+        lists.erase(i);
+        memset(list, 0xA5, fake_screen.modes.size() * sizeof(display_mode));
+        released_lists.push_back(list);
+    }
 }
 
 static bool Test_VideoInit(SDL_VideoDevice *_this)
@@ -183,6 +193,37 @@ static void test_exclusive_fullscreen(void)
     CHECK_INT(fake_screen.set_modes[1].virtual_width, 1920);
     CHECK_INT(fake_screen.set_modes[1].virtual_height, 1080);
     CHECK_INT(fake_screen.current.virtual_width, 1920);
+
+    SDL_DestroyWindow(window);
+    quit_video();
+}
+
+/* Setting a mode works without the list of the system, and releases the list if it fails. */
+static void test_mode_errors(void)
+{
+    SDL_DisplayMode mode;
+    SDL_Window *window;
+
+    init_video();
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), 1280, 720, 0.0f, false, &mode));
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK_INT(fake_screen.mode_lists.size(), 0);
+
+    fake_screen.fail_set_mode = true;
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK(!fake_screen.set_modes.empty());
+    CHECK_INT(fake_screen.current.virtual_width, 1920);
+    CHECK_INT(fake_screen.mode_lists.size(), 0);
+    fake_screen.fail_set_mode = false;
+
+    fake_screen.fail_get_mode_list = true;
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(fake_screen.current.virtual_width, 1280);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK_INT(fake_screen.current.virtual_width, 1920);
+    CHECK_INT(fake_screen.mode_lists.size(), 0);
 
     SDL_DestroyWindow(window);
     quit_video();
@@ -316,6 +357,7 @@ static void test_message_box_buttons(void)
 
 static const RegressionCase cases[] = {
     { "exclusive_fullscreen", test_exclusive_fullscreen },
+    { "mode_errors", test_mode_errors },
     { "clipboard_text", test_clipboard_text },
     { "minimum_size", test_minimum_size },
     { "message_box_buttons", test_message_box_buttons },
