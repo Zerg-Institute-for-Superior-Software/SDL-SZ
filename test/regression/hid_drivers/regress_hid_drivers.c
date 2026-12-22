@@ -513,6 +513,58 @@ static void ps5_empty_gyro_calibration(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static Uint8 sinput_features;
+
+static void AnswerSInput(const Uint8 *data, int size)
+{
+    /* Reports every 1000 us, 8 g, 2000 degrees per second, and which buttons there are */
+    Uint8 answer[64] = { 0x02, 0x02, 1, 0, 0, 0, SDL_GAMEPAD_TYPE_STANDARD, 0, 0xe8, 0x03, 8, 0, 0xd0, 0x07, 0xff, 0x0f, 0x07 };
+
+    if (size >= 2 && data[0] == 0x03 && data[1] == 0x02) {
+        answer[4] = sinput_features;
+        FakeHid_QueuePacket(answer, sizeof(answer));
+    }
+}
+
+static void sinput_single_analog_trigger(void)
+{
+    /* Two sticks or only the left one, with the right, the left or both analog triggers */
+    static const Uint8 features[] = { 0xb0, 0x70, 0xf0, 0x90, 0x50, 0xd0 };
+    int i, pressed;
+
+    FakeHid_Plug(0x2e8a, 0x10c6, 0, 0, 0);
+    FakeHid_SetWriteHook(AnswerSInput);
+
+    for (i = 0; i < (int)SDL_arraysize(features); ++i) {
+        SDL_Joystick *joystick;
+        int num_axes;
+
+        sinput_features = features[i];
+        InitJoysticks();
+        joystick = OpenJoystick();
+        num_axes = SDL_GetNumJoystickAxes(joystick);
+        CHECK_INT(num_axes, (features[i] & 0x20) ? 6 : 4);
+
+        /* The axes of the triggers come after the ones of the sticks */
+        for (pressed = 0; pressed < 4; ++pressed) {
+            const bool left = (pressed & 1) != 0;
+            const bool right = (pressed & 2) != 0;
+            Uint8 report[64] = { 0x01 };
+
+            report[15] = left ? 0xff : 0x00;
+            report[16] = left ? 0x7f : 0x80;
+            report[17] = right ? 0xff : 0x00;
+            report[18] = right ? 0x7f : 0x80;
+            SendReport(report, sizeof(report));
+            CHECK_INT(SDL_GetJoystickAxis(joystick, num_axes - 3), 0);
+            CHECK_INT(SDL_GetJoystickAxis(joystick, num_axes - 2), (left && (features[i] & 0x40)) ? 32767 : -32768);
+            CHECK_INT(SDL_GetJoystickAxis(joystick, num_axes - 1), (right && (features[i] & 0x80)) ? 32767 : -32768);
+        }
+        SDL_CloseJoystick(joystick);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -523,6 +575,7 @@ static const RegressionCase cases[] = {
     { "gamesir_first_report", gamesir_first_report },
     { "ps4_empty_calibration", ps4_empty_calibration },
     { "ps5_empty_gyro_calibration", ps5_empty_gyro_calibration },
+    { "sinput_single_analog_trigger", sinput_single_analog_trigger },
     { NULL, NULL }
 };
 

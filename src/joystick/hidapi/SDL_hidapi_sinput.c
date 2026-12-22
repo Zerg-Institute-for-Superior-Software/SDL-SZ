@@ -908,18 +908,21 @@ static void HIDAPI_DriverSInput_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
         ++axis_idx;
     }
 
-    // Left Analog Trigger
-    axis = SDL_MIN_SINT16; // Reset axis value for trigger
-    if (ctx->left_analog_trigger_supported) {
-        axis = EXTRACTSINT16(data, SINPUT_REPORT_IDX_LEFT_TRIGGER);
+    // Both analog trigger axes exist if one of the triggers is supported
+    if (ctx->left_analog_trigger_supported || ctx->right_analog_trigger_supported) {
+        // Left Analog Trigger
+        axis = SDL_MIN_SINT16; // Reset axis value for trigger
+        if (ctx->left_analog_trigger_supported) {
+            axis = EXTRACTSINT16(data, SINPUT_REPORT_IDX_LEFT_TRIGGER);
+        }
         SDL_SendJoystickAxis(timestamp, joystick, axis_idx, axis);
         ++axis_idx;
-    }
 
-    // Right Analog Trigger
-    axis = SDL_MIN_SINT16; // Reset axis value for trigger
-    if (ctx->right_analog_trigger_supported) {
-        axis = EXTRACTSINT16(data, SINPUT_REPORT_IDX_RIGHT_TRIGGER);
+        // Right Analog Trigger
+        axis = SDL_MIN_SINT16; // Reset axis value for trigger
+        if (ctx->right_analog_trigger_supported) {
+            axis = EXTRACTSINT16(data, SINPUT_REPORT_IDX_RIGHT_TRIGGER);
+        }
         SDL_SendJoystickAxis(timestamp, joystick, axis_idx, axis);
     }
 
