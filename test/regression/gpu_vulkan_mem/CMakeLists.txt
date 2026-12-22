@@ -12,4 +12,5 @@ add_sdl_regression_test(gpu_vulkan_mem
         copy_buffer_to_texture
         mipmaps
         cycled_blit
+        blit_during_defragmentation
 )

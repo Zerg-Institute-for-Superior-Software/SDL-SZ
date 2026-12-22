@@ -1209,6 +1209,64 @@ static void cycled_blit(void)
     DestroyDevice(device);
 }
 
+/* A blit doesn't get lost if its textures would be moved before the command buffer with the blit is submitted */
+static void blit_during_defragmentation(void)
+{
+    static const SDL_GPULoadOp load_ops[] = { SDL_GPU_LOADOP_LOAD, SDL_GPU_LOADOP_CLEAR, SDL_GPU_LOADOP_DONT_CARE };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(load_ops); ++i) {
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUTexture *source, *destination, *other;
+        const FakeObject *source_image, *destination_image;
+        SDL_GPUCommandBuffer *command_buffer;
+        SmallBuffers small_buffers;
+
+        SDL_zero(small_buffers);
+        AddBlock(device, &small_buffers, MEBIBYTE);
+        source = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        source_image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+        destination = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        destination_image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+        other = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        REQUIRE(source_image->bound_memory == small_buffers.block && destination_image->bound_memory == small_buffers.block);
+        LeaveGapsInBlock(device, &small_buffers);
+
+        num_blits = 0;
+        command_buffer = AcquireCommandBuffer(device);
+        BlitTexture(command_buffer, source, destination, load_ops[i], false);
+        CHECK_INT(num_blits, 1);
+        CHECK(blits[0].source == source_image && blits[0].destination == destination_image);
+
+        /* Another command buffer is submitted first */
+        AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+        SubmitEmptyCommandBuffer(device);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+
+        /* The textures are still the ones that the blit has used */
+        command_buffer = AcquireCommandBuffer(device);
+        BlitTexture(command_buffer, source, other, SDL_GPU_LOADOP_DONT_CARE, false);
+        BlitTexture(command_buffer, destination, other, SDL_GPU_LOADOP_DONT_CARE, false);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        CHECK_INT(num_blits, 3);
+        CHECK(blits[1].source == source_image);
+        CHECK(blits[2].source == destination_image);
+
+        /* Now they can be moved */
+        CHECK(SDL_WaitForGPUIdle(device));
+        SubmitEmptyCommandBuffer(device);
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK(!ObjectExists(VK_OBJECT_TYPE_IMAGE, source_image));
+        CHECK(!ObjectExists(VK_OBJECT_TYPE_IMAGE, destination_image));
+
+        SDL_ReleaseGPUTexture(device, source);
+        SDL_ReleaseGPUTexture(device, destination);
+        SDL_ReleaseGPUTexture(device, other);
+        ReleaseSmallBuffers(device, &small_buffers);
+        DestroyDevice(device);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1220,6 +1278,7 @@ static const RegressionCase cases[] = {
     { "copy_buffer_to_texture", copy_buffer_to_texture },
     { "mipmaps", mipmaps },
     { "cycled_blit", cycled_blit },
+    { "blit_during_defragmentation", blit_during_defragmentation },
     { NULL, NULL }
 };
 
