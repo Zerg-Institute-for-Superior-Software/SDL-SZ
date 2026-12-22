@@ -271,7 +271,10 @@ static void ShutdownThreadpool(void)
 static Sint64 generic_asyncio_size(void *userdata)
 {
     GenericAsyncIOData *data = (GenericAsyncIOData *) userdata;
-    return SDL_GetIOSize(data->io);
+    SDL_LockMutex(data->lock);  // this might seek, so it can't run while a task uses the stream.
+    const Sint64 retval = SDL_GetIOSize(data->io);
+    SDL_UnlockMutex(data->lock);
+    return retval;
 }
 
 static bool generic_asyncio_io(void *userdata, SDL_AsyncIOTask *task)
