@@ -15,5 +15,6 @@ if(SDL_HIDAPI_JOYSTICK)
             fade_envelope
             ramp
             ramp_envelope
+            phase_shift
     )
 endif()

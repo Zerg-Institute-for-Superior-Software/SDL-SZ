@@ -390,7 +390,7 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
         }
         state->direction_gain = get_direction_gain(effect_direction);
         if (effect_is_periodic(effect)) {
-            state->phase_adj = effect->periodic.phase * 360 / effect->periodic.period;
+            state->phase_adj = effect->periodic.phase / 100;
         }
         if (get_effect_replay_length(effect)) {
             state->stop_at = state->play_at + get_effect_replay_length(effect);
@@ -427,7 +427,7 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
         if (effect_is_periodic(effect)) {
             phase_time = time_diff(now, state->updated_at);
             state->phase = (phase_time % effect->periodic.period) * 360 / effect->periodic.period;
-            state->phase += state->phase_adj % 360;
+            state->phase = (state->phase + state->phase_adj) % 360;
         }
     }
 }

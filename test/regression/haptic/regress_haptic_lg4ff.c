@@ -521,6 +521,65 @@ static void ramp_envelope(void)
     CloseWheel();
 }
 
+static const SDL_HapticEffectType waves[] = {
+    SDL_HAPTIC_SINE, SDL_HAPTIC_SQUARE, SDL_HAPTIC_TRIANGLE, SDL_HAPTIC_SAWTOOTHUP, SDL_HAPTIC_SAWTOOTHDOWN
+};
+
+/* Measures a wave with a period of a second at 8 times that aren't close to a jump */
+static void GetWave(SDL_HapticEffectType type, Sint16 magnitude, Uint16 phase, int wave[8])
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int i;
+
+    InitPeriodic(&effect, type, magnitude, 1000);
+    effect.periodic.phase = phase;
+    id = StartEffect(&effect, 1);
+    for (i = 0; i < 8; ++i) {
+        wave[i] = GetForceAt(50 + i * 125);
+    }
+    StopEffect(id);
+}
+
+static void phase_shift(void)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int wave[8], shifted_wave[8];
+    int i, j, eighths;
+
+    OpenWheel();
+
+    /* 9000 displaces a wave by 25% of its period */
+    for (i = 0; i < SDL_arraysize(waves); ++i) {
+        GetWave(waves[i], 0x4000, 0, wave);
+        for (eighths = 1; eighths <= 8; eighths *= 2) {
+            GetWave(waves[i], 0x4000, (Uint16)(eighths * 4500), shifted_wave);
+            for (j = 0; j < 8; ++j) {
+                CHECK_INT(shifted_wave[j], wave[(j + eighths) % 8]);
+            }
+        }
+    }
+
+    InitPeriodic(&effect, SDL_HAPTIC_SINE, 0x4000, 800);
+    effect.periodic.phase = 9000;
+    id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(0, 0x4000);
+    CHECK_FORCE_AT(200, 0);
+    CHECK_FORCE_AT(400, -0x4000);
+    CHECK_FORCE_AT(600, 0);
+
+    /* The wave goes on where it is if the effect changes */
+    effect.periodic.magnitude = 0x2000;
+    CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+    CHECK_FORCE_AT(800, 0x2000);
+    CHECK_FORCE_AT(1000, 0);
+    CHECK_FORCE_AT(1200, -0x2000);
+    StopEffect(id);
+
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -529,6 +588,7 @@ static const RegressionCase cases[] = {
     { "fade_envelope", fade_envelope },
     { "ramp", ramp },
     { "ramp_envelope", ramp_envelope },
+    { "phase_shift", phase_shift },
     { NULL, NULL }
 };
 
