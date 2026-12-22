@@ -6,4 +6,5 @@ add_sdl_regression_test(gpu_vulkan_no_alloca
     DEFINITIONS SDL_DISABLE_ALLOCA
     CASES
         failed_wait_for_fences
+        xr_swapchain_formats
 )

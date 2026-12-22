@@ -15,6 +15,7 @@
 
 #include "regression.h"
 
+#include "fake_openxr.h"
 #include "fake_vulkan.h"
 
 /* An allocator that remembers what was allocated and freed */
@@ -161,8 +162,83 @@ static void failed_wait_for_fences(void)
     SDL_Quit();
 }
 
+#ifdef HAVE_GPU_OPENXR
+
+static XrInstance xr_instance;
+static XrSystemId xr_system;
+
+static SDL_GPUDevice *CreateXRDevice(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUDevice *device;
+
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_ENABLE_BOOLEAN, true);
+    SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_INSTANCE_POINTER, &xr_instance);
+    SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_SYSTEM_ID_POINTER, &xr_system);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    return device;
+}
+
+static void xr_swapchain_formats(void)
+{
+    static const int64_t runtime_formats[] = { VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R4G4_UNORM_PACK8, VK_FORMAT_R8G8B8A8_UNORM };
+    static const SDL_GPUTextureFormat expected[] = { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM };
+    const XrSession session = (XrSession)(uintptr_t)&fake_xr;
+    SDL_GPUDevice *device;
+    SDL_GPUTextureFormat *formats;
+    int i, count = 0;
+
+    FakeVulkan_Init();
+    SDL_memcpy(fake_xr.swapchain_formats, runtime_formats, sizeof(runtime_formats));
+    fake_xr.num_swapchain_formats = SDL_arraysize(runtime_formats);
+    device = CreateXRDevice();
+    REQUIRE(device != NULL);
+
+    StartTracking();
+    formats = SDL_GetGPUXRSwapchainFormats(device, session, &count);
+    CHECK_INT(StopTracking(), 1); /* the result */
+    REQUIRE(formats != NULL);
+    CHECK_INT(count, SDL_arraysize(expected));
+    for (i = 0; i < SDL_arraysize(expected); ++i) {
+        CHECK_INT(formats[i], expected[i]);
+    }
+    CHECK_INT(formats[i], SDL_GPU_TEXTUREFORMAT_INVALID);
+    SDL_free(formats);
+
+    /* None that SDL supports */
+    fake_xr.swapchain_formats[0] = VK_FORMAT_R4G4_UNORM_PACK8;
+    fake_xr.num_swapchain_formats = 1;
+    CHECK(SDL_GetGPUXRSwapchainFormats(device, session, &count) == NULL); /* the memory for the error message stays */
+    StartTracking();
+    CHECK(SDL_GetGPUXRSwapchainFormats(device, session, &count) == NULL);
+    CHECK_INT(StopTracking(), 0);
+
+    fake.failing_function = "xrEnumerateSwapchainFormats";
+    StartTracking();
+    CHECK(SDL_GetGPUXRSwapchainFormats(device, session, &count) == NULL);
+    CHECK_INT(StopTracking(), 0);
+
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+#else
+
+static void xr_swapchain_formats(void)
+{
+    SKIP("SDL was built without OpenXR");
+}
+
+#endif /* HAVE_GPU_OPENXR */
+
 static const RegressionCase cases[] = {
     { "failed_wait_for_fences", failed_wait_for_fences },
+    { "xr_swapchain_formats", xr_swapchain_formats },
     { NULL, NULL }
 };
 
