@@ -18,4 +18,5 @@ add_sdl_regression_test(gpu_d3d12_device
         new_descriptor_heap_in_render_pass
         new_descriptor_heap_in_compute_pass
         vertex_buffer_descriptions_in_any_order
+        destroy_device_with_window_claimed_twice
 )

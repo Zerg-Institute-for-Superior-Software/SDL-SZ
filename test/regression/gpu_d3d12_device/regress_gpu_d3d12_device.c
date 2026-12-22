@@ -1681,6 +1681,44 @@ static void vertex_buffer_descriptions_in_any_order(void)
     DestroyDevice(device);
 }
 
+/* A window may be claimed several times by one device, for example by a program and by its renderer. */
+static void destroy_device_with_window_claimed_twice(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUDevice *other_device = CreateDevice();
+    SDL_Window *window = SDL_CreateWindow("", 64, 64, SDL_WINDOW_HIDDEN);
+    HWND hwnd;
+
+    /* The dummy video driver has no window that can be used for a swapchain. This one is never shown. */
+    REQUIRE(window != NULL);
+    hwnd = CreateWindow(TEXT("STATIC"), TEXT(""), WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    REQUIRE(hwnd != NULL);
+    REQUIRE(SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, hwnd));
+
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+        SKIP(SDL_GetError());
+    }
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+
+    /* It is claimed until the device has released it as often. */
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CHECK(!SDL_ClaimWindowForGPUDevice(other_device, window));
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CHECK(SDL_ClaimWindowForGPUDevice(other_device, window));
+    SDL_ReleaseWindowFromGPUDevice(other_device, window);
+
+    /* A device that is destroyed releases it completely. */
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    SDL_DestroyGPUDevice(device);
+    CHECK(SDL_ClaimWindowForGPUDevice(other_device, window));
+    SDL_ReleaseWindowFromGPUDevice(other_device, window);
+
+    SDL_DestroyWindow(window);
+    DestroyWindow(hwnd);
+    DestroyDevice(other_device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -1695,6 +1733,7 @@ static const RegressionCase cases[] = {
     { "new_descriptor_heap_in_render_pass", new_descriptor_heap_in_render_pass },
     { "new_descriptor_heap_in_compute_pass", new_descriptor_heap_in_compute_pass },
     { "vertex_buffer_descriptions_in_any_order", vertex_buffer_descriptions_in_any_order },
+    { "destroy_device_with_window_claimed_twice", destroy_device_with_window_claimed_twice },
     { NULL, NULL }
 };
 

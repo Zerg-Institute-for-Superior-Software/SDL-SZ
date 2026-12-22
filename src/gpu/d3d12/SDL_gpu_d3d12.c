@@ -1874,6 +1874,7 @@ static void D3D12_DestroyDevice(SDL_GPUDevice *device)
 
     // Release window data
     for (Sint32 i = renderer->claimedWindowCount - 1; i >= 0; i -= 1) {
+        renderer->claimedWindows[i]->refcount = 1; // release it even if it was claimed several times
         D3D12_ReleaseWindow((SDL_GPURenderer *)renderer, renderer->claimedWindows[i]->window);
     }
 
