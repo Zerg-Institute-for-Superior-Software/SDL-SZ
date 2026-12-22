@@ -9,4 +9,5 @@ add_sdl_regression_test(string_scan
         leading_decimal_point
         large_float
         double_size
+        width_includes_prefix
 )

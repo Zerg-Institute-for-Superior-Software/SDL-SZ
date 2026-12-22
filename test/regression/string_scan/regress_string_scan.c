@@ -433,6 +433,69 @@ static void double_size(void)
     CHECK_FLOAT("the next float", small_numbers[1], 99.0);
 }
 
+static void width_includes_prefix(void)
+{
+    static const char *formats[] = {
+        "%1d", "%1i", "%1u", "%1x", "%1X", "%1o", "%1hhd", "%1hd", "%1ld", "%1lu", "%1lld", "%1llu", "%1zd", "%1zu"
+    };
+    long long number;
+    int a = -1, b = -1;
+    char c = '~';
+    size_t i;
+
+    /* A sign alone is not a number */
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        number = 99;
+        CHECK_INT(scan("-4", formats[i], &number), 0);
+        CHECK_INT(scan("+4", formats[i], &number), 0);
+        CHECK_INT(number, 99);
+    }
+
+    CHECK_INT(scan("-42", "%1d%d", &a, &b), 0);
+    CHECK_INT(a, -1);
+    CHECK_INT(b, -1);
+    CHECK_INT(scan("-42", "%2d%d", &a, &b), 2);
+    CHECK_INT(a, -4);
+    CHECK_INT(b, 2);
+    CHECK_INT(scan("-42", "%3d", &a), 1);
+    CHECK_INT(a, -42);
+
+    /* Neither is a prefix */
+    a = b = -1;
+    CHECK_INT(scan("0x7f", "%2x%x", &a, &b), 0);
+    CHECK_INT(scan("-0x7f", "%3x%x", &a, &b), 0);
+    CHECK_INT(a, -1);
+    CHECK_INT(b, -1);
+    CHECK_INT(scan("0x7f", "%3x%x", &a, &b), 2);
+    CHECK_INT(a, 7);
+    CHECK_INT(b, 15);
+    CHECK_INT(scan("-0x7f", "%4i%x", &a, &b), 2);
+    CHECK_INT(a, -7);
+    CHECK_INT(b, 15);
+    CHECK_INT(scan("0x7f", "%x", &a), 1);
+    CHECK_INT(a, 127);
+
+    /* The prefix doesn't fit, so this is only the zero */
+    CHECK_INT(scan("0x7f", "%1x%c", &a, &c), 2);
+    CHECK_INT(a, 0);
+    CHECK_INT(c, 'x');
+    CHECK_INT(scan("-0x7f", "%2i%c", &a, &c), 2);
+    CHECK_INT(a, 0);
+    CHECK_INT(c, 'x');
+
+    /* The prefix needs a digit, with and without a width. For SDL_strtol() the zero is a number. */
+    a = -1;
+    CHECK_INT(scan("0xg", "%x", &a), 0);
+    CHECK_INT(scan("0xg", "%3x", &a), 0);
+    CHECK_INT(a, -1);
+    {
+        const char *text = "0xg";
+        char *end;
+        CHECK_INT(SDL_strtol(text, &end, 16), 0);
+        CHECK_INT(end - text, 1);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -442,6 +505,7 @@ static const RegressionCase cases[] = {
     { "leading_decimal_point", leading_decimal_point },
     { "large_float", large_float },
     { "double_size", double_size },
+    { "width_includes_prefix", width_includes_prefix },
     { NULL, NULL }
 };
 

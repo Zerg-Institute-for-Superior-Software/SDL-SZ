@@ -347,6 +347,9 @@ static size_t UTF8_GetTrailingBytes(unsigned char c)
 /**
  * Parses an unsigned long long and returns the unsigned value and sign bit.
  *
+ * `count` is the maximum number of characters for sscanf(), or 0 for strtol()
+ * and similar functions.
+ *
  * Positive values are clamped to ULLONG_MAX.
  * The result `value == 0 && negative` indicates negative overflow
  * and might need to be handled differently depending on whether a
@@ -370,7 +373,8 @@ static size_t SDL_ScanUnsignedLongLongInternal(const char *text, int count, int 
             negative = *text == '-';
             ++text;
         }
-        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X') &&
+            (count == 0 || (text - text_start) + 2 <= count)) {
             text += 2;
             radix = 16;
         } else if (radix == 0 && *text == '0' && (text[1] >= '0' && text[1] <= '9')) {
@@ -379,7 +383,7 @@ static size_t SDL_ScanUnsignedLongLongInternal(const char *text, int count, int 
             radix = 10;
         }
         number_start = text;
-        do {
+        while (count == 0 || (text - text_start) < count) {
             unsigned long long digit;
             if (*text >= '0' && *text < '0' + SDL_min(radix, 10)) {
                 digit = *text - '0';
@@ -405,10 +409,10 @@ static size_t SDL_ScanUnsignedLongLongInternal(const char *text, int count, int 
                 }
             }
             ++text;
-        } while (count == 0 || (text - text_start) != count);
+        }
     }
     if (text == number_start) {
-        if (radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
+        if (count == 0 && radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
             // the string was "0x"; consume the '0' but not the 'x'
             --text;
         } else {
@@ -438,6 +442,9 @@ SDL_COMPILE_TIME_ASSERT(wchar_t_int, sizeof(wchar_t) <= sizeof(int));
 /**
  * Parses an unsigned long long and returns the unsigned value and sign bit.
  *
+ * `count` is the maximum number of characters for sscanf(), or 0 for strtol()
+ * and similar functions.
+ *
  * Positive values are clamped to ULLONG_MAX.
  * The result `value == 0 && negative` indicates negative overflow
  * and might need to be handled differently depending on whether a
@@ -461,7 +468,8 @@ static size_t SDL_ScanUnsignedLongLongInternalW(const wchar_t *text, int count, 
             negative = *text == '-';
             ++text;
         }
-        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X') &&
+            (count == 0 || (text - text_start) + 2 <= count)) {
             text += 2;
             radix = 16;
         } else if (radix == 0 && *text == '0' && (text[1] >= '0' && text[1] <= '9')) {
@@ -470,7 +478,7 @@ static size_t SDL_ScanUnsignedLongLongInternalW(const wchar_t *text, int count, 
             radix = 10;
         }
         number_start = text;
-        do {
+        while (count == 0 || (text - text_start) < count) {
             unsigned long long digit;
             if (*text >= '0' && *text < '0' + SDL_min(radix, 10)) {
                 digit = *text - '0';
@@ -496,10 +504,10 @@ static size_t SDL_ScanUnsignedLongLongInternalW(const wchar_t *text, int count, 
                 }
             }
             ++text;
-        } while (count == 0 || (text - text_start) != count);
+        }
     }
     if (text == number_start) {
-        if (radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
+        if (count == 0 && radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
             // the string was "0x"; consume the '0' but not the 'x'
             --text;
         } else {
@@ -1640,6 +1648,9 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
 
             while (SDL_isspace((unsigned char)*text)) {
                 ++text;
+            }
+            if (!count) {
+                count = SDL_MAX_SINT32;
             }
 
             // FIXME: implement more of the format specifiers
