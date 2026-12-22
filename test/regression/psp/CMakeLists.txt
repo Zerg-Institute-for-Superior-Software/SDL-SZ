@@ -3,6 +3,14 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     return()
 endif()
 
+if(SDL_FILESYSTEM_UNIX)
+    # The PSP has the same functions for files
+    add_sdl_regression_test(psp/filesystem
+        SOURCES regress_psp_filesystem.c
+        CASES pref_path
+    )
+endif()
+
 if(SDL_RENDER AND SDL_DUMMYVIDEO)
     # The renderer is linked before the static library, so SDL_render.c isn't taken from there
     add_sdl_regression_test(psp/render

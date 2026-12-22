@@ -27,7 +27,6 @@
 
 #include "../SDL_sysfilesystem.h"
 
-#include <sys/stat.h>
 #include <unistd.h>
 
 char *SDL_SYS_GetBasePath(void)
@@ -63,11 +62,19 @@ char *SDL_SYS_GetPrefPath(const char *org, const char *app)
     result = (char *)SDL_malloc(len);
     if (result) {
         if (*org) {
+            // The base path exists, so only this parent can be missing
+            SDL_snprintf(result, len, "%s%s", base, org);
+            SDL_CreateDirectory(result);
+
             SDL_snprintf(result, len, "%s%s/%s/", base, org, app);
         } else {
             SDL_snprintf(result, len, "%s%s/", base, app);
         }
-        mkdir(result, 0755);
+
+        if (!SDL_CreateDirectory(result)) {
+            SDL_free(result);
+            result = NULL;
+        }
     }
 
     return result;
