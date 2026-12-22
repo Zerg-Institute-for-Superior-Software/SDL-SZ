@@ -2566,6 +2566,61 @@ static int SDLCALL surface_testSaveBMPImageSize(void *arg)
 }
 
 /**
+ * Tests saving surfaces with 2 GB of pixels or more, and very wide ones
+ */
+static int SDLCALL surface_testSaveBMPHuge(void *arg)
+{
+    /* All sizes in a BMP file have 32 bits, so 4 GB is too much */
+    static const struct {
+        int width;
+        int height;
+        bool saved;
+    } surfaces[] = {
+        { 16384, 1024, true },
+        { 134217728, 1, true },
+        { 32768, 16384, true },
+        { 32768, 32767, true },
+        { 32768, 32768, false },
+    };
+    static Uint32 pixel;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(surfaces); ++i) {
+        const int width = surfaces[i].width;
+        const int height = surfaces[i].height;
+        const Sint64 image_size = (Sint64)width * height * 4;
+        DiscardStream data;
+        SDL_IOStream *stream;
+        SDL_Surface *surface;
+        bool result;
+
+        if ((Uint64)image_size > SDL_SIZE_MAX - (size_t)&pixel) {
+            SDLTest_Log("Skipping a %dx%d surface, it doesn't fit in the address space", width, height);
+            continue;
+        }
+
+        /* Neither saving this format nor the stream read the pixels, so the test doesn't need the memory for them */
+        surface = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_BGRA32, &pixel, width * 4);
+        SDLTest_AssertCheck(surface != NULL, "Verify %dx%d surface is not NULL", width, height);
+        if (surface == NULL) {
+            return TEST_ABORTED;
+        }
+
+        stream = OpenDiscardStream(&data);
+        result = SDL_SaveBMP_IO(surface, stream, true);
+        SDLTest_AssertCheck(result == surfaces[i].saved, "Verify result from SDL_SaveBMP_IO with a %dx%d surface, expected: %i, got: %i", width, height, surfaces[i].saved, result);
+        if (surfaces[i].saved) {
+            const Sint64 expected = 14 + 124 + image_size;
+            SDLTest_AssertCheck(data.size == expected, "Verify size of the file, expected: %" SDL_PRIs64 ", got: %" SDL_PRIs64, expected, data.size);
+        }
+
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -3642,6 +3697,10 @@ static const SDLTest_TestCaseReference surfaceTestSaveBMPImageSize = {
     surface_testSaveBMPImageSize, "surface_testSaveBMPImageSize", "Tests the size of the pixels in the header of a saved BMP file.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSaveBMPHuge = {
+    surface_testSaveBMPHuge, "surface_testSaveBMPHuge", "Tests saving surfaces with 2 GB of pixels or more.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3776,6 +3835,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSaveBMPCloseIO,
     &surfaceTestSaveBMPOpenError,
     &surfaceTestSaveBMPImageSize,
+    &surfaceTestSaveBMPHuge,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

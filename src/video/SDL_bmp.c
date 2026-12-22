@@ -736,7 +736,8 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
     Uint32 bV5Reserved = 0;
 
     if (SDL_LockSurface(state->intermediate_surface)) {
-        const size_t bw = (state->intermediate_surface->w * SDL_BITSPERPIXEL(state->intermediate_surface->format) + 7) / 8;
+        const size_t bw = (size_t)(((Uint64)state->intermediate_surface->w * SDL_BITSPERPIXEL(state->intermediate_surface->format) + 7) / 8);
+        const Uint64 image_size = (Uint64)state->intermediate_surface->h * ((bw + 3) & ~(size_t)3); // the rows are padded to 4 bytes
 
         locked = true;
 
@@ -766,7 +767,7 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         biPlanes = 1;
         biBitCount = state->intermediate_surface->fmt->bits_per_pixel;
         biCompression = BI_RGB;
-        biSizeImage = (Uint32)(state->intermediate_surface->h * ((bw + 3) & ~(size_t)3)); // the rows are padded to 4 bytes
+        biSizeImage = (Uint32)image_size;
         biXPelsPerMeter = 0;
         biYPelsPerMeter = 0;
         if (state->intermediate_surface->palette) {
@@ -859,7 +860,15 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         }
 
         // Write the bitmap offset
-        bfOffBits = (Uint32)(SDL_TellIO(dst) - fp_offset);
+        new_offset = SDL_TellIO(dst);
+        if (new_offset < 0) {
+            goto done;
+        }
+        bfOffBits = (Uint32)(new_offset - fp_offset);
+        if (bfOffBits + image_size > SDL_MAX_UINT32) {
+            SDL_SetError("Surface is too large for a BMP file");
+            goto done;
+        }
         if (SDL_SeekIO(dst, fp_offset + 10, SDL_IO_SEEK_SET) < 0) {
             goto done;
         }
@@ -871,7 +880,7 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         }
 
         // Write the bitmap image upside down
-        bits = (Uint8 *)state->intermediate_surface->pixels + (state->intermediate_surface->h * state->intermediate_surface->pitch);
+        bits = (Uint8 *)state->intermediate_surface->pixels + ((size_t)state->intermediate_surface->h * state->intermediate_surface->pitch);
         pad = ((bw % 4) ? (4 - (bw % 4)) : 0);
         while (bits > (Uint8 *)state->intermediate_surface->pixels) {
             bits -= state->intermediate_surface->pitch;
