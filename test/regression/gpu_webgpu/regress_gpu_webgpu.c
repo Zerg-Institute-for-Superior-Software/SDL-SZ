@@ -547,6 +547,135 @@ static void missing_timestamps(void)
     DestroyDevice(device);
 }
 
+/* Each timestamp is written to where it was asked for, and nothing else is */
+static void timestamps(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_GPUBuffer *buffer = CreateQueryBuffer(device, 8192);
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    int num_changed = 0;
+    int i;
+
+    ClearTargetWithTimestamps(cmd, target, buffer, 8, 16);
+    ComputeWithTimestamps(cmd, texture, pipeline, buffer, 40, 32);
+    ClearTargetWithTimestamps(cmd, target, buffer, 8000, 8184);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(GetQueryResult(buffer, 8), 1);
+    CHECK_INT(GetQueryResult(buffer, 16), 2);
+    CHECK_INT(GetQueryResult(buffer, 40), 3);
+    CHECK_INT(GetQueryResult(buffer, 32), 4);
+    CHECK_INT(GetQueryResult(buffer, 8000), 5);
+    CHECK_INT(GetQueryResult(buffer, 8184), 6);
+    for (i = 0; i < 8192; ++i) {
+        num_changed += (GetBufferData(buffer)[i] != 0xEE);
+    }
+    CHECK_INT(num_changed, 6 * 8);
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
+/* A pass with an occlusion query for each offset. The first one contains one draw, the second one two, and so on. */
+static void DrawWithQueries(SDL_GPUDevice *device, SDL_GPUBuffer *buffer, const Uint32 *offsets, int num_queries)
+{
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUGraphicsPipeline *pipeline = CreatePipeline(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPURenderPassInfo info;
+    SDL_GPURenderPass *pass;
+    int i, j;
+
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_zero(info);
+    info.color_target_infos = &target_info;
+    info.num_color_targets = 1;
+    info.occlusion_buffer = buffer;
+    pass = SDL_BeginGPURenderPass2(cmd, &info);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    for (i = 0; i < num_queries; ++i) {
+        SDL_BeginGPUOcclusionQuery(pass, SDL_GPU_OCCLUSION_QUERY_PRECISE, offsets[i]);
+        for (j = 0; j <= i; ++j) {
+            SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        }
+        SDL_EndGPUOcclusionQuery(pass, offsets[i]);
+    }
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, target);
+}
+
+static void occlusion_queries(void)
+{
+    static const Uint32 all_offsets[] = { 0, 8 };
+    static const Uint32 single_offset[] = { 16 };
+    static const Uint32 mixed_offsets[] = { 48, 8, 1016 };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *buffer;
+    int num_changed = 0;
+    int i;
+
+    /* the queries fill the buffer */
+    buffer = CreateQueryBuffer(device, 16);
+    DrawWithQueries(device, buffer, all_offsets, 2);
+    CHECK_INT(GetQueryResult(buffer, 0), 1);
+    CHECK_INT(GetQueryResult(buffer, 8), 2);
+    SDL_ReleaseGPUBuffer(device, buffer);
+
+    buffer = CreateQueryBuffer(device, 1024);
+    DrawWithQueries(device, buffer, single_offset, 1);
+    DrawWithQueries(device, buffer, mixed_offsets, 3);
+    DrawWithQueries(device, buffer, NULL, 0);
+    CHECK_INT(GetQueryResult(buffer, 16), 1);
+    CHECK_INT(GetQueryResult(buffer, 48), 1);
+    CHECK_INT(GetQueryResult(buffer, 8), 2);
+    CHECK_INT(GetQueryResult(buffer, 1016), 3);
+    for (i = 0; i < 1024; ++i) {
+        num_changed += (GetBufferData(buffer)[i] != 0xEE);
+    }
+    CHECK_INT(num_changed, 4 * 8);
+    SDL_ReleaseGPUBuffer(device, buffer);
+
+    DestroyDevice(device);
+}
+
+/* The extra queries are ignored */
+static void too_many_occlusion_queries(void)
+{
+    Uint32 offsets[MAX_OCCLUSION_QUERIES_PER_PASS + 8];
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *buffer = CreateQueryBuffer(device, sizeof(Uint64) * SDL_arraysize(offsets));
+    int i;
+
+    device->debug_mode = false;
+    for (i = 0; i < SDL_arraysize(offsets); ++i) {
+        offsets[i] = i * sizeof(Uint64);
+    }
+    DrawWithQueries(device, buffer, offsets, SDL_arraysize(offsets));
+    for (i = 0; i < SDL_arraysize(offsets); ++i) {
+        if (i < MAX_OCCLUSION_QUERIES_PER_PASS) {
+            CHECK_INT(GetQueryResult(buffer, offsets[i]), i + 1);
+        } else {
+            CHECK_INT(GetBufferData(buffer)[offsets[i]], 0xEE);
+        }
+    }
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    DestroyDevice(device);
+}
+
 /* Fills the transfer buffer with consecutive numbers */
 static void FillTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *buffer, Uint32 size, Uint8 first, bool cycle)
 {
@@ -1082,6 +1211,9 @@ static const RegressionCase cases[] = {
     { "compute_mip_level", compute_mip_level },
     { "compute_3d_mip_level", compute_3d_mip_level },
     { "missing_timestamps", missing_timestamps },
+    { "timestamps", timestamps },
+    { "occlusion_queries", occlusion_queries },
+    { "too_many_occlusion_queries", too_many_occlusion_queries },
     { NULL, NULL }
 };
 

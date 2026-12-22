@@ -21,4 +21,7 @@ add_sdl_regression_test(gpu_webgpu
         compute_mip_level
         compute_3d_mip_level
         missing_timestamps
+        timestamps
+        occlusion_queries
+        too_many_occlusion_queries
 )
