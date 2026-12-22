@@ -2503,6 +2503,69 @@ static int SDLCALL surface_testSaveBMPOpenError(void *arg)
 }
 
 /**
+ * Tests that the size of the pixels in the header of a saved BMP file matches the file
+ */
+static int SDLCALL surface_testSaveBMPImageSize(void *arg)
+{
+    /* The rows of a BMP file are padded to 4 bytes, no matter what the pitch of the surface is */
+    static const struct {
+        SDL_PixelFormat format;
+        int width;
+        int pitch;
+        Uint32 row_size;
+    } surfaces[] = {
+        { SDL_PIXELFORMAT_BGR24, 3, 9, 12 },
+        { SDL_PIXELFORMAT_BGR24, 3, 12, 12 },
+        { SDL_PIXELFORMAT_BGR24, 3, 768, 12 },
+        { SDL_PIXELFORMAT_BGRA32, 16, 64, 64 },
+        { SDL_PIXELFORMAT_BGRA32, 16, 1024, 64 },
+        { SDL_PIXELFORMAT_INDEX8, 5, 5, 8 },
+        { SDL_PIXELFORMAT_INDEX8, 5, 16, 8 },
+        { SDL_PIXELFORMAT_INDEX4MSB, 9, 5, 8 },
+    };
+    static Uint8 pixels[4 * 1024];
+    const int height = 4;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(surfaces); ++i) {
+        const char *name = SDL_GetPixelFormatName(surfaces[i].format);
+        const Uint32 expected = height * surfaces[i].row_size;
+        Uint32 pixel_offset = 0;
+        Uint32 image_size = 0;
+        Sint64 file_size;
+        SDL_IOStream *stream;
+        bool result;
+        SDL_Surface *surface = SDL_CreateSurfaceFrom(surfaces[i].width, height, surfaces[i].format, pixels, surfaces[i].pitch);
+        SDLTest_AssertCheck(surface != NULL, "Verify %s surface is not NULL", name);
+        if (surface == NULL) {
+            return TEST_ABORTED;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(surfaces[i].format)) {
+            SDL_CreateSurfacePalette(surface);
+        }
+
+        stream = SDL_IOFromDynamicMem();
+        result = SDL_SaveBMP_IO(surface, stream, false);
+        SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveBMP_IO, expected: true, got: %i", result);
+
+        file_size = SDL_GetIOSize(stream);
+        SDL_SeekIO(stream, 10, SDL_IO_SEEK_SET);
+        SDL_ReadU32LE(stream, &pixel_offset);
+        SDL_SeekIO(stream, 34, SDL_IO_SEEK_SET);
+        SDL_ReadU32LE(stream, &image_size);
+        SDL_CloseIO(stream);
+
+        SDLTest_AssertCheck(file_size == (Sint64)pixel_offset + expected, "Verify size of the file, expected: %" SDL_PRIu32 " + %" SDL_PRIu32 ", got: %" SDL_PRIs64, pixel_offset, expected, file_size);
+        SDLTest_AssertCheck(image_size == expected, "Verify biSizeImage of a %d pixel wide %s surface with pitch %d, expected: %" SDL_PRIu32 ", got: %" SDL_PRIu32,
+                            surfaces[i].width, name, surfaces[i].pitch, expected, image_size);
+
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -3575,6 +3638,10 @@ static const SDLTest_TestCaseReference surfaceTestSaveBMPOpenError = {
     surface_testSaveBMPOpenError, "surface_testSaveBMPOpenError", "Tests that SDL_SaveBMP does not leak memory if the file can not be opened.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSaveBMPImageSize = {
+    surface_testSaveBMPImageSize, "surface_testSaveBMPImageSize", "Tests the size of the pixels in the header of a saved BMP file.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3708,6 +3775,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSaveBMPWriteError,
     &surfaceTestSaveBMPCloseIO,
     &surfaceTestSaveBMPOpenError,
+    &surfaceTestSaveBMPImageSize,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

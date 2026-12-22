@@ -766,7 +766,7 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         biPlanes = 1;
         biBitCount = state->intermediate_surface->fmt->bits_per_pixel;
         biCompression = BI_RGB;
-        biSizeImage = state->intermediate_surface->h * state->intermediate_surface->pitch;
+        biSizeImage = (Uint32)(state->intermediate_surface->h * ((bw + 3) & ~(size_t)3)); // the rows are padded to 4 bytes
         biXPelsPerMeter = 0;
         biYPelsPerMeter = 0;
         if (state->intermediate_surface->palette) {
