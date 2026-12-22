@@ -50,6 +50,21 @@ typedef struct {
     const char *path;
 } SignalCallback;
 
+static bool IsValidUTF8(const char *str)
+{
+    size_t length = SDL_strlen(str);
+
+    while (length > 0) {
+        const char *start = str;
+        const Uint32 codepoint = SDL_StepUTF8(&str, &length);
+        // An invalid byte is reported as a replacement character, but that can also be part of the string.
+        if (codepoint > 0x10FFFF || (codepoint == SDL_INVALID_UNICODE_CODEPOINT && str == start + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void DBus_AppendStringOption(SDL_DBusContext *dbus, DBusMessageIter *options, const char *key, const char *value)
 {
     DBusMessageIter options_pair, options_value;
@@ -364,6 +379,13 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
 
         if (type == SDL_FILEDIALOG_SAVEFILE && location_name && stat(default_location, &statbuf) == 0) {
             save_file_existing = S_ISREG(statbuf.st_mode);
+        }
+
+        /* The name is sent as a string, and libdbus aborts if a string isn't UTF-8.
+         * File names can have any bytes, so open the dialog without a suggested name in this case.
+         */
+        if (location_name && !IsValidUTF8(location_name)) {
+            location_name = NULL;
         }
     }
 

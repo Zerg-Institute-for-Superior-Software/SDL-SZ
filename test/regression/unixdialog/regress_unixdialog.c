@@ -53,6 +53,24 @@ static void SDLCALL dialog_callback(void *userdata, const char *const *files, in
 /* The last dialog that the portal opened */
 static int portal_dialogs;
 static char request_path[128];
+static bool has_name;
+static char suggested_name[128];
+static char folder[128];
+static char existing_file[1024];
+
+static void copy_bytes(DBusMessageIter *iter, char *buffer, int size)
+{
+    DBusMessageIter bytes;
+    const char *data;
+    int length;
+
+    REQUIRE(dbus_message_iter_get_arg_type(iter) == DBUS_TYPE_ARRAY);
+    REQUIRE(dbus_message_iter_get_element_type(iter) == DBUS_TYPE_BYTE);
+    dbus_message_iter_recurse(iter, &bytes);
+    dbus_message_iter_get_fixed_array(&bytes, &data, &length);
+    REQUIRE(length <= size);
+    SDL_memcpy(buffer, data, length);
+}
 
 static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
 {
@@ -76,6 +94,19 @@ static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
         REQUIRE(FindDictValue(&options, "handle_token", &value));
         dbus_message_iter_get_basic(&value, &token);
         SDL_snprintf(request_path, sizeof(request_path), REQUEST_PREFIX "%s", token);
+        has_name = FindDictValue(&options, "current_name", &value);
+        if (has_name) {
+            const char *name;
+            dbus_message_iter_get_basic(&value, &name);
+            SDL_strlcpy(suggested_name, name, sizeof(suggested_name));
+        }
+        if (FindDictValue(&options, "current_folder", &value)) {
+            copy_bytes(&value, folder, sizeof(folder));
+        }
+        existing_file[0] = '\0';
+        if (FindDictValue(&options, "current_file", &value)) {
+            copy_bytes(&value, existing_file, sizeof(existing_file));
+        }
 
         reply = dbus_message_new_method_return(call);
         dbus_message_append_args(reply, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID);
@@ -174,8 +205,85 @@ static void portal_uris(void)
     stop();
 }
 
+/* File names can have any bytes, but strings of D-Bus have to be UTF-8 */
+static void portal_save_name(void)
+{
+    static const char *const valid[] = {
+        "new.txt",
+        "caf\xC3\xA9.txt",
+        "\xE2\x82\xAC \xEF\xBF\xBD \xF0\x9F\x98\x80",
+        "\xF4\x8F\xBF\xBF"
+    };
+    static const char *const invalid[] = {
+        "caf\xE9.txt",
+        "caf\xE9",
+        "\xE9\x80",
+        "\x80",
+        "\xC0\xAF",
+        "\xED\xA0\x80",
+        "\xF4\x90\x80\x80"
+    };
+    static const char *const uris[] = { "file:///nowhere/chosen", NULL };
+    char location[1024];
+    char *directory;
+    int i;
+
+    start();
+
+    /* Save a file under a new name that was opened before */
+    open_and_choose("file:///nowhere/caf%E9.txt", NULL);
+    REQUIRE(result.num_files == 1);
+    CHECK(SDL_strcmp(result.files[0], "/nowhere/caf\xE9.txt") == 0);
+    SDL_strlcpy(location, result.files[0], sizeof(location));
+    SDL_zero(result);
+    SDL_ShowSaveFileDialog(dialog_callback, NULL, NULL, NULL, 0, location);
+    choose_uris(uris);
+    CHECK_INT(result.count, 1);
+    CHECK_INT(result.num_files, 1);
+    CHECK(!has_name);
+    CHECK(SDL_strcmp(folder, "/nowhere") == 0);
+
+    for (i = 0; i < (int)SDL_arraysize(invalid); ++i) {
+        SDL_snprintf(location, sizeof(location), "/nowhere/%s", invalid[i]);
+        SDL_zero(result);
+        SDL_ShowSaveFileDialog(dialog_callback, NULL, NULL, NULL, 0, location);
+        choose_uris(uris);
+        CHECK_INT(result.num_files, 1);
+        CHECK(!has_name);
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(valid); ++i) {
+        SDL_snprintf(location, sizeof(location), "/no\xE9where/%s", valid[i]);
+        SDL_zero(result);
+        SDL_ShowSaveFileDialog(dialog_callback, NULL, NULL, NULL, 0, location);
+        choose_uris(uris);
+        CHECK_INT(result.num_files, 1);
+        CHECK(has_name);
+        CHECK(SDL_strcmp(suggested_name, valid[i]) == 0);
+        CHECK(SDL_strcmp(folder, "/no\xE9where") == 0);
+    }
+
+    CHECK_INT(portal_dialogs, 2 + SDL_arraysize(invalid) + SDL_arraysize(valid));
+
+    /* An existing file is still selected, because the portal gets its path as bytes */
+    directory = SDL_GetCurrentDirectory();
+    SDL_snprintf(location, sizeof(location), "%sregress_\xE9.txt", directory);
+    if (SDL_SaveFile(location, "x", 1)) {
+        SDL_zero(result);
+        SDL_ShowSaveFileDialog(dialog_callback, NULL, NULL, NULL, 0, location);
+        SDL_RemovePath(location);
+        choose_uris(uris);
+        CHECK_INT(result.num_files, 1);
+        CHECK(!has_name);
+        CHECK(SDL_strcmp(existing_file, location) == 0);
+    }
+    SDL_free(directory);
+    stop();
+}
+
 static const RegressionCase cases[] = {
     { "portal_uris", portal_uris },
+    { "portal_save_name", portal_save_name },
     { NULL, NULL }
 };
 
