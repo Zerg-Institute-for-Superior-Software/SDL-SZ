@@ -433,6 +433,38 @@ static void semaphores_after_device_lost(void)
     DestroyRenderer(renderer);
 }
 
+/* A texture from before the reset has no image any more */
+static void render_target_after_device_lost(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *old_target = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 16, 16);
+    SDL_Texture *target;
+
+    CHECK(SDL_SetRenderTarget(renderer, old_target));
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+    LoseDevice(renderer);
+
+    SDL_ClearError();
+    CHECK(!SDL_SetRenderTarget(renderer, old_target));
+    CHECK(SDL_strcmp(SDL_GetError(), "Texture is not currently available") == 0);
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+
+    /* A new texture works */
+    target = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 16, 16);
+    fake.num_draws = 0;
+    CHECK(SDL_SetRenderTarget(renderer, target));
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_FlushRenderer(renderer));
+    CHECK(GetTargetImage() == (Uint64)SDL_GetNumberProperty(SDL_GetTextureProperties(target), SDL_PROP_TEXTURE_VULKAN_TEXTURE_NUMBER, 0));
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+    DrawRect(renderer, target, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    CHECK_INT(fake.num_draws, 2);
+
+    DestroyRenderer(renderer);
+}
+
 /* Memory functions that count the blocks that aren't freed */
 static SDL_malloc_func original_malloc;
 static SDL_calloc_func original_calloc;
@@ -631,6 +663,7 @@ static const RegressionCase cases[] = {
     { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
     { "render_target_without_swapchain", render_target_without_swapchain },
     { "semaphores_after_device_lost", semaphores_after_device_lost },
+    { "render_target_after_device_lost", render_target_after_device_lost },
     { "renderer_memory", renderer_memory },
     { "out_of_memory_create", out_of_memory_create },
     { "out_of_memory_swapchain", out_of_memory_swapchain },

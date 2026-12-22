@@ -10,6 +10,7 @@ add_sdl_regression_test(render_vulkan
         lock_part_of_yuv_texture
         render_target_without_swapchain
         semaphores_after_device_lost
+        render_target_after_device_lost
         renderer_memory
         out_of_memory_create
         out_of_memory_swapchain

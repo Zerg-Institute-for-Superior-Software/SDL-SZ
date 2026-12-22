@@ -3891,6 +3891,10 @@ static bool VULKAN_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     if (texture) {
         textureData = (VULKAN_TextureData *)texture->internal;
 
+        if (!textureData) {
+            return SDL_SetError("Texture is not currently available");
+        }
+
         if (textureData->imageViews[0] == VK_NULL_HANDLE) {
             return SDL_SetError("specified texture is not a render target");
         }
