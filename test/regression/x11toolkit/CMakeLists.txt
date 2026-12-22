@@ -18,4 +18,5 @@ add_sdl_regression_test(x11toolkit
         thai_without_converter
         thai_between_latin
         closed_without_button
+        locale_after_failure
 )

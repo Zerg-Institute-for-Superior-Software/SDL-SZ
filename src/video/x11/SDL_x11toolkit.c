@@ -970,6 +970,17 @@ static bool X11Toolkit_ShouldFlipUI(void)
     return false;
 }
 
+static void X11Toolkit_RestoreLocale(SDL_ToolkitWindowX11 *data)
+{
+#if SDL_SET_LOCALE
+    if (data->origlocale && (data->mode == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG)) {
+        (void)setlocale(LC_ALL, data->origlocale);
+        SDL_free(data->origlocale);
+        data->origlocale = NULL;
+    }
+#endif
+}
+
 SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_ToolkitWindowX11 *tkparent, SDL_ToolkitWindowModeX11 mode, const SDL_MessageBoxColor *colorhints, bool create_new_display)
 {
     SDL_ToolkitWindowX11 *window;
@@ -977,7 +988,7 @@ SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_Tool
 #ifdef SDL_USE_LIBDBUS
     SDL_SystemTheme theme;
 #endif
-    #define ErrorFreeRetNull(x, y) SDL_SetError(x); SDL_free(y); return NULL
+    #define ErrorFreeRetNull(x, y) X11Toolkit_RestoreLocale(y); SDL_SetError(x); SDL_free(y); return NULL
     #define ErrorCloseFreeRetNull(x, y, z) X11_XCloseDisplay(z->display); SDL_SetError(x, y); SDL_free(z); return NULL
 
     if (!SDL_X11_LoadSymbols()) {
@@ -2312,12 +2323,7 @@ void X11Toolkit_DestroyWindow(SDL_ToolkitWindowX11 *data) {
         data->display = NULL;
     }
 
-#if SDL_SET_LOCALE
-    if (data->origlocale && (data->mode == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG)) {
-        (void)setlocale(LC_ALL, data->origlocale);
-        SDL_free(data->origlocale);
-    }
-#endif
+    X11Toolkit_RestoreLocale(data);
 
 #ifdef HAVE_FRIBIDI_H
     SDL_FriBidi_Destroy(data->fribidi);

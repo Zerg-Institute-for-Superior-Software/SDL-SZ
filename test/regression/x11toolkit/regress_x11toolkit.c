@@ -184,14 +184,19 @@ static int UserIfEvent(Display *display, XEvent *event, Bool (*predicate)(Displa
     return 0;
 }
 
+static void UseX11MessageBox(void)
+{
+    /* The box is only used if zenity can't be found */
+    SDL_setenv_unsafe("PATH", "/nonexistent", 1);
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11", SDL_HINT_OVERRIDE);
+}
+
 /* Must run first in every test that shows a box. Later calls can replace more of the X11_* functions. */
 static void NeedXServer(void)
 {
     Display *display;
 
-    /* The box is only used if zenity can't be found */
-    SDL_setenv_unsafe("PATH", "/nonexistent", 1);
-    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11", SDL_HINT_OVERRIDE);
+    UseX11MessageBox();
 
     if (!SDL_X11_LoadSymbols()) {
         SKIP("the X11 libraries are missing");
@@ -955,6 +960,41 @@ static void closed_without_button(void)
     CHECK_INT(button_id, -1);
 }
 
+static void locale_after_failure(void)
+{
+    static const char *const locales[] = { "C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8" };
+    const char *user_locale = NULL;
+    int i, blocks;
+
+    UseCountingAllocator();
+    UseX11MessageBox();
+    if (!SDL_X11_LoadSymbols()) {
+        SKIP("the X11 libraries are missing");
+    }
+
+    for (i = 0; i < SDL_arraysize(locales) && !user_locale; ++i) {
+        if (setlocale(LC_ALL, locales[i])) {
+            user_locale = locales[i];
+        }
+    }
+    if (!user_locale) {
+        SKIP("there is only the C locale");
+    }
+    SDL_setenv_unsafe("LC_ALL", user_locale, 1);
+    REQUIRE(setlocale(LC_ALL, "C") != NULL);
+
+    /* The box can't be shown without a display */
+    SDL_unsetenv_unsafe("DISPLAY");
+    CHECK(!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Test", "Message", NULL));
+    CHECK(strcmp(setlocale(LC_ALL, NULL), "C") == 0);
+
+    /* The first call also allocated things that stay, like the error message */
+    REQUIRE(setlocale(LC_ALL, "C") != NULL);
+    blocks = SDL_GetAtomicInt(&live_blocks);
+    CHECK(!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Test", "Message", NULL));
+    CHECK_INT(SDL_GetAtomicInt(&live_blocks), blocks);
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -969,6 +1009,7 @@ static const RegressionCase cases[] = {
     { "thai_without_converter", thai_without_converter },
     { "thai_between_latin", thai_between_latin },
     { "closed_without_button", closed_without_button },
+    { "locale_after_failure", locale_after_failure },
     { NULL, NULL }
 };
 
