@@ -1038,6 +1038,150 @@ static void no_uniform_buffer_for_pipeline(void)
     SDL_Quit();
 }
 
+static int allocations_left; /* until allocations fail, or a negative number if they don't */
+static bool allocations_recover; /* only one of them fails */
+static bool allocation_failed;
+
+static bool AllocationFails(void)
+{
+    if (allocations_left > 0) {
+        --allocations_left;
+    } else if (allocations_left == 0) {
+        if (allocations_recover) {
+            allocations_left = -1;
+        }
+        allocation_failed = true;
+        return true;
+    }
+    return false;
+}
+
+static void *SDLCALL FailingMalloc(size_t size)
+{
+    return AllocationFails() ? NULL : FilledMalloc(size);
+}
+
+static void *SDLCALL FailingCalloc(size_t count, size_t size)
+{
+    return AllocationFails() ? NULL : original_calloc(count, size);
+}
+
+static void *SDLCALL FailingRealloc(void *memory, size_t size)
+{
+    return AllocationFails() ? NULL : original_realloc(memory, size);
+}
+
+static void InstallFailingAllocator(void)
+{
+    allocations_left = -1;
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(FailingMalloc, FailingCalloc, FailingRealloc, original_free));
+}
+
+static void UninstallFailingAllocator(void)
+{
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+}
+
+/* Calls a function with one more successful allocation each time, until it doesn't run out of memory
+   anymore. First only one allocation fails, and then all the ones after it do too. */
+static void RunOutOfMemory(void (*function)(SDL_GPUDevice *device), SDL_GPUDevice *device)
+{
+    int recover, count;
+
+    for (recover = 1; recover >= 0; --recover) {
+        for (count = 0; count < 10000; ++count) {
+            allocation_failed = false;
+            allocations_recover = (recover != 0);
+            allocations_left = count;
+            function(device);
+            allocations_left = -1;
+            CHECK_INT(fake.num_errors, 0);
+            if (!allocation_failed) {
+                break;
+            }
+        }
+        CHECK(count > 0);
+        CHECK(!allocation_failed);
+    }
+}
+
+static void CreateBuffers(SDL_GPUDevice *device)
+{
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUTransferBufferCreateInfo transfer_info;
+    SDL_GPUBuffer *buffer, *large_buffer;
+    SDL_GPUTransferBuffer *transfer_buffer;
+    void *data = NULL;
+
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    info.size = 256;
+    buffer = SDL_CreateGPUBuffer(device, &info);
+    CHECK(buffer != NULL || allocation_failed);
+    info.size = 3 * 1024 * 1024; /* gets memory of its own */
+    large_buffer = SDL_CreateGPUBuffer(device, &info);
+    CHECK(large_buffer != NULL || allocation_failed);
+
+    SDL_zero(transfer_info);
+    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    transfer_info.size = 256;
+    transfer_buffer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+    CHECK(transfer_buffer != NULL || allocation_failed);
+    if (transfer_buffer) {
+        data = SDL_MapGPUTransferBuffer(device, transfer_buffer, false);
+        REQUIRE(data != NULL);
+        SDL_memset(data, 0, transfer_info.size);
+        SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+    }
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUBuffer(device, large_buffer);
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    CHECK(SDL_WaitForGPUIdle(device)); /* destroys them */
+}
+
+/* The allocations that fail can also be the ones for the memory that becomes free */
+static void DestroyBuffers(SDL_GPUDevice *device)
+{
+    const int count = allocations_left;
+    SDL_GPUBuffer *buffers[8];
+    int i;
+
+    allocations_left = -1;
+    for (i = 0; i < SDL_arraysize(buffers); ++i) {
+        buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX);
+        REQUIRE(buffers[i] != NULL);
+    }
+    for (i = 0; i < SDL_arraysize(buffers); i += 2) {
+        SDL_ReleaseGPUBuffer(device, buffers[i]);
+    }
+    allocations_left = count;
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    allocations_left = -1;
+    for (i = 1; i < SDL_arraysize(buffers); i += 2) {
+        SDL_ReleaseGPUBuffer(device, buffers[i]);
+    }
+    CHECK(SDL_WaitForGPUIdle(device));
+}
+
+static void out_of_memory_buffers(void)
+{
+    SDL_GPUDevice *device;
+
+    InstallFailingAllocator();
+    device = CreateDevice();
+    RunOutOfMemory(CreateBuffers, device);
+    RunOutOfMemory(DestroyBuffers, device);
+    CreateBuffers(device);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1054,6 +1198,7 @@ static const RegressionCase cases[] = {
     { "failed_uniform_buffers_of_device", failed_uniform_buffers_of_device },
     { "no_uniform_buffer_for_data", no_uniform_buffer_for_data },
     { "no_uniform_buffer_for_pipeline", no_uniform_buffer_for_pipeline },
+    { "out_of_memory_buffers", out_of_memory_buffers },
     { NULL, NULL }
 };
 

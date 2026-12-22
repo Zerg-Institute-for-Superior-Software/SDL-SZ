@@ -16,4 +16,5 @@ add_sdl_regression_test(gpu_vulkan_desc
         failed_uniform_buffers_of_device
         no_uniform_buffer_for_data
         no_uniform_buffer_for_pipeline
+        out_of_memory_buffers
 )

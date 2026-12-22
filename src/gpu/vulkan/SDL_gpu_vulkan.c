@@ -1426,12 +1426,16 @@ static void VULKAN_INTERNAL_MarkAllocationsForDefrag(
         for (allocationIndex = 0; allocationIndex < currentAllocator->allocationCount; allocationIndex += 1) {
             if (currentAllocator->allocations[allocationIndex]->availableForAllocation == 1) {
                 if (currentAllocator->allocations[allocationIndex]->freeRegionCount > 1) {
-                    EXPAND_ARRAY_IF_NEEDED(
-                        renderer->allocationsToDefrag,
-                        VulkanMemoryAllocation *,
-                        renderer->allocationsToDefragCount + 1,
-                        renderer->allocationsToDefragCapacity,
-                        renderer->allocationsToDefragCapacity * 2);
+                    if (renderer->allocationsToDefragCount == renderer->allocationsToDefragCapacity) {
+                        VulkanMemoryAllocation **allocationsToDefrag = SDL_realloc(
+                            renderer->allocationsToDefrag,
+                            sizeof(VulkanMemoryAllocation *) * renderer->allocationsToDefragCapacity * 2);
+                        if (!allocationsToDefrag) {
+                            return;
+                        }
+                        renderer->allocationsToDefrag = allocationsToDefrag;
+                        renderer->allocationsToDefragCapacity *= 2;
+                    }
 
                     renderer->allocationsToDefrag[renderer->allocationsToDefragCount] =
                         currentAllocator->allocations[allocationIndex];
@@ -1526,21 +1530,44 @@ static void VULKAN_INTERNAL_NewMemoryFreeRegion(
     }
 
     // region is not contiguous with another free region, make a new one
-    allocation->freeRegionCount += 1;
-    if (allocation->freeRegionCount > allocation->freeRegionCapacity) {
-        allocation->freeRegionCapacity *= 2;
-        allocation->freeRegions = SDL_realloc(
+    // If there is no memory for that, the region stays unused until the allocation is freed.
+    if (allocation->freeRegionCount + 1 > allocation->freeRegionCapacity) {
+        VulkanMemoryFreeRegion **freeRegions = SDL_realloc(
             allocation->freeRegions,
-            sizeof(VulkanMemoryFreeRegion *) * allocation->freeRegionCapacity);
+            sizeof(VulkanMemoryFreeRegion *) * allocation->freeRegionCapacity * 2);
+        if (!freeRegions) {
+            SDL_UnlockMutex(renderer->allocatorLock);
+            return;
+        }
+        allocation->freeRegions = freeRegions;
+        allocation->freeRegionCapacity *= 2;
+    }
+
+    if (allocation->availableForAllocation &&
+        allocation->allocator->sortedFreeRegionCount + 1 > allocation->allocator->sortedFreeRegionCapacity) {
+        VulkanMemoryFreeRegion **sortedFreeRegions = SDL_realloc(
+            allocation->allocator->sortedFreeRegions,
+            sizeof(VulkanMemoryFreeRegion *) * allocation->allocator->sortedFreeRegionCapacity * 2);
+        if (!sortedFreeRegions) {
+            SDL_UnlockMutex(renderer->allocatorLock);
+            return;
+        }
+        allocation->allocator->sortedFreeRegions = sortedFreeRegions;
+        allocation->allocator->sortedFreeRegionCapacity *= 2;
     }
 
     newFreeRegion = SDL_malloc(sizeof(VulkanMemoryFreeRegion));
+    if (!newFreeRegion) {
+        SDL_UnlockMutex(renderer->allocatorLock);
+        return;
+    }
     newFreeRegion->offset = offset;
     newFreeRegion->size = size;
     newFreeRegion->allocation = allocation;
 
     allocation->freeSpace += size;
 
+    allocation->freeRegionCount += 1;
     allocation->freeRegions[allocation->freeRegionCount - 1] = newFreeRegion;
     newFreeRegion->allocationIndex = allocation->freeRegionCount - 1;
 
@@ -1552,13 +1579,6 @@ static void VULKAN_INTERNAL_NewMemoryFreeRegion(
             }
 
             insertionIndex += 1;
-        }
-
-        if (allocation->allocator->sortedFreeRegionCount + 1 > allocation->allocator->sortedFreeRegionCapacity) {
-            allocation->allocator->sortedFreeRegionCapacity *= 2;
-            allocation->allocator->sortedFreeRegions = SDL_realloc(
-                allocation->allocator->sortedFreeRegions,
-                sizeof(VulkanMemoryFreeRegion *) * allocation->allocator->sortedFreeRegionCapacity);
         }
 
         // perform insertion sort
@@ -1591,13 +1611,22 @@ static VulkanMemoryUsedRegion *VULKAN_INTERNAL_NewMemoryUsedRegion(
     SDL_LockMutex(renderer->allocatorLock);
 
     if (allocation->usedRegionCount == allocation->usedRegionCapacity) {
-        allocation->usedRegionCapacity *= 2;
-        allocation->usedRegions = SDL_realloc(
+        VulkanMemoryUsedRegion **usedRegions = SDL_realloc(
             allocation->usedRegions,
-            allocation->usedRegionCapacity * sizeof(VulkanMemoryUsedRegion *));
+            allocation->usedRegionCapacity * 2 * sizeof(VulkanMemoryUsedRegion *));
+        if (!usedRegions) {
+            SDL_UnlockMutex(renderer->allocatorLock);
+            return NULL;
+        }
+        allocation->usedRegions = usedRegions;
+        allocation->usedRegionCapacity *= 2;
     }
 
     memoryUsedRegion = SDL_malloc(sizeof(VulkanMemoryUsedRegion));
+    if (!memoryUsedRegion) {
+        SDL_UnlockMutex(renderer->allocatorLock);
+        return NULL;
+    }
     memoryUsedRegion->allocation = allocation;
     memoryUsedRegion->offset = offset;
     memoryUsedRegion->size = size;
@@ -1693,6 +1722,11 @@ static Uint32 *VULKAN_INTERNAL_FindBestMemoryTypes(
     Uint32 i;
     Uint32 index = 0;
     Uint32 *result = SDL_malloc(sizeof(Uint32) * renderer->memoryProperties.memoryTypeCount);
+
+    if (!result) {
+        *pCount = 0;
+        return NULL;
+    }
 
     // required + preferred + !tolerable
     for (i = 0; i < renderer->memoryProperties.memoryTypeCount; i += 1) {
@@ -1864,6 +1898,7 @@ static Uint8 VULKAN_INTERNAL_AllocateMemory(
     VulkanMemoryAllocation **pMemoryAllocation)
 {
     VulkanMemoryAllocation *allocation;
+    VulkanMemoryAllocation **allocations;
     VulkanMemorySubAllocator *allocator = &renderer->memoryAllocator->subAllocators[memoryTypeIndex];
     VkMemoryAllocateInfo allocInfo;
     VkResult result;
@@ -1873,18 +1908,22 @@ static Uint8 VULKAN_INTERNAL_AllocateMemory(
     allocInfo.memoryTypeIndex = memoryTypeIndex;
     allocInfo.allocationSize = allocationSize;
 
+    allocations = SDL_realloc(
+        allocator->allocations,
+        sizeof(VulkanMemoryAllocation *) * (allocator->allocationCount + 1));
+    if (!allocations) {
+        return 0;
+    }
+    allocator->allocations = allocations;
+
     allocation = SDL_malloc(sizeof(VulkanMemoryAllocation));
+    if (!allocation) {
+        return 0;
+    }
     allocation->size = allocationSize;
     allocation->freeSpace = 0; // added by FreeRegions
     allocation->usedSpace = 0; // added by UsedRegions
     allocation->memoryLock = SDL_CreateMutex();
-
-    allocator->allocationCount += 1;
-    allocator->allocations = SDL_realloc(
-        allocator->allocations,
-        sizeof(VulkanMemoryAllocation *) * allocator->allocationCount);
-
-    allocator->allocations[allocator->allocationCount - 1] = allocation;
 
     allocInfo.pNext = NULL;
     allocation->availableForAllocation = 1;
@@ -1896,6 +1935,17 @@ static Uint8 VULKAN_INTERNAL_AllocateMemory(
     allocation->freeRegions = SDL_malloc(sizeof(VulkanMemoryFreeRegion *));
     allocation->freeRegionCount = 0;
     allocation->freeRegionCapacity = 1;
+
+    if (!allocation->memoryLock || !allocation->usedRegions || !allocation->freeRegions) {
+        SDL_DestroyMutex(allocation->memoryLock);
+        SDL_free(allocation->usedRegions);
+        SDL_free(allocation->freeRegions);
+        SDL_free(allocation);
+        return 0;
+    }
+
+    allocator->allocationCount += 1;
+    allocator->allocations[allocator->allocationCount - 1] = allocation;
 
     SDL_SetAtomicInt(&allocation->referenceCount, 0);
 
@@ -1940,6 +1990,14 @@ static Uint8 VULKAN_INTERNAL_AllocateMemory(
         allocation,
         0,
         allocation->size);
+
+    if (allocation->freeRegionCount == 0) {
+        VULKAN_INTERNAL_DeallocateMemory(
+            renderer,
+            allocator,
+            allocator->allocationCount - 1);
+        return 0;
+    }
 
     *pMemoryAllocation = allocation;
     return 1;
@@ -2072,6 +2130,11 @@ static Uint8 VULKAN_INTERNAL_BindResourceMemory(
                 resourceSize,
                 memoryRequirements->alignment);
 
+            if (!usedRegion) {
+                SDL_UnlockMutex(renderer->allocatorLock);
+                return 0;
+            }
+
             usedRegion->isBuffer = buffer != VK_NULL_HANDLE;
 
             newRegionSize = region->size - ((alignedOffset - region->offset) + requiredSize);
@@ -2161,6 +2224,11 @@ static Uint8 VULKAN_INTERNAL_BindResourceMemory(
         0,
         resourceSize,
         memoryRequirements->alignment);
+
+    if (!usedRegion) {
+        SDL_UnlockMutex(renderer->allocatorLock);
+        return 0;
+    }
 
     usedRegion->isBuffer = buffer != VK_NULL_HANDLE;
 
@@ -4369,6 +4437,9 @@ static VulkanBuffer *VULKAN_INTERNAL_CreateBuffer(
     }
 
     buffer = SDL_calloc(1, sizeof(VulkanBuffer));
+    if (!buffer) {
+        return NULL;
+    }
 
     buffer->size = size;
     buffer->usage = usageFlags;
@@ -4460,6 +4531,10 @@ static VulkanBufferContainer *VULKAN_INTERNAL_CreateBufferContainer(
     }
 
     bufferContainer = SDL_calloc(1, sizeof(VulkanBufferContainer));
+    if (!bufferContainer) {
+        VULKAN_INTERNAL_DestroyBuffer(renderer, buffer);
+        return NULL;
+    }
 
     bufferContainer->activeBuffer = buffer;
     buffer->container = bufferContainer;
@@ -4468,6 +4543,11 @@ static VulkanBufferContainer *VULKAN_INTERNAL_CreateBufferContainer(
     bufferContainer->bufferCapacity = 1;
     bufferContainer->bufferCount = 1;
     bufferContainer->buffers = SDL_calloc(bufferContainer->bufferCapacity, sizeof(VulkanBuffer *));
+    if (!bufferContainer->buffers) {
+        VULKAN_INTERNAL_DestroyBuffer(renderer, buffer);
+        SDL_free(bufferContainer);
+        return NULL;
+    }
     bufferContainer->buffers[0] = bufferContainer->activeBuffer;
     bufferContainer->dedicated = dedicated;
     bufferContainer->debugName = NULL;
@@ -6221,12 +6301,17 @@ static void VULKAN_INTERNAL_CycleActiveBuffer(
         return;
     }
 
-    EXPAND_ARRAY_IF_NEEDED(
-        container->buffers,
-        VulkanBuffer *,
-        container->bufferCount + 1,
-        container->bufferCapacity,
-        container->bufferCapacity * 2);
+    if (container->bufferCount == container->bufferCapacity) {
+        VulkanBuffer **buffers = SDL_realloc(
+            container->buffers,
+            container->bufferCapacity * 2 * sizeof(VulkanBuffer *));
+        if (!buffers) {
+            VULKAN_INTERNAL_DestroyBuffer(renderer, buffer);
+            return;
+        }
+        container->buffers = buffers;
+        container->bufferCapacity *= 2;
+    }
 
     container->buffers[container->bufferCount] = buffer;
     buffer->container = container;
@@ -7252,6 +7337,10 @@ static VulkanUniformBuffer *VULKAN_INTERNAL_CreateUniformBuffer(
     Uint32 size)
 {
     VulkanUniformBuffer *uniformBuffer = SDL_calloc(1, sizeof(VulkanUniformBuffer));
+
+    if (uniformBuffer == NULL) {
+        return NULL;
+    }
 
     uniformBuffer->buffer = VULKAN_INTERNAL_CreateBuffer(
         renderer,
