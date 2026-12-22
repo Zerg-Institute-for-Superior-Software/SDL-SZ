@@ -33,6 +33,7 @@ static struct
 {
     /* Set these to change the behavior of the driver */
     VkResult acquire_result; /* what the next vkAcquireNextImageKHR() returns */
+    VkResult present_result; /* what the next vkQueuePresentKHR() returns */
     bool minimized;          /* the surfaces have no size, like those of a minimized window with some drivers */
     bool busy;               /* submissions don't finish on their own */
     void (*after_view_is_destroyed)(void);
@@ -165,6 +166,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks *allocator)
 {
+    if (fake_queue.num_submissions > 0) {
+        FakeError("a swapchain is destroyed while a submission can use its images");
+    }
     FakeDestroy(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain));
 }
 
@@ -215,6 +219,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info)
 {
+    const VkResult result = fake_queue.present_result;
     Uint32 i;
     for (i = 0; i < info->waitSemaphoreCount; ++i) {
         FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(info->pWaitSemaphores[i]));
@@ -223,7 +228,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, cons
         FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(info->pSwapchains[i]));
         ++fake_queue.num_presents;
     }
-    return VK_SUCCESS;
+    fake_queue.present_result = VK_SUCCESS;
+    return result;
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_swapchain_vkDestroyImageView(VkDevice device, VkImageView view, const VkAllocationCallbacks *allocator)

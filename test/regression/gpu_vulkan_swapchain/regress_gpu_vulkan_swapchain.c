@@ -465,6 +465,44 @@ static void out_of_memory_swapchain(void)
     SDL_Quit();
 }
 
+/* A window whose surface is lost gets a new surface and a new swapchain. This happens to an Android
+   application whenever it goes to the background. */
+static void lost_surface(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    int i;
+
+    fake_queue.busy = true;
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    for (i = 0; i < 6; ++i) {
+        if (i < 2) {
+            fake_queue.present_result = VK_ERROR_SURFACE_LOST_KHR;
+            CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        } else {
+            fake_queue.acquire_result = VK_ERROR_SURFACE_LOST_KHR;
+            CHECK_INT(PresentFrame(device, window), FRAME_SKIPPED);
+        }
+        if (i >= 4) {
+            /* The window still has the surface that is lost */
+            CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC));
+        }
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 1);
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 1);
+        CHECK_INT(fake.num_errors, 0);
+    }
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CheckNoWindowObjects();
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -472,6 +510,7 @@ static const RegressionCase cases[] = {
     { "failed_swapchain_recreation", failed_swapchain_recreation },
     { "incomplete_swapchain", incomplete_swapchain },
     { "out_of_memory_swapchain", out_of_memory_swapchain },
+    { "lost_surface", lost_surface },
     { NULL, NULL }
 };
 

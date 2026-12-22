@@ -5080,8 +5080,7 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
     swapchainCreateInfo.compositeAlpha = compositeAlphaFlag;
     swapchainCreateInfo.presentMode = SDLToVK_PresentMode[windowData->presentMode];
     swapchainCreateInfo.clipped = VK_TRUE;
-    // The old swapchain could belong to a surface that no longer exists due to app switching.
-    swapchainCreateInfo.oldSwapchain = windowData->needsSurfaceRecreate ? (VkSwapchainKHR)0 : windowData->swapchain;
+    swapchainCreateInfo.oldSwapchain = windowData->swapchain;
     vulkanResult = renderer->vkCreateSwapchainKHR(
         renderer->logicalDevice,
         &swapchainCreateInfo,
@@ -11458,6 +11457,14 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
         SDL_VideoDevice *videoDevice = SDL_GetVideoDevice();
         SDL_assert(videoDevice);
         SDL_assert(videoDevice->Vulkan_CreateSurface);
+
+        // The swapchain has to be destroyed before its surface, when nothing uses it anymore
+        if (!VULKAN_Wait((SDL_GPURenderer *)renderer)) {
+            return false;
+        }
+        VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+        windowData->needsSwapchainRecreate = true;
+
         renderer->vkDestroySurfaceKHR(
                 renderer->instance,
                 windowData->surface,
@@ -11488,8 +11495,7 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
             return true;
         }
 
-        // Unset this flag until after the swapchain has been recreated to let VULKAN_INTERNAL_CreateSwapchain()
-        // know whether it needs to pass the old swapchain or not.
+        // Only unset this flag after the swapchain has been recreated. If that fails, the new surface could be lost as well.
         windowData->needsSurfaceRecreate = false;
     }
 
