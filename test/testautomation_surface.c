@@ -10469,6 +10469,47 @@ static int SDLCALL surface_testStretchRects(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests SDL_StretchSurface() with surfaces that have no pixels
+ */
+static int SDLCALL surface_testStretchNULLPixels(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_NV12 };
+    const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const SDL_Rect nothing = { 0, 0, 0, 0 };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            SDL_Surface *surface = SDL_CreateSurface(8, 8, formats[i]);
+            SDL_Surface *no_pixels = SDL_CreateSurfaceFrom(8, 8, formats[j], NULL, 0);
+
+            SDLTest_AssertCheck(surface != NULL && no_pixels != NULL, "Create %s surface and %s surface without pixels", SDL_GetPixelFormatName(formats[i]), SDL_GetPixelFormatName(formats[j]));
+            if (surface && no_pixels) {
+                for (k = 0; k < SDL_arraysize(modes); ++k) {
+                    bool ok;
+
+                    SDL_ClearError();
+                    ok = SDL_StretchSurface(no_pixels, NULL, surface, NULL, modes[k]);
+                    SDLTest_AssertCheck(!ok, "Stretch from a surface without pixels, expected: false, got: %s, '%s'", ok ? "true" : "false", SDL_GetError());
+
+                    SDL_ClearError();
+                    ok = SDL_StretchSurface(surface, NULL, no_pixels, NULL, modes[k]);
+                    SDLTest_AssertCheck(!ok, "Stretch to a surface without pixels, expected: false, got: %s, '%s'", ok ? "true" : "false", SDL_GetError());
+
+                    /* No pixels are needed for this */
+                    CHECK_FUNC(SDL_StretchSurface, (no_pixels, &nothing, surface, NULL, modes[k]));
+                    CHECK_FUNC(SDL_StretchSurface, (surface, NULL, no_pixels, &nothing, modes[k]));
+                }
+            }
+            SDL_DestroySurface(surface);
+            SDL_DestroySurface(no_pixels);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -12499,6 +12540,10 @@ static const SDLTest_TestCaseReference surfaceTestStretchRects = {
     surface_testStretchRects, "surface_testStretchRects", "Test stretching with empty and invalid rectangles.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestStretchNULLPixels = {
+    surface_testStretchNULLPixels, "surface_testStretchNULLPixels", "Test stretching surfaces without pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -12714,6 +12759,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestStretchNearestPixelSizes,
     &surfaceTestStretchBitmap,
     &surfaceTestStretchRects,
+    &surfaceTestStretchNULLPixels,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

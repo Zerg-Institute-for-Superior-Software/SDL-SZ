@@ -88,6 +88,13 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
         return true;
     }
 
+    CHECK_PARAM(!src->pixels && !SDL_MUSTLOCK(src)) {
+        return SDL_InvalidParamError("src");
+    }
+    CHECK_PARAM(!dst->pixels && !SDL_MUSTLOCK(dst)) {
+        return SDL_InvalidParamError("dst");
+    }
+
     if (srcrect->w > SDL_MAX_UINT16 || srcrect->h > SDL_MAX_UINT16 ||
         dstrect->w > SDL_MAX_UINT16 || dstrect->h > SDL_MAX_UINT16) {
         return SDL_SetError("Size too large for scaling");
