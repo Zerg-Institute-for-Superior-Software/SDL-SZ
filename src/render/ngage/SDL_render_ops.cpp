@@ -65,7 +65,7 @@ void ApplyColorMod(void *dest, void *source, int pitch, int width, int height, S
     }
 }
 
-void BlitWithAlphaKey(CFbsBitmap *dst, int dst_x, int dst_y, const void *src, int src_width, int src_height, int src_stride_u16)
+void BlitWithAlphaKey(CFbsBitmap *dst, int dst_x, int dst_y, const void *src, int src_width, int src_height, int src_stride_u16, const TRect &clip)
 {
     // Write only non-transparent (alpha != 0) source pixels into the destination bitmap.
     // Pixels with alpha nibble == 0 are treated as color-key (transparent) and skipped.
@@ -73,17 +73,21 @@ void BlitWithAlphaKey(CFbsBitmap *dst, int dst_x, int dst_y, const void *src, in
     const TUint16 *src_pixels = static_cast<const TUint16 *>(src);
     TSize dst_size = dst->SizeInPixels();
     int dst_stride_u16 = CFbsBitmap::ScanLineLength(dst_size.iWidth, EColor4K) / 2;
+    int min_x = SDL_max(clip.iTl.iX, 0);
+    int min_y = SDL_max(clip.iTl.iY, 0);
+    int max_x = SDL_min(clip.iBr.iX, dst_size.iWidth);
+    int max_y = SDL_min(clip.iBr.iY, dst_size.iHeight);
 
     for (int y = 0; y < src_height; ++y) {
         int dy = dst_y + y;
-        if (dy < 0 || dy >= dst_size.iHeight) {
+        if (dy < min_y || dy >= max_y) {
             continue;
         }
         const TUint16 *src_row = src_pixels + y * src_stride_u16;
         TUint16 *dst_row = dst_data + dy * dst_stride_u16;
         for (int x = 0; x < src_width; ++x) {
             int dx = dst_x + x;
-            if (dx < 0 || dx >= dst_size.iWidth) {
+            if (dx < min_x || dx >= max_x) {
                 continue;
             }
             TUint16 p = src_row[x];

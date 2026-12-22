@@ -443,6 +443,69 @@ static void triangles_off_screen(void)
     SDL_Quit();
 }
 
+/* The renderer doesn't use the system to draw ARGB4444 textures and triangles, but writes the pixels itself */
+static void clip_direct_drawing(void)
+{
+    static const struct
+    {
+        const char *name;
+        bool triangles;
+        float red;
+        SDL_FlipMode flip;
+    } tests[] = {
+        { "texture", false, 1.0f, SDL_FLIP_NONE },
+        { "texture with a color mod", false, 0.0f, SDL_FLIP_NONE },
+        { "flipped texture", false, 1.0f, SDL_FLIP_HORIZONTAL },
+        { "triangles", true, 1.0f, SDL_FLIP_NONE },
+    };
+    static const SDL_Rect viewport = { 20, 30, 100, 80 };
+    static const SDL_Rect clip = { 70, 40, 20, 25 };
+    static const SDL_FRect dstrect = { 60.0f, 50.0f, 64.0f, 64.0f };
+    static const SDL_Rect visible_in_viewport = { 80, 80, 40, 30 };
+    static const SDL_Rect visible_in_clip = { 90, 80, 20, 15 };
+    static const int indices[6] = { 0, 1, 2, 0, 2, 3 };
+    static Uint16 pixels[64 * 64];
+    SDL_Vertex vertices[4];
+    SDL_Texture *texture;
+    int i, j;
+
+    create_renderer();
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB4444, SDL_TEXTUREACCESS_STATIC, 64, 64);
+    REQUIRE(texture != NULL);
+    memset(pixels, 0xFF, sizeof(pixels));
+    CHECK(SDL_UpdateTexture(texture, NULL, pixels, 64 * sizeof(Uint16)));
+
+    SDL_zeroa(vertices);
+    for (i = 0; i < 4; ++i) {
+        vertices[i].position.x = dstrect.x + ((i == 1 || i == 2) ? dstrect.w : 0.0f);
+        vertices[i].position.y = dstrect.y + ((i >= 2) ? dstrect.h : 0.0f);
+        vertices[i].color.r = 1.0f;
+        vertices[i].color.g = 1.0f;
+        vertices[i].color.b = 1.0f;
+        vertices[i].color.a = 1.0f;
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        for (j = 0; j < 2; ++j) {
+            const SDL_Rect *visible = j ? &visible_in_clip : &visible_in_viewport;
+
+            printf("%s, %s\n", tests[i].name, j ? "clip rectangle" : "viewport");
+            clear();
+            CHECK(SDL_SetRenderViewport(renderer, &viewport));
+            CHECK(SDL_SetRenderClipRect(renderer, j ? &clip : NULL));
+            if (tests[i].triangles) {
+                CHECK(SDL_RenderGeometry(renderer, NULL, vertices, 4, indices, 6));
+            } else {
+                CHECK(SDL_SetTextureColorModFloat(texture, tests[i].red, 1.0f, 1.0f));
+                CHECK(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrect, 0.0, NULL, tests[i].flip));
+            }
+            expect_rect(visible->x, visible->y, visible->w, visible->h, (tests[i].red == 0.0f) ? 0x00FF : WHITE);
+            check_pixels();
+        }
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "fill_rects_in_viewport", fill_rects_in_viewport },
     { "read_pixels", read_pixels },
@@ -450,6 +513,7 @@ static const RegressionCase cases[] = {
     { "color_mod", color_mod },
     { "triangles_off_screen", triangles_off_screen },
     { "clip_rect", clip_rect },
+    { "clip_direct_drawing", clip_direct_drawing },
     { NULL, NULL }
 };
 

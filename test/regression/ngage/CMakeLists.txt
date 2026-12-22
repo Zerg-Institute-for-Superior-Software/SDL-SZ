@@ -45,6 +45,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             color_mod
             triangles_off_screen
             clip_rect
+            clip_direct_drawing
     )
     target_compile_options(regress_ngage_render PRIVATE -Wno-unused-private-field)
 endif()

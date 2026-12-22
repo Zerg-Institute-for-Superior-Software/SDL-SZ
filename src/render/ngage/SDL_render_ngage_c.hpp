@@ -96,6 +96,7 @@ class CRenderer : public MDirectScreenAccess
 
     // Render target.
     NGAGE_TextureData *iCurrentRenderTarget;
+    TRect iClipRect;
 
     // Persistent buffers to avoid per-frame allocations.
     void *iPixelBufferA;
