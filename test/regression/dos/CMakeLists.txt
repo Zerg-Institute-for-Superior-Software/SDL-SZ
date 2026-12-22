@@ -39,6 +39,7 @@ if(SDL_DUMMYVIDEO)
             vga_only
             format_change
             surface_leak
+            cursor_colors
     )
 endif()
 

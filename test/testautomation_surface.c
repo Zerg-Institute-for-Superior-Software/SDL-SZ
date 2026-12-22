@@ -10775,6 +10775,103 @@ static int SDLCALL surface_testBlitColorspaceChange(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Memory functions that give the memory of a certain palette to the next palette
+ */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    void *palette;
+    bool is_free;
+} palette_memory;
+
+static void *SDLCALL PaletteMemoryMalloc(size_t size)
+{
+    if (size == sizeof(SDL_Palette) && palette_memory.is_free && SDL_GetCurrentThreadID() == palette_memory.thread) {
+        palette_memory.is_free = false;
+        return palette_memory.palette;
+    }
+    return palette_memory.malloc_func(size);
+}
+
+static void SDLCALL PaletteMemoryFree(void *mem)
+{
+    if (mem && mem == palette_memory.palette && !palette_memory.is_free) {
+        palette_memory.is_free = true;
+        return;
+    }
+    palette_memory.free_func(mem);
+}
+
+/**
+ * Tests blits to a new palette that has the same address as the destroyed palette of the blit before
+ */
+static int SDLCALL surface_testBlitNewPaletteSameAddress(void *arg)
+{
+    const SDL_Color red = { 0xFF, 0x00, 0x00, 0xFF };
+    const SDL_Color blue = { 0x00, 0x00, 0xFF, 0xFF };
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_INDEX8 };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *src = SDL_CreateSurface(2, 2, formats[i]);
+        SDL_Surface *dst = SDL_CreateSurface(2, 2, SDL_PIXELFORMAT_INDEX8);
+
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "SDL_CreateSurface()");
+        if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+            SDL_Palette *palette = SDL_CreateSurfacePalette(src);
+            SDLTest_AssertCheck(palette != NULL, "SDL_CreateSurfacePalette()");
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, &red, 0, 1));
+            CHECK_FUNC(SDL_FillSurfaceRect, (src, NULL, 0));
+        } else {
+            CHECK_FUNC(SDL_FillSurfaceRect, (src, NULL, 0xFFFF0000));
+        }
+
+        SDL_zero(palette_memory);
+        palette_memory.thread = SDL_GetCurrentThreadID();
+        SDL_GetMemoryFunctions(&palette_memory.malloc_func, &palette_memory.calloc_func, &palette_memory.realloc_func, &palette_memory.free_func);
+        SDL_SetMemoryFunctions(PaletteMemoryMalloc, palette_memory.calloc_func, palette_memory.realloc_func, PaletteMemoryFree);
+
+        for (j = 0; j < 4; ++j) {
+            const Uint8 expected = (Uint8)(j & 1);
+            SDL_Color colors[2];
+            SDL_Palette *palette;
+            bool same_address;
+
+            colors[expected] = red;
+            colors[1 - expected] = blue;
+
+            palette = SDL_CreatePalette(2);
+            same_address = (j == 0 || palette == palette_memory.palette);
+            palette_memory.palette = palette;
+            SDLTest_AssertCheck(palette != NULL && same_address, "SDL_CreatePalette() should use the same memory again");
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, 2));
+            CHECK_FUNC(SDL_SetSurfacePalette, (dst, palette));
+            SDL_DestroyPalette(palette);
+
+            CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+            SDLTest_AssertCheck(*(Uint8 *)dst->pixels == expected, "Blit %s to palette %d, expected index: %d, got: %d", SDL_GetPixelFormatName(formats[i]), j, expected, *(Uint8 *)dst->pixels);
+
+            CHECK_FUNC(SDL_SetSurfacePalette, (dst, NULL));
+            SDLTest_AssertCheck(palette_memory.is_free, "The palette should be destroyed");
+        }
+
+        SDL_SetMemoryFunctions(palette_memory.malloc_func, palette_memory.calloc_func, palette_memory.realloc_func, palette_memory.free_func);
+        if (palette_memory.is_free) {
+            SDL_free(palette_memory.palette);
+        }
+
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -12821,6 +12918,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitColorspaceChange = {
     surface_testBlitColorspaceChange, "surface_testBlitColorspaceChange", "Test blitting after the colorspace of a surface changed.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitNewPaletteSameAddress = {
+    surface_testBlitNewPaletteSameAddress, "surface_testBlitNewPaletteSameAddress", "Test blitting to a new palette with the address of a destroyed palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -13040,6 +13141,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestStretchToPartOfYUV,
     &surfaceTestStretchLargePitch,
     &surfaceTestBlitColorspaceChange,
+    &surfaceTestBlitNewPaletteSameAddress,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

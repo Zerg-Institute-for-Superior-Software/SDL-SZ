@@ -1251,6 +1251,19 @@ void SDL_ConvertColor709to2020(float *fR, float *fG, float *fB)
     SDL_ConvertColorPrimaries(fR, fG, fB, mat709to2020);
 }
 
+// The versions of all palettes are different, because a new palette can have the address of a destroyed one
+static Uint32 SDL_GetNextPaletteVersion(void)
+{
+    static SDL_AtomicU32 last_version;
+    Uint32 version;
+
+    do {
+        version = SDL_AddAtomicU32(&last_version, 1) + 1;
+    } while (version == 0);
+
+    return version;
+}
+
 SDL_Palette *SDL_CreatePalette(int ncolors)
 {
     SDL_Palette *palette;
@@ -1271,7 +1284,7 @@ SDL_Palette *SDL_CreatePalette(int ncolors)
         return NULL;
     }
     palette->ncolors = ncolors;
-    palette->version = 1;
+    palette->version = SDL_GetNextPaletteVersion();
     palette->refcount = 1;
 
     SDL_memset(palette->colors, 0xFF, ncolors * sizeof(*palette->colors));
@@ -1302,10 +1315,7 @@ bool SDL_SetPaletteColors(SDL_Palette *palette, const SDL_Color *colors, int fir
         SDL_memcpy(palette->colors + firstcolor, colors,
                    ncolors * sizeof(*colors));
     }
-    ++palette->version;
-    if (!palette->version) {
-        palette->version = 1;
-    }
+    palette->version = SDL_GetNextPaletteVersion();
 
     return true;
 }

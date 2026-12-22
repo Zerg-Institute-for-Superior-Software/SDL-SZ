@@ -47,6 +47,7 @@ typedef struct DOSFramebufferState
     int vram_w;
     int vram_h;
     int bpp; // bytes per pixel
+    Uint32 win_palette_version; // version of the window surface's palette that was copied to `surface`
 
     // dosmemput path state (use_dosmemput)
     Uint32 vram_phys;      // base address for dosmemput (e.g. 0xA0000)
@@ -695,7 +696,8 @@ bool DOSVESA_UpdateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
         // Sync: if the app set colors on the window surface palette,
         // copy them to the internal surface so the blit works correctly.
         if (win_palette && src_palette && win_palette != src_palette &&
-            win_palette->version != src_palette->version) {
+            win_palette->version != fb_state.win_palette_version) {
+            fb_state.win_palette_version = win_palette->version;
             SDL_SetPaletteColors(src_palette, win_palette->colors, 0,
                                  SDL_min(win_palette->ncolors, src_palette->ncolors));
 

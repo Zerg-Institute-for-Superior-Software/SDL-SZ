@@ -68,6 +68,7 @@ static struct
 {
     bool has_vbe;
     bool has_lfb;       /* Linear framebuffer, otherwise there are only banks of 64 KB */
+    bool has_mouse;
     int mode;
     int w, h, bpp;
     unsigned int bank;
@@ -170,7 +171,10 @@ int __dpmi_int(int vector, __dpmi_regs *regs)
     int index;
 
     if (vector == 0x33) {
-        regs->x.ax = 0; /* No mouse */
+        const bool reset = (regs->x.ax == 0);
+        regs->x.ax = (reset && card.has_mouse) ? 0xFFFF : 0;
+        regs->x.bx = 0;
+        regs->x.cx = 0;
         return 0;
     }
 
@@ -569,12 +573,92 @@ static void surface_leak(void)
     SDL_Quit();
 }
 
+static int count_pixels(int color)
+{
+    const Uint8 *vram = fake_memory + LFB_ADDRESS;
+    int i, count = 0;
+
+    for (i = 0; i < card.w * card.h; ++i) {
+        count += (vram[i] == color);
+    }
+    return count;
+}
+
+/* The mouse cursor is black and white, it has to use these colors in the palette of the window */
+static void cursor_colors(void)
+{
+    static const struct
+    {
+        const char *name;
+        bool has_lfb;
+    } tests[] = {
+        { "linear framebuffer", true },
+        { "banks", false },
+    };
+    const SDL_Color blue = { 0x00, 0x00, 0xFF, 0xFF };
+    const SDL_Color black = { 0x00, 0x00, 0x00, 0xFF };
+    const SDL_Color white = { 0xFF, 0xFF, 0xFF, 0xFF };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *window;
+        SDL_Surface *surface;
+        SDL_Palette *palette;
+        SDL_Color colors[256];
+
+        printf("%s\n", tests[i].name);
+        SDL_SetHint(SDL_HINT_DOS_ALLOW_DIRECT_FRAMEBUFFER, "0");
+        init_video(true, tests[i].has_lfb);
+        card.has_mouse = true;
+        DOSVESA_InitMouse(SDL_GetVideoDevice());
+        CHECK(SDL_ShowCursor());
+
+        window = SDL_CreateWindow("", 640, 480, 0);
+        REQUIRE(window != NULL);
+        set_format(window, SDL_PIXELFORMAT_INDEX8);
+        surface = SDL_GetWindowSurface(window);
+        REQUIRE(surface != NULL);
+        palette = SDL_CreateSurfacePalette(surface);
+        REQUIRE(palette != NULL);
+        SDL_memset(surface->pixels, 0, (size_t)surface->pitch * surface->h);
+
+        for (j = 0; j < SDL_arraysize(colors); ++j) {
+            colors[j] = blue;
+        }
+        for (j = 1; j <= 3; ++j) {
+            const int black_index = 10 * j;
+            const int white_index = 10 * j + 5;
+            Uint32 version;
+
+            printf("palette %d\n", j);
+            colors[black_index] = black;
+            colors[white_index] = white;
+            CHECK(SDL_SetPaletteColors(palette, colors, 0, SDL_arraysize(colors)));
+            CHECK(SDL_UpdateWindowSurface(window));
+            CHECK(count_pixels(black_index) > 0);
+            CHECK(count_pixels(white_index) > 0);
+            CHECK_INT(count_pixels(0) + count_pixels(black_index) + count_pixels(white_index), card.w * card.h);
+
+            /* The cursor isn't converted again without a reason, this is slow */
+            version = SDL_GetSurfacePalette(fb_state.surface)->version;
+            CHECK(SDL_UpdateWindowSurface(window));
+            CHECK_INT(SDL_GetSurfacePalette(fb_state.surface)->version, version);
+            CHECK(count_pixels(black_index) > 0);
+
+            colors[black_index] = blue;
+            colors[white_index] = blue;
+        }
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
     { "window_larger_than_modes", window_larger_than_modes },
     { "vga_only", vga_only },
     { "format_change", format_change },
     { "surface_leak", surface_leak },
+    { "cursor_colors", cursor_colors },
     { NULL, NULL }
 };
 
