@@ -8,4 +8,5 @@ add_sdl_regression_test(x11keyboard
         preedit_empty_text
         preedit_highlight_only
         preedit_text_without_feedback
+        preedit_after_input_method_quit
 )

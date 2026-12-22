@@ -795,6 +795,7 @@ static void ic_destroyed_handler(XIC ic, XPointer clientData, XPointer callData)
 {
     SDL_WindowData *data = (SDL_WindowData *)clientData;
     data->ic = NULL;
+    X11_ClearComposition(data);
     X11_DestroyInputContext(data);
 
     // If the IM was already recreated, create a new IC.
@@ -874,6 +875,8 @@ void X11_DestroyInputContext(SDL_WindowData *data)
     SDL_free(data->preedit_feedback);
     data->preedit_text = NULL;
     data->preedit_feedback = NULL;
+    data->preedit_length = 0;
+    data->preedit_cursor = 0;
 #endif
 }
 

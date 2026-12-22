@@ -145,10 +145,27 @@ static void preedit_text_without_feedback(void)
     EndComposition();
 }
 
+/* The composition ends without another change of the text, and the next input method starts from nothing. */
+static void preedit_after_input_method_quit(void)
+{
+    const XIMFeedback feedback[] = { XIMUnderline, XIMUnderline, XIMUnderline };
+
+    StartComposition();
+    DrawText(0, 0, 3, "abc", feedback, 3);
+    CHECK_EDITING("abc", 3, 0);
+    ic_destroyed_handler(NULL, (XPointer)&data, NULL);
+    CHECK_EDITING("", 0, 0);
+    X11_ClearComposition(&data);
+    DrawText(0, 0, 1, "de", feedback, 2);
+    CHECK_EDITING("de", 1, 0);
+    EndComposition();
+}
+
 static const RegressionCase cases[] = {
     { "preedit_empty_text", preedit_empty_text },
     { "preedit_highlight_only", preedit_highlight_only },
     { "preedit_text_without_feedback", preedit_text_without_feedback },
+    { "preedit_after_input_method_quit", preedit_after_input_method_quit },
     { NULL, NULL }
 };
 
