@@ -6872,6 +6872,69 @@ static int SDLCALL render_testSoftwareViewportAfterResize(void *arg)
 }
 
 /**
+ * Tests the viewport of a renderer with a logical size that has nothing to draw to
+ *
+ * \sa SDL_GetRenderViewport
+ * \sa SDL_SetSoftwareRendererSurface
+ */
+static int SDLCALL render_testViewportWithoutOutput(void *arg)
+{
+    const SDL_RendererLogicalPresentation modes[] = { SDL_LOGICAL_PRESENTATION_DISABLED, SDL_LOGICAL_PRESENTATION_STRETCH, SDL_LOGICAL_PRESENTATION_LETTERBOX, SDL_LOGICAL_PRESENTATION_OVERSCAN };
+    SDL_Surface *surface = SDL_CreateSurface(64, 48, RENDER_COMPARE_FORMAT);
+    int i;
+
+    SDLTest_AssertCheck(surface != NULL, "Verify SDL_CreateSurface() result");
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        const int logical_w = (modes[i] == SDL_LOGICAL_PRESENTATION_DISABLED) ? 64 : 16;
+        const int logical_h = (modes[i] == SDL_LOGICAL_PRESENTATION_DISABLED) ? 48 : 12;
+        SDL_Renderer *software = SDL_CreateSoftwareRenderer(NULL);
+        int j;
+
+        SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer(NULL) result: %s", software ? "success" : SDL_GetError());
+        if (!software) {
+            break;
+        }
+
+        /* There is no surface before and after the second pass */
+        for (j = 0; j < 3; ++j) {
+            const int expected_w = (j == 1) ? logical_w : 0;
+            const int expected_h = (j == 1) ? logical_h : 0;
+            SDL_Rect viewport = { -1, -1, -1, -1 };
+            SDL_FRect viewport_float = { -1.0f, -1.0f, -1.0f, -1.0f };
+
+            if (j > 0) {
+                CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, (j == 1) ? surface : NULL))
+            }
+            CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 16, 12, modes[i]))
+            CHECK_FUNC(SDL_GetRenderViewport, (software, &viewport))
+            SDLTest_AssertCheck(viewport.x == 0 && viewport.y == 0 && viewport.w == expected_w && viewport.h == expected_h,
+                                "Validate the viewport with mode %d in pass %d, expected: 0,0 %dx%d, got: %d,%d %dx%d", (int)modes[i], j,
+                                expected_w, expected_h, viewport.x, viewport.y, viewport.w, viewport.h);
+            CHECK_FUNC(SDL_GetRenderViewportFloat, (software, &viewport_float))
+            SDLTest_AssertCheck(viewport_float.w == expected_w && viewport_float.h == expected_h,
+                                "Validate the size of the viewport as floats, expected: %dx%d, got: %gx%g", expected_w, expected_h, viewport_float.w, viewport_float.h);
+
+            /* Nothing is drawn without a surface, but it's not a problem */
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+            if (j == 1) {
+                checkReadPixels(software, 64, 48, 0xFF0000, "the surface");
+            } else {
+                SDL_FlushRenderer(software);
+            }
+        }
+        SDL_DestroyRenderer(software);
+    }
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that the viewport and clip rectangle of a render target stay the same if the window is resized
  *
  * \sa SDL_SetRenderTarget
@@ -7244,6 +7307,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareViewportAfterResize = {
     render_testSoftwareViewportAfterResize, "render_testSoftwareViewportAfterResize", "Tests the software renderer after its window was resized", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestViewportWithoutOutput = {
+    render_testViewportWithoutOutput, "render_testViewportWithoutOutput", "Tests the viewport of a renderer with a logical size and no output", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTargetViewportAfterResize = {
     render_testTargetViewportAfterResize, "render_testTargetViewportAfterResize", "Tests drawing to a render target after the window was resized", TEST_ENABLED
 };
@@ -7333,6 +7400,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSetTexturePaletteAfterDraw,
     &renderTestSharedPaletteReferences,
     &renderTestSoftwareViewportAfterResize,
+    &renderTestViewportWithoutOutput,
     &renderTestTargetViewportAfterResize,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,

@@ -3453,6 +3453,12 @@ bool SDL_SetRenderViewportFloat(SDL_Renderer *renderer, const SDL_FRect *rect)
     return QueueCmdSetViewport(renderer);
 }
 
+static float GetScaledOutputSize(int size, float scale)
+{
+    // The scale is 0 if the output is empty and there is a logical size
+    return (scale != 0.0f) ? (size / scale) : 0.0f;
+}
+
 bool SDL_GetRenderViewportFloat(SDL_Renderer *renderer, SDL_FRect *rect)
 {
     if (rect) {
@@ -3468,12 +3474,12 @@ bool SDL_GetRenderViewportFloat(SDL_Renderer *renderer, SDL_FRect *rect)
         if (view->viewport.w >= 0.0f) {
             rect->w = view->viewport.w;
         } else {
-            rect->w = view->pixel_w / view->current_scale.x;
+            rect->w = GetScaledOutputSize(view->pixel_w, view->current_scale.x);
         }
         if (view->viewport.h >= 0.0f) {
             rect->h = view->viewport.h;
         } else {
-            rect->h = view->pixel_h / view->current_scale.y;
+            rect->h = GetScaledOutputSize(view->pixel_h, view->current_scale.y);
         }
     }
     return true;
@@ -3499,13 +3505,13 @@ static void GetRenderViewportSize(SDL_Renderer *renderer, SDL_FRect *rect)
     if (view->viewport.w >= 0.0f) {
         rect->w = view->viewport.w;
     } else {
-        rect->w = view->pixel_w / scale_x;
+        rect->w = GetScaledOutputSize(view->pixel_w, scale_x);
     }
 
     if (view->viewport.h >= 0.0f) {
         rect->h = view->viewport.h;
     } else {
-        rect->h = view->pixel_h / scale_y;
+        rect->h = GetScaledOutputSize(view->pixel_h, scale_y);
     }
 }
 
