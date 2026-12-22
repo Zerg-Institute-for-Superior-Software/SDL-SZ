@@ -1,0 +1,411 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The joystick functions with the Linux backend, which gets fake evdev and joydev nodes */
+#include "SDL_internal.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <linux/joystick.h>
+#include <stdarg.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef HAVE_INOTIFY
+#include <sys/inotify.h>
+#endif
+
+#include "core/linux/SDL_evdev.h"
+#include "core/linux/SDL_evdev_capabilities.h"
+#include "core/linux/SDL_udev.h"
+
+#define MAX_DEVICES 2
+#define FIRST_FD    1000
+
+typedef struct FakeDevice
+{
+    const char *path; /* NULL if there is none */
+    const char *name;
+    const char *uniq;
+    int device_class; /* 0 for a joydev node */
+    Uint16 vendor;
+    Uint16 product;
+
+    /* Which inputs there are, and their state */
+    bool has_key[KEY_CNT];
+    bool key_down[KEY_CNT];
+    bool has_abs[ABS_CNT];
+    struct input_absinfo abs[ABS_CNT];
+    bool has_ball;
+
+    /* The same for a joydev node */
+    int num_buttons;
+    Uint16 button_map[KEY_MAX - BTN_MISC + 1];
+    int num_axes;
+    Uint8 axis_map[ABS_CNT];
+
+    /* What can be read */
+    Uint8 queue[4096];
+    size_t queue_size;
+    bool unplugged;
+
+    bool fail_open_input;
+    int num_open;
+} FakeDevice;
+
+static FakeDevice fake_devices[MAX_DEVICES];
+static int num_foreign_closes;
+
+static int FakeOpen(const char *path)
+{
+    int i;
+
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        if (fake_devices[i].path && strcmp(fake_devices[i].path, path) == 0) {
+            ++fake_devices[i].num_open;
+            return FIRST_FD + i;
+        }
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+static int FakeOpenInput(const char *path)
+{
+    int i;
+
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        if (fake_devices[i].fail_open_input && strcmp(fake_devices[i].path, path) == 0) {
+            errno = EMFILE;
+            return -1;
+        }
+    }
+    return FakeOpen(path);
+}
+
+static int FakeClose(int fd)
+{
+    if (fd < FIRST_FD || fd >= FIRST_FD + MAX_DEVICES) {
+        ++num_foreign_closes;
+        return 0;
+    }
+    --fake_devices[fd - FIRST_FD].num_open;
+    return 0;
+}
+
+static int FakeStat(int fd, struct stat *sb)
+{
+    memset(sb, 0, sizeof(*sb));
+    sb->st_mode = S_IFCHR | 0660;
+    sb->st_rdev = (dev_t)(fd - FIRST_FD + 1);
+    return 0;
+}
+
+static ssize_t FakeRead(int fd, void *buf, size_t size)
+{
+    FakeDevice *device = &fake_devices[fd - FIRST_FD];
+
+    if (device->queue_size == 0) {
+        errno = device->unplugged ? ENODEV : EAGAIN;
+        return -1;
+    }
+    size = SDL_min(size, device->queue_size);
+    memcpy(buf, device->queue, size);
+    device->queue_size -= size;
+    memmove(device->queue, device->queue + size, device->queue_size);
+    return (ssize_t)size;
+}
+
+/* Copies no more than what fits, the kernel doesn't terminate a string that is too long either */
+static int CopyOut(void *data, size_t size, const void *src, size_t src_size)
+{
+    size = SDL_min(size, src_size);
+    memcpy(data, src, size);
+    return (int)size;
+}
+
+static int CopyOutBits(void *data, size_t size, const bool *bits, int num_bits)
+{
+    unsigned long longs[KEY_CNT / BITS_PER_LONG + 1];
+    int i;
+
+    memset(longs, 0, sizeof(longs));
+    for (i = 0; i < num_bits; ++i) {
+        if (bits[i]) {
+            longs[i / BITS_PER_LONG] |= 1ul << (i % BITS_PER_LONG);
+        }
+    }
+    return CopyOut(data, size, longs, (num_bits + BITS_PER_LONG - 1) / BITS_PER_LONG * sizeof(*longs));
+}
+
+static int FakeIoctl(int fd, unsigned long request, ...)
+{
+    FakeDevice *device = &fake_devices[fd - FIRST_FD];
+    const size_t size = _IOC_SIZE(request);
+    bool rel[REL_CNT];
+    va_list ap;
+    void *data;
+
+    va_start(ap, request);
+    data = va_arg(ap, void *);
+    va_end(ap);
+
+    if (device->device_class == 0) {
+        if (request == JSIOCGNAME(size)) {
+            return CopyOut(data, size, device->name, strlen(device->name) + 1);
+        } else if (request == JSIOCGBUTTONS) {
+            *(Uint8 *)data = (Uint8)device->num_buttons;
+            return 0;
+        } else if (request == JSIOCGAXES) {
+            *(Uint8 *)data = (Uint8)device->num_axes;
+            return 0;
+        } else if (request == JSIOCGBTNMAP) {
+            return CopyOut(data, size, device->button_map, sizeof(device->button_map));
+        } else if (request == JSIOCGAXMAP) {
+            return CopyOut(data, size, device->axis_map, sizeof(device->axis_map));
+        }
+    } else {
+        if (request == EVIOCGID) {
+            struct input_id *id = (struct input_id *)data;
+            id->bustype = BUS_USB;
+            id->vendor = device->vendor;
+            id->product = device->product;
+            id->version = 0x0100;
+            return 0;
+        } else if (request == EVIOCGNAME(size)) {
+            return CopyOut(data, size, device->name, strlen(device->name) + 1);
+        } else if (request == EVIOCGUNIQ(size)) {
+            if (!device->uniq) {
+                errno = ENOENT;
+                return -1;
+            }
+            return CopyOut(data, size, device->uniq, strlen(device->uniq) + 1);
+        } else if (request == EVIOCGBIT(EV_KEY, size)) {
+            return CopyOutBits(data, size, device->has_key, KEY_CNT);
+        } else if (request == EVIOCGBIT(EV_ABS, size)) {
+            return CopyOutBits(data, size, device->has_abs, ABS_CNT);
+        } else if (request == EVIOCGBIT(EV_REL, size)) {
+            memset(rel, 0, sizeof(rel));
+            rel[REL_X] = rel[REL_Y] = device->has_ball;
+            return CopyOutBits(data, size, rel, REL_CNT);
+        } else if (request == EVIOCGBIT(EV_FF, size)) {
+            memset(data, 0, size);
+            return (int)size;
+        } else if (request == EVIOCGKEY(size)) {
+            return CopyOutBits(data, size, device->key_down, KEY_CNT);
+        } else if (request >= EVIOCGABS(0) && request <= EVIOCGABS(ABS_MAX)) {
+            *(struct input_absinfo *)data = device->abs[request - EVIOCGABS(0)];
+            return 0;
+        }
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+static int FakeGuessDeviceClass(int fd)
+{
+    return fake_devices[fd - FIRST_FD].device_class;
+}
+
+static int NotAvailable(void)
+{
+    errno = ENOENT;
+    return -1;
+}
+
+static int FakeScandir(const char *path, struct dirent ***entries, int (*filter)(const struct dirent *entry), int (*compare)(const struct dirent **a, const struct dirent **b))
+{
+    return NotAvailable();
+}
+
+#ifdef SDL_USE_LIBUDEV
+static bool FakeGetProductInfo(const char *path, struct input_id *id, int *device_class, char **driver)
+{
+    return false;
+}
+#endif
+
+#undef open
+#undef close
+#undef fstat
+#undef stat
+#undef read
+#undef ioctl
+#undef scandir
+#undef inotify_init
+#undef inotify_init1
+#define open(path, flags, mode)              FakeOpen(path)
+#define close(fd)                            FakeClose(fd)
+#define fstat(fd, sb)                        FakeStat(fd, sb)
+#define stat(path, sb)                       NotAvailable()
+#define read(fd, buf, size)                  FakeRead(fd, buf, size)
+#define ioctl                                FakeIoctl
+#define scandir                              FakeScandir
+#define inotify_init()                       NotAvailable()
+#define inotify_init1(flags)                 NotAvailable()
+#define SDL_EVDEV_OpenInput(path, mode)      FakeOpenInput(path)
+#define SDL_EVDEV_GuessDeviceClassFromFD(fd) FakeGuessDeviceClass(fd)
+
+#ifdef SDL_USE_LIBUDEV
+#define SDL_UDEV_Init()                 false
+#define SDL_UDEV_Quit()
+#define SDL_UDEV_GetProductInfo         FakeGetProductInfo
+#define SDL_UDEV_GetProductSerial(path) NULL
+#endif
+
+#include "joystick/linux/SDL_sysjoystick.c"
+
+#undef open
+#undef close
+#undef fstat
+#undef stat
+#undef read
+#undef ioctl
+#undef scandir
+#undef inotify_init
+#undef inotify_init1
+
+#include "regression.h"
+#include "../../testautomation_memory.h"
+
+static SDL_JoystickID joystick_id;
+
+static FakeDevice *PlugDevice(int i, int device_class, const char *name)
+{
+    static const char *paths[MAX_DEVICES] = { "/dev/input/event901", "/dev/input/event902" };
+    FakeDevice *device = &fake_devices[i];
+
+    memset(device, 0, sizeof(*device));
+    device->path = paths[i];
+    device->name = name;
+    device->device_class = device_class;
+    device->vendor = 0x1209;
+    device->product = 0x0001;
+    return device;
+}
+
+static void AddAxis(FakeDevice *device, int code, int minimum, int maximum, int value)
+{
+    device->has_abs[code] = true;
+    device->abs[code].minimum = minimum;
+    device->abs[code].maximum = maximum;
+    device->abs[code].value = value;
+}
+
+static FakeDevice *PlugGamepad(void)
+{
+    FakeDevice *device = PlugDevice(0, SDL_UDEV_DEVICE_JOYSTICK, "Pad");
+    int i;
+
+    for (i = BTN_GAMEPAD; i <= BTN_THUMBR; ++i) {
+        device->has_key[i] = true;
+    }
+    AddAxis(device, ABS_X, -32768, 32767, 0);
+    AddAxis(device, ABS_Y, -32768, 32767, 0);
+    AddAxis(device, ABS_HAT0X, -1, 1, 0);
+    AddAxis(device, ABS_HAT0Y, -1, 1, 0);
+    return device;
+}
+
+static void InitJoysticks(void)
+{
+    SDL_JoystickID *joysticks;
+    int count = 0;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_DEVICE, "/dev/input/event901:/dev/input/event902");
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_GAMEPAD));
+
+    joysticks = SDL_GetJoysticks(&count);
+    REQUIRE(joysticks != NULL && count == 1);
+    joystick_id = joysticks[0];
+    SDL_free(joysticks);
+}
+
+static void QuitJoysticks(void)
+{
+    int i;
+
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        CHECK_INT(fake_devices[i].num_open, 0);
+    }
+    CHECK_INT(num_foreign_closes, 0);
+}
+
+static void CloseJoystick(SDL_Joystick *joystick)
+{
+    SDL_CloseJoystick(joystick);
+    QuitJoysticks();
+}
+
+static void mapping_check_without_device(void)
+{
+    FakeDevice *device = PlugGamepad();
+    SDL_Joystick *joystick;
+
+    device->fail_open_input = true;
+    InitJoysticks();
+    CHECK(!SDL_IsGamepad(joystick_id));
+    CHECK(SDL_OpenJoystick(joystick_id) == NULL);
+    CHECK_INT(device->num_open, 0);
+    CHECK_INT(num_foreign_closes, 0);
+
+    device->fail_open_input = false;
+    joystick = SDL_OpenJoystick(joystick_id);
+    CHECK(joystick != NULL);
+    CloseJoystick(joystick);
+}
+
+static void mapping_check_out_of_memory(void)
+{
+    FakeDevice *device = PlugGamepad();
+    SDL_GamepadMapping mapping;
+    bool result = false;
+    bool failed = true;
+    int i;
+
+    InitJoysticks();
+    for (i = 0; failed; ++i) {
+        /* The result of the check is kept */
+        SDL_free(SDL_joylist->mapping);
+        SDL_joylist->mapping = NULL;
+        SDL_joylist->checked_mapping = false;
+
+        SDL_zero(mapping);
+        FailAllocation(i);
+        result = SDL_PrivateJoystickGetAutoGamepadMapping(joystick_id, &mapping);
+        failed = RestoreAllocations();
+        CHECK_INT(device->num_open, 0);
+        CHECK_INT(num_foreign_closes, 0);
+    }
+    CHECK(i > 3);
+    CHECK(result);
+    CHECK_INT(mapping.a.kind, EMappingKind_Button);
+    QuitJoysticks();
+}
+
+static const RegressionCase cases[] = {
+    { "mapping_check_without_device", mapping_check_without_device },
+    { "mapping_check_out_of_memory", mapping_check_out_of_memory },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

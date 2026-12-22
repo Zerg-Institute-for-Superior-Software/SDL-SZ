@@ -1449,6 +1449,8 @@ static bool PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item
     joystick->hwdata->guid = item->guid;
     joystick->hwdata->vendor = item->vendor;
     joystick->hwdata->product = item->product;
+    joystick->hwdata->fd = -1;
+    joystick->hwdata->fd_sensor = -1;
     joystick->hwdata->effect.id = -1;
     SDL_memset(joystick->hwdata->key_map, 0xFF, sizeof(joystick->hwdata->key_map));
     SDL_memset(joystick->hwdata->abs_map, 0xFF, sizeof(joystick->hwdata->abs_map));
@@ -1468,8 +1470,6 @@ static bool PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item
         fd_sensor = open(item_sensor->path, O_RDONLY | O_CLOEXEC, 0);
     }
 
-    joystick->hwdata->fd = fd;
-    joystick->hwdata->fd_sensor = fd_sensor;
     joystick->hwdata->fname = SDL_strdup(item->path);
     if (!joystick->hwdata->fname) {
         close(fd);
@@ -1478,6 +1478,8 @@ static bool PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item
         }
         return false;
     }
+    joystick->hwdata->fd = fd;
+    joystick->hwdata->fd_sensor = fd_sensor;
 
     // Get the number of buttons and axes on the joystick
     ConfigJoystick(joystick, fd, fd_sensor);
