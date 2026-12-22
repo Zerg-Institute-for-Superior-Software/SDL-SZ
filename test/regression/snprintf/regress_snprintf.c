@@ -137,10 +137,23 @@ static void char_truncated(void)
     CHECK_FORMAT("path/file", "%s%c%s", "path", '/', "file");
 }
 
+static void precision_leading_zero(void)
+{
+    CHECK_FORMAT("0000000042", "%.010d", 42);
+    CHECK_FORMAT("000000ff", "%.08x", 0xffu);
+    CHECK_FORMAT("2.50000000", "%.08f", 2.5);
+    CHECK_FORMAT("  00042", "%7.05d", 42);
+    CHECK_FORMAT("0000000042", "%.10d", 42);
+
+    /* The conversion was lost, so its argument was used for the next one */
+    CHECK_FORMAT("id=0000045e name=pad", "id=%.08x name=%s", 0x45eu, "pad");
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
     { "char_truncated", char_truncated },
+    { "precision_leading_zero", precision_leading_zero },
     { NULL, NULL }
 };
 

@@ -2305,7 +2305,7 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
             if (*fmt == '.') {
                 ++fmt;
                 if (*fmt >= '0' && *fmt <= '9') {
-                    info.precision = SDL_strtol(fmt, (char **)&fmt, 0);
+                    info.precision = SDL_strtol(fmt, (char **)&fmt, 10);
                 } else if (*fmt == '*') {
                     ++fmt;
                     info.precision = va_arg(ap, int);
