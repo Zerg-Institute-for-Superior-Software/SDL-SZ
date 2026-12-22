@@ -43,7 +43,10 @@ static bool drag_status_accepted;
 static int drag_finished_count;         /* XdndFinished messages */
 static bool drag_finished_accepted;
 
-/* The owner of the clipboard */
+/* The owner of the clipboard and of the primary selection */
+static const char *owner_text;          /* what it delivers, or NULL if it refuses to */
+static bool owner_silent;               /* it doesn't answer at all */
+static bool owner_omits_target;         /* if it refuses, it doesn't say what, like SDL 2 */
 static Atom owner_targets[4];           /* the types that it has the data in */
 static int owner_num_targets;
 static int owner_targets_format = 32;
@@ -63,6 +66,10 @@ static void AnswerRequest(const XSelectionRequestEvent *request)
 {
     XEvent reply;
 
+    if (owner_silent) {
+        return;
+    }
+
     SDL_zero(reply);
     reply.xselection.type = SelectionNotify;
     reply.xselection.requestor = request->requestor;
@@ -80,6 +87,12 @@ static void AnswerRequest(const XSelectionRequestEvent *request)
         X11_XChangeProperty(peer, request->requestor, request->property, XA_ATOM, owner_targets_format, PropModeReplace,
                             (const unsigned char *)owner_targets, count);
         reply.xselection.property = request->property;
+    } else if (owner_text) {
+        X11_XChangeProperty(peer, request->requestor, request->property, request->target, 8, PropModeReplace,
+                            (const unsigned char *)owner_text, (int)SDL_strlen(owner_text));
+        reply.xselection.property = request->property;
+    } else if (owner_omits_target) {
+        reply.xselection.target = None;
     }
     X11_XSendEvent(peer, request->requestor, False, NoEventMask, &reply);
 
@@ -597,6 +610,68 @@ static void clipboard_targets_out_of_memory(void)
     SDL_Quit();
 }
 
+static void CheckText(const char *what, char *text, const char *expected, int line)
+{
+    if (!text || SDL_strcmp(text, expected) != 0) {
+        ++regression_failures;
+        printf("%s:%d: %s is \"%s\", expected \"%s\"\n", __FILE__, line, what, text ? text : "(null)", expected);
+        fflush(stdout);
+    }
+    SDL_free(text);
+}
+
+#define CHECK_CLIPBOARD(expected) CheckText("the clipboard", SDL_GetClipboardText(), expected, __LINE__)
+#define CHECK_PRIMARY(expected)   CheckText("the primary selection", SDL_GetPrimarySelectionText(), expected, __LINE__)
+
+/* The peer has text in both selections and SDL starts */
+static void StartWithText(const char *text)
+{
+    StartPeer();
+    owner_text = text;
+    owner_targets[0] = PeerAtom("UTF8_STRING");
+    owner_num_targets = 1;
+    PeerOwnSelection(PeerAtom("CLIPBOARD"));
+    PeerOwnSelection(XA_PRIMARY);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_PumpEvents();
+}
+
+static void clipboard_refused_after_paste(void)
+{
+    StartWithText("first");
+    CHECK_CLIPBOARD("first");
+
+    owner_text = NULL;
+    CHECK_CLIPBOARD("");
+    CHECK(!SDL_HasClipboardText());
+    CHECK_PRIMARY("");
+    CHECK(!SDL_HasPrimarySelectionText());
+
+    owner_text = "second";
+    CHECK_PRIMARY("second");
+    CHECK_CLIPBOARD("second");
+
+    /* If SDL doesn't take this for an answer, it takes the selection away from the owner after a second */
+    owner_text = NULL;
+    owner_omits_target = true;
+    CHECK_CLIPBOARD("");
+    CHECK_PRIMARY("");
+    CHECK(X11_XGetSelectionOwner(peer, PeerAtom("CLIPBOARD")) == peer_window);
+    CHECK(X11_XGetSelectionOwner(peer, XA_PRIMARY) == peer_window);
+    SDL_Quit();
+}
+
+static void clipboard_unanswered_after_paste(void)
+{
+    StartWithText("first");
+    CHECK_PRIMARY("first");
+
+    /* SDL gives up after a second */
+    owner_silent = true;
+    CHECK_PRIMARY("");
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -610,6 +685,8 @@ static const RegressionCase cases[] = {
     { "clipboard_targets_with_format_8", clipboard_targets_with_format_8 },
     { "clipboard_targets_that_are_no_atoms", clipboard_targets_that_are_no_atoms },
     { "clipboard_targets_out_of_memory", clipboard_targets_out_of_memory },
+    { "clipboard_refused_after_paste", clipboard_refused_after_paste },
+    { "clipboard_unanswered_after_paste", clipboard_unanswered_after_paste },
     { NULL, NULL }
 };
 

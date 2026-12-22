@@ -199,6 +199,8 @@ static void *GetSelectionData(SDL_VideoDevice *_this, Atom selection_type,
         // Request that the selection owner copy the data to our window
         owner = window;
         selection = videodata->atoms.SDL_SELECTION;
+        // What is left from the last request must not look like an answer to this one
+        X11_XDeleteProperty(display, owner, selection);
         X11_XConvertSelection(display, selection_type, XA_MIME, selection, owner,
                               CurrentTime);
 

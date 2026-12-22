@@ -17,6 +17,8 @@ add_sdl_regression_test(x11events
         clipboard_targets_with_format_8
         clipboard_targets_that_are_no_atoms
         clipboard_targets_out_of_memory
+        clipboard_refused_after_paste
+        clipboard_unanswered_after_paste
 )
 
 # The cases change the clipboard, the keyboard layout and the settings of the X server, so they can't run at the same time
