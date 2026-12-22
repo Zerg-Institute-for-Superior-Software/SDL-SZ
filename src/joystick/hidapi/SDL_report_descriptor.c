@@ -25,6 +25,10 @@
 // This is a very simple (and non-compliant!) report descriptor parser
 // used to quickly parse Xbox Bluetooth reports
 
+// More than any real device has. The descriptor comes from the device, so we can't trust it.
+#define MAX_INPUT_FIELDS 4096
+#define MAX_REPORT_BITS  (16384 * 8)
+
 typedef enum
 {
     DescriptorItemTypeMain = 0,
@@ -264,11 +268,18 @@ static bool AddInputFields(DescriptorContext *ctx)
         return true;
     }
 
+    if (ctx->global.report_count > (Uint32)(MAX_INPUT_FIELDS - ctx->field_count) ||
+        ctx->global.report_size > (MAX_REPORT_BITS - ctx->field_offset) / ctx->global.report_count) {
+        return SDL_SetError("Invalid descriptor");
+    }
+
     if (ctx->local.usage_count == 0 &&
         ctx->local.usage_minimum > 0 &&
         ctx->local.usage_maximum >= ctx->local.usage_minimum) {
-        for (usage = ctx->local.usage_minimum; usage <= ctx->local.usage_maximum; ++usage) {
-            if (!AddUsage(ctx, usage)) {
+        // Only as many usages as there are fields can be used
+        const Uint32 last = SDL_min(ctx->local.usage_maximum - ctx->local.usage_minimum, ctx->global.report_count - 1);
+        for (Uint32 i = 0; i <= last; ++i) {
+            if (!AddUsage(ctx, ctx->local.usage_minimum + i)) {
                 return false;
             }
         }

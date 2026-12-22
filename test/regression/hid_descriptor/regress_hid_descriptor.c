@@ -1,0 +1,200 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+/* Tests of the parser for HID report descriptors, which come from the device */
+
+#include "SDL_internal.h"
+
+#include "joystick/hidapi/SDL_report_descriptor.c"
+
+#include "regression.h"
+
+#define MAX_ALLOCATION (256 * 1024)
+
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static bool allocated_too_much;
+
+static void *SDLCALL LimitedRealloc(void *mem, size_t size)
+{
+    if (size > MAX_ALLOCATION) {
+        allocated_too_much = true;
+        return NULL;
+    }
+    return original_realloc(mem, size);
+}
+
+/* Parses the descriptor without letting it use up the memory of the machine */
+static SDL_ReportDescriptor *ParseWithLimit(const Uint8 *descriptor, size_t size)
+{
+    SDL_ReportDescriptor *result;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, LimitedRealloc, original_free);
+    allocated_too_much = false;
+    result = SDL_ParseReportDescriptor(descriptor, size);
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+    return result;
+}
+
+static void CheckField(const SDL_ReportDescriptor *descriptor, int index, Uint32 usage, int bit_offset, int bit_size)
+{
+    REQUIRE(index < descriptor->field_count);
+    CHECK_INT(descriptor->fields[index].usage, usage);
+    CHECK_INT(descriptor->fields[index].bit_offset, bit_offset);
+    CHECK_INT(descriptor->fields[index].bit_size, bit_size);
+}
+
+static void huge_usage_range(void)
+{
+    static const Uint8 huge[] = {
+        0x05, 0x09,                   /* Usage Page (Button) */
+        0x19, 0x01,                   /* Usage Minimum (1) */
+        0x2b, 0xff, 0xff, 0xff, 0xff, /* Usage Maximum (0xffffffff) */
+        0x75, 0x01,                   /* Report Size (1) */
+        0x95, 0x03,                   /* Report Count (3) */
+        0x81, 0x02                    /* Input (Variable) */
+    };
+    static const Uint8 gamepad[] = {
+        0x05, 0x01, /* Usage Page (Generic Desktop) */
+        0x09, 0x05, /* Usage (Game Pad) */
+        0xa1, 0x01, /* Collection (Application) */
+        0x85, 0x01, /*   Report ID (1) */
+        0x05, 0x09, /*   Usage Page (Button) */
+        0x19, 0x01, /*   Usage Minimum (1) */
+        0x29, 0x0a, /*   Usage Maximum (10) */
+        0x75, 0x01, /*   Report Size (1) */
+        0x95, 0x0a, /*   Report Count (10) */
+        0x81, 0x02, /*   Input (Variable) */
+        0x95, 0x06, /*   Report Count (6) */
+        0x81, 0x03, /*   Input (Constant) */
+        0x05, 0x01, /*   Usage Page (Generic Desktop) */
+        0x09, 0x30, /*   Usage (X) */
+        0x09, 0x31, /*   Usage (Y) */
+        0x75, 0x10, /*   Report Size (16) */
+        0x95, 0x02, /*   Report Count (2) */
+        0x81, 0x02, /*   Input (Variable) */
+        0x05, 0x09, /*   Usage Page (Button) */
+        0x19, 0x11, /*   Usage Minimum (17) */
+        0x29, 0x12, /*   Usage Maximum (18) */
+        0x75, 0x04, /*   Report Size (4) */
+        0x95, 0x04, /*   Report Count (4) */
+        0x81, 0x02, /*   Input (Variable) */
+        0xc0        /* End Collection */
+    };
+    SDL_ReportDescriptor *descriptor;
+    int i;
+
+    descriptor = ParseWithLimit(huge, sizeof(huge));
+    CHECK(!allocated_too_much);
+    REQUIRE(descriptor != NULL);
+    CHECK_INT(descriptor->field_count, 3);
+    for (i = 0; i < 3; ++i) {
+        CheckField(descriptor, i, 0x00090001 + i, i, 1);
+    }
+    SDL_DestroyDescriptor(descriptor);
+
+    /* The last usage is for all the fields that are left */
+    descriptor = ParseWithLimit(gamepad, sizeof(gamepad));
+    CHECK(!allocated_too_much);
+    REQUIRE(descriptor != NULL);
+    CHECK_INT(descriptor->field_count, 16);
+    for (i = 0; i < 10; ++i) {
+        CheckField(descriptor, i, 0x00090001 + i, i, 1);
+    }
+    CheckField(descriptor, 10, 0x00010030, 16, 16);
+    CheckField(descriptor, 11, 0x00010031, 32, 16);
+    CheckField(descriptor, 12, 0x00090011, 48, 4);
+    CheckField(descriptor, 13, 0x00090012, 52, 4);
+    CheckField(descriptor, 14, 0x00090012, 56, 4);
+    CheckField(descriptor, 15, 0x00090012, 60, 4);
+    SDL_DestroyDescriptor(descriptor);
+}
+
+static void huge_reports(void)
+{
+    static const Uint8 count[] = {
+        0x05, 0x01,                   /* Usage Page (Generic Desktop) */
+        0x09, 0x30,                   /* Usage (X) */
+        0x75, 0x01,                   /* Report Size (1) */
+        0x97, 0xff, 0xff, 0xff, 0xff, /* Report Count (0xffffffff) */
+        0x81, 0x02                    /* Input (Variable) */
+    };
+    static const Uint8 padding[] = {
+        0x75, 0x08,                   /* Report Size (8) */
+        0x97, 0xff, 0xff, 0xff, 0xff, /* Report Count (0xffffffff) */
+        0x81, 0x03                    /* Input (Constant) */
+    };
+    static const Uint8 size[] = {
+        0x05, 0x01,                   /* Usage Page (Generic Desktop) */
+        0x09, 0x30,                   /* Usage (X) */
+        0x77, 0xff, 0xff, 0xff, 0x7f, /* Report Size (0x7fffffff) */
+        0x95, 0x02,                   /* Report Count (2) */
+        0x81, 0x02                    /* Input (Variable) */
+    };
+    static const Uint8 bytes[] = {
+        0x06, 0x00, 0xff, /* Usage Page (Vendor Defined) */
+        0x09, 0x01,       /* Usage (1) */
+        0x75, 0x08,       /* Report Size (8) */
+        0x96, 0xff, 0x01, /* Report Count (511) */
+        0x81, 0x02        /* Input (Variable) */
+    };
+    Uint8 reports[1024] = {
+        0x05, 0x01,       /* Usage Page (Generic Desktop) */
+        0x75, 0x01,       /* Report Size (1) */
+        0x96, 0x00, 0x10  /* Report Count (4096) */
+    };
+    SDL_ReportDescriptor *descriptor;
+    int i, length = 7;
+
+    CHECK(ParseWithLimit(count, sizeof(count)) == NULL);
+    CHECK(!allocated_too_much);
+    CHECK(ParseWithLimit(padding, sizeof(padding)) == NULL);
+    CHECK(!allocated_too_much);
+    CHECK(ParseWithLimit(size, sizeof(size)) == NULL);
+    CHECK(!allocated_too_much);
+
+    /* Each report starts at bit 0, but all of them together are too much */
+    for (i = 1; i < 128; ++i) {
+        reports[length++] = 0x85; /* Report ID (i) */
+        reports[length++] = (Uint8)i;
+        reports[length++] = 0x09; /* Usage (X) */
+        reports[length++] = 0x30;
+        reports[length++] = 0x81; /* Input (Variable) */
+        reports[length++] = 0x02;
+    }
+    CHECK(ParseWithLimit(reports, length) == NULL);
+    CHECK(!allocated_too_much);
+
+    /* This is big, but there are such devices */
+    descriptor = ParseWithLimit(bytes, sizeof(bytes));
+    CHECK(!allocated_too_much);
+    REQUIRE(descriptor != NULL);
+    CHECK_INT(descriptor->field_count, 511);
+    CheckField(descriptor, 510, 0xff000001, 510 * 8, 8);
+    SDL_DestroyDescriptor(descriptor);
+}
+
+static const RegressionCase cases[] = {
+    { "huge_usage_range", huge_usage_range },
+    { "huge_reports", huge_reports },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    int result = RunRegressionCases(argc, argv, cases);
+
+    SDL_Quit();
+    return result;
+}
