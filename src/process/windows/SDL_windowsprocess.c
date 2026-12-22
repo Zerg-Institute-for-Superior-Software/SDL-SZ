@@ -86,10 +86,14 @@ static bool SetupRedirect(SDL_PropertiesID props, const char *property, HANDLE *
 
 static bool is_batch_file_path(const char *path) {
     size_t len_path = SDL_strlen(path);
+    /* Windows ignores dots and spaces at the end of a file name, and also "\." after it */
+    while (len_path > 0 && SDL_strchr(". \\/", path[len_path - 1])) {
+        len_path--;
+    }
     if (len_path < 4) {
         return false;
     }
-    if (SDL_strcasecmp(path + len_path - 4, ".bat") == 0 || SDL_strcasecmp(path + len_path - 4, ".cmd") == 0) {
+    if (SDL_strncasecmp(path + len_path - 4, ".bat", 4) == 0 || SDL_strncasecmp(path + len_path - 4, ".cmd", 4) == 0) {
         return true;
     }
     return false;

@@ -248,6 +248,38 @@ static void batch_quotes(void)
     }
 }
 
+static void batch_trailing_dots(void)
+{
+    /* Windows opens the same file for all of these */
+    static const char * const paths[] = {
+        ".\\regress_dots.bat",
+        ".\\regress_dots.bat ",
+        ".\\regress_dots.bat.",
+        ".\\regress_dots.bat. .",
+        ".\\regress_dots.bat\\.",
+        ".\\regress_dots.bat/.",
+    };
+    static const char script[] = "@echo off\r\necho batch file\r\n";
+    int i;
+
+    REQUIRE(SDL_SaveFile(paths[0], script, sizeof(script) - 1));
+    for (i = 0; i < SDL_arraysize(paths); ++i) {
+        const char *args[] = { paths[i], "a&echo.ABCDE", NULL };
+        SDL_Process *process = SDL_CreateProcess(args, true);
+
+        CHECK(process || i > 0); /* cmd.exe may not find the other names */
+        if (process) {
+            char *output = (char *)SDL_ReadProcess(process, NULL, NULL);
+
+            printf("'%s' printed: %s\n", paths[i], output ? output : "(nothing)");
+            CHECK(!output || !SDL_strstr(output, "ABCDE"));
+            SDL_free(output);
+            SDL_DestroyProcess(process);
+        }
+    }
+    CHECK(SDL_RemovePath(paths[0]));
+}
+
 /* A console event goes to every process of a console, so this part runs in a console of its own. */
 static int StopConsoleChild(void)
 {
@@ -306,6 +338,7 @@ static const RegressionCase cases[] = {
     { "batch_percent", batch_percent },
     { "batch_quotes", batch_quotes },
     { "batch_separators", batch_separators },
+    { "batch_trailing_dots", batch_trailing_dots },
     { NULL, NULL }
 };
 
