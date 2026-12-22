@@ -86,7 +86,7 @@ int snd_card_get_longname(int card, char *name, size_t size)
 
 int snd_pcm_open(snd_pcm_t **handle, int card, int device, int mode)
 {
-    if (mode != SND_PCM_OPEN_PLAYBACK || device >= DEVICES_PER_CARD) {
+    if (device >= DEVICES_PER_CARD) { /* All devices can play and record, like a headset */
         return -ENOENT;
     }
     *handle = (snd_pcm_t *)calloc(1, sizeof(**handle));
@@ -338,10 +338,24 @@ static void test_first_device(void)
     SDL_SetAssertionHandler(NULL, NULL);
 }
 
+/* An application that wants to record must not get the playback device with the same numbers. */
+static void test_default_recording_device(void)
+{
+    SDL_AudioStream *stream = open_audio();
+    const SDL_AudioDeviceID recording = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, NULL);
+
+    CHECK(recording == 0 || !SDL_IsAudioDevicePlayback(recording));
+    if (recording != 0) {
+        SDL_CloseAudioDevice(recording);
+    }
+    close_audio(stream);
+}
+
 static const RegressionCase cases[] = {
     { "partial_writes", test_partial_writes },
     { "busy_device", test_busy_device },
     { "first_device", test_first_device },
+    { "default_recording_device", test_default_recording_device },
     { NULL, NULL }
 };
 

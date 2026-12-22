@@ -39,6 +39,7 @@ if(SDL_DUMMYAUDIO)
             partial_writes
             busy_device
             first_device
+            default_recording_device
     )
 endif()
 

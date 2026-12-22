@@ -411,6 +411,7 @@ static void QSA_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevic
         *default_playback = SDL_FindPhysicalAudioDeviceByHandle((void *) ((size_t) sdlhandle));
     }
 
+    #if 0  // !!! FIXME: there are no recording devices yet, see above. The handle would be the one of the playback device with the same card/device pair.
     if (snd_pcm_open_preferred(&handle, &cardno, &deviceno, SND_PCM_OPEN_CAPTURE) == 0) {
         snd_pcm_close(handle);
         // !!! FIXME: I'm assuming each of these values are way less than 0xFFFF. Fix this if not.
@@ -419,6 +420,7 @@ static void QSA_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevic
         const Uint32 sdlhandle = ((Uint32) cardno) | (((Uint32) deviceno) << 16);
         *default_recording = SDL_FindPhysicalAudioDeviceByHandle((void *) ((size_t) sdlhandle));
     }
+    #endif
 }
 
 static void QSA_Deinitialize(void)
