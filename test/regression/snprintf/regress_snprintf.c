@@ -507,18 +507,31 @@ static void incomplete_conversion(void)
 }
 
 static SDL_malloc_func original_malloc;
+static SDL_free_func original_free;
 static int mallocs_before_failure;
+static int used_blocks;
 
 static void *SDLCALL malloc_that_fails_once(size_t size)
 {
-    return (mallocs_before_failure-- == 0) ? NULL : original_malloc(size);
+    if (mallocs_before_failure-- == 0) {
+        return NULL;
+    }
+    ++used_blocks;
+    return original_malloc(size);
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    if (mem) {
+        --used_blocks;
+    }
+    original_free(mem);
 }
 
 static void swprintf_out_of_memory(void)
 {
     SDL_calloc_func calloc_func;
     SDL_realloc_func realloc_func;
-    SDL_free_func free_func;
     wchar_t name[151];
     wchar_t text[200];
     bool failed = true;
@@ -530,22 +543,22 @@ static void swprintf_out_of_memory(void)
     name[i] = L'\0';
 
     SDL_OutOfMemory(); /* allocates what is needed to store an error */
-    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &free_func);
+    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &original_free);
 
     /* Let the first allocation fail, then the second one, and so on. A part of the text is not a success. */
     for (i = 0; failed; ++i) {
-        const int allocations = SDL_GetNumAllocations();
         int result;
 
+        used_blocks = 0;
         mallocs_before_failure = i;
-        SDL_SetMemoryFunctions(malloc_that_fails_once, calloc_func, realloc_func, free_func);
+        SDL_SetMemoryFunctions(malloc_that_fails_once, calloc_func, realloc_func, counting_free);
         result = SDL_swprintf(text, SDL_arraysize(text), L"%d %ls %ls", 5, name, L"end");
-        SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, free_func);
+        SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, original_free);
 
         failed = (mallocs_before_failure < 0);
         CHECK_INT(result, failed ? -1 : (2 + 150 + 4));
         CHECK_INT(SDL_wcslen(text), failed ? 0 : (2 + 150 + 4));
-        CHECK_INT(SDL_GetNumAllocations(), allocations);
+        CHECK_INT(used_blocks, 0);
     }
     CHECK(i > 1);
 
@@ -554,20 +567,20 @@ static void swprintf_out_of_memory(void)
     for (i = 0; failed; ++i) {
         int result;
 
+        used_blocks = 0;
         mallocs_before_failure = i;
-        SDL_SetMemoryFunctions(malloc_that_fails_once, calloc_func, realloc_func, free_func);
+        SDL_SetMemoryFunctions(malloc_that_fails_once, calloc_func, realloc_func, counting_free);
         result = SDL_swprintf(text, SDL_arraysize(text), L"a%cb", 0);
-        SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, free_func);
+        SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, original_free);
 
         failed = (mallocs_before_failure < 0);
         CHECK_INT(result, failed ? -1 : 3);
         CHECK_INT(text[0], failed ? 0 : 'a');
+        CHECK_INT(used_blocks, 0);
     }
     CHECK(i > 2);
 }
 
-static SDL_free_func original_free;
-static int used_blocks;
 static char changing_name[400];
 
 /* The memory for the text is allocated between the two times that it is printed */
@@ -579,12 +592,6 @@ static void *SDLCALL malloc_that_changes_name(size_t size)
     }
     ++used_blocks;
     return original_malloc(size);
-}
-
-static void SDLCALL counting_free(void *mem)
-{
-    --used_blocks;
-    original_free(mem);
 }
 
 static void swprintf_changed_argument(void)
@@ -599,6 +606,7 @@ static void swprintf_changed_argument(void)
 
     SDL_SetError("Allocates what is needed to store an error that is not longer than this one");
     SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &original_free);
+    used_blocks = 0;
     SDL_SetMemoryFunctions(malloc_that_changes_name, calloc_func, realloc_func, counting_free);
     result = SDL_swprintf(text, SDL_arraysize(text), L"%s", changing_name);
     SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, original_free);

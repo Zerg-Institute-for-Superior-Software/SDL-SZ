@@ -1041,6 +1041,7 @@ static void no_uniform_buffer_for_pipeline(void)
 static int allocations_left; /* until allocations fail, or a negative number if they don't */
 static bool allocations_recover; /* only one of them fails */
 static bool allocation_failed;
+static int num_allocations; /* that weren't freed yet */
 
 static bool AllocationFails(void)
 {
@@ -1058,24 +1059,44 @@ static bool AllocationFails(void)
 
 static void *SDLCALL FailingMalloc(size_t size)
 {
-    return AllocationFails() ? NULL : FilledMalloc(size);
+    void *memory = AllocationFails() ? NULL : FilledMalloc(size);
+    if (memory) {
+        ++num_allocations;
+    }
+    return memory;
 }
 
 static void *SDLCALL FailingCalloc(size_t count, size_t size)
 {
-    return AllocationFails() ? NULL : original_calloc(count, size);
+    void *memory = AllocationFails() ? NULL : original_calloc(count, size);
+    if (memory) {
+        ++num_allocations;
+    }
+    return memory;
 }
 
 static void *SDLCALL FailingRealloc(void *memory, size_t size)
 {
-    return AllocationFails() ? NULL : original_realloc(memory, size);
+    void *new_memory = AllocationFails() ? NULL : original_realloc(memory, size);
+    if (new_memory && !memory) {
+        ++num_allocations;
+    }
+    return new_memory;
+}
+
+static void SDLCALL CountingFree(void *memory)
+{
+    if (memory) {
+        --num_allocations;
+    }
+    original_free(memory);
 }
 
 static void InstallFailingAllocator(void)
 {
     allocations_left = -1;
     SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
-    REQUIRE(SDL_SetMemoryFunctions(FailingMalloc, FailingCalloc, FailingRealloc, original_free));
+    REQUIRE(SDL_SetMemoryFunctions(FailingMalloc, FailingCalloc, FailingRealloc, CountingFree));
 }
 
 static void UninstallFailingAllocator(void)
@@ -1568,11 +1589,11 @@ static void memory_block_with_gap(void)
     FakeVulkan_Init();
     UseMemoryBlock(false); /* this also allocates what SDL keeps, like the error message */
     UseMemoryBlock(true);
-    allocations = SDL_GetNumAllocations();
+    allocations = num_allocations;
     UseMemoryBlock(false);
-    CHECK_INT(SDL_GetNumAllocations(), allocations);
+    CHECK_INT(num_allocations, allocations);
     UseMemoryBlock(true);
-    CHECK_INT(SDL_GetNumAllocations(), allocations);
+    CHECK_INT(num_allocations, allocations);
     SDL_Quit();
     UninstallFailingAllocator();
 }
