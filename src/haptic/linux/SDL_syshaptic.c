@@ -488,8 +488,9 @@ int SDL_SYS_HapticMouse(void)
         // Open the device.
         fd = open(item->fname, O_RDWR | O_CLOEXEC, 0);
         if (fd < 0) {
-            return SDL_SetError("Haptic: Unable to open %s: %s",
-                                item->fname, strerror(errno));
+            SDL_SetError("Haptic: Unable to open %s: %s",
+                         item->fname, strerror(errno));
+            return -1;
         }
 
         // Is it a mouse?

@@ -404,11 +404,26 @@ static void find_mouse(void)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
 }
 
+static void find_mouse_with_lost_device(void)
+{
+    PlugWheel(0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 1);
+
+    /* The wheel is still in the list, but can't be opened anymore */
+    devices[0].path = NULL;
+    CHECK(!SDL_IsMouseHaptic());
+    CHECK(SDL_OpenHapticFromMouse() == NULL);
+
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
     { "open_mouse", open_mouse },
     { "find_mouse", find_mouse },
+    { "find_mouse_with_lost_device", find_mouse_with_lost_device },
     { NULL, NULL }
 };
 

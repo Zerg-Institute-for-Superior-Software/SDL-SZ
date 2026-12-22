@@ -11,6 +11,7 @@ if(SDL_HAPTIC_LINUX)
             unplug_device
             open_mouse
             find_mouse
+            find_mouse_with_lost_device
     )
 endif()
 
