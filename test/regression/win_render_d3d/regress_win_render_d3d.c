@@ -425,6 +425,8 @@ static void CheckOddUpdates(void)
     CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 9, 11, 7, 3);
     CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 9, 11, 8, 4);
     CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 9, 12, 1, 1);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 9, 12, 7, 2);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 8, 9, 4, 3);
     CheckOddSizeEdges(SDL_PIXELFORMAT_NV12);
     CheckOddP010Update();
     CheckEmptyLocks(SDL_PIXELFORMAT_NV12);
@@ -438,12 +440,21 @@ static void d3d12_update_nv12_odd_size(void)
     CloseRenderer();
 }
 
+/* The padding was never written, but overwrote pixels next to the updated part. An odd position removed the device. */
+static void d3d11_update_nv12_odd_size(void)
+{
+    OpenRenderer("direct3d11");
+    CheckOddUpdates();
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "d3d9_update_odd_row", d3d9_update_odd_row },
         { "d3d12_update_nv12_position", d3d12_update_nv12_position },
         { "d3d12_update_nv12_odd_size", d3d12_update_nv12_odd_size },
+        { "d3d11_update_nv12_odd_size", d3d11_update_nv12_odd_size },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

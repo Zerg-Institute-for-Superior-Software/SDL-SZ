@@ -1727,6 +1727,8 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     const Uint8 *src;
     Uint8 *dst;
     int w, h, row;
+    int left, top, right, bottom;
+    bool extraColumn, extraRow, keepPixels;
     UINT length;
     HRESULT result;
     D3D11_TEXTURE2D_DESC stagingTextureDesc;
@@ -1740,19 +1742,32 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     w = rect->w;
     h = rect->h;
 
+    // NV12 and P010 textures can only be copied in blocks of 2x2 pixels
+    left = rect->x & ~1;
+    top = rect->y & ~1;
+    right = (rect->x + w + 1) & ~1;
+    bottom = (rect->y + h + 1) & ~1;
+
+    // If the size of the texture was rounded up, filtering at the edge reads the extra pixels, so they repeat the last ones
+    extraColumn = (right > texture->w);
+    extraRow = (bottom > texture->h);
+
+    // Other pixels that are in these blocks but not in the rect must not change
+    keepPixels = (left < rect->x || top < rect->y ||
+                  (right > rect->x + w && !extraColumn) ||
+                  (bottom > rect->y + h && !extraRow));
+
     // Create a 'staging' texture, which will be used to write to a portion of the main texture.
     ID3D11Texture2D_GetDesc(textureData->mainTexture, &stagingTextureDesc);
-    stagingTextureDesc.Width = w;
-    stagingTextureDesc.Height = h;
+    stagingTextureDesc.Width = right - left;
+    stagingTextureDesc.Height = bottom - top;
     stagingTextureDesc.BindFlags = 0;
     stagingTextureDesc.MiscFlags = 0;
     stagingTextureDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    stagingTextureDesc.Usage = D3D11_USAGE_STAGING;
-    if (stagingTextureDesc.Format == DXGI_FORMAT_NV12 ||
-        stagingTextureDesc.Format == DXGI_FORMAT_P010) {
-        stagingTextureDesc.Width = (stagingTextureDesc.Width + 1) & ~1;
-        stagingTextureDesc.Height = (stagingTextureDesc.Height + 1) & ~1;
+    if (keepPixels) {
+        stagingTextureDesc.CPUAccessFlags |= D3D11_CPU_ACCESS_READ;
     }
+    stagingTextureDesc.Usage = D3D11_USAGE_STAGING;
     result = ID3D11Device_CreateTexture2D(rendererData->d3dDevice,
                                           &stagingTextureDesc,
                                           NULL,
@@ -1761,11 +1776,31 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         return WIN_SetErrorFromHRESULT("ID3D11Device1::CreateTexture2D [create staging texture]", result);
     }
 
-    // Get a write-only pointer to data in the staging texture:
+    if (keepPixels) {
+        D3D11_BOX box;
+
+        box.left = left;
+        box.top = top;
+        box.front = 0;
+        box.right = right;
+        box.bottom = bottom;
+        box.back = 1;
+        ID3D11DeviceContext_CopySubresourceRegion(rendererData->d3dContext,
+                                                  (ID3D11Resource *)stagingTexture,
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  (ID3D11Resource *)textureData->mainTexture,
+                                                  0,
+                                                  &box);
+    }
+
+    // Get a pointer to data in the staging texture:
     result = ID3D11DeviceContext_Map(rendererData->d3dContext,
                                      (ID3D11Resource *)stagingTexture,
                                      0,
-                                     D3D11_MAP_WRITE,
+                                     keepPixels ? D3D11_MAP_READ_WRITE : D3D11_MAP_WRITE,
                                      0,
                                      &textureMemory);
     if (FAILED(result)) {
@@ -1774,10 +1809,11 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     }
 
     src = Yplane;
-    dst = (Uint8 *)textureMemory.pData;
+    dst = (Uint8 *)textureMemory.pData + (rect->y - top) * textureMemory.RowPitch + (rect->x - left) * bpp;
     length = w * bpp;
     if (length == (UINT)Ypitch && length == textureMemory.RowPitch) {
         SDL_memcpy(dst, src, (size_t)length * h);
+        dst += (size_t)length * h;
     } else {
         if (length > (UINT)Ypitch) {
             length = Ypitch;
@@ -1787,9 +1823,15 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         }
         for (row = 0; row < h; ++row) {
             SDL_memcpy(dst, src, length);
+            if (extraColumn) {
+                SDL_memcpy(dst + w * bpp, dst + (w - 1) * bpp, bpp);
+            }
             src += Ypitch;
             dst += textureMemory.RowPitch;
         }
+    }
+    if (extraRow) {
+        SDL_memcpy(dst, dst - textureMemory.RowPitch, (extraColumn ? w + 1 : w) * bpp);
     }
 
     src = UVplane;
@@ -1818,8 +1860,8 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     ID3D11DeviceContext_CopySubresourceRegion(rendererData->d3dContext,
                                               (ID3D11Resource *)textureData->mainTexture,
                                               0,
-                                              rect->x,
-                                              rect->y,
+                                              left,
+                                              top,
                                               0,
                                               (ID3D11Resource *)stagingTexture,
                                               0,
