@@ -482,14 +482,15 @@ void Wayland_RegisterOutput(struct wl_output *output)
     wl_proxy_set_tag((struct wl_proxy *)output, &WAYLAND_OUTPUT_TAG);
 }
 
+// libwayland passes NULL to the event handlers for objects that the client has already destroyed.
 bool Wayland_OwnsSurface(struct wl_surface *surface)
 {
-    return wl_proxy_get_tag((struct wl_proxy *)surface) == &WAYLAND_SURFACE_TAG;
+    return surface && wl_proxy_get_tag((struct wl_proxy *)surface) == &WAYLAND_SURFACE_TAG;
 }
 
 bool Wayland_OwnsOutput(struct wl_output *output)
 {
-    return wl_proxy_get_tag((struct wl_proxy *)output) == &WAYLAND_OUTPUT_TAG;
+    return output && wl_proxy_get_tag((struct wl_proxy *)output) == &WAYLAND_OUTPUT_TAG;
 }
 
 /* External surfaces may have their own user data attached, the modification of which

@@ -32,7 +32,7 @@
 
 typedef struct CompositorGlobal CompositorGlobal;
 
-/* The size of the only output */
+/* The size of the first output, "TEST-1" */
 #define OUTPUT_WIDTH  1920
 #define OUTPUT_HEIGHT 1080
 
@@ -58,6 +58,9 @@ void UnlockCompositor(void);
 CompositorGlobal *AddGlobal(const struct wl_interface *interface, int version);
 CompositorGlobal *AddSeat(const char *name, uint32_t capabilities, int version);
 void RemoveGlobal(CompositorGlobal *global);
+
+/* Adds another output. The width and height are those of the mode. */
+CompositorGlobal *AddOutput(const char *name, int x, int y, int width, int height, int scale);
 
 /* The client's objects of an interface, the oldest one is number 0. FindObject() ends the test if there is none. */
 struct wl_resource *FindObject(const char *interface, int index);

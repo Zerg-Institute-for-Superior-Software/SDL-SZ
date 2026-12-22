@@ -40,7 +40,8 @@ struct CompositorGlobal
     struct wl_global *global;
     const struct wl_interface *interface;
     const char *name;
-    uint32_t capabilities;
+    uint32_t capabilities;          /* For seats */
+    int x, y, width, height, scale; /* For outputs */
     CompositorGlobal *next;
 };
 
@@ -57,8 +58,9 @@ typedef struct Object
 {
     struct wl_resource *resource;
     const struct wl_interface *interface;
-    Surface *surface; /* The surface that this is, or belongs to */
-    bool committed;   /* For the frame callbacks of a surface */
+    const CompositorGlobal *global; /* The global that this is */
+    Surface *surface;               /* The surface that this is, or belongs to */
+    bool committed;                 /* For the frame callbacks of a surface */
     struct Object *next;
 } Object;
 
@@ -66,6 +68,7 @@ static struct wl_display *display;
 static struct wl_client *client;
 static struct wl_listener client_destroyed;
 static CompositorGlobal *globals;
+static CompositorGlobal *first_output;
 static Object *objects;
 static RequestHook request_hook;
 static uint32_t last_serial;
@@ -284,6 +287,15 @@ static void HandleSurfaceRequest(Surface *surface, const char *request, const un
     }
 }
 
+/* The output in the arguments of a request. The client can leave it out if the compositor may choose one. */
+static const CompositorGlobal *GetOutput(const union wl_argument *arg)
+{
+    if (!arg->o) {
+        return first_output;
+    }
+    return ((Object *)wl_resource_get_user_data((struct wl_resource *)arg->o))->global;
+}
+
 static int HandleRequest(const void *implementation, void *target, uint32_t opcode, const struct wl_message *message, union wl_argument *args)
 {
     struct wl_resource *resource = target;
@@ -292,6 +304,7 @@ static int HandleRequest(const void *implementation, void *target, uint32_t opco
     const char *request = message->name;
     Surface *surface = object->surface;
     Object *created = NULL;
+    const CompositorGlobal *output;
     int fd = -1;
     int i = 0;
 
@@ -342,12 +355,14 @@ static int HandleRequest(const void *implementation, void *target, uint32_t opco
     } else if (strcmp(request, "get_toplevel_decoration") == 0) {
         SendEvent(created->resource, "configure", 2u); /* The compositor draws them */
     } else if (strcmp(request, "set_fullscreen") == 0) {
-        ConfigureToplevel(surface, OUTPUT_WIDTH, OUTPUT_HEIGHT, true);
+        output = GetOutput(&args[0]);
+        ConfigureToplevel(surface, output->width / output->scale, output->height / output->scale, true);
     } else if (strcmp(request, "unset_fullscreen") == 0) {
         ConfigureToplevel(surface, 0, 0, false);
     } else if (strcmp(request, "get_xdg_output") == 0) {
-        SendEvent(created->resource, "logical_position", 0, 0);
-        SendEvent(created->resource, "logical_size", OUTPUT_WIDTH, OUTPUT_HEIGHT);
+        output = GetOutput(&args[1]);
+        SendEvent(created->resource, "logical_position", output->x, output->y);
+        SendEvent(created->resource, "logical_size", output->width / output->scale, output->height / output->scale);
         SendEvent((struct wl_resource *)args[1].o, "done");
     } else if (strcmp(request, "lock_pointer") == 0) {
         SendEvent(created->resource, "locked");
@@ -367,16 +382,18 @@ static int HandleRequest(const void *implementation, void *target, uint32_t opco
 static void BindGlobal(struct wl_client *binding_client, void *data, uint32_t version, uint32_t id)
 {
     const CompositorGlobal *global = data;
-    struct wl_resource *resource = CreateObject(global->interface, (int)version, id, NULL)->resource;
+    Object *object = CreateObject(global->interface, (int)version, id, NULL);
+    struct wl_resource *resource = object->resource;
 
+    object->global = global;
     if (global->interface == &wl_seat_interface) {
         SendEvent(resource, "capabilities", global->capabilities);
         SendEvent(resource, "name", global->name);
     } else if (global->interface == &wl_output_interface) {
-        SendEvent(resource, "geometry", 0, 0, 600, 340, 0, "SDL", "test output", 0);
-        SendEvent(resource, "mode", 3u, OUTPUT_WIDTH, OUTPUT_HEIGHT, 60000);
-        SendEvent(resource, "scale", 1);
-        SendEvent(resource, "name", "TEST-1");
+        SendEvent(resource, "geometry", global->x, global->y, 600, 340, 0, "SDL", "test output", 0);
+        SendEvent(resource, "mode", 3u, global->width, global->height, 60000);
+        SendEvent(resource, "scale", global->scale);
+        SendEvent(resource, "name", global->name);
         SendEvent(resource, "done");
     }
 }
@@ -402,6 +419,18 @@ CompositorGlobal *AddGlobal(const struct wl_interface *interface, int version)
 CompositorGlobal *AddSeat(const char *name, uint32_t capabilities, int version)
 {
     return CreateGlobal(&wl_seat_interface, version, name, capabilities);
+}
+
+CompositorGlobal *AddOutput(const char *name, int x, int y, int width, int height, int scale)
+{
+    CompositorGlobal *global = CreateGlobal(&wl_output_interface, 4, name, 0);
+
+    global->x = x;
+    global->y = y;
+    global->width = width;
+    global->height = height;
+    global->scale = scale;
+    return global;
 }
 
 void RemoveGlobal(CompositorGlobal *global)
@@ -461,7 +490,7 @@ void StartCompositor(void)
     wl_display_init_shm(display);
     AddGlobal(&wl_compositor_interface, 5);
     AddGlobal(&wl_subcompositor_interface, 1);
-    AddGlobal(&wl_output_interface, 4);
+    first_output = AddOutput("TEST-1", 0, 0, OUTPUT_WIDTH, OUTPUT_HEIGHT, 1);
     AddGlobal(&xdg_wm_base_interface, 5);
     AddGlobal(&zxdg_decoration_manager_v1_interface, 1);
 

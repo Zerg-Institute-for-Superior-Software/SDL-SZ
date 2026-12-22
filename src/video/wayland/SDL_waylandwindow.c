@@ -1995,7 +1995,6 @@ void Wayland_RemoveOutputFromWindow(SDL_WindowData *window, SDL_DisplayData *dis
 static void handle_surface_enter(void *data, struct wl_surface *surface, struct wl_output *output)
 {
     SDL_WindowData *window = data;
-    SDL_DisplayData *internal = wl_output_get_user_data(output);
     SDL_DisplayData **new_outputs;
 
     if (!Wayland_OwnsOutput(output) || !Wayland_OwnsSurface(surface)) {
@@ -2008,7 +2007,7 @@ static void handle_surface_enter(void *data, struct wl_surface *surface, struct 
         return;
     }
     window->outputs = new_outputs;
-    window->outputs[window->num_outputs++] = internal;
+    window->outputs[window->num_outputs++] = (SDL_DisplayData *)wl_output_get_user_data(output);
 
     // Update the scale factor after the move so that fullscreen outputs are updated.
     if (!window->is_fullscreen || window->num_outputs == 1) {
