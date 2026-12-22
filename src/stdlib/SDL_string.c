@@ -1973,19 +1973,18 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
     const char fill = (info && info->pad_zeroes) ? '0' : ' ';
     size_t width = 0;
     size_t length = 0;
-    size_t slen, sz;
+    size_t sz;
 
     if (!string) {
         string = "(null)";
     }
 
     sz = SDL_strlen(string);
+    if (info && info->precision >= 0) {
+        sz = SDL_min(sz, (size_t)info->precision);
+    }
     if (info && info->width > 0 && (size_t)info->width > sz) {
         width = info->width - sz;
-        if (info->precision >= 0 && (size_t)info->precision < sz) {
-            width += sz - (size_t)info->precision;
-        }
-
         if (!info->left_justify) {
             const size_t filllen = SDL_min(width, maxlen);
             if (filllen > 0) {
@@ -1999,7 +1998,7 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
     }
 
     if (maxlen > 0) {
-        SDL_strlcpy(text, string, maxlen);
+        SDL_strlcpy(text, string, SDL_min(maxlen, sz + 1));
         // The padding overwrites the null terminator, so this has to be done first.
         if (info && info->force_case == SDL_CASE_LOWER) {
             SDL_strlwr(text);
@@ -2014,16 +2013,6 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
             SDL_memset(text + sz, fill, SDL_min(width, maxlen - sz));
         }
         length += width;
-    }
-
-    if (info) {
-        if (info->precision >= 0 && (size_t)info->precision < sz) {
-            slen = (size_t)info->precision;
-            if (slen < maxlen) {
-                text[slen] = '\0';
-            }
-            length -= (sz - slen);
-        }
     }
     return length;
 }

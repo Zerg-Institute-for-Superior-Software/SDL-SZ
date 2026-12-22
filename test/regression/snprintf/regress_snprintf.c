@@ -166,12 +166,25 @@ static void left_justify_hex_case(void)
     CHECK(memcmp(text, "   ABC\0OtherText", sizeof(text)) == 0);
 }
 
+static void width_with_precision(void)
+{
+    CHECK_FORMAT("[ab      ]", "[%-8.2s]", "abcd");
+    CHECK_FORMAT("[      ab]", "[%8.2s]", "abcd");
+    CHECK_FORMAT("[ab  ]", "[%-4.2s]", "abcd");
+    CHECK_FORMAT("[  ab]", "[%4.2s]", "abcd");
+    CHECK_FORMAT("[ab]", "[%2.2s]", "abcd");
+    CHECK_FORMAT("[    ]", "[%4.0s]", "abcd");
+    CHECK_FORMAT("[  abcd]", "[%6.5s]", "abcd");
+    CHECK_FORMAT("[abc       ]tail", "[%-10.3ls]tail", L"abcdef");
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
     { "char_truncated", char_truncated },
     { "precision_leading_zero", precision_leading_zero },
     { "left_justify_hex_case", left_justify_hex_case },
+    { "width_with_precision", width_with_precision },
     { NULL, NULL }
 };
 
