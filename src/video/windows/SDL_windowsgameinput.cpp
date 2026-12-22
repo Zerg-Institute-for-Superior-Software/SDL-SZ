@@ -227,6 +227,7 @@ static void CALLBACK GAMEINPUT_InternalDeviceCallback(
     {
         GAMEINPUT_InternalAddOrFind(data, pDevice);
     } else {
+        SDL_LockMutex(data->lock);
         for (idx = 0; idx < data->num_devices; ++idx) {
             device = data->devices[idx];
             if (device && device->pDevice == pDevice) {
@@ -235,6 +236,7 @@ static void CALLBACK GAMEINPUT_InternalDeviceCallback(
                 break;
             }
         }
+        SDL_UnlockMutex(data->lock);
     }
 }
 

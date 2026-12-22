@@ -1,5 +1,5 @@
 # This replaces the GameInput runtime, so the devices are fakes and no real ones are used.
-if(NOT SDL_JOYSTICK_GAMEINPUT)
+if(NOT SDL_JOYSTICK_GAMEINPUT OR NOT SDL_VIDEO_DRIVER_WINDOWS OR NOT SDL_DUMMYVIDEO)
     return()
 endif()
 
@@ -8,4 +8,5 @@ add_sdl_regression_test(win_gameinput
     CASES
         raw_reports_are_released
         guitar_pickup_selector
+        unplug_while_removing
 )

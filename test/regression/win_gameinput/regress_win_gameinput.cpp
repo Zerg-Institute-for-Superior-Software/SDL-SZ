@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 #include "core/windows/SDL_windows.h"
 #include "core/windows/SDL_gameinput.h"
+#include "video/windows/SDL_windowsvideo.h"
 extern "C" {
 #include "joystick/usb_ids.h"
 }
@@ -95,6 +96,7 @@ struct FakeDevice : public IGameInputDevice
     Uint16 vendor;
     Uint16 product;
     bool connected;
+    void (*on_supported_input)(void); /* called once */
 
     IFACEMETHOD_(uint16_t, GetVendorId)() { return vendor; }
     IFACEMETHOD_(uint16_t, GetProductId)() { return product; }
@@ -109,7 +111,15 @@ struct FakeDevice : public IGameInputDevice
     }
     IFACEMETHOD_(void, GetDeviceRootId)(APP_LOCAL_DEVICE_ID *) UNEXPECTED
     IFACEMETHOD_(GameInputDeviceFamily, GetDeviceFamily)() UNEXPECTED
-    IFACEMETHOD_(GameInputKind, GetSupportedInput)() { return kind; }
+    IFACEMETHOD_(GameInputKind, GetSupportedInput)()
+    {
+        if (on_supported_input) {
+            void (*callback)(void) = on_supported_input;
+            on_supported_input = NULL;
+            callback();
+        }
+        return kind;
+    }
     IFACEMETHOD_(GameInputRumbleMotors, GetSupportedRumbleMotors)() { return (GameInputRumbleMotors)0; }
     IFACEMETHOD_(GameInputSystemButtons, GetSupportedSystemButtons)() { return (GameInputSystemButtons)0; }
     IFACEMETHOD_(GameInputLightingGroups, GetSupportedLightingGroups)() { return GameInputLightingGroupUnknown; }
@@ -312,11 +322,79 @@ static void guitar_pickup_selector(void)
     SDL_Quit();
 }
 
+/* The parts of the Windows video driver that its GameInput code uses. The real driver is the
+ * dummy one, so there is no window on the desktop. */
+static SDL_VideoData video_data;
+static SDL_VideoDevice video;
+
+static void InitRawInput(void)
+{
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    video.internal = &video_data;
+    REQUIRE(WIN_InitGameInput(&video));
+    CHECK(WIN_UpdateGameInputEnabled(&video));
+}
+
+static SDL_Thread *unplug_thread;
+static SDL_Semaphore *unplug_done;
+static bool unplug_done_early;
+
+static int SDLCALL UnplugThread(void *device)
+{
+    fake_gameinput.SetConnected((FakeDevice *)device, false);
+    SDL_SignalSemaphore(unplug_done);
+    return 0;
+}
+
+static void UnplugSecondDevice(void)
+{
+    unplug_thread = SDL_CreateThread(UnplugThread, "unplug", &fake_devices[1]);
+    REQUIRE(unplug_thread != NULL);
+    unplug_done_early = SDL_WaitSemaphoreTimeout(unplug_done, 200);
+}
+
+static void unplug_while_removing(void)
+{
+    unplug_done = SDL_CreateSemaphore(0);
+    REQUIRE(unplug_done != NULL);
+    for (Uint16 i = 0; i < 3; ++i) {
+        AddDevice(GameInputKindKeyboard, 0x1234, i);
+    }
+    InitRawInput();
+    WIN_UpdateGameInput(&video);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_INT(fake_devices[i].refs, 1);
+    }
+
+    /* While the first device is taken out of the list, GameInput's thread reports that the second
+     * one is gone too. It has to wait for the list. */
+    fake_gameinput.SetConnected(&fake_devices[0], false);
+    fake_devices[0].on_supported_input = UnplugSecondDevice;
+    WIN_UpdateGameInput(&video);
+    REQUIRE(unplug_thread != NULL);
+    SDL_WaitThread(unplug_thread, NULL);
+    CHECK(!unplug_done_early);
+    CHECK_INT(fake_devices[0].refs, 0);
+    CHECK_INT(fake_devices[1].refs, 1);
+    CHECK_INT(fake_devices[2].refs, 1);
+
+    WIN_UpdateGameInput(&video);
+    CHECK_INT(fake_devices[1].refs, 0);
+    CHECK_INT(fake_devices[2].refs, 1);
+
+    WIN_QuitGameInput(&video);
+    CheckAllReleased();
+    SDL_DestroySemaphore(unplug_done);
+    SDL_Quit();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "raw_reports_are_released", raw_reports_are_released },
         { "guitar_pickup_selector", guitar_pickup_selector },
+        { "unplug_while_removing", unplug_while_removing },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
