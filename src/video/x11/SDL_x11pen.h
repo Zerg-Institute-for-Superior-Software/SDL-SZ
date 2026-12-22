@@ -54,9 +54,10 @@ typedef struct X11_PenHandle
 } X11_PenHandle;
 
 // Converts XINPUT2 valuators into pen axis information, including normalisation.
+// An event doesn't need to have all valuators, axis_present tells for which axes it had one.
 extern void X11_PenAxesFromValuators(const X11_PenHandle *pen,
                                      const double *input_values, const unsigned char *mask, int mask_len,
-                                     float axis_values[SDL_PEN_AXIS_COUNT]);
+                                     float axis_values[SDL_PEN_AXIS_COUNT], bool axis_present[SDL_PEN_AXIS_COUNT]);
 
 // Add a pen (if this function's further checks validate it).
 extern X11_PenHandle *X11_MaybeAddPenByDeviceID(SDL_VideoDevice *_this, int deviceid);

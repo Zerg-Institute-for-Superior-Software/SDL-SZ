@@ -274,9 +274,63 @@ static void pen_tilt_in_degrees(void)
     QuitXInput2();
 }
 
+/* The X server only sends the axes that have changed, or a range that contains them. The application must get the right
+ * axes, and nothing for the others. */
+static void pen_motion_with_missing_axes(void)
+{
+    static const double all[] = { 100.0, 200.0, 1024.0, 45.0, -30.0 };
+    static const double pressure[] = { 512.0, -1000.0, -1000.0, -1000.0, -1000.0 };
+    static const double tilt[] = { 10.0, 20.0, -1000.0, -1000.0, -1000.0 };
+    static const double y_and_tilt_y[] = { 300.0, 40.0, -1000.0, -1000.0, -1000.0 };
+    static const double position[] = { 110.0, 210.0, -1000.0, -1000.0, -1000.0 };
+
+    StartXInput2();
+    AddPen();
+
+    MovePen(0x1F, all);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.5f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 45.0f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == -30.0f);
+
+    MovePen(0x03, position);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 0);
+
+    MovePen(0x04, pressure);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.25f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 0);
+
+    MovePen(0x18, tilt);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 10.0f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 20.0f);
+
+    MovePen(0x12, y_and_tilt_y);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 40.0f);
+
+    MovePen(0x00, position);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 0);
+
+    QuitXInput2();
+}
+
 static const RegressionCase cases[] = {
     { "click_in_forgotten_window", click_in_forgotten_window },
     { "pen_tilt_in_degrees", pen_tilt_in_degrees },
+    { "pen_motion_with_missing_axes", pen_motion_with_missing_axes },
     { NULL, NULL }
 };
 

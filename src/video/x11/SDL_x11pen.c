@@ -444,14 +444,23 @@ static void X11_XInput2NormalizePenAxes(const X11_PenHandle *pen, float *coords)
 
 void X11_PenAxesFromValuators(const X11_PenHandle *pen,
                               const double *input_values, const unsigned char *mask, int mask_len,
-                              float axis_values[SDL_PEN_AXIS_COUNT])
+                              float axis_values[SDL_PEN_AXIS_COUNT], bool axis_present[SDL_PEN_AXIS_COUNT])
 {
     for (int i = 0; i < SDL_PEN_AXIS_COUNT; i++) {
-        const int valuator = pen->valuator_for_axis[i];
-        if ((valuator == SDL_X11_PEN_AXIS_VALUATOR_MISSING) || (valuator >= mask_len * 8) || !(XIMaskIsSet(mask, valuator))) {
-            axis_values[i] = 0.0f;
-        } else {
-            axis_values[i] = (float)input_values[valuator];
+        axis_values[i] = 0.0f;
+        axis_present[i] = false;
+    }
+
+    for (int valuator = 0; valuator < mask_len * 8; valuator++) {
+        if (!XIMaskIsSet(mask, valuator)) {
+            continue;
+        }
+        const float value = (float)*input_values++;  // there are only values for the valuators in the mask.
+        for (int i = 0; i < SDL_PEN_AXIS_COUNT; i++) {
+            if (pen->valuator_for_axis[i] == valuator) {
+                axis_values[i] = value;
+                axis_present[i] = true;
+            }
         }
     }
     X11_XInput2NormalizePenAxes(pen, axis_values);
