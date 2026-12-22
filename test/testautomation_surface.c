@@ -5156,6 +5156,57 @@ static int SDLCALL surface_testRLEAlphaModNone(void *arg)
 }
 
 /**
+ * Tests blending RGB332 surfaces with a colorkey and an alpha mod, with and without RLE
+ */
+static int SDLCALL surface_testRLEAlphaMod8Bit(void *arg)
+{
+    const Uint8 alpha_mods[] = { 100, 128, 200, 255 };
+    const SDL_Color background = { 0x00, 0x00, 0x00, 0xFF };
+    /* The second pixel is the colorkey */
+    const SDL_Color image[4] = {
+        { 0xFF, 0xFF, 0xFF, 0xFF }, { 0xFF, 0x00, 0xFF, 0xFF }, { 0x00, 0xFF, 0x00, 0xFF }, { 0xFF, 0xFF, 0x00, 0xFF }
+    };
+    SDL_Surface *src, *dst;
+    int i, x;
+
+    src = SDL_CreateSurface(SDL_arraysize(image), 1, SDL_PIXELFORMAT_RGB332);
+    dst = SDL_CreateSurface(SDL_arraysize(image), 1, SDL_PIXELFORMAT_RGB332);
+    SDLTest_AssertCheck(src != NULL && dst != NULL, "Create two surfaces");
+    if (!src || !dst) {
+        return TEST_ABORTED;
+    }
+    for (x = 0; x < SDL_arraysize(image); ++x) {
+        CHECK_FUNC(SDL_WriteSurfacePixel, (src, x, 0, image[x].r, image[x].g, image[x].b, image[x].a));
+    }
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, SDL_MapSurfaceRGB(src, image[1].r, image[1].g, image[1].b)));
+    CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+
+    for (i = 0; i < SDL_arraysize(alpha_mods); ++i) {
+        const int alpha = alpha_mods[i];
+        char description[32];
+        SDL_Color expected[4];
+
+        for (x = 0; x < SDL_arraysize(image); ++x) {
+            expected[x] = background;
+            if (x != 1) {
+                /* The background is black */
+                expected[x].r = (Uint8)(image[x].r * alpha / 255);
+                expected[x].g = (Uint8)(image[x].g * alpha / 255);
+                expected[x].b = (Uint8)(image[x].b * alpha / 255);
+            }
+        }
+        (void)SDL_snprintf(description, sizeof(description), "alpha mod %d", alpha);
+        CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, alpha_mods[i]));
+        /* The format has 4 levels of blue, so they are 85 apart */
+        CheckBlitWithRLE(src, dst, background, expected, 85, description);
+    }
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -5951,6 +6002,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEAlphaModNone = {
     surface_testRLEAlphaModNone, "surface_testRLEAlphaModNone", "Test copying RLE surfaces with an alpha mod.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEAlphaMod8Bit = {
+    surface_testRLEAlphaMod8Bit, "surface_testRLEAlphaMod8Bit", "Test blending RGB332 RLE surfaces with an alpha mod.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -6046,6 +6101,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEColorkeyIndexed,
     &surfaceTestRLEColorkeyChange,
     &surfaceTestRLEAlphaModNone,
+    &surfaceTestRLEAlphaMod8Bit,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,

@@ -1347,6 +1347,7 @@ bool SDL_RLESurface(SDL_Surface *surface)
     // Pass on combinations not supported
     if ((flags & SDL_COPY_MODULATE_COLOR) ||
         ((flags & SDL_COPY_MODULATE_ALPHA) && (SDL_ISPIXELFORMAT_ALPHA(surface->format) || SDL_ISPIXELFORMAT_10BIT(surface->format))) ||
+        ((flags & SDL_COPY_MODULATE_ALPHA) && (flags & SDL_COPY_BLEND) && SDL_BYTESPERPIXEL(surface->format) == 1) ||
         (flags & (SDL_COPY_BLEND_PREMULTIPLIED | SDL_COPY_ADD | SDL_COPY_ADD_PREMULTIPLIED | SDL_COPY_MOD | SDL_COPY_MUL)) ||
         (flags & SDL_COPY_NEAREST)) {
         return false;
