@@ -651,6 +651,54 @@ static void show_parent_during_recreation(void)
     stop_video();
 }
 
+/* A compositor that wants the clients to draw the window decorations */
+static struct wl_resource *surface;
+static int frame_requests;
+
+static void refuse_decorations(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(interface, "zxdg_toplevel_decoration_v1") == 0 && strcmp(request, "set_mode") == 0) {
+        SendEvent(resource, "configure", 1u);
+    } else if (resource == surface && strcmp(request, "frame") == 0) {
+        ++frame_requests;
+    }
+}
+
+static void client_side_decorations(void)
+{
+    SDL_Window *window;
+    bool libdecor_loaded;
+
+    objects_leak = true;
+    SDL_SetHint("SDL_ENABLE_GTK", "0"); /* So that libdecor doesn't need a desktop */
+    SetRequestHook(refuse_decorations);
+    start_video();
+    window = create_window(320, 240);
+
+    LockCompositor();
+    libdecor_loaded = CountObjects("xdg_wm_base") == 2;
+    HoldFrames(true);
+    UnlockCompositor();
+    if (!libdecor_loaded) {
+        SKIP("libdecor is not available");
+    }
+    settle();
+    draw(window);
+
+    /* SDL asks for the next frame each time it gets a frame callback, so there must be only one of them. */
+    LockCompositor();
+    surface = get_surface(window);
+    HoldFrames(false);
+    HoldFrames(true);
+    UnlockCompositor();
+    settle();
+    LockCompositor();
+    CHECK_INT(frame_requests, 1);
+    UnlockCompositor();
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -669,6 +717,7 @@ static const RegressionCase cases[] = {
     { "replace_session_during_recreation", replace_session_during_recreation },
     { "resize_parent_during_recreation", resize_parent_during_recreation },
     { "show_parent_during_recreation", show_parent_during_recreation },
+    { "client_side_decorations", client_side_decorations },
     { NULL, NULL }
 };
 

@@ -37,4 +37,5 @@ add_sdl_regression_test(wayland_window
         replace_session_during_recreation
         resize_parent_during_recreation
         show_parent_during_recreation
+        client_side_decorations
 )

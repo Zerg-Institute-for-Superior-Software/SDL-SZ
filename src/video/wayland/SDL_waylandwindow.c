@@ -2533,6 +2533,10 @@ void Wayland_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
                 }
             }
         }
+        if (data->shell_surface_type == WAYLAND_SHELL_SURFACE_TYPE_LIBDECOR) {
+            // The compositor refused to draw decorations, and the window was already shown again with libdecor.
+            return;
+        }
     } else {
         // Nothing to see here, just commit.
         wl_surface_commit(data->surface);
