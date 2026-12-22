@@ -676,7 +676,7 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
         // Generics
         dest->dwDuration = DIGetDuration(hap_constant->length);
         dest->dwTriggerButton = DIGetTriggerButton(hap_constant->button);
-        dest->dwTriggerRepeatInterval = hap_constant->interval;
+        dest->dwTriggerRepeatInterval = hap_constant->interval * 1000UL; // In microseconds.
         dest->dwStartDelay = hap_constant->delay * 1000UL; // In microseconds.
 
         // Direction.
@@ -720,7 +720,7 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
         // Generics
         dest->dwDuration = DIGetDuration(hap_periodic->length);
         dest->dwTriggerButton = DIGetTriggerButton(hap_periodic->button);
-        dest->dwTriggerRepeatInterval = hap_periodic->interval;
+        dest->dwTriggerRepeatInterval = hap_periodic->interval * 1000UL; // In microseconds.
         dest->dwStartDelay = hap_periodic->delay * 1000UL; // In microseconds.
 
         // Direction.
@@ -770,7 +770,7 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
         // Generics
         dest->dwDuration = DIGetDuration(hap_condition->length);
         dest->dwTriggerButton = DIGetTriggerButton(hap_condition->button);
-        dest->dwTriggerRepeatInterval = hap_condition->interval;
+        dest->dwTriggerRepeatInterval = hap_condition->interval * 1000UL; // In microseconds.
         dest->dwStartDelay = hap_condition->delay * 1000UL; // In microseconds.
 
         // Direction.
@@ -800,7 +800,7 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
         // Generics
         dest->dwDuration = DIGetDuration(hap_ramp->length);
         dest->dwTriggerButton = DIGetTriggerButton(hap_ramp->button);
-        dest->dwTriggerRepeatInterval = hap_ramp->interval;
+        dest->dwTriggerRepeatInterval = hap_ramp->interval * 1000UL; // In microseconds.
         dest->dwStartDelay = hap_ramp->delay * 1000UL; // In microseconds.
 
         // Direction.
@@ -842,7 +842,7 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
         // Generics
         dest->dwDuration = DIGetDuration(hap_custom->length);
         dest->dwTriggerButton = DIGetTriggerButton(hap_custom->button);
-        dest->dwTriggerRepeatInterval = hap_custom->interval;
+        dest->dwTriggerRepeatInterval = hap_custom->interval * 1000UL; // In microseconds.
         dest->dwStartDelay = hap_custom->delay * 1000UL; // In microseconds.
 
         // Direction.

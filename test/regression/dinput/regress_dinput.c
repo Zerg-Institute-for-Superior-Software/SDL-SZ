@@ -226,7 +226,7 @@ static void more_than_128_buttons(void)
 }
 
 /* Creates an effect of each type with these times, the parameters for DirectInput have to be the expected ones */
-static void CheckTimes(SDL_Haptic *haptic, Uint32 length, Uint16 delay, DWORD expected_duration, DWORD expected_delay)
+static void CheckTimes(SDL_Haptic *haptic, Uint32 length, Uint16 delay, Uint16 interval, DWORD expected_duration, DWORD expected_delay, DWORD expected_interval)
 {
     static Uint16 custom_data[2] = { 0x1000, 0x2000 };
     static const Uint16 types[] = { SDL_HAPTIC_CONSTANT, SDL_HAPTIC_SINE, SDL_HAPTIC_SPRING, SDL_HAPTIC_RAMP, SDL_HAPTIC_CUSTOM };
@@ -242,7 +242,8 @@ static void CheckTimes(SDL_Haptic *haptic, Uint32 length, Uint16 delay, DWORD ex
         effect.constant.direction.dir[0] = 1;
 #define SET_TIMES(member)           \
     effect.member.length = length;  \
-    effect.member.delay = delay
+    effect.member.delay = delay;    \
+    effect.member.interval = interval
         switch (types[i]) {
         case SDL_HAPTIC_CONSTANT:
             SET_TIMES(constant);
@@ -267,10 +268,13 @@ static void CheckTimes(SDL_Haptic *haptic, Uint32 length, Uint16 delay, DWORD ex
         SDL_zero(fake_last_effect);
         id = SDL_CreateHapticEffect(haptic, &effect);
         REQUIRE(id >= 0);
-        if (fake_last_effect.dwDuration != expected_duration || fake_last_effect.dwStartDelay != expected_delay) {
-            printf("effect type 0x%x, length %u: duration %u instead of %u, start delay %u instead of %u\n", types[i], (unsigned int)length,
+        if (fake_last_effect.dwDuration != expected_duration || fake_last_effect.dwStartDelay != expected_delay ||
+            fake_last_effect.dwTriggerRepeatInterval != expected_interval) {
+            printf("effect type 0x%x, length %u: duration %u instead of %u, start delay %u instead of %u, interval %u instead of %u\n",
+                   types[i], (unsigned int)length,
                    (unsigned int)fake_last_effect.dwDuration, (unsigned int)expected_duration,
-                   (unsigned int)fake_last_effect.dwStartDelay, (unsigned int)expected_delay);
+                   (unsigned int)fake_last_effect.dwStartDelay, (unsigned int)expected_delay,
+                   (unsigned int)fake_last_effect.dwTriggerRepeatInterval, (unsigned int)expected_interval);
             CHECK(!"the times of the effect are right");
         }
         SDL_DestroyHapticEffect(haptic, id);
@@ -288,14 +292,33 @@ static void effect_duration(void)
     REQUIRE(haptic != NULL);
 
     /* DirectInput has microseconds */
-    CheckTimes(haptic, 0, 0, 0, 0);
-    CheckTimes(haptic, 1000, 50, 1000000, 50000);
-    CheckTimes(haptic, 4294967, 0xFFFF, 4294967000u, 65535000);
-    CheckTimes(haptic, SDL_HAPTIC_INFINITY, 0, INFINITE, 0);
+    CheckTimes(haptic, 0, 0, 0, 0, 0, 0);
+    CheckTimes(haptic, 1000, 50, 0, 1000000, 50000, 0);
+    CheckTimes(haptic, 4294967, 0xFFFF, 0, 4294967000u, 65535000, 0);
+    CheckTimes(haptic, SDL_HAPTIC_INFINITY, 0, 0, INFINITE, 0, 0);
 
     /* These don't fit, and get the longest duration there is */
-    CheckTimes(haptic, 4294968, 0, 4294967000u, 0);
-    CheckTimes(haptic, SDL_HAPTIC_INFINITY - 1, 0, 4294967000u, 0);
+    CheckTimes(haptic, 4294968, 0, 0, 4294967000u, 0, 0);
+    CheckTimes(haptic, SDL_HAPTIC_INFINITY - 1, 0, 0, 4294967000u, 0, 0);
+
+    SDL_CloseHaptic(haptic);
+    SDL_CloseJoystick(joystick);
+    SDL_Quit();
+}
+
+static void effect_repeat_interval(void)
+{
+    SDL_Joystick *joystick;
+    SDL_Haptic *haptic;
+
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    joystick = OpenWheel();
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL);
+
+    CheckTimes(haptic, 1000, 50, 1, 1000000, 50000, 1000);
+    CheckTimes(haptic, 1000, 50, 250, 1000000, 50000, 250000);
+    CheckTimes(haptic, 1000, 50, 0xFFFF, 1000000, 50000, 65535000);
 
     SDL_CloseHaptic(haptic);
     SDL_CloseJoystick(joystick);
@@ -308,6 +331,7 @@ static const RegressionCase cases[] = {
     { "more_than_two_sliders", more_than_two_sliders },
     { "more_than_128_buttons", more_than_128_buttons },
     { "effect_duration", effect_duration },
+    { "effect_repeat_interval", effect_repeat_interval },
     { NULL, NULL }
 };
 

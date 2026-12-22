@@ -12,4 +12,5 @@ add_sdl_regression_test(dinput
         more_than_two_sliders
         more_than_128_buttons
         effect_duration
+        effect_repeat_interval
 )
