@@ -736,6 +736,41 @@ static void unplug_during_lookup(void)
     SDL_Quit();
 }
 
+/* Streams can stay alive when the audio subsystem quits, and can be destroyed after it was started again. */
+static void keep_streams_over_quit(void)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    int order;
+
+    for (order = 0; order < 2; ++order) {
+        SDL_AudioStream *kept[2];
+        int i;
+
+        StartAudio();
+        kept[0] = CreateStream();
+        CreateStream();  /* SDL destroys this one */
+        kept[1] = CreateStream();
+        for (i = 0; i < SDL_arraysize(kept); ++i) {
+            CHECK(SDL_SetBooleanProperty(SDL_GetAudioStreamProperties(kept[i]), SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN, false));
+        }
+
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        REQUIRE(SDL_InitSubSystem(SDL_INIT_AUDIO));
+        CreateStream();
+        for (i = 0; i < SDL_arraysize(kept); ++i) {
+            SDL_AudioStream *stream = kept[(i + order) % SDL_arraysize(kept)];
+            Uint8 frame[4];
+
+            CHECK(SDL_SetAudioStreamFormat(stream, &spec, &spec));
+            CHECK(SDL_PutAudioStreamData(stream, "data", sizeof(frame)));
+            CHECK_INT(SDL_GetAudioStreamData(stream, frame, sizeof(frame)), sizeof(frame));
+            CHECK(SDL_memcmp(frame, "data", sizeof(frame)) == 0);
+            SDL_DestroyAudioStream(stream);
+        }
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -746,29 +781,81 @@ static const RegressionCase cases[] = {
     { "open_without_memory_for_id", open_without_memory_for_id },
     { "use_during_close", use_during_close },
     { "unplug_during_lookup", unplug_during_lookup },
+    { "keep_streams_over_quit", keep_streams_over_quit },
     { NULL, NULL }
 };
 
-/* Freed memory is overwritten, so the tests fail without a sanitizer if something still uses it. */
-#define MEMORY_HEADER 32
+/* Freed memory is overwritten and never used again, so the tests fail without a sanitizer if something still needs or changes it. */
+#define FREED_BYTE 0xDD
+
+#if defined(__SANITIZE_ADDRESS__)
+#define HAVE_ASAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HAVE_ASAN
+#endif
+#endif
+
+typedef union MemoryBlock
+{
+    struct
+    {
+        size_t size;
+        union MemoryBlock *next_freed;
+    } info;
+    Uint8 header[32];
+} MemoryBlock;
+
+static MemoryBlock *freed_memory;
+#ifndef HAVE_ASAN
+static SDL_SpinLock freed_memory_lock;
+#endif
 
 static void *SDLCALL TestMalloc(size_t size)
 {
-    Uint8 *mem = (Uint8 *)malloc(size + MEMORY_HEADER);
-    if (!mem) {
+    MemoryBlock *block = (MemoryBlock *)malloc(sizeof(*block) + size);
+    if (!block) {
         return NULL;
     }
-    *(size_t *)mem = size;
-    return mem + MEMORY_HEADER;
+    block->info.size = size;
+    return block + 1;
 }
 
 static void SDLCALL TestFree(void *ptr)
 {
     if (ptr) {
-        Uint8 *mem = (Uint8 *)ptr - MEMORY_HEADER;
-        memset(ptr, 0xDD, *(size_t *)mem);
-        free(mem);
+        MemoryBlock *block = (MemoryBlock *)ptr - 1;
+        memset(ptr, FREED_BYTE, block->info.size);
+#ifdef HAVE_ASAN  /* it needs to know about freed memory, and finds more */
+        free(block);
+#else
+        SDL_LockSpinlock(&freed_memory_lock);
+        block->info.next_freed = freed_memory;
+        freed_memory = block;
+        SDL_UnlockSpinlock(&freed_memory_lock);
+#endif
     }
+}
+
+static void CheckFreedMemory(void)
+{
+    MemoryBlock *block = freed_memory;
+
+    while (block) {
+        MemoryBlock *next = block->info.next_freed;
+        const Uint8 *bytes = (const Uint8 *)(block + 1);
+        size_t i;
+
+        for (i = 0; i < block->info.size && bytes[i] == FREED_BYTE; ++i) {
+        }
+        if (i < block->info.size) {
+            printf("byte %d of a block of %d bytes was changed after it was freed\n", (int)i, (int)block->info.size);
+            CHECK(!"use after free");
+        }
+        free(block);
+        block = next;
+    }
+    freed_memory = NULL;
 }
 
 static void *SDLCALL TestCalloc(size_t nmemb, size_t size)
@@ -784,7 +871,7 @@ static void *SDLCALL TestRealloc(void *ptr, size_t size)
 {
     void *new_ptr = TestMalloc(size);
     if (ptr && new_ptr) {
-        const size_t old_size = *(size_t *)((Uint8 *)ptr - MEMORY_HEADER);
+        const size_t old_size = ((MemoryBlock *)ptr - 1)->info.size;
         memcpy(new_ptr, ptr, SDL_min(old_size, size));
         TestFree(ptr);
     }
@@ -793,8 +880,12 @@ static void *SDLCALL TestRealloc(void *ptr, size_t size)
 
 int main(int argc, char *argv[])
 {
+    int result;
+
     if (!SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree)) {
         return 1;
     }
-    return RunRegressionCases(argc, argv, cases);
+    result = RunRegressionCases(argc, argv, cases);
+    CheckFreedMemory();
+    return regression_failures ? 1 : result;
 }

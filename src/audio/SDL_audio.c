@@ -1225,6 +1225,7 @@ void SDL_QuitAudio(void)
         if (i->simplified || SDL_GetBooleanProperty(i->props, SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN, true)) {
             SDL_DestroyAudioStream(i);
         } else {
+            OnAudioStreamDestroy(i);  // it lives on, but it can't stay in the list with the others.
             i->prev = NULL;
             i->next = NULL;
         }
