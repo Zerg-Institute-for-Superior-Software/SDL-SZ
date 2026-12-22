@@ -3920,12 +3920,17 @@ static bool VULKAN_UpdateVertexBuffer(SDL_Renderer *renderer,
                                     const void *vertexData, size_t dataSizeInBytes, VULKAN_DrawStateCache *stateCache)
 {
     VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
-    const int vbidx = rendererData->currentVertexBuffer;
     VULKAN_Buffer *vertexBuffer;
 
     if (dataSizeInBytes == 0) {
         return true; // nothing to do.
     }
+
+    // Starting a command buffer resets the current vertex buffer, so do that before one is chosen
+    if (!VULKAN_EnsureCommandBuffer(rendererData)) {
+        return false;
+    }
+    const int vbidx = rendererData->currentVertexBuffer;
 
     if (rendererData->issueBatch) {
         if (VULKAN_IssueBatch(rendererData) != VK_SUCCESS) {

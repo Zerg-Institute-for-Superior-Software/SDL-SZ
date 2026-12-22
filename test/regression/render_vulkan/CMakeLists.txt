@@ -1,0 +1,5 @@
+add_sdl_regression_test(render_vulkan
+    SOURCES regress_render_vulkan.c
+    CASES
+        draws_around_texture_update
+)
