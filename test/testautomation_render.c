@@ -2445,6 +2445,87 @@ static int SDLCALL render_testGeometryTexelEdges(void *arg)
 }
 
 /**
+ * Tests rectangles with texture coordinates that select a single texel, or a single row or column
+ */
+static int SDLCALL render_testGeometrySingleTexel(void *arg)
+{
+    static const struct
+    {
+        const char *name;
+        float min_u, min_v, max_u, max_v;
+        Uint32 top_left, bottom_right;
+    } tests[] = {
+        { "the center of a texel", 0.25f, 0.75f, 0.25f, 0.75f, 0x0000FF, 0x0000FF },
+        { "the corner of the texture", 1.0f, 1.0f, 1.0f, 1.0f, 0xFFFFFF, 0xFFFFFF },
+        { "a part of a texel", 0.95f, 0.05f, 0.55f, 0.45f, 0x00FF00, 0x00FF00 },
+        { "a column", 0.25f, 0.0f, 0.25f, 1.0f, 0xFF0000, 0x0000FF },
+        { "a flipped column", 0.75f, 1.0f, 0.75f, 0.0f, 0xFFFFFF, 0x00FF00 },
+        { "a row", 0.0f, 0.75f, 1.0f, 0.75f, 0x0000FF, 0xFFFFFF }
+    };
+    const SDL_FRect whole = { 0.0f, 0.0f, 2.0f, 2.0f };
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+    SDL_BlendMode mode = SDL_BLENDMODE_INVALID;
+    Uint8 r = 0, g = 0, b = 0, a = 0;
+    int i, count;
+
+    software = createSurfaceRenderer(16, 16, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = createFourColorTexture(software);
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        /* Drawing the texture as a whole lets the renderer keep it RLE encoded */
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &whole))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+
+        setRectangle(vertices, 0.0f, 0.0f, 16.0f, 16.0f, tests[i].min_u, tests[i].min_v, tests[i].max_u, tests[i].max_v);
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        count = countPixels(surface, 0, 0, 8, 8, tests[i].top_left);
+        SDLTest_AssertCheck(count == 64, "Validate top left quarter with %s, expected: 64 pixels of color %.6" SDL_PRIx32 ", got: %d", tests[i].name, tests[i].top_left, count);
+        count = countPixels(surface, 8, 8, 8, 8, tests[i].bottom_right);
+        SDLTest_AssertCheck(count == 64, "Validate bottom right quarter with %s, expected: 64 pixels of color %.6" SDL_PRIx32 ", got: %d", tests[i].name, tests[i].bottom_right, count);
+    }
+
+    /* The color of the vertices and the blend mode of the texture are used as well: white * magenta + green */
+    setRectangle(vertices, 0.0f, 0.0f, 16.0f, 16.0f, 0.75f, 0.75f, 0.75f, 0.75f);
+    for (i = 0; i < 4; ++i) {
+        vertices[i].color.g = 0.0f;
+    }
+    CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_ADD))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 128, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    count = countPixels(surface, 0, 0, 16, 16, 0xFF80FF);
+    SDLTest_AssertCheck(count == 256, "Validate added color, expected: 256 pixels of color ff80ff, got: %d", count);
+
+    /* The box can be a lot larger than the output, and the state for other draws doesn't change */
+    setRectangle(vertices, -50000.0f, -50000.0f, 100000.0f, 100000.0f, 0.25f, 0.75f, 0.25f, 0.75f);
+    CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_BLEND))
+    CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, SDL_BLENDMODE_MOD))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    count = countPixels(surface, 0, 0, 16, 16, 0x0000FF);
+    SDLTest_AssertCheck(count == 256, "Validate a large box, expected: 256 pixels of color 0000ff, got: %d", count);
+    CHECK_FUNC(SDL_GetRenderDrawBlendMode, (software, &mode))
+    CHECK_FUNC(SDL_GetRenderDrawColor, (software, &r, &g, &b, &a))
+    SDLTest_AssertCheck(mode == SDL_BLENDMODE_MOD && r == 0 && g == 128 && b == 0 && a == 255,
+                        "Validate draw blend mode and color, expected: %" SDL_PRIu32 " and 0,128,0,255, got: %" SDL_PRIu32 " and %d,%d,%d,%d", SDL_BLENDMODE_MOD, mode, r, g, b, a);
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -2905,6 +2986,10 @@ static const SDLTest_TestCaseReference renderTestGeometryTexelEdges = {
     render_testGeometryTexelEdges, "render_testGeometryTexelEdges", "Tests geometry with UVs at the edges of texels", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometrySingleTexel = {
+    render_testGeometrySingleTexel, "render_testGeometrySingleTexel", "Tests geometry with UVs that select a single texel", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -2950,6 +3035,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGeometryAdjacentTriangles,
     &renderTestGeometryRotatedUV,
     &renderTestGeometryTexelEdges,
+    &renderTestGeometrySingleTexel,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,

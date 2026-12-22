@@ -5213,6 +5213,21 @@ static float GetTexelPosition(float coord, float size)
     return (SDL_fabsf(texel - nearest) < (1.0f / 64.0f)) ? nearest : texel;
 }
 
+// Get the color of a texel, only for the software renderer
+static bool GetTexelColor(SDL_Texture *texture, int x, int y, SDL_FColor *color)
+{
+    SDL_Surface *surface = (SDL_Surface *)texture->internal;
+    bool result;
+
+    // A surface that is RLE encoded has no pixels until it is locked
+    if (!SDL_LockSurface(surface)) {
+        return false;
+    }
+    result = SDL_ReadSurfacePixelFloat(surface, x, y, &color->r, &color->g, &color->b, &color->a);
+    SDL_UnlockSurface(surface);
+    return result;
+}
+
 #define DEBUG_SW_RENDER_GEOMETRY 0
 // For the software renderer, try to reinterpret triangles as SDL_Rect
 static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
@@ -5455,6 +5470,9 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             SDL_FRect d;
             const float *xy0_, *xy1_, *uv0_, *uv1_;
             const SDL_FColor *col0_ = (const SDL_FColor *)((const char *)color + k0 * color_stride);
+            SDL_FColor fill_color = *col0_;
+            SDL_BlendMode fill_blend = SDL_BLENDMODE_BLEND;
+            bool is_fill = !texture;
 
             xy0_ = (const float *)((const char *)xy + A * xy_stride);
             xy1_ = (const float *)((const char *)xy + B * xy_stride);
@@ -5466,6 +5484,31 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
                 s.y = GetTexelPosition(uv0_[1], texh);
                 s.w = GetTexelPosition(uv1_[0], texw) - s.x;
                 s.h = GetTexelPosition(uv1_[1], texh) - s.y;
+
+                // The same coordinate on both sides selects one column or row of texels
+                is_fill = (s.w == 0.0f && s.h == 0.0f);
+                if (s.w == 0.0f) {
+                    s.x = SDL_min(SDL_floorf(s.x), texw - 1.0f);
+                    s.w = 1.0f;
+                }
+                if (s.h == 0.0f) {
+                    s.y = SDL_min(SDL_floorf(s.y), texh - 1.0f);
+                    s.h = 1.0f;
+                }
+
+                // Filling with the color of a single texel is a lot faster than scaling it to the rectangle
+                if (is_fill) {
+                    SDL_FColor texel;
+                    result = GetTexelColor(texture, (int)s.x, (int)s.y, &texel);
+                    if (!result) {
+                        goto end;
+                    }
+                    fill_color.r *= texel.r;
+                    fill_color.g *= texel.g;
+                    fill_color.b *= texel.b;
+                    fill_color.a *= texel.a;
+                    fill_blend = texture->blendMode;
+                }
             } else {
                 s.x = s.y = s.w = s.h = 0;
             }
@@ -5476,7 +5519,7 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             d.h = xy1_[1] - d.y;
 
             // Rect + texture
-            if (texture && s.w != 0 && s.h != 0) {
+            if (!is_fill) {
                 SDL_SetTextureAlphaModFloat(texture, col0_->a);
                 SDL_SetTextureColorModFloat(texture, col0_->r, col0_->g, col0_->b);
                 if (s.w > 0 && s.h > 0) {
@@ -5500,9 +5543,9 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
                 SDL_Log("Rect-COPY: RGB %f %f %f - Alpha:%f - texture=%p: src=(%d,%d, %d x %d) dst (%f, %f, %f x %f)", col0_->r, col0_->g, col0_->b, col0_->a,
                         (void *)texture, s.x, s.y, s.w, s.h, d.x, d.y, d.w, d.h);
 #endif
-            } else if (d.w != 0.0f && d.h != 0.0f) { // Rect, no texture
-                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-                SDL_SetRenderDrawColorFloat(renderer, col0_->r, col0_->g, col0_->b, col0_->a);
+            } else if (d.w != 0.0f && d.h != 0.0f) { // Rect, no texture or a single texel
+                SDL_SetRenderDrawBlendMode(renderer, fill_blend);
+                SDL_SetRenderDrawColorFloat(renderer, fill_color.r, fill_color.g, fill_color.b, fill_color.a);
                 SDL_RenderFillRect(renderer, &d);
 #if DEBUG_SW_RENDER_GEOMETRY
                 SDL_Log("Rect-FILL: RGB %f %f %f - Alpha:%f - texture=%p: dst (%f, %f, %f x %f)", col0_->r, col0_->g, col0_->b, col0_->a,
