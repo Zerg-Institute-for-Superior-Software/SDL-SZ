@@ -250,6 +250,8 @@ static bool set_stencil_mask(VITA_GXM_RenderData *data, float x, float y, float 
 bool set_clip_rectangle(VITA_GXM_RenderData *data, int x_min, int y_min, int x_max, int y_max)
 {
     if (data->drawing) {
+        const SDL_Rect *viewport = &data->drawstate.viewport;
+
         // clear the stencil buffer to 0
         sceGxmSetFrontStencilFunc(
             data->gxm_context,
@@ -260,7 +262,8 @@ bool set_clip_rectangle(VITA_GXM_RenderData *data, int x_min, int y_min, int x_m
             0xFF,
             0xFF);
 
-        if (!set_stencil_mask(data, 0, 0, VITA_GXM_SCREEN_WIDTH, VITA_GXM_SCREEN_HEIGHT)) {
+        // the positions are relative to the viewport, but this is for all of the target
+        if (!set_stencil_mask(data, -viewport->x, -viewport->y, data->drawstate.drawablew, data->drawstate.drawableh)) {
             return false;
         }
 

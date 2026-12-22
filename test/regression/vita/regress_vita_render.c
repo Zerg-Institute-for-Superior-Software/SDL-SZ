@@ -443,6 +443,62 @@ static void read_pixels_before_present(void)
     quit();
 }
 
+/* This is much more than the viewport */
+static void fill_everything(SDL_Renderer *renderer, SDL_Color color)
+{
+    static const SDL_FRect rect = { -2000.0f, -2000.0f, 5000.0f, 5000.0f };
+
+    CHECK(SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a));
+    CHECK(SDL_RenderFillRect(renderer, &rect));
+}
+
+static void two_viewports(void)
+{
+    static const struct
+    {
+        SDL_Rect first;
+        SDL_Rect second;
+    } viewports[] = {
+        { { 0, 0, 500, SCREEN_H }, { 500, 0, 460, SCREEN_H } }, /* side by side */
+        { { 0, 0, SCREEN_W, 300 }, { 0, 300, SCREEN_W, 244 } }, /* one above the other */
+        { { 500, 0, 460, SCREEN_H }, { 0, 0, 500, SCREEN_H } }
+    };
+    static const SDL_Color red = { 255, 0, 0, 255 };
+    static const SDL_Color green = { 0, 255, 0, 255 };
+    static const SDL_Rect target_second = { 0, 0, 1000, 600 };
+    static const SDL_Rect target_first = { 1000, 0, 200, 600 };
+    SDL_Renderer *renderer = create_renderer();
+    SDL_Texture *target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 1200, 600);
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(viewports); ++i) {
+        const SDL_Rect *second = &viewports[i].second;
+
+        printf("%d,%d and then %d,%d\n", viewports[i].first.x, viewports[i].first.y, second->x, second->y);
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderViewport(renderer, &viewports[i].first));
+        fill_everything(renderer, red);
+        CHECK(SDL_SetRenderViewport(renderer, second));
+        fill_everything(renderer, green);
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        CHECK(SDL_FlushRenderer(renderer));
+        check_rect(second->x, second->y, second->w, second->h, green, red);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+
+    printf("a target that is larger than the screen\n");
+    REQUIRE(target != NULL);
+    CHECK(SDL_SetRenderTarget(renderer, target));
+    CHECK(SDL_SetRenderViewport(renderer, &target_first));
+    fill_everything(renderer, red);
+    CHECK(SDL_SetRenderViewport(renderer, &target_second));
+    fill_everything(renderer, green);
+    CHECK(SDL_FlushRenderer(renderer));
+    check_rect(0, 0, 1000, 600, green, red);
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
@@ -451,6 +507,7 @@ static const RegressionCase cases[] = {
     { "read_pixels_before_present", read_pixels_before_present },
     { "too_many_vertices", too_many_vertices },
     { "too_many_vertices_to_clip", too_many_vertices_to_clip },
+    { "two_viewports", two_viewports },
     { NULL, NULL }
 };
 

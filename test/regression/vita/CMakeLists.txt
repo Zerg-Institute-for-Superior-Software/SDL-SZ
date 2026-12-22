@@ -95,6 +95,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             read_pixels_before_present
             too_many_vertices
             too_many_vertices_to_clip
+            two_viewports
     )
     # The renderer casts pointers to unsigned int and back, fakegxm.c gives it memory where that works
     target_compile_options(regress_vita_render PRIVATE -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast)

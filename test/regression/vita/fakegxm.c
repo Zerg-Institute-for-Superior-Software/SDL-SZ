@@ -765,26 +765,27 @@ static void draw_pixel(SceGxmContext *context, int x, int y, const Vertex *verte
     }
 }
 
-static float get_edge(const Vertex *a, const Vertex *b, float x, float y)
+/* This has no rounding errors, so triangles that share an edge have no gap */
+static double get_edge(const Vertex *a, const Vertex *b, double x, double y)
 {
-    return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x);
+    return ((double)b->x - a->x) * (y - a->y) - ((double)b->y - a->y) * (x - a->x);
 }
 
 /* Pixels on an edge belong to the triangle if it's a left or a top edge */
-static bool is_inside(float edge, const Vertex *a, const Vertex *b)
+static bool is_inside(double edge, const Vertex *a, const Vertex *b)
 {
-    return edge > 0.0f || (edge == 0.0f && (b->y < a->y || (b->y == a->y && b->x > a->x)));
+    return edge > 0.0 || (edge == 0.0 && (b->y < a->y || (b->y == a->y && b->x > a->x)));
 }
 
 static void draw_triangle(SceGxmContext *context, const Vertex *a, const Vertex *b, const Vertex *c)
 {
-    float area = get_edge(a, b, c->x, c->y);
+    double area = get_edge(a, b, c->x, c->y);
     int x_min, x_max, y_min, y_max, x, y, i;
 
-    if (area == 0.0f) {
+    if (area == 0.0) {
         return;
     }
-    if (area < 0.0f) {
+    if (area < 0.0) {
         const Vertex *swap = b;
         b = c;
         c = swap;
@@ -798,9 +799,9 @@ static void draw_triangle(SceGxmContext *context, const Vertex *a, const Vertex 
 
     for (y = y_min; y < y_max; ++y) {
         for (x = x_min; x < x_max; ++x) {
-            const float edge_a = get_edge(b, c, x + 0.5f, y + 0.5f);
-            const float edge_b = get_edge(c, a, x + 0.5f, y + 0.5f);
-            const float edge_c = get_edge(a, b, x + 0.5f, y + 0.5f);
+            const double edge_a = get_edge(b, c, x + 0.5, y + 0.5);
+            const double edge_b = get_edge(c, a, x + 0.5, y + 0.5);
+            const double edge_c = get_edge(a, b, x + 0.5, y + 0.5);
             Vertex vertex;
 
             if (!is_inside(edge_a, b, c) || !is_inside(edge_b, c, a) || !is_inside(edge_c, a, b)) {
@@ -808,10 +809,10 @@ static void draw_triangle(SceGxmContext *context, const Vertex *a, const Vertex 
             }
             vertex.x = x + 0.5f;
             vertex.y = y + 0.5f;
-            vertex.u = (a->u * edge_a + b->u * edge_b + c->u * edge_c) / area;
-            vertex.v = (a->v * edge_a + b->v * edge_b + c->v * edge_c) / area;
+            vertex.u = (float)((a->u * edge_a + b->u * edge_b + c->u * edge_c) / area);
+            vertex.v = (float)((a->v * edge_a + b->v * edge_b + c->v * edge_c) / area);
             for (i = 0; i < 4; ++i) {
-                vertex.color[i] = (a->color[i] * edge_a + b->color[i] * edge_b + c->color[i] * edge_c) / area;
+                vertex.color[i] = (float)((a->color[i] * edge_a + b->color[i] * edge_b + c->color[i] * edge_c) / area);
             }
             draw_pixel(context, x, y, &vertex);
         }
@@ -878,8 +879,8 @@ static bool get_vertex(const SceGxmContext *context, const uint16_t *indices, un
         x = m[0] * x_in + m[4] * y + m[12];
         y = m[1] * x_in + m[5] * y + m[13];
     }
-    vertex->x = context->x_offset + context->x_scale * x;
-    vertex->y = context->y_offset + context->y_scale * y;
+    vertex->x = SDL_roundf((context->x_offset + context->x_scale * x) * 256.0f) / 256.0f;
+    vertex->y = SDL_roundf((context->y_offset + context->y_scale * y) * 256.0f) / 256.0f;
     vertex->u = values[PARAMETER_TEXCOORD][0];
     vertex->v = values[PARAMETER_TEXCOORD][1];
     SDL_memcpy(vertex->color, values[PARAMETER_COLOR], sizeof(vertex->color));
