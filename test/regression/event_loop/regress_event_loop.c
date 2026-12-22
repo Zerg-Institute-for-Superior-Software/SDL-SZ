@@ -256,11 +256,92 @@ static void wait_video_quit_in_wait(void)
     CheckWaitThatQuitsVideo(QuitVideoInWait);
 }
 
+/* The thread that pushes an event is slow to send the wakeup, and the main thread is quick to destroy the window. */
+static SDL_Semaphore *wakeup_started;
+static SDL_Semaphore *window_destroyed;
+static SDL_AtomicInt destroyed_too_early;
+static SDL_Thread *pushing_thread;
+
+static void SlowSendWakeupEventHook(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_SignalSemaphore(wakeup_started);
+    if (SDL_WaitSemaphoreTimeout(window_destroyed, 200)) {
+        SDL_SetAtomicInt(&destroyed_too_early, 1);
+    }
+}
+
+static void DestroyWindowHook(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_SignalSemaphore(window_destroyed);
+}
+
+static void PushInSlowThread(int count)
+{
+    REQUIRE(count == 1);
+    pushing_thread = SDL_CreateThread(PushUserEvent, "pushing", NULL);
+    REQUIRE(pushing_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(wakeup_started, 10000));
+}
+
+static void PushInSlowThreadAndDestroyWindow(int count)
+{
+    PushInSlowThread(count);
+    SDL_DestroyWindow(windows[0]);
+    windows[0] = NULL;
+}
+
+static void InitSlowWakeup(void (*hook)(int count))
+{
+    InitWaitingVideo(hook);
+    video->SendWakeupEvent = SlowSendWakeupEventHook;
+    video->DestroyWindow = DestroyWindowHook;
+    wakeup_started = SDL_CreateSemaphore(0);
+    window_destroyed = SDL_CreateSemaphore(0);
+    REQUIRE(wakeup_started && window_destroyed);
+    windows[0] = CreateHiddenWindow();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+static void QuitSlowWakeup(void)
+{
+    SDL_WaitThread(pushing_thread, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&destroyed_too_early), 0);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    SDL_DestroySemaphore(wakeup_started);
+    SDL_DestroySemaphore(window_destroyed);
+    SDL_Quit();
+}
+
+static void window_destroyed_during_wakeup(void)
+{
+    SDL_Event event;
+
+    InitSlowWakeup(PushInSlowThread);
+    CHECK(SDL_WaitEvent(&event));
+    CHECK_INT(event.type, SDL_EVENT_USER);
+    /* This also destroys the driver's window, and it's what SDL_CreateRenderer() may do */
+    CHECK(SDL_RecreateWindow(windows[0], SDL_GetWindowFlags(windows[0])));
+    QuitSlowWakeup();
+}
+
+static void window_destroyed_in_wait_during_wakeup(void)
+{
+    SDL_Event event;
+
+    InitSlowWakeup(PushInSlowThreadAndDestroyWindow);
+    /* Without this, the main thread also sends a wakeup when it destroys the window */
+    SDL_SetEventEnabled(SDL_EVENT_WINDOW_DESTROYED, false);
+    CHECK(SDL_WaitEvent(&event));
+    QuitSlowWakeup();
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
     { "wait_video_quit_by_callback", wait_video_quit_by_callback },
     { "wait_video_quit_in_wait", wait_video_quit_in_wait },
+    { "window_destroyed_during_wakeup", window_destroyed_during_wakeup },
+    { "window_destroyed_in_wait_during_wakeup", window_destroyed_in_wait_during_wakeup },
     { NULL, NULL }
 };
 

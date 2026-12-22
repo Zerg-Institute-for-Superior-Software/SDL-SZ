@@ -67,6 +67,8 @@ extern void SDL_OnUpdateJoysticksChanged(void);
 
 extern void SDL_PumpEventMaintenance(void);
 
+extern void SDL_ReleaseWakeupWindow(SDL_Window *window);
+
 extern void SDL_SendQuit(void);
 
 extern bool SDL_InitEvents(void);

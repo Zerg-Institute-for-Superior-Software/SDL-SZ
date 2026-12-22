@@ -5,4 +5,6 @@ add_sdl_regression_test(event_loop
         wait_window_destroyed_by_callback
         wait_video_quit_by_callback
         wait_video_quit_in_wait
+        window_destroyed_during_wakeup
+        window_destroyed_in_wait_during_wakeup
 )

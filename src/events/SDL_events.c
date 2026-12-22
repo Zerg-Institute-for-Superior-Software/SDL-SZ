@@ -163,6 +163,9 @@ static struct
 SDL_Mutex *SDL_event_lock = NULL; // This needs to support recursive locks
 SDL_Mutex *SDL_joystick_lock = NULL; // This needs to support recursive locks
 
+// Held while another thread uses the window that receives wakeup events, never while calling the application
+static SDL_Mutex *SDL_wakeup_lock = NULL;
+
 void SDL_CreateEventLock(void)
 {
     if (!SDL_event_lock) {
@@ -170,6 +173,9 @@ void SDL_CreateEventLock(void)
     }
     if (!SDL_joystick_lock) {
         SDL_joystick_lock = SDL_CreateMutex();
+    }
+    if (!SDL_wakeup_lock) {
+        SDL_wakeup_lock = SDL_CreateMutex();
     }
 }
 
@@ -182,6 +188,10 @@ void SDL_DestroyEventLock(void)
     if (SDL_joystick_lock) {
         SDL_DestroyMutex(SDL_joystick_lock);
         SDL_joystick_lock = NULL;
+    }
+    if (SDL_wakeup_lock) {
+        SDL_DestroyMutex(SDL_wakeup_lock);
+        SDL_wakeup_lock = NULL;
     }
 }
 
@@ -1199,12 +1209,26 @@ static void SDL_SendWakeupEvent(void)
         return;
     }
 
-    // We only want to do this once while waiting for an event, so set it to NULL atomically here
-    SDL_Window *wakeup_window = (SDL_Window *)SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
-    if (wakeup_window) {
-        _this->SendWakeupEvent(_this, wakeup_window);
+    SDL_LockMutex(SDL_wakeup_lock);
+    {
+        // We only want to do this once while waiting for an event, so set it to NULL here
+        SDL_Window *wakeup_window = (SDL_Window *)SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+        if (wakeup_window) {
+            _this->SendWakeupEvent(_this, wakeup_window);
+        }
     }
+    SDL_UnlockMutex(SDL_wakeup_lock);
 #endif
+}
+
+// Call this before the window is destroyed. No other thread uses it for a wakeup event after this returns.
+void SDL_ReleaseWakeupWindow(SDL_Window *window)
+{
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
+
+    SDL_LockMutex(SDL_wakeup_lock);
+    SDL_CompareAndSwapAtomicPointer(&_this->wakeup_window, window, NULL);
+    SDL_UnlockMutex(SDL_wakeup_lock);
 }
 
 // Lock the event queue, take a peep at it, and unlock it
@@ -1684,6 +1708,14 @@ static SDL_Window *SDL_find_active_window(SDL_VideoDevice *_this)
     return NULL;
 }
 
+// If another thread is using the previous window for a wakeup event, this waits until it's done
+static void SDL_SetWakeupWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_LockMutex(SDL_wakeup_lock);
+    SDL_SetAtomicPointer(&_this->wakeup_window, window);
+    SDL_UnlockMutex(SDL_wakeup_lock);
+}
+
 static int SDL_WaitEventTimeout_Device(SDL_Event *event, Uint64 start, Sint64 timeoutNS)
 {
     Sint64 loop_timeoutNS = timeoutNS;
@@ -1735,18 +1767,18 @@ static int SDL_WaitEventTimeout_Device(SDL_Event *event, Uint64 start, Sint64 ti
         if (!wakeup_window) {
             return -1;
         }
-        SDL_SetAtomicPointer(&_this->wakeup_window, wakeup_window);
+        SDL_SetWakeupWindow(_this, wakeup_window);
         // Check again before waiting: another thread might have added an event
         // or a main thread callback before wakeup_window was set
         if (SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0 ||
             SDL_HasMainThreadCallbacks()) {
-            SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+            SDL_SetWakeupWindow(_this, NULL);
             continue;
         }
         status = _this->WaitEventTimeout(_this, loop_timeoutNS);
         // Some drivers dispatch events while they wait, so the device may be gone here as well
         if (_this == SDL_GetVideoDevice()) {
-            SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+            SDL_SetWakeupWindow(_this, NULL);
         }
         if (status == 0 && poll_intervalNS != SDL_MAX_SINT64 && loop_timeoutNS == poll_intervalNS) {
             // We may have woken up to poll. Try again
