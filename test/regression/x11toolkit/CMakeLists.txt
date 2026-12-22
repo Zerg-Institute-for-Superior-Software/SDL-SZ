@@ -15,4 +15,5 @@ add_sdl_regression_test(x11toolkit
         scale_becomes_whole
         no_font_set
         thai_without_libthai
+        thai_without_converter
 )

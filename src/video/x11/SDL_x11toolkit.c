@@ -707,15 +707,19 @@ void X11Toolkit_ShapeTextElements(SDL_ToolkitWindowX11 *data, SDL_ListNode *list
                 X11Toolkit_GetTextWidthHeight(data, element->str, element->sz, &element->rect.w, &element->rect.h, &element->rect.y, &temp, &element->font_h);
             } else {
 #ifdef HAVE_LIBTHAI_H
+                char *tis_str = NULL;
+
                 if (data->th) {
+                    /* This fails if there is no converter for TIS-620 */
+                    tis_str = SDL_iconv_string("TIS-620", "UTF-8", element->str, element->sz);
+                }
+                if (tis_str) {
                     struct thcell_t *cells;
-                    char *tis_str;
                     char *base_tis_str;
                     size_t cells_sz;
                     size_t base_tis_str_sz;
                     size_t tis_str_sz;
                                                     
-                    tis_str = SDL_iconv_string("TIS-620", "UTF-8", element->str, element->sz);
                     cells_sz = tis_str_sz = SDL_strlen(tis_str);
                     
                     cells = SDL_calloc(cells_sz, sizeof(struct thcell_t));

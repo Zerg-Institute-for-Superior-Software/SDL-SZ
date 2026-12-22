@@ -81,6 +81,23 @@ static int TestShmctl(int id, int command, struct shmid_ds *buf)
 #define shmctl TestShmctl
 #endif /* NO_SHARED_MEMORY */
 
+#ifdef HAVE_LIBTHAI_H
+static const char *missing_encoding;
+
+/* SDL_iconv_string() without the converter for one encoding. glibc keeps most of them in modules of their own. */
+static char *TestIconvString(const char *tocode, const char *fromcode, const char *inbuf, size_t inbytesleft)
+{
+    if (missing_encoding && (SDL_strcmp(tocode, missing_encoding) == 0 || SDL_strcmp(fromcode, missing_encoding) == 0)) {
+        SDL_SetError("iconv_open() failed");
+        return NULL;
+    }
+    return SDL_iconv_string(tocode, fromcode, inbuf, inbytesleft);
+}
+
+#undef SDL_iconv_string
+#define SDL_iconv_string TestIconvString
+#endif /* HAVE_LIBTHAI_H */
+
 #include "video/x11/SDL_x11toolkit.c"
 
 #include "regression.h"
@@ -867,6 +884,27 @@ static void thai_without_libthai(void)
     CheckUnshapedThai(&window);
 }
 
+static void thai_without_converter(void)
+{
+#ifdef HAVE_LIBTHAI_H
+    SDL_ToolkitWindowX11 window;
+
+    InitOfflineWindow(&window);
+    window.th = SDL_LibThai_Create();
+    if (!window.th) {
+        SKIP("libthai is missing");
+    }
+
+    missing_encoding = "TIS-620";
+    CheckUnshapedThai(&window);
+    missing_encoding = NULL;
+
+    SDL_LibThai_Destroy(window.th);
+#else
+    SKIP("SDL was built without libthai");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -878,6 +916,7 @@ static const RegressionCase cases[] = {
     { "scale_becomes_whole", scale_becomes_whole },
     { "no_font_set", no_font_set },
     { "thai_without_libthai", thai_without_libthai },
+    { "thai_without_converter", thai_without_converter },
     { NULL, NULL }
 };
 
