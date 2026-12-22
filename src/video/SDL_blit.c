@@ -28,6 +28,53 @@
 #include "SDL_RLEaccel_c.h"
 #include "SDL_pixels_c.h"
 
+// The slow blitters need at least one byte per pixel, so expand the pixels of bitmaps for them
+static bool SDL_RunSlowBitmapBlit(SDL_BlitFunc RunBlit, const SDL_BlitInfo *info)
+{
+    const int bpp = info->src_fmt->bits_per_pixel;
+    const Uint8 mask = (Uint8)((1 << bpp) - 1);
+    const bool lsb_first = (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321);
+    SDL_BlitInfo expanded = *info;
+    size_t size;
+    Uint8 *pixels, *dst;
+
+    if (!info->src_pal) {
+        return SDL_SetError("src does not have a palette set");
+    }
+
+    expanded.src_fmt = SDL_GetPixelFormatDetails(SDL_PIXELFORMAT_INDEX8);
+    if (!expanded.src_fmt) {
+        return false;
+    }
+
+    if (!SDL_size_mul_check_overflow(info->src_w, info->src_h, &size)) {
+        return SDL_OutOfMemory();
+    }
+    pixels = (Uint8 *)SDL_malloc(size);
+    if (!pixels) {
+        return false;
+    }
+
+    dst = pixels;
+    for (int y = 0; y < info->src_h; ++y) {
+        const Uint8 *src = info->src + (size_t)y * info->src_pitch;
+        for (int x = 0; x < info->src_w; ++x) {
+            const size_t bit = ((size_t)info->leading_skip + x) * bpp;
+            const int shift = (int)(bit % 8);
+            *dst++ = (src[bit / 8] >> (lsb_first ? shift : (8 - bpp - shift))) & mask;
+        }
+    }
+
+    expanded.src = pixels;
+    expanded.src_pitch = info->src_w;
+    expanded.src_skip = 0;
+    expanded.leading_skip = 0;
+    RunBlit(&expanded);
+
+    SDL_free(pixels);
+    return true;
+}
+
 // The general purpose software blit routine
 static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
                                 SDL_Surface *dst, const SDL_Rect *dstrect)
@@ -92,7 +139,12 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
         RunBlit = (SDL_BlitFunc)src->map.data;
 
         // Run the actual software blit
-        RunBlit(info);
+        if (info->src_fmt->bits_per_pixel < 8 &&
+            (RunBlit == SDL_Blit_Slow || RunBlit == SDL_Blit_Slow_Float)) {
+            okay = SDL_RunSlowBitmapBlit(RunBlit, info);
+        } else {
+            RunBlit(info);
+        }
     }
 
     // We need to unlock the surfaces if they're locked

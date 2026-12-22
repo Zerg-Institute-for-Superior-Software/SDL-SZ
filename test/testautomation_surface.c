@@ -3876,6 +3876,123 @@ static int SDLCALL surface_testBlitBitmapRows(void *arg)
 }
 
 /**
+ * Tests blitting and converting bitmaps to formats with more than 8 bits per channel and to other colorspaces
+ */
+static int SDLCALL surface_testBlitBitmapDeepColor(void *arg)
+{
+    const struct
+    {
+        SDL_PixelFormat format;
+        SDL_Colorspace colorspace;
+    } targets[] = {
+        { SDL_PIXELFORMAT_XRGB2101010, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_ABGR2101010, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_XRGB2101010, SDL_COLORSPACE_HDR10 },
+        { SDL_PIXELFORMAT_RGB48, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_ARGB64, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_COLORSPACE_SRGB_LINEAR },
+        { SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_COLORSPACE_SRGB_LINEAR },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB_LINEAR },
+        { SDL_PIXELFORMAT_RGB565, SDL_COLORSPACE_SRGB_LINEAR }
+    };
+    const Uint8 alphas[] = { 0xFF, 0x80 };
+    const int offsets[] = { 0, 1, 3, 6 };
+    const int w = 11, h = 3;
+    int i, j, k, m, n, x, y;
+
+    for (i = 0; i < SDL_arraysize(sub_byte_formats); ++i) {
+        SDL_Surface *src[2]; /* The bitmap, and the same picture without a palette */
+
+        src[0] = CreateBitmapSurface(sub_byte_formats[i], 24, h + 1);
+        src[1] = SDL_CreateSurface(24, h + 1, SDL_PIXELFORMAT_XRGB8888);
+        SDLTest_AssertCheck(src[1] != NULL, "SDL_CreateSurface()");
+        if (!src[0] || !src[1]) {
+            return TEST_ABORTED;
+        }
+        for (y = 0; y < src[1]->h; ++y) {
+            for (x = 0; x < src[1]->w; ++x) {
+                const SDL_Color color = GetBitmapColor(GetBitmapIndex(sub_byte_formats[i], x, y));
+                CHECK_FUNC(SDL_WriteSurfacePixel, (src[1], x, y, color.r, color.g, color.b, 0xFF));
+            }
+        }
+
+        for (j = 0; j < SDL_arraysize(targets); ++j) {
+            const char *format_name = SDL_GetPixelFormatName(targets[j].format);
+            const size_t pixel_size = SDL_BYTESPERPIXEL(targets[j].format);
+            SDL_Surface *dst[2];
+
+            for (k = 0; k < SDL_arraysize(alphas); ++k) {
+                for (n = 0; n < SDL_arraysize(offsets); ++n) {
+                    const int offset = offsets[n];
+                    const SDL_Rect srcrect = { offset, 1, w, h };
+                    int wrong = 0;
+
+                    for (m = 0; m < 2; ++m) {
+                        dst[m] = SDL_CreateSurface(w, h, targets[j].format);
+                        SDLTest_AssertCheck(dst[m] != NULL, "SDL_CreateSurface(%s)", format_name);
+                        if (!dst[m]) {
+                            return TEST_ABORTED;
+                        }
+                        CHECK_FUNC(SDL_SetSurfaceColorspace, (dst[m], targets[j].colorspace));
+                        CHECK_FUNC(SDL_ClearSurface, (dst[m], 0.5f, 0.5f, 0.5f, 1.0f));
+                        CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src[m], alphas[k]));
+                        CHECK_FUNC(SDL_SetSurfaceBlendMode, (src[m], (alphas[k] != 0xFF) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE));
+                        CHECK_FUNC(SDL_BlitSurface, (src[m], &srcrect, dst[m], NULL));
+                    }
+                    for (y = 0; y < h; ++y) {
+                        if (SDL_memcmp((Uint8 *)dst[0]->pixels + y * dst[0]->pitch, (Uint8 *)dst[1]->pixels + y * dst[1]->pitch, w * pixel_size) != 0) {
+                            ++wrong;
+                        }
+                    }
+                    SDLTest_AssertCheck(wrong == 0, "Blit %s to %s with colorspace 0x%x, alpha mod %d, offset %d, number of rows that differ from an RGB surface, expected: 0, got: %d",
+                                        SDL_GetPixelFormatName(sub_byte_formats[i]), format_name, (unsigned int)targets[j].colorspace, alphas[k], offset, wrong);
+
+                    if (alphas[k] == 0xFF && targets[j].colorspace == SDL_COLORSPACE_SRGB) {
+                        wrong = 0;
+                        for (y = 0; y < h; ++y) {
+                            for (x = 0; x < w; ++x) {
+                                const SDL_Color color = GetBitmapColor(GetBitmapIndex(sub_byte_formats[i], offset + x, 1 + y));
+                                Uint8 r, g, b, a;
+                                CHECK_FUNC(SDL_ReadSurfacePixel, (dst[0], x, y, &r, &g, &b, &a));
+                                if (r != color.r || g != color.g || b != color.b || a != 0xFF) {
+                                    ++wrong;
+                                }
+                            }
+                        }
+                        SDLTest_AssertCheck(wrong == 0, "Number of pixels that differ from the palette, expected: 0, got: %d", wrong);
+                    }
+                    SDL_DestroySurface(dst[0]);
+                    SDL_DestroySurface(dst[1]);
+                }
+            }
+
+            /* The same for a conversion */
+            for (m = 0; m < 2; ++m) {
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src[m], 0xFF));
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (src[m], SDL_BLENDMODE_NONE));
+                dst[m] = SDL_ConvertSurfaceAndColorspace(src[m], targets[j].format, NULL, targets[j].colorspace, 0);
+                SDLTest_AssertCheck(dst[m] != NULL, "Convert %s to %s with colorspace 0x%x", SDL_GetPixelFormatName(src[m]->format), format_name, (unsigned int)targets[j].colorspace);
+            }
+            if (dst[0] && dst[1]) {
+                int wrong = 0;
+                for (y = 0; y < dst[0]->h; ++y) {
+                    if (SDL_memcmp((Uint8 *)dst[0]->pixels + y * dst[0]->pitch, (Uint8 *)dst[1]->pixels + y * dst[1]->pitch, dst[0]->w * pixel_size) != 0) {
+                        ++wrong;
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0, "Number of rows that differ from a converted RGB surface, expected: 0, got: %d", wrong);
+            }
+            SDL_DestroySurface(dst[0]);
+            SDL_DestroySurface(dst[1]);
+        }
+        SDL_DestroySurface(src[0]);
+        SDL_DestroySurface(src[1]);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting a surface with a palette to formats with 10 bits per channel
  */
 static int SDLCALL surface_testBlitIndex8To10Bit(void *arg)
@@ -5397,6 +5514,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitBitmapRows = {
     surface_testBlitBitmapRows, "surface_testBlitBitmapRows", "Tests blitting parts of bitmap surfaces with several rows.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitBitmapDeepColor = {
+    surface_testBlitBitmapDeepColor, "surface_testBlitBitmapDeepColor", "Tests blitting bitmap surfaces to formats with more than 8 bits per channel and to other colorspaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitIndex8To10Bit = {
     surface_testBlitIndex8To10Bit, "surface_testBlitIndex8To10Bit", "Tests blitting surfaces with a palette to 10-bit formats.", TEST_ENABLED
 };
@@ -5519,6 +5640,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendMul,
     &surfaceTestBlitBitmap,
     &surfaceTestBlitBitmapRows,
+    &surfaceTestBlitBitmapDeepColor,
     &surfaceTestBlitIndex8To10Bit,
     &surfaceTestBlitInvalid,
     &surfaceTestBlitsWithBadCoordinates,
