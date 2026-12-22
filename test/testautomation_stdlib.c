@@ -590,6 +590,101 @@ static int SDLCALL stdlib_swprintfZeroLength(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Prints into buffers of every size up to one that is large enough */
+static void CheckWideFormat(const wchar_t *expected, const wchar_t *fmt, ...)
+{
+    const int length = (int)SDL_wcslen(expected);
+    char *fmt_utf8 = SDL_iconv_wchar_utf8(fmt);
+    char *expected_utf8 = SDL_iconv_wchar_utf8(expected);
+    wchar_t text[256];
+    int maxlen;
+
+    SDLTest_AssertPass("Call to SDL_vswprintf(\"%s\")", fmt_utf8);
+
+    for (maxlen = 0; maxlen <= length + 1; ++maxlen) {
+        const int fits = SDL_min(length, maxlen - 1);
+        bool correct = true;
+        int result;
+        va_list ap;
+
+        text[0] = L'\0';
+        va_start(ap, fmt);
+        result = SDL_vswprintf(text, maxlen, fmt, ap);
+        va_end(ap);
+
+        if (maxlen > 0) {
+            correct = (SDL_wcsncmp(text, expected, fits) == 0 && text[fits] == L'\0');
+        }
+        if (result != length || !correct || maxlen == length + 1) {
+            char *text_utf8 = SDL_iconv_wchar_utf8(text);
+            SDLTest_AssertCheck(correct, "Check text with buffer size %d, expected: '%s', got: '%s'", maxlen, expected_utf8, text_utf8);
+            SDLTest_AssertCheck(result == length, "Check result value with buffer size %d, expected: %d, got: %d", maxlen, length, result);
+            SDL_free(text_utf8);
+            break;
+        }
+    }
+
+    SDL_free(expected_utf8);
+    SDL_free(fmt_utf8);
+}
+
+/**
+ * Call to SDL_swprintf with wide arguments that are not ASCII
+ */
+static int SDLCALL stdlib_swprintfWideArguments(void *arg)
+{
+    const wchar_t name[] = { L'J', L'o', L's', 0xE9, L'\0' };
+    const wchar_t katakana[] = { 0x30B2, 0x30FC, 0x30E0, L'\0' };
+    wchar_t expected[200];
+    int i;
+
+    CheckWideFormat(name, L"%ls", name);
+    CheckWideFormat(katakana, L"%ls", katakana);
+    CheckWideFormat(katakana, L"%S", katakana);
+    CheckWideFormat(katakana, L"%lc%lc%lc", katakana[0], katakana[1], katakana[2]);
+    CheckWideFormat(L"ascii", L"%ls", L"ascii");
+
+    /* The width and precision are numbers of wide characters */
+    SDL_wcslcpy(expected, L"[  ", SDL_arraysize(expected));
+    SDL_wcslcat(expected, name, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L"]", SDL_arraysize(expected));
+    CheckWideFormat(expected, L"[%6ls]", name);
+    CheckWideFormat(expected, L"[%*ls]", 6, name);
+
+    SDL_wcslcpy(expected, L"[", SDL_arraysize(expected));
+    SDL_wcslcat(expected, name, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L"  ]", SDL_arraysize(expected));
+    CheckWideFormat(expected, L"[%-6ls]", name);
+    CheckWideFormat(expected, L"[%*.*ls]", -6, -1, name);
+
+    SDL_wcslcpy(expected, katakana, 2 + 1);
+    CheckWideFormat(expected, L"%.2ls", katakana);
+    CheckWideFormat(expected, L"%.*ls", 2, katakana);
+
+    /* Every other argument must still find its conversion */
+    SDL_wcslcpy(expected, L"-1 2 3 4 0.50 % ", SDL_arraysize(expected));
+    SDL_wcslcat(expected, name, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L" char x     7 0x8 ", SDL_arraysize(expected));
+    SDL_wcslcat(expected, katakana, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L" end 9 1.5", SDL_arraysize(expected));
+    CheckWideFormat(expected, L"%d %ld %" SDL_PRIu64 L" %zu %.*f %% %ls %s %c %*d %#x %ls end %hhd %.1f",
+                    -1, 2L, (Uint64)3, (size_t)4, 2, 0.5, name, "char", 'x', 5, 7, 8, katakana, 9, 1.5);
+
+    /* More than what fits into a small buffer */
+    for (i = 0; i < 150; ++i) {
+        expected[i] = (i % 2) ? 0xE9 : 0x30B2;
+    }
+    expected[i] = L'\0';
+    CheckWideFormat(expected, L"%ls", expected);
+
+    /* A null character ends the text */
+    SDL_swprintf(expected, SDL_arraysize(expected), L"a%lcb%ls", 0, name);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"a%%lcb%%ls\", 0, ...)");
+    SDLTest_AssertCheck(SDL_wcscmp(expected, L"a") == 0, "Check text, expected: 'a', got: '%S'", expected);
+
+    return TEST_COMPLETED;
+}
+
 #if defined(HAVE_WFORMAT) || defined(HAVE_WFORMAT_EXTRA_ARGS)
 #pragma GCC diagnostic pop
 #endif
@@ -1526,6 +1621,10 @@ static const SDLTest_TestCaseReference stdlibTest_swprintfZeroLength = {
     stdlib_swprintfZeroLength, "stdlib_swprintfZeroLength", "Call to SDL_swprintf with a buffer size of zero", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_swprintfWideArguments = {
+    stdlib_swprintfWideArguments, "stdlib_swprintfWideArguments", "Call to SDL_swprintf with wide arguments that are not ASCII", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference stdlibTest_getsetenv = {
     stdlib_getsetenv, "stdlib_getsetenv", "Call to SDL_GetEnvironmentVariable and SDL_SetEnvironmentVariable", TEST_ENABLED
 };
@@ -1570,6 +1669,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_snprintf,
     &stdlibTest_swprintf,
     &stdlibTest_swprintfZeroLength,
+    &stdlibTest_swprintfWideArguments,
     &stdlibTest_getsetenv,
     &stdlibTest_sscanf,
     &stdlibTest_aligned_alloc,

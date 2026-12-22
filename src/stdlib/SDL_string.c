@@ -2548,6 +2548,290 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
 #undef TEXT_AND_LEN_ARGS
 #endif // HAVE_VSNPRINTF
 
+typedef enum
+{
+    SDL_ARGTYPE_UNKNOWN,
+    SDL_ARGTYPE_NONE,
+    SDL_ARGTYPE_INT,
+    SDL_ARGTYPE_LONG,
+    SDL_ARGTYPE_LONGLONG,
+    SDL_ARGTYPE_SIZE_T,
+    SDL_ARGTYPE_DOUBLE,
+    SDL_ARGTYPE_LONGDOUBLE,
+    SDL_ARGTYPE_POINTER,
+    SDL_ARGTYPE_WCHAR,
+    SDL_ARGTYPE_WSTRING
+} SDL_ArgType;
+
+typedef struct
+{
+    bool left_justify;
+    bool width_from_arg;
+    bool precision_from_arg;
+    int width;
+    int precision;
+} SDL_ConversionInfo;
+
+// Parses what follows a '%', moves the pointer behind it and returns the type of the argument.
+static SDL_ArgType SDL_ParseConversion(char **fmt, SDL_ConversionInfo *info)
+{
+    SDL_ArgType type = SDL_ARGTYPE_INT;
+    char *p = *fmt;
+
+    SDL_zerop(info);
+    info->precision = -1;
+
+    for (; *p && SDL_strchr("-+ #0'", *p); ++p) {
+        if (*p == '-') {
+            info->left_justify = true;
+        }
+    }
+    if (*p == '*') {
+        info->width_from_arg = true;
+        ++p;
+    } else if (*p >= '0' && *p <= '9') {
+        info->width = (int)SDL_strtol(p, &p, 10);
+    }
+    if (*p == '.') {
+        ++p;
+        if (*p == '*') {
+            info->precision_from_arg = true;
+            ++p;
+        } else if (*p >= '0' && *p <= '9') {
+            info->precision = (int)SDL_strtol(p, &p, 10);
+        } else {
+            info->precision = 0;
+        }
+    }
+
+    switch (*p) {
+    case 'h':
+        // char and short are promoted to int when passed through (...)
+        p += (p[1] == 'h') ? 2 : 1;
+        if (*p == 'C' || *p == 'S') {
+            return SDL_ARGTYPE_UNKNOWN; // not wide on Windows, and undefined elsewhere.
+        }
+        break;
+    case 'l':
+        type = (p[1] == 'l') ? SDL_ARGTYPE_LONGLONG : SDL_ARGTYPE_LONG;
+        p += (p[1] == 'l') ? 2 : 1;
+        break;
+    case 'j':
+        type = SDL_ARGTYPE_LONGLONG;
+        ++p;
+        break;
+    case 'I':
+        if (SDL_strncmp(p, "I64", 3) == 0) {
+            type = SDL_ARGTYPE_LONGLONG;
+            p += 3;
+        }
+        break;
+    case 'z':
+    case 't':
+        type = SDL_ARGTYPE_SIZE_T;
+        ++p;
+        break;
+    case 'L':
+        type = SDL_ARGTYPE_LONGDOUBLE;
+        ++p;
+        break;
+    default:
+        break;
+    }
+
+    const bool has_size = (type != SDL_ARGTYPE_INT);
+    const bool is_long = (type == SDL_ARGTYPE_LONG);
+    switch (*p) {
+    case 'd':
+    case 'i':
+    case 'o':
+    case 'u':
+    case 'x':
+    case 'X':
+        if (type == SDL_ARGTYPE_LONGDOUBLE) {
+            return SDL_ARGTYPE_UNKNOWN;
+        }
+        break;
+    case 'a':
+    case 'A':
+    case 'e':
+    case 'E':
+    case 'f':
+    case 'F':
+    case 'g':
+    case 'G':
+        if (type != SDL_ARGTYPE_LONGDOUBLE) {
+            type = (!has_size || is_long) ? SDL_ARGTYPE_DOUBLE : SDL_ARGTYPE_UNKNOWN;
+        }
+        break;
+    case 'c':
+        if (has_size) {
+            type = is_long ? SDL_ARGTYPE_WCHAR : SDL_ARGTYPE_UNKNOWN;
+        }
+        break;
+    case 's':
+        if (has_size) {
+            type = is_long ? SDL_ARGTYPE_WSTRING : SDL_ARGTYPE_UNKNOWN;
+        } else {
+            type = SDL_ARGTYPE_POINTER;
+        }
+        break;
+    case 'C':
+        type = (!has_size || is_long) ? SDL_ARGTYPE_WCHAR : SDL_ARGTYPE_UNKNOWN;
+        break;
+    case 'S':
+        type = (!has_size || is_long) ? SDL_ARGTYPE_WSTRING : SDL_ARGTYPE_UNKNOWN;
+        break;
+    case 'p':
+        type = has_size ? SDL_ARGTYPE_UNKNOWN : SDL_ARGTYPE_POINTER;
+        break;
+    case '%':
+        type = has_size ? SDL_ARGTYPE_UNKNOWN : SDL_ARGTYPE_NONE;
+        break;
+    default:
+        return SDL_ARGTYPE_UNKNOWN;
+    }
+
+    *fmt = p + 1;
+    return type;
+}
+
+/* The C runtime converts wide arguments to the encoding of the current locale, which fails for most characters in the
+   default locale. This converts them to UTF-8, and leaves the rest of the format string to SDL_vsnprintf(). */
+static int SDL_vsnprintf_utf8(char *text, size_t maxlen, char *fmt, va_list ap)
+{
+    SDL_ConversionInfo info;
+    bool has_wide_args = false;
+    char *next;
+
+    for (next = fmt ? SDL_strchr(fmt, '%') : NULL; next; next = SDL_strchr(next, '%')) {
+        ++next;
+        const SDL_ArgType type = SDL_ParseConversion(&next, &info);
+        if (type == SDL_ARGTYPE_UNKNOWN) {
+            has_wide_args = false;
+            break;
+        } else if (type == SDL_ARGTYPE_WCHAR || type == SDL_ARGTYPE_WSTRING) {
+            has_wide_args = true;
+        }
+    }
+    if (!has_wide_args) {
+        return SDL_vsnprintf(text, maxlen, fmt, ap);
+    }
+
+    size_t length = 0;
+    char *section = fmt; // what SDL_vsnprintf() still has to print, with its arguments.
+    va_list args, section_args;
+    va_copy(args, ap);
+    va_copy(section_args, ap);
+    next = fmt;
+
+    while (true) {
+        char *conversion = SDL_strchr(next, '%');
+        const wchar_t *wide = NULL;
+        wchar_t wide_char[2] = { 0, 0 };
+        int result;
+
+        if (conversion) {
+            next = conversion + 1;
+            const SDL_ArgType type = SDL_ParseConversion(&next, &info);
+            if (info.width_from_arg) {
+                info.width = va_arg(args, int);
+                if (info.width < 0) {
+                    info.left_justify = true;
+                    info.width = -SDL_max(info.width, -SDL_MAX_SINT32);
+                }
+            }
+            if (info.precision_from_arg) {
+                info.precision = va_arg(args, int);
+            }
+
+            switch (type) {
+            case SDL_ARGTYPE_INT:
+                (void)va_arg(args, int);
+                break;
+            case SDL_ARGTYPE_LONG:
+                (void)va_arg(args, long);
+                break;
+            case SDL_ARGTYPE_LONGLONG:
+                (void)va_arg(args, long long);
+                break;
+            case SDL_ARGTYPE_SIZE_T:
+                (void)va_arg(args, size_t);
+                break;
+            case SDL_ARGTYPE_DOUBLE:
+                (void)va_arg(args, double);
+                break;
+            case SDL_ARGTYPE_LONGDOUBLE:
+                (void)va_arg(args, long double);
+                break;
+            case SDL_ARGTYPE_POINTER:
+                (void)va_arg(args, void *);
+                break;
+            case SDL_ARGTYPE_WCHAR:
+                // wint_t is int, or promoted to int when passed through (...)
+                wide_char[0] = (wchar_t)va_arg(args, int);
+                if (wide_char[0]) { // a null character isn't a string, but SDL_vsnprintf() can print it.
+                    wide = wide_char;
+                }
+                info.precision = -1;
+                break;
+            case SDL_ARGTYPE_WSTRING:
+                wide = va_arg(args, const wchar_t *);
+                if (!wide) {
+                    wide = L"(null)";
+                }
+                break;
+            default:
+                break;
+            }
+            if (!wide) {
+                continue;
+            }
+            *conversion = '\0';
+        }
+
+        result = SDL_vsnprintf((length < maxlen) ? &text[length] : NULL, (length < maxlen) ? (maxlen - length) : 0, section, section_args);
+        va_end(section_args);
+        if (conversion) {
+            *conversion = '%';
+        }
+
+        if (wide && result >= 0) {
+            // The width and precision count wide characters, not bytes.
+            const size_t wide_length = (info.precision >= 0) ? SDL_wcsnlen(wide, (size_t)info.precision) : SDL_wcslen(wide);
+            char *utf8 = SDL_iconv_string("UTF-8", "WCHAR_T", (const char *)wide, wide_length * sizeof(*wide));
+
+            length += result;
+            result = -1;
+            if (utf8) {
+                if ((size_t)info.width > wide_length) {
+                    info.width = (int)SDL_min((size_t)info.width - wide_length + SDL_strlen(utf8), (size_t)SDL_MAX_SINT32);
+                } else {
+                    info.width = 0;
+                }
+                result = SDL_snprintf((length < maxlen) ? &text[length] : NULL, (length < maxlen) ? (maxlen - length) : 0,
+                                      info.left_justify ? "%-*s" : "%*s", info.width, utf8);
+                SDL_free(utf8);
+            }
+        }
+
+        if (result < 0) {
+            va_end(args);
+            return -1;
+        }
+        length += result;
+
+        if (!wide) {
+            break;
+        }
+        section = next;
+        va_copy(section_args, args);
+    }
+
+    va_end(args);
+    return (int)length;
+}
+
 int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wchar_t *fmt, va_list ap)
 {
     if (text && maxlen > 0) {
@@ -2567,7 +2851,7 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
     // generate the text to find the final text length
     va_list aq;
     va_copy(aq, ap);
-    const int utf8len = SDL_vsnprintf(tinybuf, sizeof (tinybuf), fmt_utf8, aq);
+    const int utf8len = SDL_vsnprintf_utf8(tinybuf, sizeof (tinybuf), fmt_utf8, aq);
     va_end(aq);
 
     if (utf8len < 0) {
@@ -2588,7 +2872,12 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
             SDL_free(fmt_utf8);
             return -1;  // oh well.
         }
-        const int utf8len2 = SDL_vsnprintf(smallbuf, utf8len + 1, fmt_utf8, ap);
+        const int utf8len2 = SDL_vsnprintf_utf8(smallbuf, utf8len + 1, fmt_utf8, ap);
+        if (utf8len2 < 0) {
+            SDL_small_free(smallbuf, isstack);
+            SDL_free(fmt_utf8);
+            return -1;
+        }
         if (utf8len2 > utf8len) {
             SDL_free(fmt_utf8);
             return SDL_SetError("Formatted output changed between two runs");  // race condition on the parameters, and we no longer have room...yikes.

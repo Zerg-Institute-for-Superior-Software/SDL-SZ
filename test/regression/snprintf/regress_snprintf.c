@@ -342,6 +342,50 @@ static void pointer_width(void)
     CHECK_FORMAT("[  0x00beef]", "[%010.6p]", (void *)(uintptr_t)0xbeef);
 }
 
+static SDL_malloc_func original_malloc;
+static int mallocs_before_failure;
+
+static void *SDLCALL malloc_that_fails_once(size_t size)
+{
+    return (mallocs_before_failure-- == 0) ? NULL : original_malloc(size);
+}
+
+static void swprintf_out_of_memory(void)
+{
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    wchar_t name[151];
+    wchar_t text[200];
+    bool failed = true;
+    int i;
+
+    for (i = 0; i < 150; ++i) {
+        name[i] = 0xE9;
+    }
+    name[i] = L'\0';
+
+    SDL_OutOfMemory(); /* allocates what is needed to store an error */
+    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &free_func);
+
+    /* Let the first allocation fail, then the second one, and so on. A part of the text is not a success. */
+    for (i = 0; failed; ++i) {
+        const int allocations = SDL_GetNumAllocations();
+        int result;
+
+        mallocs_before_failure = i;
+        SDL_SetMemoryFunctions(malloc_that_fails_once, calloc_func, realloc_func, free_func);
+        result = SDL_swprintf(text, SDL_arraysize(text), L"%d %ls %ls", 5, name, L"end");
+        SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, free_func);
+
+        failed = (mallocs_before_failure < 0);
+        CHECK_INT(result, failed ? -1 : (2 + 150 + 4));
+        CHECK_INT(SDL_wcslen(text), failed ? 0 : (2 + 150 + 4));
+        CHECK_INT(SDL_GetNumAllocations(), allocations);
+    }
+    CHECK(i > 1);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -356,6 +400,7 @@ static const RegressionCase cases[] = {
     { "float_round_to_integer", float_round_to_integer },
     { "short_and_char_integers", short_and_char_integers },
     { "pointer_width", pointer_width },
+    { "swprintf_out_of_memory", swprintf_out_of_memory },
     { NULL, NULL }
 };
 
