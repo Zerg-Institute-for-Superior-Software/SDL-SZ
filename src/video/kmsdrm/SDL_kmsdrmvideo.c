@@ -2088,25 +2088,32 @@ bool KMSDRM_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SD
     return true;
 }
 
+static bool OtherWindowUsesGBM(SDL_VideoData *viddata, SDL_Window *window)
+{
+    for (int i = 0; i < viddata->num_windows; i++) {
+        if (viddata->windows[i] != window && viddata->windows[i]->internal->uses_gbm) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void DestroyWindowGPUState(SDL_VideoDevice *_this, SDL_Window *window, SDL_DisplayData *dispdata)
 {
     SDL_WindowData *windata = window->internal;
     SDL_VideoData *viddata = windata->viddata;
-    const bool is_vulkan = window->flags & SDL_WINDOW_VULKAN; // Is this a VK window?
 
-    if (!is_vulkan && viddata->gbm_init) {
+    if (windata->uses_gbm) {
         // Destroy cursor GBM BO of the display of this window.
         KMSDRM_DestroyCursorBO(_this, SDL_GetVideoDisplayForWindow(window));
 
         // Destroy GBM surface and buffers.
         KMSDRM_DestroySurfaces(_this, window);
 
-        /* Unload library and deinit GBM, but only if this is the last window.
-           Note that this is the right comparison because num_windows could be 1
-           if there is a complete window, or 0 if we got here from SDL_CreateWindow()
-           because KMSDRM_CreateWindow() returned an error so the window wasn't
-           added to the windows list. */
-        if (viddata->num_windows <= 1) {
+        windata->uses_gbm = false;
+
+        // Unload library and deinit GBM, but only if this is the last window that uses them.
+        if (!OtherWindowUsesGBM(viddata, window)) {
 
             // Unload EGL/GL library and free egl_data.
             if (_this->egl_data) {
@@ -2239,6 +2246,7 @@ bool KMSDRM_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Propert
 
 bool KMSDRM_ReconfigureWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_WindowFlags flags)
 {
+    SDL_WindowData *windata = window->internal;
     SDL_VideoData *viddata = _this->internal;
     SDL_VideoDisplay *display = SDL_GetVideoDisplayForWindow(window);
     SDL_DisplayData *dispdata = display->internal;
@@ -2249,6 +2257,8 @@ bool KMSDRM_ReconfigureWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Wi
     }
 
     if (flags & SDL_WINDOW_OPENGL) {
+        windata->uses_gbm = true;
+
         if (!(viddata->gbm_init)) {
             /* Reopen FD, create gbm dev, setup display plane, etc,.
                but only when we come here for the first time,

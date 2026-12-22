@@ -176,6 +176,9 @@ struct SDL_WindowData
 
     bool fullscreen;
 
+    /* Does this window need the GBM device and EGL? Then it has the surfaces above. */
+    bool uses_gbm;
+
     /* This dictates what approach we'll use for SwapBuffers. */
     bool (*swap_window)(SDL_VideoDevice *_this, SDL_Window *window);
 };
