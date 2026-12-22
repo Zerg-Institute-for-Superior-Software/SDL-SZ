@@ -1046,6 +1046,28 @@ static void last_keycode_without_xkb(void)
     SetKeySyms(max_keycode, NoSymbol, NoSymbol);
 }
 
+static void last_keycode_with_xkb(void)
+{
+    int min_keycode, max_keycode;
+
+    StartPeer();
+    X11_XDisplayKeycodes(peer, &min_keycode, &max_keycode);
+    SetKeySyms(max_keycode - 1, XK_F19, XK_a);
+    SetKeySyms(max_keycode, XK_F20, XK_b);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    if (!SDL_GetVideoDevice()->internal->keyboard.xkb_enabled) {
+        SKIP("the X server has no XKB extension");
+    }
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_F19, SDL_KMOD_NONE, false), SDLK_F19);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_F19, SDL_KMOD_LSHIFT, false), SDLK_A);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_F20, SDL_KMOD_NONE, false), SDLK_F20);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_F20, SDL_KMOD_LSHIFT, false), SDLK_B);
+    SDL_Quit();
+
+    SetKeySyms(max_keycode - 1, NoSymbol, NoSymbol);
+    SetKeySyms(max_keycode, NoSymbol, NoSymbol);
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -1071,6 +1093,7 @@ static const RegressionCase cases[] = {
     { "frame_extents_with_format_8", frame_extents_with_format_8 },
     { "window_manager_check_with_format_8", window_manager_check_with_format_8 },
     { "last_keycode_without_xkb", last_keycode_without_xkb },
+    { "last_keycode_with_xkb", last_keycode_with_xkb },
     { NULL, NULL }
 };
 
