@@ -434,25 +434,21 @@ static SDL_FullscreenResult QNX_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_
         size[0] = bounds.w;
         size[1] = bounds.h;
     } else {
-        position[0] = window->x;
-        position[1] = window->y;
-        size[0] = window->w;
-        size[1] = window->h;
+        position[0] = window->windowed.x;
+        position[1] = window->windowed.y;
+        size[0] = window->windowed.w;
+        size[1] = window->windowed.h;
     }
 
-    if (screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_SIZE, size) < 0) {
+    if (!QNX_ResizeNativeWindow(window, size)) {
         return SDL_FULLSCREEN_FAILED;
     }
 
-    if (screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_SOURCE_SIZE, size) < 0) {
-        return SDL_FULLSCREEN_FAILED;
-    }
-
-    if (screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_POSITION, position) < 0) {
-        return SDL_FULLSCREEN_FAILED;
-    }
+    // The size has changed already, so this is too late to fail.
+    screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_POSITION, position);
 
     SDL_SendWindowEvent(window, fullscreen ? SDL_EVENT_WINDOW_ENTER_FULLSCREEN : SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, 0, 0);
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, size[0], size[1]);
 
     return SDL_FULLSCREEN_SUCCEEDED;
 }

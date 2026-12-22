@@ -23,6 +23,9 @@
 #define DISPLAY_W 1280
 #define DISPLAY_H 720
 
+#define SMALL_MODE_W 640
+#define SMALL_MODE_H 360
+
 struct fake_context
 {
     int unused;
@@ -108,8 +111,10 @@ int screen_get_display_property_iv(screen_display_t display, int property, int *
 {
     switch (property) {
     case SCREEN_PROPERTY_ATTACHED:
-    case SCREEN_PROPERTY_MODE_COUNT:
         *value = 1;
+        return 0;
+    case SCREEN_PROPERTY_MODE_COUNT:
+        *value = 2;
         return 0;
     case SCREEN_PROPERTY_SIZE:
         value[0] = DISPLAY_W;
@@ -122,11 +127,18 @@ int screen_get_display_property_iv(screen_display_t display, int property, int *
 
 int screen_get_display_modes(screen_display_t display, int count, screen_display_mode_t *modes)
 {
+    if (count != 2) {
+        return -1;
+    }
     memset(modes, 0, count * sizeof(*modes));
     modes[0].width = DISPLAY_W;
     modes[0].height = DISPLAY_H;
     modes[0].refresh = 60;
     modes[0].flags = SCREEN_DISPLAY_MODE_REFRESH_VALID;
+    modes[1] = modes[0];
+    modes[1].width = SMALL_MODE_W;
+    modes[1].height = SMALL_MODE_H;
+    modes[1].index = 1;
     return 0;
 }
 
@@ -388,9 +400,95 @@ static void test_failed_resize(void)
     SDL_Quit();
 }
 
+static void check_window_position(SDL_Window *window, int x, int y)
+{
+    int window_x = -1, window_y = -1;
+
+    SDL_GetWindowPosition(window, &window_x, &window_y);
+    CHECK_INT(window_x, x);
+    CHECK_INT(window_y, y);
+    CHECK_INT(last_window->position[0], x);
+    CHECK_INT(last_window->position[1], y);
+}
+
+/* A fullscreen window covers the display, and goes back to its old size and position afterwards. */
+static void test_fullscreen_window(void)
+{
+    SDL_Window *window;
+    SDL_DisplayMode mode;
+    int x = 0, y = 0;
+
+    init_video();
+    window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    SDL_GetWindowPosition(window, &x, &y);
+    CHECK(x > 0 && y > 0);
+    check_window_position(window, x, y);
+    check_window_surface(window, 320, 240);
+
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+    check_window_position(window, 0, 0);
+    check_window_surface(window, DISPLAY_W, DISPLAY_H);
+
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+    check_window_position(window, x, y);
+    check_window_surface(window, 320, 240);
+
+    /* A mode that is smaller than the display is emulated with a window of that size */
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), SMALL_MODE_W, SMALL_MODE_H, 0.0f, false, &mode));
+    CHECK_INT(mode.w, SMALL_MODE_W);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    check_window_surface(window, SMALL_MODE_W, SMALL_MODE_H);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    check_window_position(window, x, y);
+    check_window_surface(window, 320, 240);
+    SDL_DestroyWindow(window);
+
+    window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_FULLSCREEN);
+    REQUIRE(window != NULL);
+    check_window_surface(window, DISPLAY_W, DISPLAY_H);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    check_window_position(window, x, y);
+    check_window_surface(window, 320, 240);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+/* A window stays as it is if there is no memory for a fullscreen one. */
+static void test_failed_fullscreen(void)
+{
+    SDL_Window *window;
+    int x = 0, y = 0;
+
+    init_video();
+    window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    SDL_GetWindowPosition(window, &x, &y);
+    check_window_surface(window, 320, 240);
+
+    max_buffer_width = 500;
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+    check_window_position(window, x, y);
+    check_window_surface(window, 320, 240);
+
+    max_buffer_width = 0;
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    check_window_surface(window, DISPLAY_W, DISPLAY_H);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "resize_window", test_resize_window },
     { "failed_resize", test_failed_resize },
+    { "fullscreen_window", test_fullscreen_window },
+    { "failed_fullscreen", test_failed_fullscreen },
     { NULL, NULL }
 };
 
