@@ -734,6 +734,39 @@ static void clip_rect(void)
     DestroyRenderer();
 }
 
+static void remove_clip_rect(void)
+{
+    static const SDL_Rect viewport = { 100, 50, 80, 60 };
+    static const SDL_Rect clip = { 10, 10, 20, 30 };
+    static const SDL_Rect clip_in_target = { 110, 60, 20, 30 };
+    static const SDL_Rect everything = { 0, 0, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT };
+    int i;
+
+    CreateRenderer();
+    for (i = 0; i < 2; ++i) {
+        ResetView();
+        CHECK(SDL_SetRenderViewport(renderer, &viewport));
+        CHECK(SDL_SetRenderClipRect(renderer, &clip));
+        FillEverything();
+        CheckVisible("clip in the viewport", &clip_in_target, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+        FillEverything();
+        CheckVisible("viewport after removing the clip", &viewport, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        FillEverything();
+        CheckVisible("nothing set", &everything, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+
+        ResetView();
+        CHECK(SDL_SetRenderClipRect(renderer, &clip));
+        FillEverything();
+        CheckVisible("clip", &clip, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+        FillEverything();
+        CheckVisible("nothing set", &everything, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+    }
+    DestroyRenderer();
+}
+
 static const RegressionCase cases[] = {
     { "small_textures", small_textures },
     { "small_render_targets", small_render_targets },
@@ -743,6 +776,7 @@ static const RegressionCase cases[] = {
     { "move_current_render_target", move_current_render_target },
     { "untextured_geometry", untextured_geometry },
     { "clip_rect", clip_rect },
+    { "remove_clip_rect", remove_clip_rect },
     { NULL, NULL }
 };
 

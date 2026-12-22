@@ -21,6 +21,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             move_current_render_target
             untextured_geometry
             clip_rect
+            remove_clip_rect
     )
     # size_t is an int on the PSP
     target_compile_options(regress_psp_render PRIVATE -Wno-format)
