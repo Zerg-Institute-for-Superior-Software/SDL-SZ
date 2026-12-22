@@ -882,6 +882,7 @@ static void GAMEINPUT_DrumUpdate(SDL_Joystick *joystick, IGameInputReading *read
         uint8_t rawData[40];
         SDL_memset(rawData, 0, sizeof(rawData));
         size_t len = rawState->GetRawData(sizeof(rawData), rawData);
+        rawState->Release();
         Uint8 hat = 0;
         uint16_t buttons = rawData[0] | rawData[1] << 8;
         if (len >= 6) {
@@ -936,6 +937,7 @@ static void GAMEINPUT_GuitarUpdate(SDL_Joystick *joystick, IGameInputReading *re
         uint8_t rawData[40];
         SDL_memset(rawData, 0, sizeof(rawData));
         size_t len = rawState->GetRawData(sizeof(rawData), rawData);
+        rawState->Release();
         uint16_t buttons = rawData[0] | rawData[1] << 8;
         if (len >= 10) {
             for (btnidx = 0; btnidx < SDL_arraysize(s_GuitarButtons); ++btnidx) {

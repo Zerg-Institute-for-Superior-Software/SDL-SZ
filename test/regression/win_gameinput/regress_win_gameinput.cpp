@@ -1,0 +1,299 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The code that uses GameInput, with a fake of the GameInput runtime. All of its objects are
+ * static and count their references, which are zero when SDL has released everything. */
+#include "SDL_internal.h"
+#include "core/windows/SDL_windows.h"
+#include "core/windows/SDL_gameinput.h"
+extern "C" {
+#include "joystick/usb_ids.h"
+}
+
+#include "regression.h"
+
+#define UNEXPECTED                                   \
+    {                                                \
+        printf("unexpected call of %s\n", __func__); \
+        fflush(stdout);                              \
+        exit(1);                                     \
+    }
+
+#define FAKE_IUNKNOWN                                                     \
+    LONG refs;                                                            \
+    IFACEMETHOD(QueryInterface)(REFIID, void **) UNEXPECTED               \
+    IFACEMETHOD_(ULONG, AddRef)() { return InterlockedIncrement(&refs); } \
+    IFACEMETHOD_(ULONG, Release)() { return InterlockedDecrement(&refs); }
+
+struct FakeReport : public IGameInputRawDeviceReport
+{
+    FAKE_IUNKNOWN
+    size_t size;
+    Uint8 data[40];
+
+    IFACEMETHOD_(void, GetDevice)(IGameInputDevice **) UNEXPECTED
+    IFACEMETHOD_(void, GetReportInfo)(GameInputRawDeviceReportInfo *) UNEXPECTED
+    IFACEMETHOD_(size_t, GetRawDataSize)() { return size; }
+    IFACEMETHOD_(size_t, GetRawData)(size_t buffer_size, void *buffer)
+    {
+        size_t length = SDL_min(size, buffer_size);
+        SDL_memcpy(buffer, data, length);
+        return length;
+    }
+    IFACEMETHOD_(bool, SetRawData)(size_t, const void *) UNEXPECTED
+};
+
+static FakeReport fake_report;
+
+struct FakeReading : public IGameInputReading
+{
+    FAKE_IUNKNOWN
+
+    IFACEMETHOD_(GameInputKind, GetInputKind)() UNEXPECTED
+    IFACEMETHOD_(uint64_t, GetTimestamp)() { return SDL_NS_TO_US(SDL_GetTicksNS()); }
+    IFACEMETHOD_(void, GetDevice)(IGameInputDevice **) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerAxisCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerAxisState)(uint32_t, float *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerButtonCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerButtonState)(uint32_t, bool *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerSwitchCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerSwitchState)(uint32_t, GameInputSwitchPosition *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetKeyCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetKeyState)(uint32_t, GameInputKeyState *) UNEXPECTED
+    IFACEMETHOD_(bool, GetMouseState)(GameInputMouseState *) UNEXPECTED
+    IFACEMETHOD_(bool, GetSensorsState)(GameInputSensorsState *) UNEXPECTED
+    IFACEMETHOD_(bool, GetArcadeStickState)(GameInputArcadeStickState *) UNEXPECTED
+    IFACEMETHOD_(bool, GetFlightStickState)(GameInputFlightStickState *) UNEXPECTED
+    IFACEMETHOD_(bool, GetGamepadState)(GameInputGamepadState *) UNEXPECTED
+    IFACEMETHOD_(bool, GetRacingWheelState)(GameInputRacingWheelState *) UNEXPECTED
+    IFACEMETHOD_(bool, GetRawReport)(IGameInputRawDeviceReport **report)
+    {
+        fake_report.AddRef();
+        *report = &fake_report;
+        return true;
+    }
+    IFACEMETHOD_(bool, GetSystemButtonState)(GameInputSystemButtons *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetTouchContactCount)(uint32_t) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetTouchSurfaceState)(uint32_t, uint32_t, GameInputTouchContact *) UNEXPECTED
+};
+
+static FakeReading fake_reading;
+
+struct FakeDevice : public IGameInputDevice
+{
+    FAKE_IUNKNOWN
+    GameInputKind kind;
+    Uint16 vendor;
+    Uint16 product;
+    bool connected;
+
+    IFACEMETHOD_(uint16_t, GetVendorId)() { return vendor; }
+    IFACEMETHOD_(uint16_t, GetProductId)() { return product; }
+    IFACEMETHOD_(uint16_t, GetRevisionNumber)() UNEXPECTED
+    IFACEMETHOD_(void, GetUsage)(GameInputUsage *) UNEXPECTED
+    IFACEMETHOD_(void, GetHardwareVersion)(GameInputVersion *) UNEXPECTED
+    IFACEMETHOD_(void, GetFirmwareVersion)(GameInputVersion *) UNEXPECTED
+    IFACEMETHOD_(void, GetDeviceId)(APP_LOCAL_DEVICE_ID *id)
+    {
+        SDL_zerop(id);
+        SDL_memcpy(id->value, &product, sizeof(product));
+    }
+    IFACEMETHOD_(void, GetDeviceRootId)(APP_LOCAL_DEVICE_ID *) UNEXPECTED
+    IFACEMETHOD_(GameInputDeviceFamily, GetDeviceFamily)() UNEXPECTED
+    IFACEMETHOD_(GameInputKind, GetSupportedInput)() { return kind; }
+    IFACEMETHOD_(GameInputRumbleMotors, GetSupportedRumbleMotors)() { return (GameInputRumbleMotors)0; }
+    IFACEMETHOD_(GameInputSystemButtons, GetSupportedSystemButtons)() { return (GameInputSystemButtons)0; }
+    IFACEMETHOD_(GameInputLightingGroups, GetSupportedLightingGroups)() { return GameInputLightingGroupUnknown; }
+    IFACEMETHOD_(uint32_t, GetSupportedLightingGroupSize)(GameInputLightingGroups) UNEXPECTED
+    IFACEMETHOD_(void, GetContainerId)(GUID *id) { SDL_zerop(id); }
+    IFACEMETHOD_(uint32_t, GetDisplayName)(uint32_t, char *) { return 0; }
+    IFACEMETHOD_(uint32_t, GetPnpPath)(uint32_t size, char *path) { return (uint32_t)SDL_strlcpy(path, "fake", size) + 1; }
+    IFACEMETHOD_(bool, GetXInputDeviceIndex)(uint32_t *) { return false; }
+    IFACEMETHOD_(bool, GetKeyboardInfo)(GameInputKeyboardInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, GetMouseInfo)(GameInputMouseInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, GetSensorsInfo)(GameInputSensorsInfo *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerAxisCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerAxisLabels)(uint32_t, GameInputLabel *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerButtonCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerButtonLabels)(uint32_t, GameInputLabel *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerSwitchCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetControllerSwitchInfo)(uint32_t, GameInputControllerSwitchInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, GetArcadeStickInfo)(GameInputArcadeStickInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, GetFlightStickInfo)(GameInputFlightStickInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, GetGamepadInfo)(GameInputGamepadInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, GetRacingWheelInfo)(GameInputRacingWheelInfo *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetForceFeedbackMotorCount)() { return 0; }
+    IFACEMETHOD_(uint32_t, GetForceFeedbackMotorInfo)(uint32_t, GameInputForceFeedbackMotorInfo *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetInputReportCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetInputReportInfo)(uint32_t, GameInputRawDeviceReportInfo *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetOutputReportCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetOutputReportInfo)(uint32_t, GameInputRawDeviceReportInfo *) UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetFeatureReportCount)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetFeatureReportInfo)(uint32_t, GameInputRawDeviceReportInfo *) UNEXPECTED
+    IFACEMETHOD(GetHapticInfo)(GameInputHapticInfo *) UNEXPECTED
+    IFACEMETHOD_(bool, IsConnected)() { return connected; }
+    IFACEMETHOD(CreateForceFeedbackEffect)(uint32_t, const GameInputForceFeedbackParams *, IGameInputForceFeedbackEffect **) UNEXPECTED
+    IFACEMETHOD_(bool, IsForceFeedbackMotorPoweredOn)(uint32_t) UNEXPECTED
+    IFACEMETHOD_(void, SetForceFeedbackMotorGain)(uint32_t, float) UNEXPECTED
+    IFACEMETHOD_(void, SetRumbleState)(const GameInputRumbleParams *) UNEXPECTED
+    IFACEMETHOD(DirectInputEscape)(uint32_t, const void *, uint32_t, void *, uint32_t, uint32_t *) UNEXPECTED
+    IFACEMETHOD(CreateInputMapper)(IGameInputMapper **) UNEXPECTED
+    IFACEMETHOD(GetExtraAxisCount)(GameInputKind, uint32_t *) UNEXPECTED
+    IFACEMETHOD(GetExtraButtonCount)(GameInputKind, uint32_t *) UNEXPECTED
+    IFACEMETHOD(GetExtraAxisIndexes)(GameInputKind, uint32_t, uint8_t *) UNEXPECTED
+    IFACEMETHOD(GetExtraButtonIndexes)(GameInputKind, uint32_t, uint8_t *) UNEXPECTED
+    IFACEMETHOD(CreateRawDeviceReport)(uint32_t, GameInputRawDeviceReportKind, IGameInputRawDeviceReport **) UNEXPECTED
+    IFACEMETHOD(GetRawDeviceFeature)(uint32_t, IGameInputRawDeviceReport **) UNEXPECTED
+    IFACEMETHOD(SetRawDeviceFeature)(IGameInputRawDeviceReport *) UNEXPECTED
+    IFACEMETHOD(SendRawDeviceOutput)(IGameInputRawDeviceReport *) UNEXPECTED
+    IFACEMETHOD_(void, SetLightingColor)(GameInputColor, GameInputLightingGroups, uint32_t) UNEXPECTED
+    IFACEMETHOD_(void, ApplyLightingColors)() UNEXPECTED
+    IFACEMETHOD_(void, ApplyLightingSystemDefault)() UNEXPECTED
+    IFACEMETHOD_(uint32_t, GetTouchSurfaceCount)() UNEXPECTED
+    IFACEMETHOD(GetTouchSurfaceInfo)(uint32_t, GameInputTouchSurfaceInfo *) UNEXPECTED
+};
+
+static FakeDevice fake_devices[3];
+static int fake_num_devices;
+
+struct FakeGameInput : public IGameInput
+{
+    FAKE_IUNKNOWN
+    GameInputDeviceCallback device_callback;
+    void *device_callback_context;
+
+    IFACEMETHOD_(uint64_t, GetCurrentTimestamp)() { return SDL_NS_TO_US(SDL_GetTicksNS()); }
+    IFACEMETHOD(GetCurrentReading)(GameInputKind, IGameInputDevice *, IGameInputReading **reading)
+    {
+        fake_reading.AddRef();
+        *reading = &fake_reading;
+        return S_OK;
+    }
+    IFACEMETHOD(GetNextReading)(IGameInputReading *, GameInputKind, IGameInputDevice *, IGameInputReading **) UNEXPECTED
+    IFACEMETHOD(GetPreviousReading)(IGameInputReading *, GameInputKind, IGameInputDevice *, IGameInputReading **) UNEXPECTED
+    IFACEMETHOD(RegisterReadingCallback)(IGameInputDevice *, GameInputKind, void *, GameInputReadingCallback, GameInputCallbackToken *) UNEXPECTED
+    IFACEMETHOD(RegisterDeviceCallback)(IGameInputDevice *, GameInputKind, void *context, GameInputDeviceCallback callback, GameInputCallbackToken *token)
+    {
+        device_callback = callback;
+        device_callback_context = context;
+        *token = 1;
+        for (int i = 0; i < fake_num_devices; ++i) {
+            SetConnected(&fake_devices[i], true);
+        }
+        return S_OK;
+    }
+    IFACEMETHOD_(bool, UnregisterCallback)(GameInputCallbackToken) { return true; }
+    IFACEMETHOD(CreateDispatcher)(IGameInputDispatcher **) UNEXPECTED
+    IFACEMETHOD(FindDeviceFromId)(const APP_LOCAL_DEVICE_ID *, IGameInputDevice **) UNEXPECTED
+    IFACEMETHOD(FindDeviceFromPlatformString)(LPCWSTR, IGameInputDevice **) UNEXPECTED
+    IFACEMETHOD_(void, EnableBackgroundInput)(bool) {}
+    IFACEMETHOD(CreateAggregateDevice)(GameInputKind, APP_LOCAL_DEVICE_ID *) UNEXPECTED
+    IFACEMETHOD(DisableAggregateDevice)(const APP_LOCAL_DEVICE_ID *) UNEXPECTED
+
+    void SetConnected(FakeDevice *device, bool connected)
+    {
+        device->connected = connected;
+        device_callback(1, device_callback_context, connected ? GameInputDeviceEventConnected : GameInputDeviceEventDisconnected, device);
+    }
+};
+
+static FakeGameInput fake_gameinput;
+
+STDAPI GameInputInitialize(REFIID, LPVOID *ppv)
+{
+    fake_gameinput.AddRef();
+    *ppv = static_cast<IGameInput *>(&fake_gameinput);
+    return S_OK;
+}
+
+static void AddDevice(GameInputKind kind, Uint16 vendor, Uint16 product)
+{
+    FakeDevice *device = &fake_devices[fake_num_devices++];
+    device->kind = kind;
+    device->vendor = vendor;
+    device->product = product;
+}
+
+static void CheckAllReleased(void)
+{
+    for (int i = 0; i < fake_num_devices; ++i) {
+        CHECK_INT(fake_devices[i].refs, 0);
+    }
+    CHECK_INT(fake_report.refs, 0);
+    CHECK_INT(fake_reading.refs, 0);
+    CHECK_INT(fake_gameinput.refs, 0);
+}
+
+static SDL_Joystick *OpenInstrument(Uint16 product)
+{
+    SDL_JoystickID *joysticks;
+    SDL_Joystick *joystick = NULL;
+
+    AddDevice(GameInputKindRawDeviceReport, USB_VENDOR_MADCATZ, product);
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_JOYSTICK));
+    joysticks = SDL_GetJoysticks(NULL);
+    if (joysticks && joysticks[0]) {
+        joystick = SDL_OpenJoystick(joysticks[0]);
+    }
+    SDL_free(joysticks);
+    REQUIRE(joystick != NULL);
+    CHECK_INT(SDL_GetJoystickProduct(joystick), product);
+    return joystick;
+}
+
+static void CheckReports(Uint16 product)
+{
+    SDL_Joystick *joystick = OpenInstrument(product);
+
+    /* The green button */
+    fake_report.size = 12;
+    fake_report.data[0] = 0x10;
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    CHECK_INT(fake_report.refs, 0);
+
+    fake_report.data[0] = 0;
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    CHECK_INT(fake_report.refs, 0);
+
+    /* A report that is too short is ignored */
+    fake_report.size = 2;
+    fake_report.data[0] = 0x10;
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    CHECK_INT(fake_report.refs, 0);
+
+    SDL_CloseJoystick(joystick);
+    SDL_Quit();
+    CheckAllReleased();
+    fake_num_devices = 0;
+}
+
+static void raw_reports_are_released(void)
+{
+    CheckReports(USB_PRODUCT_MADCATZ_XB1_STRATOCASTER_GUITAR);
+    CheckReports(USB_PRODUCT_MADCATZ_XB1_DRUM_KIT);
+}
+
+int main(int argc, char *argv[])
+{
+    static const RegressionCase cases[] = {
+        { "raw_reports_are_released", raw_reports_are_released },
+        { NULL, NULL }
+    };
+    return RunRegressionCases(argc, argv, cases);
+}
