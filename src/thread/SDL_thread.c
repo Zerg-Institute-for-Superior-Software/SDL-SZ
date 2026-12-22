@@ -117,7 +117,10 @@ static bool SDL_SetTLSWithoutError(SDL_TLSID *id, const void *value, SDL_TLSDest
             free_func(storage);
             return false;
         }
-        SDL_AtomicIncRef(&SDL_tls_allocated);
+        if (!oldlimit) {
+            // SDL_CleanupTLS() will decrement this once for the thread
+            SDL_AtomicIncRef(&SDL_tls_allocated);
+        }
     }
 
     storage->array[storage_index].data = SDL_const_cast(void *, value);

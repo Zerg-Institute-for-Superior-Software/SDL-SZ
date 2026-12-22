@@ -10,7 +10,7 @@
   freely.
 */
 
-/* Thread-local storage if the system or the application has no memory for it */
+/* Thread-local storage if the system or the application has no memory for it, and its cleanup */
 
 #include "SDL_internal.h"
 
@@ -21,10 +21,21 @@
 static bool fail_key_create = false;
 static bool fail_setspecific = false;
 static int setspecific_calls = 0;
+static int num_keys = 0;
 
 static int fake_pthread_key_create(pthread_key_t *key, void (*destructor)(void *))
 {
-    return fail_key_create ? EAGAIN : pthread_key_create(key, destructor);
+    const int result = fail_key_create ? EAGAIN : pthread_key_create(key, destructor);
+    if (result == 0) {
+        ++num_keys;
+    }
+    return result;
+}
+
+static int fake_pthread_key_delete(pthread_key_t key)
+{
+    --num_keys;
+    return pthread_key_delete(key);
 }
 
 static int fake_pthread_setspecific(pthread_key_t key, const void *value)
@@ -41,6 +52,7 @@ static int fake_pthread_setspecific(pthread_key_t key, const void *value)
 }
 
 #define pthread_key_create  fake_pthread_key_create
+#define pthread_key_delete  fake_pthread_key_delete
 #define pthread_setspecific fake_pthread_setspecific
 
 #include "../../../src/thread/SDL_thread.c"
@@ -144,11 +156,48 @@ static void storage_cannot_be_set(void)
     SDL_Quit();
 }
 
+static SDL_TLSID tls_many[10 * TLS_ALLOC_CHUNKSIZE];
+
+static int SDLCALL set_many_values(void *data)
+{
+    int i;
+    for (i = 0; i < SDL_arraysize(tls_many); ++i) {
+        CHECK(SDL_SetTLS(&tls_many[i], &tls_many[i], NULL));
+    }
+    for (i = 0; i < SDL_arraysize(tls_many); ++i) {
+        CHECK(SDL_GetTLS(&tls_many[i]) == &tls_many[i]);
+    }
+    return 0;
+}
+
+/* A process has a limited number of keys, so a library that is unloaded has to give its key back */
+static void key_deleted_by_quit(void)
+{
+    SDL_Thread *thread;
+
+    REQUIRE(SDL_Init(0));
+    CHECK_INT(num_keys, 1);
+    CHECK(SDL_SetTLS(&tls_value, "value", NULL));
+    SDL_Quit();
+    CHECK_INT(num_keys, 0);
+
+    REQUIRE(SDL_Init(0));
+    CHECK_INT(num_keys, 1);
+    set_many_values(NULL);
+    thread = SDL_CreateThread(set_many_values, "thread", NULL);
+    REQUIRE(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+    CHECK_INT(num_keys, 1);
+    SDL_Quit();
+    CHECK_INT(num_keys, 0);
+}
+
 static const RegressionCase cases[] = {
     { "no_memory_for_first_error", no_memory_for_first_error },
     { "no_memory_for_generic_storage", no_memory_for_generic_storage },
     { "no_memory_in_new_thread", no_memory_in_new_thread },
     { "storage_cannot_be_set", storage_cannot_be_set },
+    { "key_deleted_by_quit", key_deleted_by_quit },
     { NULL, NULL }
 };
 
