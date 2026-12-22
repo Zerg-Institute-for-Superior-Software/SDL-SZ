@@ -357,7 +357,6 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
     }
 
     renderdata->glGetError();
-    renderdata->glEnable(GL_TEXTURE_2D);
     renderdata->glGenTextures(1, &data->texture);
     result = renderdata->glGetError();
     if (result != GL_NO_ERROR) {
@@ -400,9 +399,7 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
         }
     }
 
-    renderdata->glDisable(GL_TEXTURE_2D);
     renderdata->drawstate.texture = texture;
-    renderdata->drawstate.texturing = false;
 
     result = renderdata->glGetError();
     if (result != GL_NO_ERROR) {
@@ -447,7 +444,6 @@ static bool GLES_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
     /* Create a texture subimage with the supplied data */
     renderdata->glGetError();
-    renderdata->glEnable(data->textype);
     renderdata->glBindTexture(data->textype, data->texture);
     renderdata->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     renderdata->glTexSubImage2D(data->textype,
@@ -459,11 +455,9 @@ static bool GLES_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                                 data->format,
                                 data->formattype,
                                 src);
-    renderdata->glDisable(data->textype);
     SDL_free(blob);
 
     renderdata->drawstate.texture = texture;
-    renderdata->drawstate.texturing = false;
 
     if (renderdata->glGetError() != GL_NO_ERROR) {
         return SDL_SetError("Failed to update texture");

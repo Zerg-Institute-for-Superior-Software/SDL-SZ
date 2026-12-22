@@ -31,4 +31,5 @@ add_sdl_regression_test(render_gl
         same_clip_rect_in_viewports
         failed_texture_leaks
         draw_after_failed_yuv_texture
+        untextured_draw_after_update
 )

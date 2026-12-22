@@ -1531,6 +1531,95 @@ static void draw_after_failed_yuv_texture(void)
     RunWithDrivers(OPENGL | OPENGLES2, CheckDrawAfterFailure);
 }
 
+static SDL_Renderer *checked_renderer;
+static int num_checked_draws;
+
+static void (APIENTRY *RealDrawArrays)(GLenum mode, GLint first, GLsizei count);
+static GLboolean (APIENTRY *AppIsEnabled)(GLenum cap);
+static void (APIENTRY *AppGetIntegerv)(GLenum pname, GLint *params);
+static void (APIENTRY *AppGetPointerv)(GLenum pname, GLvoid **params);
+
+/* All arrays that OpenGL reads must be in the vertices of the current batch */
+static void APIENTRY CheckingDrawArrays(GLenum mode, GLint first, GLsizei count)
+{
+    static const GLenum arrays[] = { GL_VERTEX_ARRAY, GL_COLOR_ARRAY, GL_TEXTURE_COORD_ARRAY };
+    static const GLenum pointers[] = { GL_VERTEX_ARRAY_POINTER, GL_COLOR_ARRAY_POINTER, GL_TEXTURE_COORD_ARRAY_POINTER };
+    static const GLenum strides[] = { GL_VERTEX_ARRAY_STRIDE, GL_COLOR_ARRAY_STRIDE, GL_TEXTURE_COORD_ARRAY_STRIDE };
+    const uintptr_t vertices = (uintptr_t)checked_renderer->vertex_data;
+    const uintptr_t end = vertices + checked_renderer->vertex_data_used;
+    bool valid = true;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(arrays); ++i) {
+        if (AppIsEnabled(arrays[i])) {
+            GLvoid *pointer = NULL;
+            GLint stride = 0;
+
+            AppGetPointerv(pointers[i], &pointer);
+            AppGetIntegerv(strides[i], &stride);
+            if ((uintptr_t)pointer < vertices || (uintptr_t)pointer + (uintptr_t)(first + count - 1) * stride >= end) {
+                printf("%s: array 0x%x is not in the current vertices\n", driver, (unsigned int)arrays[i]);
+                valid = false;
+            }
+        }
+    }
+    CHECK(valid);
+    if (valid) {
+        RealDrawArrays(mode, first, count);
+    }
+    ++num_checked_draws;
+}
+
+static const FunctionHook checked_functions[] = {
+    { "glDrawArrays", (SDL_FunctionPointer)CheckingDrawArrays, (SDL_FunctionPointer *)&RealDrawArrays },
+    { NULL, NULL, NULL }
+};
+
+static void CheckUntexturedDraws(void)
+{
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    int i, j;
+
+    HookFunctions(checked_functions);
+    for (i = 0; i < 2; ++i) {
+        /* The memory for vertices of a new renderer is small, and grows below */
+        renderer = CreateRenderer();
+        checked_renderer = renderer;
+        AppIsEnabled = (GLboolean (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glIsEnabled");
+        AppGetIntegerv = (void (APIENTRY *)(GLenum, GLint *))SDL_GL_GetProcAddress("glGetIntegerv");
+        AppGetPointerv = (void (APIENTRY *)(GLenum, GLvoid **))SDL_GL_GetProcAddress("glGetPointerv");
+        REQUIRE(AppIsEnabled && AppGetIntegerv && AppGetPointerv);
+
+        texture = CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA32, 16, 16, 0xffffffff);
+        Clear(renderer, 0x000000);
+        REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xffffff);
+
+        /* After an update or a new texture, draw many rectangles without a texture */
+        if (i == 0) {
+            const Uint32 pixel = 0xffffffff;
+            const SDL_Rect rect = { 0, 0, 1, 1 };
+            REQUIRE(SDL_UpdateTexture(texture, &rect, &pixel, sizeof(pixel)));
+        } else {
+            CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA32, 16, 16, 0xffffffff);
+        }
+        num_checked_draws = 0;
+        for (j = 0; j < 100; ++j) {
+            Fill(renderer, 0x00ff00);
+        }
+        CHECK_PIXEL(renderer, 5, 5, 0x00ff00);
+        CHECK(num_checked_draws > 0);
+        DestroyRenderer(renderer);
+    }
+}
+
+/* OpenGL ES 1 still read the texture coordinates of an old batch, whose memory may be gone */
+static void untextured_draw_after_update(void)
+{
+    RunWithDrivers(OPENGL | OPENGLES, CheckUntexturedDraws);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1554,6 +1643,7 @@ int main(int argc, char *argv[])
         { "same_clip_rect_in_viewports", same_clip_rect_in_viewports },
         { "failed_texture_leaks", failed_texture_leaks },
         { "draw_after_failed_yuv_texture", draw_after_failed_yuv_texture },
+        { "untextured_draw_after_update", untextured_draw_after_update },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
