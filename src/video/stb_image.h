@@ -5544,7 +5544,8 @@ static int stbi__parse_png_file(stbi__png *z, int scan, int req_comp, unsigned i
                // img_n is # components to decompress/filter.
                s->img_n = 1;
                if ((1 << 30) / s->img_x / 4 < s->img_y) return stbi__err("too large","Corrupt PNG");
-               memset(palette, 0, sizeof(_palette));
+               if (!palette_buffer) // the caller has initialized its own palette
+                  memset(palette, 0, sizeof(_palette));
             }
             // even with SCAN_header, have to scan to see if we have a tRNS
             break;

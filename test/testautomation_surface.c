@@ -4605,6 +4605,122 @@ static int SDLCALL surface_testSavePNGWriteError(void *arg)
 }
 
 /**
+ * Helper that saves a surface as PNG to memory and loads it
+ */
+static SDL_Surface *SaveAndLoadPNG(SDL_Surface *surface)
+{
+    SDL_Surface *loaded = NULL;
+    SDL_IOStream *stream = SDL_IOFromDynamicMem();
+    const bool result = SDL_SavePNG_IO(surface, stream, false);
+
+    SDLTest_AssertCheck(result == true, "Verify result from SDL_SavePNG_IO with a %s surface, expected: true, got: %i, %s", SDL_GetPixelFormatName(surface->format), result, SDL_GetError());
+    if (result) {
+        SDL_SeekIO(stream, 0, SDL_IO_SEEK_SET);
+        loaded = SDL_LoadPNG_IO(stream, false);
+        SDLTest_AssertCheck(loaded != NULL, "Verify result from SDL_LoadPNG_IO is not NULL");
+    }
+    SDL_CloseIO(stream);
+    return loaded;
+}
+
+/**
+ * Tests loading PNG files with a palette that has less than 256 colors
+ */
+static int SDLCALL surface_testLoadPNGSmallPalette(void *arg)
+{
+    static const struct {
+        int ncolors;
+        int num_transparent;    /* The number of transparent colors at the start of the palette */
+        int num_translucent;    /* The number of translucent colors after them */
+        bool colorkey;
+        SDL_BlendMode blend_mode;
+    } palettes[] = {
+        { 2, 0, 0, false, SDL_BLENDMODE_NONE },
+        { 16, 0, 0, false, SDL_BLENDMODE_NONE },
+        { 254, 0, 0, false, SDL_BLENDMODE_NONE },
+        { 255, 0, 0, false, SDL_BLENDMODE_NONE },
+        { 256, 0, 0, false, SDL_BLENDMODE_NONE },
+        /* These still have transparent pixels */
+        { 16, 1, 0, true, SDL_BLENDMODE_NONE },
+        { 16, 2, 0, false, SDL_BLENDMODE_BLEND },
+        { 16, 0, 1, false, SDL_BLENDMODE_BLEND },
+        { 256, 1, 0, true, SDL_BLENDMODE_NONE },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(palettes); ++i) {
+        const int ncolors = palettes[i].ncolors;
+        SDL_Color colors[256];
+        SDL_Palette *palette;
+        SDL_Surface *surface;
+        SDL_Surface *loaded;
+        SDL_BlendMode blend_mode = SDL_BLENDMODE_INVALID;
+        Uint32 key = 0;
+        bool colorkey;
+        int wrong_colors = 0;
+
+        /* Unused colors are opaque white */
+        SDL_memset(colors, 0xFF, sizeof(colors));
+        for (j = 0; j < ncolors; ++j) {
+            colors[j].r = (Uint8)j;
+            colors[j].g = (Uint8)(j * 7);
+            colors[j].b = (Uint8)(j * 13);
+            if (j < palettes[i].num_transparent) {
+                colors[j].a = SDL_ALPHA_TRANSPARENT;
+            } else if (j < palettes[i].num_transparent + palettes[i].num_translucent) {
+                colors[j].a = 100;
+            }
+        }
+
+        surface = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_INDEX8);
+        SDLTest_AssertCheck(surface != NULL, "Verify surface is not NULL");
+        if (surface == NULL) {
+            return TEST_ABORTED;
+        }
+        palette = SDL_CreatePalette(ncolors);
+        SDLTest_AssertCheck(palette != NULL, "Verify palette is not NULL");
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, ncolors));
+        CHECK_FUNC(SDL_SetSurfacePalette, (surface, palette));
+        SDL_DestroyPalette(palette);
+
+        loaded = SaveAndLoadPNG(surface);
+        SDL_DestroySurface(surface);
+        if (loaded == NULL) {
+            continue;
+        }
+
+        CHECK_FUNC(SDL_GetSurfaceBlendMode, (loaded, &blend_mode));
+        SDLTest_AssertCheck(blend_mode == palettes[i].blend_mode, "%d colors, %d transparent, %d translucent: verify blend mode, expected: %" SDL_PRIu32 ", got: %" SDL_PRIu32,
+                            ncolors, palettes[i].num_transparent, palettes[i].num_translucent, palettes[i].blend_mode, blend_mode);
+        colorkey = SDL_SurfaceHasColorKey(loaded);
+        SDLTest_AssertCheck(colorkey == palettes[i].colorkey, "%d colors, %d transparent, %d translucent: verify that there is a colorkey, expected: %i, got: %i",
+                            ncolors, palettes[i].num_transparent, palettes[i].num_translucent, palettes[i].colorkey, colorkey);
+        if (colorkey) {
+            CHECK_FUNC(SDL_GetSurfaceColorKey, (loaded, &key));
+            SDLTest_AssertCheck(key == 0, "Verify colorkey, expected: 0, got: %" SDL_PRIu32, key);
+        }
+
+        palette = SDL_GetSurfacePalette(loaded);
+        SDLTest_AssertCheck(palette != NULL && palette->ncolors == 256, "Verify that the loaded surface has a palette with 256 colors");
+        if (palette != NULL) {
+            for (j = 0; j < palette->ncolors; ++j) {
+                const SDL_Color *color = &palette->colors[j];
+                if (SDL_memcmp(color, &colors[j], sizeof(*color)) != 0) {
+                    if (wrong_colors++ == 0) {
+                        SDLTest_Log("Color %d is %d,%d,%d,%d, expected %d,%d,%d,%d", j, color->r, color->g, color->b, color->a, colors[j].r, colors[j].g, colors[j].b, colors[j].a);
+                    }
+                }
+            }
+        }
+        SDLTest_AssertCheck(wrong_colors == 0, "%d colors: verify palette, expected: 0 wrong colors, got: %d", ncolors, wrong_colors);
+
+        SDL_DestroySurface(loaded);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7439,6 +7555,10 @@ static const SDLTest_TestCaseReference surfaceTestSavePNGWriteError = {
     surface_testSavePNGWriteError, "surface_testSavePNGWriteError", "Tests that SDL_SavePNG_IO fails if the stream can't take the whole file.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadPNGSmallPalette = {
+    surface_testLoadPNGSmallPalette, "surface_testLoadPNGSmallPalette", "Tests loading PNG files with a palette that has less than 256 colors.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7741,6 +7861,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertMJPGOddPitch,
     &surfaceTestLoadJPGReadError,
     &surfaceTestSavePNGWriteError,
+    &surfaceTestLoadPNGSmallPalette,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
