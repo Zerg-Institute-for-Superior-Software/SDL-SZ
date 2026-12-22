@@ -1,0 +1,186 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The Haiku video driver, on a fake Haiku. It takes the place of the dummy driver. */
+
+#include "SDL_internal.h"
+
+#include <InterfaceKit.h>
+#include "../../../src/video/haiku/SDL_bmodes.h"
+#include "../../../src/video/haiku/SDL_BWin.h"
+extern "C" {
+#include "../../../src/video/haiku/SDL_bwindow.h"
+}
+
+#include "haiku_modes.h"
+
+#include "../regression.h"
+
+FakeScreen fake_screen;
+BApplication *be_app;
+
+extern "C" {
+SDL_BLooper *SDL_Looper;
+
+SDL_Scancode HAIKU_GetScancodeFromBeKey(int32)
+{
+    return SDL_SCANCODE_UNKNOWN;
+}
+}
+
+void SDL_BLooper::ClearID(SDL_BWin *bwin)
+{
+    _SetSDLWindow(NULL, bwin->GetID());
+}
+
+/* The lists stay allocated, so that nothing else can end up at their address */
+static std::vector<void *> released_lists;
+
+void FreeModeList(void *list)
+{
+    memset(list, 0xA5, fake_screen.modes.size() * sizeof(display_mode));
+    released_lists.push_back(list);
+}
+
+static bool Test_VideoInit(SDL_VideoDevice *_this)
+{
+    SDL_Looper = new SDL_BLooper("SDLLooper");
+    return HAIKU_InitModes(_this);
+}
+
+static void Test_VideoQuit(SDL_VideoDevice *_this)
+{
+    HAIKU_QuitModes(_this);
+    delete SDL_Looper;
+    SDL_Looper = NULL;
+}
+
+static void Test_PumpEvents(SDL_VideoDevice *)
+{
+}
+
+static void Test_DeleteDevice(SDL_VideoDevice *device)
+{
+    SDL_free(device);
+}
+
+static SDL_VideoDevice *Test_CreateDevice(void)
+{
+    SDL_VideoDevice *device = (SDL_VideoDevice *)SDL_calloc(1, sizeof(*device));
+    if (device) {
+        device->VideoInit = Test_VideoInit;
+        device->VideoQuit = Test_VideoQuit;
+        device->GetDisplayBounds = HAIKU_GetDisplayBounds;
+        device->GetDisplayModes = HAIKU_GetDisplayModes;
+        device->SetDisplayMode = HAIKU_SetDisplayMode;
+        device->PumpEvents = Test_PumpEvents;
+        device->CreateSDLWindow = HAIKU_CreateWindow;
+        device->SetWindowPosition = HAIKU_SetWindowPosition;
+        device->SetWindowSize = HAIKU_SetWindowSize;
+        device->SetWindowMinimumSize = HAIKU_SetWindowMinimumSize;
+        device->SetWindowResizable = HAIKU_SetWindowResizable;
+        device->SetWindowFullscreen = HAIKU_SetWindowFullscreen;
+        device->ShowWindow = HAIKU_ShowWindow;
+        device->HideWindow = HAIKU_HideWindow;
+        device->DestroyWindow = HAIKU_DestroyWindow;
+        device->free = Test_DeleteDevice;
+    }
+    return device;
+}
+
+VideoBootStrap DUMMY_bootstrap = {
+    "haiku", "Haiku graphics",
+    Test_CreateDevice,
+    NULL,
+    false
+};
+
+#ifdef SDL_INPUT_LINUXEV
+VideoBootStrap DUMMY_evdev_bootstrap = { "evdev", "unused", NULL, NULL, false };
+#endif
+
+static void add_mode(int w, int h, int pixel_clock, int h_total, int v_total)
+{
+    display_mode mode;
+
+    memset(&mode, 0, sizeof(mode));
+    mode.timing.pixel_clock = pixel_clock;
+    mode.timing.h_display = w;
+    mode.timing.h_total = h_total;
+    mode.timing.v_display = h;
+    mode.timing.v_total = v_total;
+    mode.space = B_RGB32;
+    mode.virtual_width = w;
+    mode.virtual_height = h;
+    fake_screen.modes.push_back(mode);
+}
+
+static void init_video(void)
+{
+    add_mode(1920, 1080, 148500, 2200, 1125);
+    add_mode(1280, 720, 74250, 1650, 750);
+    add_mode(640, 480, 25175, 800, 525);
+    fake_screen.current = fake_screen.modes[0];
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "haiku", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    REQUIRE(SDL_strcmp(SDL_GetCurrentVideoDriver(), "haiku") == 0);
+}
+
+static void quit_video(void)
+{
+    SDL_Quit();
+    for (size_t i = 0; i < released_lists.size(); ++i) {
+        free(released_lists[i]);
+    }
+    released_lists.clear();
+}
+
+/* A fullscreen window sets the mode that the application chose, and then the desktop mode again. */
+static void test_exclusive_fullscreen(void)
+{
+    SDL_DisplayMode mode;
+    SDL_Window *window;
+
+    init_video();
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), 1280, 720, 0.0f, false, &mode));
+    CHECK_INT(mode.w, 1280);
+    CHECK_INT(mode.h, 720);
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_SetWindowFullscreenMode(window, &mode));
+
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(fake_screen.set_modes.size() == 1);
+    CHECK_INT(fake_screen.set_modes[0].virtual_width, 1280);
+    CHECK_INT(fake_screen.set_modes[0].virtual_height, 720);
+    CHECK_INT(fake_screen.current.virtual_width, 1280);
+
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    REQUIRE(fake_screen.set_modes.size() == 2);
+    CHECK_INT(fake_screen.set_modes[1].virtual_width, 1920);
+    CHECK_INT(fake_screen.set_modes[1].virtual_height, 1080);
+    CHECK_INT(fake_screen.current.virtual_width, 1920);
+
+    SDL_DestroyWindow(window);
+    quit_video();
+}
+
+static const RegressionCase cases[] = {
+    { "exclusive_fullscreen", test_exclusive_fullscreen },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

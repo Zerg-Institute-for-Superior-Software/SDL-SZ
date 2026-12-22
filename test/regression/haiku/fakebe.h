@@ -1,0 +1,446 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The part of the Haiku API that SDL uses, with a fake screen and fake windows.
+ *
+ * There is only one thread: a posted message is handled before PostMessage() returns.
+ * CMakeLists.txt generates the headers of the Haiku kits, which all include this file.
+ */
+#ifndef fakebe_h_
+#define fakebe_h_
+
+/* SDL includes some of the headers in an extern "C" block */
+extern "C++" {
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+
+#include <map>
+#include <new>
+#include <string>
+#include <vector>
+
+typedef int8_t int8;
+typedef int32_t int32;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+typedef int32 status_t;
+typedef uint32 type_code;
+
+enum
+{
+    B_OK = 0,
+    B_ERROR = -1
+};
+
+enum
+{
+    B_INT8_TYPE = 'BYTE',
+    B_MOUSE_MOVED = '_MMV',
+    B_MOUSE_DOWN = '_MDN',
+    B_MOUSE_UP = '_MUP',
+    B_MOUSE_WHEEL_CHANGED = '_MWC',
+    B_KEY_DOWN = '_KYD',
+    B_KEY_UP = '_KYU',
+    B_UNMAPPED_KEY_DOWN = '_UKD',
+    B_UNMAPPED_KEY_UP = '_UKU',
+    B_LOCALE_CHANGED = '_LCC'
+};
+
+enum
+{
+    B_PRIMARY_MOUSE_BUTTON = 1,
+    B_SECONDARY_MOUSE_BUTTON = 2,
+    B_TERTIARY_MOUSE_BUTTON = 4,
+    B_EXITED_VIEW = 2
+};
+
+enum window_look
+{
+    B_NO_BORDER_WINDOW_LOOK = 19,
+    B_TITLED_WINDOW_LOOK = 1,
+    B_MODAL_WINDOW_LOOK = 3
+};
+
+enum window_feel
+{
+    B_NORMAL_WINDOW_FEEL = 0,
+    B_MODAL_SUBSET_WINDOW_FEEL = 2
+};
+
+enum
+{
+    B_NOT_RESIZABLE = 0x2,
+    B_NOT_ZOOMABLE = 0x40,
+    B_WILL_DRAW = 0x20000000,
+    B_FRAME_EVENTS = 0x4000000,
+    B_FOLLOW_ALL_SIDES = 0x1234
+};
+
+enum color_space
+{
+    B_RGB32 = 0x0008,
+    B_RGBA32 = 0x2008,
+    B_RGB24 = 0x0003,
+    B_RGB16 = 0x0005,
+    B_RGB15 = 0x0010,
+    B_RGBA15 = 0x2010,
+    B_CMAP8 = 0x0004,
+    B_RGB32_BIG = 0x1008,
+    B_RGBA32_BIG = 0x3008,
+    B_RGB24_BIG = 0x1003,
+    B_RGB16_BIG = 0x1005,
+    B_RGB15_BIG = 0x1010,
+    B_RGBA15_BIG = 0x3010
+};
+
+typedef struct
+{
+    uint32 pixel_clock; /* in kHz */
+    uint16 h_display;
+    uint16 h_sync_start;
+    uint16 h_sync_end;
+    uint16 h_total;
+    uint16 v_display;
+    uint16 v_sync_start;
+    uint16 v_sync_end;
+    uint16 v_total;
+    uint32 flags;
+} display_timing;
+
+typedef struct
+{
+    display_timing timing;
+    uint32 space;
+    uint16 virtual_width;
+    uint16 virtual_height;
+    uint16 h_display_start;
+    uint16 v_display_start;
+    uint32 flags;
+} display_mode;
+
+class BPoint
+{
+  public:
+    float x, y;
+
+    BPoint(float px = 0.0f, float py = 0.0f) : x(px), y(py) {}
+};
+
+#define B_ORIGIN BPoint(0.0f, 0.0f)
+
+/* The right and bottom edges belong to the rectangle, so one of N pixels has a width of N - 1. */
+class BRect
+{
+  public:
+    float left, top, right, bottom;
+
+    BRect(float l = 0.0f, float t = 0.0f, float r = -1.0f, float b = -1.0f) : left(l), top(t), right(r), bottom(b) {}
+    float Width() const { return right - left; }
+    float Height() const { return bottom - top; }
+    void OffsetTo(float x, float y)
+    {
+        right += x - left;
+        bottom += y - top;
+        left = x;
+        top = y;
+    }
+};
+
+class BMessage
+{
+  public:
+    uint32 what;
+
+    BMessage(uint32 command = 0) : what(command) {}
+
+    status_t AddString(const char *name, const char *value) { return Add(strings, name, std::string(value)); }
+    status_t AddInt32(const char *name, int32 value) { return Add(numbers, name, value); }
+    status_t AddBool(const char *name, bool value) { return Add(numbers, name, value ? 1 : 0); }
+    status_t AddData(const char *name, type_code, const void *data, ssize_t size) { return Add(strings, name, std::string((const char *)data, size)); }
+
+    status_t FindInt32(const char *name, int32 *value) const
+    {
+        const std::map<std::string, int32>::const_iterator i = numbers.find(name);
+        if (i == numbers.end()) {
+            return B_ERROR;
+        }
+        *value = i->second;
+        return B_OK;
+    }
+    status_t FindBool(const char *name, bool *value) const
+    {
+        int32 number;
+        if (FindInt32(name, &number) != B_OK) {
+            return B_ERROR;
+        }
+        *value = (number != 0);
+        return B_OK;
+    }
+    status_t FindString(const char *name, const char **value) const
+    {
+        const std::map<std::string, std::string>::const_iterator i = strings.find(name);
+        if (i == strings.end()) {
+            return B_ERROR;
+        }
+        *value = i->second.c_str();
+        return B_OK;
+    }
+    status_t FindData(const char *name, type_code, const void **data, ssize_t *size) const
+    {
+        const std::map<std::string, std::string>::const_iterator i = strings.find(name);
+        if (i == strings.end()) {
+            return B_ERROR;
+        }
+        *data = i->second.data();
+        *size = (ssize_t)i->second.size();
+        return B_OK;
+    }
+
+    /* Only messages from the system have these */
+    status_t FindInt8(const char *, int32, int8 *) const { return B_ERROR; }
+    status_t FindFloat(const char *, float *) const { return B_ERROR; }
+    status_t FindPoint(const char *, BPoint *) const { return B_ERROR; }
+
+  private:
+    template<class T> status_t Add(std::map<std::string, T> &values, const char *name, const T &value)
+    {
+        values[name] = value;
+        return B_OK;
+    }
+
+    std::map<std::string, int32> numbers;
+    std::map<std::string, std::string> strings;
+};
+
+class BMessageQueue
+{
+  public:
+    BMessage *FindMessage(uint32, int32) { return NULL; }
+    void RemoveMessage(BMessage *) {}
+};
+
+class BLocker
+{
+  public:
+    bool Lock() { return true; }
+    void Unlock() {}
+};
+
+class BHandler
+{
+  public:
+    virtual ~BHandler() {}
+    virtual void MessageReceived(BMessage *) {}
+};
+
+class BLooper : public BHandler
+{
+  public:
+    BLooper(const char * = NULL) {}
+
+    bool Lock() { return true; }
+    void Unlock() {}
+    bool LockLooper() { return true; }
+    BMessageQueue *MessageQueue() { return &queue; }
+    virtual void DispatchMessage(BMessage *message, BHandler *target) { target->MessageReceived(message); }
+    status_t PostMessage(BMessage *message)
+    {
+        DispatchMessage(message, this);
+        return B_OK;
+    }
+    status_t PostMessage(uint32 command)
+    {
+        BMessage message(command);
+        return PostMessage(&message);
+    }
+
+  private:
+    BMessageQueue queue;
+};
+
+class BApplication : public BLooper
+{
+  public:
+    BApplication(const char *) {}
+
+    bool IsCursorHidden() const { return false; }
+    void HideCursor() {}
+    void ShowCursor() {}
+};
+
+extern BApplication *be_app;
+
+inline void set_mouse_position(int32, int32) {}
+
+class BBitmap
+{
+};
+
+class BView : public BHandler
+{
+  public:
+    BView(BRect, const char *, uint32, uint32) {}
+
+    void DrawBitmap(const BBitmap *, BPoint) {}
+};
+
+class BGLView : public BView
+{
+  public:
+    BGLView(BRect frame, const char *name, uint32 resizing, uint32 flags, uint32) : BView(frame, name, resizing, flags) {}
+
+    void LockGL() {}
+    void UnlockGL() {}
+    void SwapBuffers() {}
+    status_t CopyPixelsIn(BBitmap *, BPoint) { return B_OK; }
+};
+
+class BWindow : public BLooper
+{
+  public:
+    BWindow(BRect bounds, const char *, window_look l, window_feel, uint32 f)
+        : frame(bounds), look(l), flags(f), hidden(true), minimized(false),
+          min_width(0.0f), max_width(32768.0f), min_height(0.0f), max_height(32768.0f)
+    {
+    }
+
+    virtual void Quit() { delete this; }
+
+    virtual void Show() { hidden = false; }
+    virtual void Hide() { hidden = true; }
+    bool IsHidden() const { return hidden; }
+    virtual void Minimize(bool minimize) { minimized = minimize; }
+    bool IsMinimized() const { return minimized; }
+    void Zoom() { Zoom(BPoint(0.0f, 0.0f), 0.0f, 0.0f); }
+    virtual void Zoom(BPoint, float, float) {}
+
+    BRect Frame() const { return frame; }
+    BRect Bounds() const { return BRect(0.0f, 0.0f, frame.Width(), frame.Height()); }
+    void MoveTo(float x, float y)
+    {
+        frame.OffsetTo(x, y);
+        FrameMoved(BPoint(x, y));
+    }
+    /* Keeps to the limits, just like the user can't drag the window border beyond them */
+    void ResizeTo(float width, float height)
+    {
+        width = (width < min_width) ? min_width : (width > max_width) ? max_width : width;
+        height = (height < min_height) ? min_height : (height > max_height) ? max_height : height;
+        if (width != frame.Width() || height != frame.Height()) {
+            frame.right = frame.left + width;
+            frame.bottom = frame.top + height;
+            FrameResized(width, height);
+        }
+    }
+    void SetSizeLimits(float min_w, float max_w, float min_h, float max_h)
+    {
+        if (min_w > max_w || min_h > max_h) {
+            return;
+        }
+        min_width = min_w;
+        max_width = max_w;
+        min_height = min_h;
+        max_height = max_h;
+        ResizeTo(frame.Width(), frame.Height());
+    }
+    void GetSizeLimits(float *min_w, float *max_w, float *min_h, float *max_h) const
+    {
+        *min_w = min_width;
+        *max_w = max_width;
+        *min_h = min_height;
+        *max_h = max_height;
+    }
+    void UpdateSizeLimits() {}
+    virtual void FrameMoved(BPoint) {}
+    virtual void FrameResized(float, float) {}
+
+    void SetTitle(const char *) {}
+    status_t SetLook(window_look l)
+    {
+        look = l;
+        return B_OK;
+    }
+    window_look Look() const { return look; }
+    status_t SetFeel(window_feel) { return B_OK; }
+    status_t SetFlags(uint32 f)
+    {
+        flags = f;
+        return B_OK;
+    }
+    uint32 Flags() const { return flags; }
+    status_t AddToSubset(BWindow *) { return B_OK; }
+    status_t RemoveFromSubset(BWindow *) { return B_OK; }
+    void AddChild(BView *) {}
+    bool RemoveChild(BView *) { return true; }
+
+  private:
+    BRect frame;
+    window_look look;
+    uint32 flags;
+    bool hidden;
+    bool minimized;
+    float min_width, max_width, min_height, max_height;
+};
+
+/* What the only screen can do, and what happened to it */
+struct FakeScreen
+{
+    std::vector<display_mode> modes;
+    display_mode current;
+    std::vector<display_mode> set_modes; /* The parameter of every call of SetMode() */
+};
+
+extern FakeScreen fake_screen;
+
+class BScreen
+{
+  public:
+    BScreen(BWindow * = NULL) {}
+
+    bool IsValid() const { return true; }
+    BRect Frame() const { return BRect(0.0f, 0.0f, fake_screen.current.virtual_width - 1.0f, fake_screen.current.virtual_height - 1.0f); }
+    status_t GetMode(display_mode *mode)
+    {
+        *mode = fake_screen.current;
+        return B_OK;
+    }
+    /* The caller must release the list with free() */
+    status_t GetModeList(display_mode **list, uint32 *count)
+    {
+        const size_t size = fake_screen.modes.size() * sizeof(display_mode);
+        *list = (display_mode *)malloc(size);
+        if (!*list) {
+            return B_ERROR;
+        }
+        memcpy(*list, &fake_screen.modes[0], size);
+        *count = (uint32)fake_screen.modes.size();
+        return B_OK;
+    }
+    status_t SetMode(display_mode *mode)
+    {
+        fake_screen.set_modes.push_back(*mode);
+        for (size_t i = 0; i < fake_screen.modes.size(); ++i) {
+            if (memcmp(&fake_screen.modes[i], mode, sizeof(*mode)) == 0) {
+                fake_screen.current = *mode;
+                return B_OK;
+            }
+        }
+        return B_ERROR;
+    }
+};
+
+} /* extern "C++" */
+
+#endif /* fakebe_h_ */

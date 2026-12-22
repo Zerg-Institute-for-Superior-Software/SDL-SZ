@@ -41,10 +41,10 @@ extern "C" {
 #define WRAP_BMODE 1 // FIXME: Some debate as to whether this is necessary
 
 #if WRAP_BMODE
-/* This wrapper is here so that the internal can be freed without freeing
-   the display_mode structure */
+/* SDL frees the internal data together with the mode, so this holds a copy
+   of the display_mode structure */
 struct SDL_DisplayModeData {
-    display_mode *bmode;
+    display_mode bmode;
 };
 #endif
 
@@ -61,7 +61,7 @@ static SDL_INLINE SDL_BLooper *_GetBeLooper()
 static SDL_INLINE display_mode * _ExtractBMode(SDL_DisplayMode *mode)
 {
 #if WRAP_BMODE
-    return mode->internal->bmode;
+    return &mode->internal->bmode;
 #else
     return (display_mode *)mode->internal;
 #endif
@@ -179,7 +179,7 @@ static void _BDisplayModeToSdlDisplayMode(display_mode *bmode, SDL_DisplayMode *
 
 #if WRAP_BMODE
     SDL_DisplayModeData *data = (SDL_DisplayModeData *)SDL_calloc(1, sizeof(SDL_DisplayModeData));
-    data->bmode = bmode;
+    data->bmode = *bmode;
 
     mode->internal = data;
 #else
