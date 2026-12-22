@@ -24,4 +24,5 @@ add_sdl_regression_test(win_render_d3d
         d3d11_failed_resize
         d3d11_resize_during_render_target
         d3d12_textures_after_failed_creation
+        d3d12_too_many_textures
 )

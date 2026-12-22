@@ -961,6 +961,81 @@ static void d3d12_textures_after_failed_creation(void)
     CloseRenderer();
 }
 
+/* The number of shader resource views that the D3D12 renderer can have at a time */
+#define MAX_D3D12_VIEWS 16384
+
+/* Creates textures until it fails and returns the last one. Each needs three views. */
+static SDL_Texture *CreateTooManyTextures(SDL_PropertiesID props)
+{
+    static const char * const names[][2] = {
+        { SDL_PROP_TEXTURE_CREATE_D3D12_TEXTURE_POINTER, SDL_PROP_TEXTURE_D3D12_TEXTURE_POINTER },
+        { SDL_PROP_TEXTURE_CREATE_D3D12_TEXTURE_U_POINTER, SDL_PROP_TEXTURE_D3D12_TEXTURE_U_POINTER },
+        { SDL_PROP_TEXTURE_CREATE_D3D12_TEXTURE_V_POINTER, SDL_PROP_TEXTURE_D3D12_TEXTURE_V_POINTER }
+    };
+    SDL_Texture *last = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    int i;
+
+    /* The others use the resources of the first one, to make this quick */
+    REQUIRE(last != NULL);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_IYUV);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+    for (i = 0; i < (int)SDL_arraysize(names); ++i) {
+        SDL_SetPointerProperty(props, names[i][0], SDL_GetPointerProperty(SDL_GetTextureProperties(last), names[i][1], NULL));
+    }
+    for (i = 0; i < MAX_D3D12_VIEWS / 3; ++i) {
+        SDL_Texture *texture = SDL_CreateTextureWithProperties(renderer, props);
+        if (!texture) {
+            break;
+        }
+        last = texture;
+    }
+    REQUIRE(i < MAX_D3D12_VIEWS / 3);
+    return last;
+}
+
+static void d3d12_too_many_textures(void)
+{
+    static const Uint32 colors[] = { 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00 };
+    SDL_Texture *textures[SDL_arraysize(colors)];
+    SDL_Texture *indexed;
+    SDL_Palette *palette;
+    SDL_PropertiesID props;
+
+    OpenRenderer("direct3d12");
+    textures[0] = CreateSolidTexture(colors[0]);
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+
+    /* Leave two free views. The texture that needs three has to give them back. */
+    SDL_DestroyTexture(CreateTooManyTextures(props));
+    textures[1] = CreateSolidTexture(colors[1]);
+    CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+    textures[2] = CreateSolidTexture(colors[2]);
+
+    /* The texture gets the last view and there is none for its palette */
+    indexed = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_INDEX8, SDL_TEXTUREACCESS_STATIC, 4, 4);
+    REQUIRE(indexed != NULL);
+    palette = SDL_CreatePalette(256);
+    REQUIRE(palette != NULL);
+    CHECK(!SDL_SetTexturePalette(indexed, palette));
+    CHECK(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC, 4, 4) == NULL);
+    SDL_DestroyTexture(indexed);
+    SDL_DestroyPalette(palette);
+    textures[3] = CreateSolidTexture(colors[3]);
+    CHECK(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC, 4, 4) == NULL);
+    CheckSolidTextures(textures, colors, SDL_arraysize(colors));
+
+    /* There aren't more views after a reset */
+    LoseD3D12Device();
+    CheckRecovery();
+    CreateTooManyTextures(props);
+
+    SDL_DestroyProperties(props);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -983,6 +1058,7 @@ int main(int argc, char *argv[])
         { "d3d11_failed_resize", d3d11_failed_resize },
         { "d3d11_resize_during_render_target", d3d11_resize_during_render_target },
         { "d3d12_textures_after_failed_creation", d3d12_textures_after_failed_creation },
+        { "d3d12_too_many_textures", d3d12_too_many_textures },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

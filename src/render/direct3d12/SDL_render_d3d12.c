@@ -1156,6 +1156,8 @@ static HRESULT D3D12_CreateDeviceResources(SDL_Renderer *renderer)
         data->srvPoolNodes[i].index = (SIZE_T)i;
         if (i != SDL_D3D12_MAX_NUM_TEXTURES - 1) {
             data->srvPoolNodes[i].next = &data->srvPoolNodes[i + 1];
+        } else {
+            data->srvPoolNodes[i].next = NULL;
         }
     }
     data->srvPoolHead = &data->srvPoolNodes[0];
@@ -1544,7 +1546,7 @@ static SIZE_T D3D12_GetAvailableSRVIndex(SDL_Renderer *renderer)
         return index;
     } else {
         SDL_SetError("[d3d12] Cannot allocate more than %d textures!", SDL_D3D12_MAX_NUM_TEXTURES);
-        return SDL_D3D12_MAX_NUM_TEXTURES + 1;
+        return SDL_D3D12_INVALID_SRV_INDEX;
     }
 }
 
@@ -1622,6 +1624,10 @@ static bool D3D12_CreatePaletteResources(SDL_Renderer *renderer, D3D12_PaletteDa
 
     D3D_CALL_RET(data->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &palettedata->resourceView);
     palettedata->SRVIndex = D3D12_GetAvailableSRVIndex(renderer);
+    if (palettedata->SRVIndex == SDL_D3D12_INVALID_SRV_INDEX) {
+        D3D_SAFE_RELEASE(palettedata->texture);
+        return false;
+    }
     palettedata->resourceView.ptr += palettedata->SRVIndex * data->srvDescriptorSize;
 
     ID3D12Device1_CreateShaderResourceView(data->d3dDevice,
@@ -1900,6 +1906,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 
     D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceView);
     textureData->mainSRVIndex = D3D12_GetAvailableSRVIndex(renderer);
+    if (textureData->mainSRVIndex == SDL_D3D12_INVALID_SRV_INDEX) {
+        return false;
+    }
     textureData->mainTextureResourceView.ptr += textureData->mainSRVIndex * rendererData->srvDescriptorSize;
 
     ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
@@ -1910,6 +1919,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     if (textureData->yuv) {
         D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceViewU);
         textureData->mainSRVIndexU = D3D12_GetAvailableSRVIndex(renderer);
+        if (textureData->mainSRVIndexU == SDL_D3D12_INVALID_SRV_INDEX) {
+            return false;
+        }
         textureData->mainTextureResourceViewU.ptr += textureData->mainSRVIndexU * rendererData->srvDescriptorSize;
         ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
                  textureData->mainTextureU,
@@ -1918,6 +1930,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 
         D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceViewV);
         textureData->mainSRVIndexV = D3D12_GetAvailableSRVIndex(renderer);
+        if (textureData->mainSRVIndexV == SDL_D3D12_INVALID_SRV_INDEX) {
+            return false;
+        }
         textureData->mainTextureResourceViewV.ptr += textureData->mainSRVIndexV * rendererData->srvDescriptorSize;
         ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
                  textureData->mainTextureV,
@@ -1937,6 +1952,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 
         D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceViewNV);
         textureData->mainSRVIndexNV = D3D12_GetAvailableSRVIndex(renderer);
+        if (textureData->mainSRVIndexNV == SDL_D3D12_INVALID_SRV_INDEX) {
+            return false;
+        }
         textureData->mainTextureResourceViewNV.ptr += textureData->mainSRVIndexNV * rendererData->srvDescriptorSize;
         ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
                  textureData->mainTexture,
