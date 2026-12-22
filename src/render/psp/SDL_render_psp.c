@@ -412,6 +412,7 @@ static bool TextureUnswizzle(PSP_TextureData *psp_texture, void *dst)
 static bool TextureSpillToSram(PSP_RenderData *data, PSP_TextureData *psp_texture)
 {
     // Assumes the texture is in VRAM
+    data->texture_dirty = true; // it could be the current texture
     if (psp_texture->swizzled || !TextureCanSwizzle(psp_texture)) {
         // Texture was swizzled in vram or is too small for it, just copy to system memory
         void *sdata = SDL_malloc(psp_texture->size);
@@ -433,6 +434,8 @@ static bool TexturePromoteToVram(PSP_RenderData *data, PSP_TextureData *psp_text
 {
     // Assumes texture in sram and a large enough continuous block in vram
     void *tdata = vramalloc(psp_texture->size);
+
+    data->texture_dirty = true; // it could be the current texture
     if (psp_texture->swizzled && target) {
         return TextureUnswizzle(psp_texture, tdata);
     } else {
