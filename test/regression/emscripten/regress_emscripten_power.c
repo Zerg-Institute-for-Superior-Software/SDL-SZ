@@ -22,7 +22,8 @@
 
 #include "../regression.h"
 
-static EmscriptenBatteryEvent battery;
+/* This is volatile so that the compiler can't know the values and use undefined conversions to skip the checks */
+static volatile EmscriptenBatteryEvent battery;
 
 EMSCRIPTEN_RESULT emscripten_get_battery_status(EmscriptenBatteryEvent *batteryState)
 {
@@ -53,8 +54,31 @@ static void percentage(void)
     }
 }
 
+static void unknown_time(void)
+{
+    int seconds = 0;
+    int percent = -2;
+
+    set_battery(0.5, true, 1800.0, HUGE_VAL);
+    CHECK_INT(SDL_GetPowerInfo(&seconds, &percent), SDL_POWERSTATE_CHARGING);
+    CHECK_INT(seconds, -1);
+    CHECK_INT(percent, 50);
+
+    seconds = 0;
+    set_battery(0.5, false, HUGE_VAL, HUGE_VAL);
+    CHECK_INT(SDL_GetPowerInfo(&seconds, &percent), SDL_POWERSTATE_ON_BATTERY);
+    CHECK_INT(seconds, -1);
+    CHECK_INT(percent, 50);
+
+    set_battery(0.0, false, HUGE_VAL, 0.0);
+    CHECK_INT(SDL_GetPowerInfo(&seconds, &percent), SDL_POWERSTATE_ON_BATTERY);
+    CHECK_INT(seconds, 0);
+    CHECK_INT(percent, 0);
+}
+
 static const RegressionCase cases[] = {
     { "percentage", percentage },
+    { "unknown_time", unknown_time },
     { NULL, NULL }
 };
 

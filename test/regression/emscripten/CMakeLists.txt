@@ -14,6 +14,7 @@ endfunction()
 add_emscripten_regression_test(power
     CASES
         percentage
+        unknown_time
 )
 
 add_emscripten_regression_test(timer

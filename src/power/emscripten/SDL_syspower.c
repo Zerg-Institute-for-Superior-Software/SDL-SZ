@@ -49,7 +49,12 @@ bool SDL_GetPowerInfo_Emscripten(SDL_PowerState *state, int *seconds, int *perce
         *state = SDL_POWERSTATE_ON_BATTERY;
     }
 
-    *seconds = (int)batteryState.dischargingTime;
+    // The time is infinite while charging, or if it isn't known
+    if (batteryState.dischargingTime >= 0.0 && batteryState.dischargingTime <= SDL_MAX_SINT32) {
+        *seconds = (int)batteryState.dischargingTime;
+    } else {
+        *seconds = -1;
+    }
     *percent = (int)SDL_round(batteryState.level * 100.0);
 
     return true;
