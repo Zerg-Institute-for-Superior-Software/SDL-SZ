@@ -13,6 +13,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
+#include "testautomation_memory.h"
 #include "testautomation_suites.h"
 
 static bool test_double_isfinite(double d)
@@ -1909,6 +1910,120 @@ static int SDLCALL audio_putPlanarDataSilence(void *arg)
             }
         }
     }
+
+    return TEST_COMPLETED;
+}
+
+/* Counts how many allocations the current thread has made and not freed yet. */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int count;
+} audio_allocations;
+
+static void audio_countAllocation(const void *old_mem, const void *new_mem)
+{
+    if (SDL_GetCurrentThreadID() == audio_allocations.thread) {
+        audio_allocations.count += (new_mem != NULL);
+        audio_allocations.count -= (old_mem != NULL);
+    }
+}
+
+static void *SDLCALL audio_countingMalloc(size_t size)
+{
+    void *mem = audio_allocations.malloc_func(size);
+    audio_countAllocation(NULL, mem);
+    return mem;
+}
+
+static void *SDLCALL audio_countingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = audio_allocations.calloc_func(nmemb, size);
+    audio_countAllocation(NULL, mem);
+    return mem;
+}
+
+static void *SDLCALL audio_countingRealloc(void *mem, size_t size)
+{
+    void *new_mem = audio_allocations.realloc_func(mem, size);
+    if (new_mem) {
+        audio_countAllocation(mem, new_mem);
+    }
+    return new_mem;
+}
+
+static void SDLCALL audio_countingFree(void *mem)
+{
+    audio_countAllocation(mem, NULL);
+    audio_allocations.free_func(mem);
+}
+
+static void audio_startCountingAllocations(void)
+{
+    SDL_GetMemoryFunctions(&audio_allocations.malloc_func, &audio_allocations.calloc_func, &audio_allocations.realloc_func, &audio_allocations.free_func);
+    audio_allocations.thread = SDL_GetCurrentThreadID();
+    audio_allocations.count = 0;
+    SDL_SetMemoryFunctions(audio_countingMalloc, audio_countingCalloc, audio_countingRealloc, audio_countingFree);
+}
+
+static int audio_stopCountingAllocations(void)
+{
+    SDL_SetMemoryFunctions(audio_allocations.malloc_func, audio_allocations.calloc_func, audio_allocations.realloc_func, audio_allocations.free_func);
+    return audio_allocations.count;
+}
+
+/**
+ * Check that planar data isn't leaked if there is no memory to add it to the stream
+ *
+ * \sa SDL_PutAudioStreamPlanarData
+ */
+static int SDLCALL audio_putPlanarDataOutOfMemory(void *arg)
+{
+    enum { NUM_SAMPLES = 1000 };
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    const int len = NUM_SAMPLES * SDL_AUDIO_FRAMESIZE(spec);
+    static const Sint16 samples[NUM_SAMPLES] = { 0 };
+    const void *channel_buffers[] = { samples, samples };
+    SDL_AudioStream *stream;
+    int num_puts = 0;
+    int num_leaks;
+    int queued;
+    bool failed;
+    bool result;
+
+    stream = SDL_CreateAudioStream(&spec, &spec);
+    SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+
+    /* The first allocation is for the samples. There is some spare memory in the stream, so the second one isn't needed right away. */
+    for (;;) {
+        audio_startCountingAllocations();
+        FailAllocation(1);
+        result = SDL_PutAudioStreamPlanarData(stream, channel_buffers, 2, NUM_SAMPLES);
+        failed = RestoreAllocations();
+        num_leaks = audio_stopCountingAllocations();
+        if (!result || failed) {
+            break;
+        }
+        if (++num_puts == 100) {
+            break;
+        }
+    }
+    SDLTest_AssertCheck(failed == true, "Putting data should need a second allocation");
+    SDLTest_AssertCheck(result == false, "Putting data should fail without memory");
+    SDLTest_AssertCheck(num_leaks == 0, "Putting data shouldn't leak when it fails, %d allocations are left", num_leaks);
+
+    queued = SDL_GetAudioStreamQueued(stream);
+    SDLTest_AssertCheck(queued == num_puts * len, "The stream should have %d bytes, got %d", num_puts * len, queued);
+    result = SDL_PutAudioStreamPlanarData(stream, channel_buffers, 2, NUM_SAMPLES);
+    SDLTest_AssertCheck(result == true, "Putting data should succeed when there is memory again");
+    queued = SDL_GetAudioStreamQueued(stream);
+    SDLTest_AssertCheck(queued == (num_puts + 1) * len, "The stream should have %d bytes, got %d", (num_puts + 1) * len, queued);
+
+    SDL_DestroyAudioStream(stream);
 
     return TEST_COMPLETED;
 }
@@ -4240,6 +4355,10 @@ static const SDLTest_TestCaseReference audioTestPutPlanarDataSilence = {
     audio_putPlanarDataSilence, "audio_putPlanarDataSilence", "Put planar data without arrays for some or all channels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestPutPlanarDataOutOfMemory = {
+    audio_putPlanarDataOutOfMemory, "audio_putPlanarDataOutOfMemory", "Run out of memory when putting planar data.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4364,6 +4483,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestChangeFormatInCallback,
     &audioTestSameChannelMapOnBothEnds,
     &audioTestPutPlanarDataSilence,
+    &audioTestPutPlanarDataOutOfMemory,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

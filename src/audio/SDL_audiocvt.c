@@ -1064,6 +1064,9 @@ bool SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void * const *c
     retval = PutAudioStreamBufferInternal(stream, &spec, chmap, data, len, callback, NULL);
     SDL_UnlockMutex(stream->lock);
 
+    if (!retval && callback) {
+        SDL_free(data);  // it didn't get into the queue, so the callback won't do this.
+    }
     return retval;
 }
 
