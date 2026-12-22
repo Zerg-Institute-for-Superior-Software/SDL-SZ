@@ -288,11 +288,54 @@ static void uniforms_without_memory(void)
     DestroyRenderer(renderer);
 }
 
+/* The renderer still used a GPU render state after it was destroyed */
+static void destroy_current_gpu_state(void)
+{
+    static const Uint8 data[4] = { 1, 2, 3, 4 };
+    SDL_GPURenderStateCreateInfo info;
+    SDL_Renderer *renderer;
+    SDL_GPURenderState *state, *other_state;
+
+    /* Freed memory is overwritten by this */
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
+    renderer = CreateRenderer();
+    REQUIRE(SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, renderer));
+    SDL_zero(info);
+    info.fragment_shader = (SDL_GPUShader *)renderer;
+
+    state = SDL_CreateGPURenderState(renderer, &info);
+    other_state = SDL_CreateGPURenderState(renderer, &info);
+    REQUIRE(state != NULL && other_state != NULL);
+
+    /* Destroying another state doesn't change the current one */
+    REQUIRE(SDL_SetGPURenderState(renderer, other_state));
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+    REQUIRE(SDL_SetGPURenderState(renderer, state));
+    SDL_DestroyGPURenderState(other_state);
+    CHECK(renderer->gpu_render_state == state);
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+    CHECK(renderer->render_commands_tail->data.draw.gpu_render_state == state);
+
+    /* The state is destroyed while there is a draw command that needs it */
+    REQUIRE(SDL_SetGPURenderStateFragmentUniforms(state, 0, data, sizeof(data)));
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+    SDL_DestroyGPURenderState(state);
+    CHECK(renderer->render_commands == NULL);
+    CHECK(renderer->gpu_render_state == NULL);
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+    CHECK(renderer->render_commands_tail->data.draw.gpu_render_state == NULL);
+    REQUIRE(SDL_RenderPresent(renderer));
+
+    CHECK_INT(num_bad_frees, 0);
+    DestroyRenderer(renderer);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "vsync_of_window_surface", vsync_of_window_surface },
         { "uniforms_without_memory", uniforms_without_memory },
+        { "destroy_current_gpu_state", destroy_current_gpu_state },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

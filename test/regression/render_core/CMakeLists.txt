@@ -9,4 +9,5 @@ add_sdl_regression_test(render_core
     CASES
         vsync_of_window_surface
         uniforms_without_memory
+        destroy_current_gpu_state
 )

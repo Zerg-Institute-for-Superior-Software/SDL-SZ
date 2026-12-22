@@ -6771,6 +6771,10 @@ void SDL_DestroyGPURenderState(SDL_GPURenderState *state)
         state->renderer->DestroyGPURenderState(state->renderer, state);
     }
 
+    if (state->renderer->gpu_render_state == state) {
+        state->renderer->gpu_render_state = NULL;
+    }
+
     for (int i = 0; i < state->num_uniform_buffers; i++) {
         SDL_free(state->uniform_buffers[i].data);
     }
