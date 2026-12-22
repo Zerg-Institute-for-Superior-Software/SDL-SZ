@@ -472,8 +472,6 @@ size_t SDL_iconv(SDL_iconv_t cd,
             }
             p = (Uint8 *)src;
             W2 = ((Uint16)p[0] << 8) | (Uint16)p[1];
-            src += 2;
-            srclen -= 2;
             if (W2 < 0xDC00 || W2 > 0xDFFF) {
                 /* Skip illegal sequences
                    return SDL_ICONV_EILSEQ;
@@ -481,6 +479,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
                 ch = UNKNOWN_UNICODE;
                 break;
             }
+            src += 2;
+            srclen -= 2;
             ch = (((Uint32)(W1 & 0x3FF) << 10) |
                   (Uint32)(W2 & 0x3FF)) +
                  0x10000;
@@ -511,8 +511,6 @@ size_t SDL_iconv(SDL_iconv_t cd,
             }
             p = (Uint8 *)src;
             W2 = ((Uint16)p[1] << 8) | (Uint16)p[0];
-            src += 2;
-            srclen -= 2;
             if (W2 < 0xDC00 || W2 > 0xDFFF) {
                 /* Skip illegal sequences
                    return SDL_ICONV_EILSEQ;
@@ -520,6 +518,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
                 ch = UNKNOWN_UNICODE;
                 break;
             }
+            src += 2;
+            srclen -= 2;
             ch = (((Uint32)(W1 & 0x3FF) << 10) |
                   (Uint32)(W2 & 0x3FF)) +
                  0x10000;

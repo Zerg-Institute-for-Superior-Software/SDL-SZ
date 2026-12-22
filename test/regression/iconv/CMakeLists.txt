@@ -4,4 +4,5 @@ add_sdl_regression_test(iconv
         output_byte_order_mark
         input_byte_order_mark
         invalid_utf8_near_end
+        lone_surrogate
 )

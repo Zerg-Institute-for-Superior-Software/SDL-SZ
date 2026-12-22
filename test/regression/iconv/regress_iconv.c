@@ -280,10 +280,59 @@ static void invalid_utf8_near_end(void)
     }
 }
 
+static void lone_surrogate(void)
+{
+    /* Half of a surrogate pair is invalid, but what follows isn't a part of it */
+    static const struct
+    {
+        Uint16 text[6];
+        const char *expected;
+    } inputs[] = {
+        { { 'a', 0xD83D, 'b', 'c' }, "a\xEF\xBF\xBD" "bc" },
+        { { 0xD83D, 0x20AC }, "\xEF\xBF\xBD\xE2\x82\xAC" },
+        { { 0xD83D, 0xD83D, 0xDE00, 'x' }, "\xEF\xBF\xBD\xF0\x9F\x98\x80x" },
+        { { 'a', 0xD83D }, "a\xEF\xBF\xBD" },
+        { { 0xDE00, 'b' }, "\xEF\xBF\xBD" "b" },
+        { { 0xD83D, 0xDE00, 'b' }, "\xF0\x9F\x98\x80" "b" }
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(inputs); ++i) {
+        const int failures = regression_failures;
+        char little[SDL_arraysize(inputs[i].text) * 2];
+        char big[SDL_arraysize(inputs[i].text) * 2];
+        char *string;
+
+        for (j = 0; j < SDL_arraysize(inputs[i].text); ++j) {
+            const Uint16 unit = inputs[i].text[j];
+            little[j * 2 + 0] = (char)(unit & 0xFF);
+            little[j * 2 + 1] = (char)(unit >> 8);
+            big[j * 2 + 0] = (char)(unit >> 8);
+            big[j * 2 + 1] = (char)(unit & 0xFF);
+        }
+
+        string = SDL_iconv_string("UTF-8", "UTF-16LE", little, sizeof(little));
+        REQUIRE(string != NULL);
+        CHECK(strcmp(string, inputs[i].expected) == 0);
+        SDL_free(string);
+
+        string = SDL_iconv_string("UTF-8", "UTF-16BE", big, sizeof(big));
+        REQUIRE(string != NULL);
+        CHECK(strcmp(string, inputs[i].expected) == 0);
+        SDL_free(string);
+
+        if (regression_failures != failures) {
+            printf("... for input %d\n", i);
+            fflush(stdout);
+        }
+    }
+}
+
 static const RegressionCase cases[] = {
     { "output_byte_order_mark", output_byte_order_mark },
     { "input_byte_order_mark", input_byte_order_mark },
     { "invalid_utf8_near_end", invalid_utf8_near_end },
+    { "lone_surrogate", lone_surrogate },
     { NULL, NULL }
 };
 
