@@ -27,5 +27,7 @@ add_sdl_regression_test(gpu_webgpu
         all_fragment_bindings
         stale_bindings
         switched_pipelines
+        fragment_storage_write
+        fragment_storage_write_only
         vertex_storage_write
 )

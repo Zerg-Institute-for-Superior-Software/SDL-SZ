@@ -758,6 +758,59 @@ static void stale_bindings(void)
     DestroyDevice(device);
 }
 
+/* A fragment shader writes to a buffer and two textures that were only created for that */
+static void TestFragmentStorageWrite(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, 16);
+    SDL_GPUTexture *textures[2];
+    SDL_GPUShaderCreateInfo2 bindings;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPURenderPass *pass;
+    int i;
+
+    textures[0] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE, 4, 4);
+    textures[1] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE, 4, 4);
+    SDL_zero(bindings);
+    bindings.num_readwrite_storage_textures = 2;
+    bindings.num_readwrite_storage_buffers = 1;
+    pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = BeginStoragePass(cmd, target, textures, 2, &buffer, 1);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    for (i = 0; i < 16; ++i) {
+        CHECK_INT(GetBufferData(buffer)[i], FAKE_SHADER_BYTE);
+    }
+    CheckTextureFill(textures[0], 0, 0, 1, FAKE_SHADER_BYTE);
+    CheckTextureFill(textures[1], 0, 0, 1, FAKE_SHADER_BYTE);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, textures[0]);
+    SDL_ReleaseGPUTexture(device, textures[1]);
+    SDL_ReleaseGPUTexture(device, target);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    DestroyDevice(device);
+}
+
+static void fragment_storage_write(void)
+{
+    TestFragmentStorageWrite();
+}
+
+/* The shader can only write to the RGBA texture here */
+static void fragment_storage_write_only(void)
+{
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_TextureFormatsTier2);
+    TestFragmentStorageWrite();
+}
+
 /* WebGPU has no writable storage in vertex shaders, so it has to be left out if the vertex shader does not use it */
 static void vertex_storage_write(void)
 {
@@ -1588,6 +1641,8 @@ static const RegressionCase cases[] = {
     { "all_fragment_bindings", all_fragment_bindings },
     { "stale_bindings", stale_bindings },
     { "switched_pipelines", switched_pipelines },
+    { "fragment_storage_write", fragment_storage_write },
+    { "fragment_storage_write_only", fragment_storage_write_only },
     { "vertex_storage_write", vertex_storage_write },
     { NULL, NULL }
 };

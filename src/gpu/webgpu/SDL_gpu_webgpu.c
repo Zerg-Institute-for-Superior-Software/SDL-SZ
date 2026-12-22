@@ -2223,12 +2223,19 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(WebG
             WGPUBindGroupLayoutEntry storageTextureEntry = {
                 .binding = offsetFrag++,
                 .storageTexture = {
-                    .access = WGPUStorageTextureAccess_ReadWrite,
+                    .access = WGPUStorageTextureAccess_Undefined,
                     .format = SDLToWebGPU_TextureFormat[textureViewFrag->parent->format],
                     .viewDimension = SDLToWebGPU_TextureTypeToViewDimension[textureViewFrag->parent->type],
                 },
                 .visibility = WGPUShaderStage_Fragment,
             };
+
+            // if the texture format doesn't support simu read-write, we'll fall back to write-only
+            storageTextureEntry.storageTexture.access =
+                WEBGPU_INTERNAL_TextureFormatSupportsStorageAccess(
+                    cmdBuf->renderer, storageTextureEntry.storageTexture.format, WGPUStorageTextureAccess_ReadWrite)
+                    ? WGPUStorageTextureAccess_ReadWrite
+                    : WGPUStorageTextureAccess_WriteOnly;
 
             entriesFrag[entriesFragOffset++] = WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE_READWRITE;
             WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesFrag, samplerEntryFragCapacity, samplerEntryCountFragment, WGPUBindGroupLayoutEntry, storageTextureEntry);
@@ -3186,7 +3193,10 @@ static WebGPUTexture *WEBGPU_INTERNAL_CreateTexture(WebGPURenderer *renderer, co
         desc.usage |= WGPUTextureUsage_StorageBinding;
         desc.usage |= WGPUTextureUsage_TextureBinding;
     }
-    if (createInfo->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE || createInfo->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) {
+    if (createInfo->usage & (SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE |
+                             SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE |
+                             SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE |
+                             SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE)) {
         desc.usage |= WGPUTextureUsage_StorageBinding;
         desc.usage |= WGPUTextureUsage_TextureBinding;
     }
@@ -4191,6 +4201,7 @@ static WebGPUBuffer *WEBGPU_INTERNAL_CreateBuffer(WebGPURenderer *renderer, Uint
         }
 
         if (usageFlags & (SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+                          SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE |
                           SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
                           SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE)) {
             usages |= WGPUBufferUsage_Storage;
