@@ -1633,6 +1633,32 @@ static int SDLCALL stdlib_strtod(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Calls to SDL_itoa, SDL_ltoa and SDL_lltoa with the smallest numbers
+ */
+static int SDLCALL stdlib_itoaSmallestNumber(void *arg)
+{
+    const char *min_sint32 = "-2147483648";
+    const char *min_sint64 = "-9223372036854775808";
+    const bool is_64bit = (sizeof(long) == 8);
+    const char *min_long = is_64bit ? min_sint64 : min_sint32;
+    char text[32];
+
+    SDL_itoa(SDL_MIN_SINT32, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, min_sint32) == 0, "Check SDL_itoa(), expected: %s, got: %s", min_sint32, text);
+    SDL_ltoa(is_64bit ? (long)SDL_MIN_SINT64 : (long)SDL_MIN_SINT32, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, min_long) == 0, "Check SDL_ltoa(), expected: %s, got: %s", min_long, text);
+    SDL_lltoa(SDL_MIN_SINT64, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, min_sint64) == 0, "Check SDL_lltoa(), expected: %s, got: %s", min_sint64, text);
+
+    SDL_ltoa(-1, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, "-1") == 0, "Check SDL_ltoa(), expected: -1, got: %s", text);
+    SDL_lltoa(SDL_MAX_SINT64, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, "9223372036854775807") == 0, "Check SDL_lltoa(), expected: 9223372036854775807, got: %s", text);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -1704,6 +1730,10 @@ static const SDLTest_TestCaseReference stdlibTest_strtod = {
     stdlib_strtod, "stdlib_strtod", "Calls to SDL_strtod", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_itoaSmallestNumber = {
+    stdlib_itoaSmallestNumber, "stdlib_itoaSmallestNumber", "Calls to SDL_itoa, SDL_ltoa and SDL_lltoa with the smallest numbers", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -1723,6 +1753,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_wcstox,
     &stdlibTest_strtox,
     &stdlibTest_strtod,
+    &stdlibTest_itoaSmallestNumber,
     NULL
 };
 

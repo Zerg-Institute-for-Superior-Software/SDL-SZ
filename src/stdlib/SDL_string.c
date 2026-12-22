@@ -1309,7 +1309,7 @@ char *SDL_ltoa(long value, char *string, int radix)
 
     if (value < 0) {
         *bufp++ = '-';
-        SDL_ultoa(-value, bufp, radix);
+        SDL_ultoa(0UL - (unsigned long)value, bufp, radix);
     } else {
         SDL_ultoa(value, bufp, radix);
     }
@@ -1351,7 +1351,7 @@ char *SDL_lltoa(long long value, char *string, int radix)
 
     if (value < 0) {
         *bufp++ = '-';
-        SDL_ulltoa(-value, bufp, radix);
+        SDL_ulltoa(0ULL - (unsigned long long)value, bufp, radix);
     } else {
         SDL_ulltoa(value, bufp, radix);
     }
