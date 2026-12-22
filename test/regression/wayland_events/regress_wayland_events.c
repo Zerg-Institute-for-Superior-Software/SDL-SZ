@@ -826,6 +826,56 @@ static void destroy_window_during_pen_stroke(void)
     stop_video();
 }
 
+/* Sends both events of a key at once and returns the number of KEY_DOWN events. */
+static int press_and_release_key(uint32_t press_time, uint32_t release_time)
+{
+    struct wl_resource *keyboard;
+
+    LockCompositor();
+    keyboard = FindObject("wl_keyboard", 0);
+    SendEvent(keyboard, "key", NextSerial(), press_time, KEY_Y, 1u);
+    SendEvent(keyboard, "key", NextSerial(), release_time, KEY_Y, 0u);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_KEY_UP), 1);
+    return take_events(SDL_EVENT_KEY_DOWN);
+}
+
+static void key_release_older_than_press(void)
+{
+    static const char keymap[] = KEYMAP("<Y> = 29;", "name[group1] = \"US\"; key <Y> { [ y ] };");
+    struct wl_resource *keyboard;
+    SDL_Window *window;
+    uint32_t now;
+
+    AddSeat("seat0", SEAT_KEYBOARD, 8);
+    start_video();
+    window = create_window(320, 240);
+    LockCompositor();
+    keyboard = FindObject("wl_keyboard", 0);
+    send_keymap(keyboard, keymap);
+    SendEvent(keyboard, "repeat_info", 1, 600); /* One per second, after 600 ms */
+    keyboard_enter(keyboard, get_surface(window));
+    UnlockCompositor();
+    settle();
+
+    now = CompositorTime();
+    CHECK_INT(press_and_release_key(now, now + 2), 1);
+    CHECK_INT(press_and_release_key(now, now), 1);
+    CHECK_INT(press_and_release_key(now, now + 700), 2);
+    CHECK_INT(press_and_release_key(now, now + 1700), 3);
+
+    /* The time of the events comes from different clocks if a second keyboard or a tool releases the key. */
+    CHECK_INT(press_and_release_key(now, now - 1), 1);
+    CHECK_INT(press_and_release_key(now + 5000, now), 1);
+
+    /* The time starts again at 0 after 49.7 days. */
+    CHECK_INT(press_and_release_key(0xFFFFFFF0u, 0xFFFFFFF0u + 300u), 1);
+    CHECK_INT(press_and_release_key(0xFFFFFFF0u, 0xFFFFFFF0u + 700u), 2);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -838,6 +888,7 @@ static const RegressionCase cases[] = {
     { "key_after_smaller_keymap", key_after_smaller_keymap },
     { "destroy_window_under_pen", destroy_window_under_pen },
     { "destroy_window_during_pen_stroke", destroy_window_during_pen_stroke },
+    { "key_release_older_than_press", key_release_older_than_press },
     { NULL, NULL }
 };
 

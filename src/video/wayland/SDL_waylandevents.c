@@ -2374,9 +2374,14 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *keyboard,
              * Compute time based on the Wayland time, as it reports when the release event happened.
              * Using SDL_GetTicks would be wrong, as it would report when the release event is processed,
              * which may be off if the application hasn't pumped events for a while.
+             *
+             * The signed difference handles a timer rollover, and is negative if the release is older than the
+             * press, which can happen if the events are from different devices.
              */
-            const Uint64 elapsed = SDL_MS_TO_NS(time - seat->keyboard.repeat.wl_press_time_ms);
-            keyboard_repeat_handle(&seat->keyboard.repeat, elapsed);
+            const Sint32 elapsed_ms = (Sint32)(time - seat->keyboard.repeat.wl_press_time_ms);
+            if (elapsed_ms >= 0) {
+                keyboard_repeat_handle(&seat->keyboard.repeat, SDL_MS_TO_NS(elapsed_ms));
+            }
             seat->keyboard.repeat.key = 0;
         }
         keyboard_input_get_text(text, seat, key, false, &handled_by_ime);
