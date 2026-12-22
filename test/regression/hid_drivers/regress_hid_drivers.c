@@ -339,12 +339,34 @@ static void lg4ff_first_report_after_open(void)
     }
 }
 
+static void lg4ff_driving_force_ex_axis(void)
+{
+    /* The D-pad released, then the four axes in the middle */
+    Uint8 report[27] = { 0, 0, 0x08, 0x80, 0x80, 0x80, 0x80 };
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(0x046d, 0xc294, 0, 0, 0);
+    FakeHid_GetInfo()->release_number = 0x0001;
+    InitJoysticks();
+    joystick = OpenJoystick();
+
+    SendReport(report, sizeof(report));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), 128);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 128);
+
+    report[6] = 0xff;
+    SendReport(report, sizeof(report));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), 128);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 32767);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
     { "ps4_rumble_and_led_bluetooth", ps4_rumble_and_led_bluetooth },
     { "flydigi_stop_rumble_on_close", flydigi_stop_rumble_on_close },
     { "lg4ff_first_report_after_open", lg4ff_first_report_after_open },
+    { "lg4ff_driving_force_ex_axis", lg4ff_driving_force_ex_axis },
     { NULL, NULL }
 };
 
