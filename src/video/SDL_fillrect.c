@@ -342,6 +342,14 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         return true;
     }
 
+    // An RLE encoded surface with preallocated pixels has to be encoded again after this
+    if (SDL_MUSTLOCK(dst)) {
+        if (!SDL_LockSurface(dst)) {
+            return false;
+        }
+        SDL_UnlockSurface(dst);
+    }
+
     /* This function doesn't usually work on surfaces < 8 bpp
      * Except: support for 4bits, when filling full size.
      */

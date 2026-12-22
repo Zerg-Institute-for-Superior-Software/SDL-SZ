@@ -4310,6 +4310,83 @@ static int SDLCALL surface_testFlipRLE(void *arg)
 }
 
 /**
+ * Tests filling a part of a surface after it was RLE encoded by a blit
+ */
+static int SDLCALL surface_testFillRLE(void *arg)
+{
+    const Uint32 image[4] = { 0x111111, 0x222222, 0x333333, 0xFF00FF };
+    const Uint32 key = 0xFF00FF;
+    const Uint32 background = 0xABCDEF;
+    const Uint32 color = 0x445566;
+    const SDL_Rect left = { 0, 0, 1, 2 };
+    Uint32 pixels[4];
+    SDL_Surface *surface, *dst;
+    int i, j, k;
+
+    dst = SDL_CreateSurface(2, 2, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!dst) {
+        return TEST_ABORTED;
+    }
+
+    /* A surface with its own pixels, and one with pixels that belong to the application */
+    for (i = 0; i < 2; ++i) {
+        const char *name = (i == 1) ? "preallocated" : "own";
+
+        for (j = 0; j < 2; ++j) {
+            const bool lock = (j == 1);
+            bool filled;
+
+            if (i == 1) {
+                surface = SDL_CreateSurfaceFrom(2, 2, SDL_PIXELFORMAT_XRGB8888, pixels, 2 * (int)sizeof(pixels[0]));
+            } else {
+                surface = SDL_CreateSurface(2, 2, SDL_PIXELFORMAT_XRGB8888);
+            }
+            SDLTest_AssertCheck(surface != NULL, "Create a surface with %s pixels", name);
+            if (!surface) {
+                continue;
+            }
+            SDL_memcpy(surface->pixels, image, sizeof(image));
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, key));
+            CHECK_FUNC(SDL_SetSurfaceRLE, (surface, true));
+
+            /* This is when the surface is encoded */
+            CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+
+            if (lock) {
+                CHECK_FUNC(SDL_LockSurface, (surface));
+            }
+            filled = SDL_FillSurfaceRect(surface, &left, color);
+            if (lock) {
+                SDL_UnlockSurface(surface);
+            }
+            if (lock || i == 1) {
+                SDLTest_AssertCheck(filled, "Fill a surface with %s pixels, locked: %d", name, lock);
+            } else {
+                /* The pixels are not available without a lock, so this may fail */
+                SDLTest_AssertPass("Fill a surface with %s pixels, locked: %d, returned: %d", name, lock, filled);
+            }
+
+            /* The next blit shows the change if the fill was successful */
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+            CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+            for (k = 0; k < 4; ++k) {
+                const Uint32 actual = ((Uint32 *)((Uint8 *)dst->pixels + (k / 2) * dst->pitch))[k % 2] & 0xFFFFFF;
+                Uint32 expected = (image[k] == key) ? background : image[k];
+                if (filled && (k % 2) == 0) {
+                    expected = color;
+                }
+                SDLTest_AssertCheck(actual == expected, "Pixel %d,%d, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32, k % 2, k / 2, expected, actual);
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -5065,6 +5142,10 @@ static const SDLTest_TestCaseReference surfaceTestFlipRLE = {
     surface_testFlipRLE, "surface_testFlipRLE", "Test flipping RLE encoded surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFillRLE = {
+    surface_testFillRLE, "surface_testFillRLE", "Test filling RLE encoded surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -5150,6 +5231,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFlipView,
     &surfaceTestFlipYUV,
     &surfaceTestFlipRLE,
+    &surfaceTestFillRLE,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,
