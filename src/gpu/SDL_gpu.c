@@ -454,8 +454,7 @@ void SDL_GPU_BlitCommon(
     SDL_GPUViewport viewport;
     SDL_GPUTextureSamplerBinding texture_sampler_binding;
     BlitFragmentUniforms blit_fragment_uniforms;
-    Uint32 src_width, src_height;
-    Uint32 layer_divisor;
+    Uint32 src_width, src_height, src_depth;
 
     blit_pipeline = SDL_GPU_FetchBlitPipeline(
         cmdbufHeader->device,
@@ -521,8 +520,13 @@ void SDL_GPU_BlitCommon(
     blit_fragment_uniforms.height = (float)info->source.h / src_height;
     blit_fragment_uniforms.mip_level = info->source.mip_level;
 
-    layer_divisor = (src_header->info.type == SDL_GPU_TEXTURETYPE_3D) ? src_header->info.layer_count_or_depth : 1;
-    blit_fragment_uniforms.layer_or_depth = (float)info->source.layer_or_depth_plane / layer_divisor;
+    if (src_header->info.type == SDL_GPU_TEXTURETYPE_3D) {
+        // The texture coordinate of the center of the slice
+        src_depth = SDL_max(1u, src_header->info.layer_count_or_depth >> info->source.mip_level);
+        blit_fragment_uniforms.layer_or_depth = (info->source.layer_or_depth_plane + 0.5f) / src_depth;
+    } else {
+        blit_fragment_uniforms.layer_or_depth = (float)info->source.layer_or_depth_plane;
+    }
 
     if (info->flip_mode & SDL_FLIP_HORIZONTAL) {
         blit_fragment_uniforms.left += blit_fragment_uniforms.width;

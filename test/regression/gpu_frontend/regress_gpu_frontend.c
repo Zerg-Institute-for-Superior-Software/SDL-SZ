@@ -31,6 +31,8 @@ typedef struct FakeCommandBuffer
     CommandBufferCommonHeader common;
 
     FakePipeline *pipeline; /* bound now */
+    SDL_GPUTextureSamplerBinding source;
+    BlitFragmentUniforms uniforms;
 
     int num_draws;
     FakePipeline *drawn_pipeline; /* used by the last draw */
@@ -115,10 +117,14 @@ static void Fake_BindGraphicsPipeline(SDL_GPUCommandBuffer *command_buffer, SDL_
 
 static void Fake_BindFragmentSamplers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, const SDL_GPUTextureSamplerBinding *bindings, Uint32 num_bindings)
 {
+    REQUIRE(first_slot == 0 && num_bindings == 1);
+    ((FakeCommandBuffer *)command_buffer)->source = bindings[0];
 }
 
 static void Fake_PushFragmentUniformData(SDL_GPUCommandBuffer *command_buffer, Uint32 slot, const void *data, Uint32 length)
 {
+    REQUIRE(slot == 0 && length == sizeof(BlitFragmentUniforms));
+    SDL_memcpy(&((FakeCommandBuffer *)command_buffer)->uniforms, data, length);
 }
 
 static void Fake_DrawPrimitives(SDL_GPUCommandBuffer *command_buffer, Uint32 num_vertices, Uint32 num_instances, Uint32 first_vertex, Uint32 first_instance)
@@ -225,8 +231,8 @@ static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureType t
     return texture;
 }
 
-/* Blits the first level of a texture. Returns the pipeline that was used. */
-static const FakePipeline *Blit(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *source, SDL_GPUTexture *destination)
+/* Blits from a whole layer or slice to the first level of a 2D texture */
+static void BlitLayer(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *source, Uint32 mip_level, Uint32 layer_or_depth_plane, SDL_GPUFilter filter, SDL_GPUTexture *destination)
 {
     FakeCommandBuffer *fake_buffer = (FakeCommandBuffer *)command_buffer;
     const int num_draws = fake_buffer->num_draws;
@@ -234,14 +240,23 @@ static const FakePipeline *Blit(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTex
 
     SDL_zero(info);
     info.source.texture = source;
-    info.source.w = 16;
-    info.source.h = 16;
+    info.source.mip_level = mip_level;
+    info.source.layer_or_depth_plane = layer_or_depth_plane;
+    info.source.w = SDL_max(16u >> mip_level, 1u);
+    info.source.h = SDL_max(16u >> mip_level, 1u);
     info.destination.texture = destination;
     info.destination.w = 16;
     info.destination.h = 16;
+    info.filter = filter;
     SDL_BlitGPUTexture(command_buffer, &info);
     CHECK_INT(fake_buffer->num_draws, num_draws + 1);
-    return fake_buffer->drawn_pipeline;
+}
+
+/* Blits between two 2D textures. Returns the pipeline that was used. */
+static const FakePipeline *Blit(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *source, SDL_GPUTexture *destination)
+{
+    BlitLayer(command_buffer, source, 0, 0, SDL_GPU_FILTER_NEAREST, destination);
+    return ((FakeCommandBuffer *)command_buffer)->drawn_pipeline;
 }
 
 static struct
@@ -344,8 +359,93 @@ static void blit_in_two_threads(void)
     SDL_Quit();
 }
 
+/* Every slice of a 3D texture has a value here that is far from those of its neighbors */
+static float SliceValue(int slice, int depth)
+{
+    slice = SDL_clamp(slice, 0, depth - 1);
+    return (float)((slice % 2) ? 100 + slice : slice);
+}
+
+/* Samples a 3D texture at the depth that the last blit used, like the hardware does it for a sampler with clamped coordinates */
+static float SampleDepth(const FakeCommandBuffer *command_buffer, int depth)
+{
+    const float position = command_buffer->uniforms.layer_or_depth * (float)depth;
+    int first;
+    float weight;
+
+    if (command_buffer->source.sampler == (SDL_GPUSampler *)&driver.nearest_sampler) {
+        return SliceValue((int)SDL_floorf(position), depth);
+    }
+    CHECK(command_buffer->source.sampler == (SDL_GPUSampler *)&driver.linear_sampler);
+    first = (int)SDL_floorf(position - 0.5f);
+    weight = position - 0.5f - (float)first;
+    return SliceValue(first, depth) * (1.0f - weight) + SliceValue(first + 1, depth) * weight;
+}
+
+static void blit_from_layers_and_slices(void)
+{
+    static const struct
+    {
+        SDL_GPUTextureType type;
+        Uint32 layer_count_or_depth;
+    } sources[] = {
+        { SDL_GPU_TEXTURETYPE_2D, 1 },
+        { SDL_GPU_TEXTURETYPE_2D_ARRAY, 5 },
+        { SDL_GPU_TEXTURETYPE_CUBE, 6 },
+        { SDL_GPU_TEXTURETYPE_CUBE_ARRAY, 12 },
+        { SDL_GPU_TEXTURETYPE_3D, 1 },
+        { SDL_GPU_TEXTURETYPE_3D, 7 },
+        { SDL_GPU_TEXTURETYPE_3D, 16 }
+    };
+    static const SDL_GPUFilter filters[] = { SDL_GPU_FILTER_NEAREST, SDL_GPU_FILTER_LINEAR };
+    const Uint32 num_levels = 5;
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *destination = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1);
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    const FakeCommandBuffer *fake_buffer = (FakeCommandBuffer *)command_buffer;
+    int i, j;
+
+    REQUIRE(command_buffer != NULL);
+    for (i = 0; i < SDL_arraysize(sources); ++i) {
+        const bool is_3d = (sources[i].type == SDL_GPU_TEXTURETYPE_3D);
+        SDL_GPUTexture *source = CreateTexture(device, sources[i].type, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, sources[i].layer_count_or_depth, num_levels);
+        Uint32 level, layer;
+
+        for (level = 0; level < num_levels; ++level) {
+            /* Only the slices get fewer in smaller mip levels */
+            const Uint32 num_layers = is_3d ? SDL_max(sources[i].layer_count_or_depth >> level, 1u) : sources[i].layer_count_or_depth;
+            for (layer = 0; layer < num_layers; ++layer) {
+                for (j = 0; j < SDL_arraysize(filters); ++j) {
+                    BlitLayer(command_buffer, source, level, layer, filters[j], destination);
+                    CHECK(fake_buffer->source.texture == source);
+                    CHECK(fake_buffer->drawn_pipeline->fragment_shader == BLIT_SHADER(sources[i].type));
+                    CHECK_INT(fake_buffer->uniforms.mip_level, level);
+                    if (is_3d) {
+                        const float value = SampleDepth(fake_buffer, (int)num_layers);
+                        const float expected = SliceValue((int)layer, (int)num_layers);
+                        if (SDL_fabsf(value - expected) > 0.1f) {
+                            printf("slice %u of %u, level %u, filter %d: got %g, expected %g\n",
+                                   (unsigned int)layer, (unsigned int)num_layers, (unsigned int)level, (int)filters[j], value, expected);
+                        }
+                        CHECK(SDL_fabsf(value - expected) <= 0.1f);
+                    } else {
+                        CHECK(fake_buffer->uniforms.layer_or_depth == (float)layer);
+                    }
+                }
+            }
+        }
+        SDL_ReleaseGPUTexture(device, source);
+    }
+
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, destination);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
+    { "blit_from_layers_and_slices", blit_from_layers_and_slices },
     { NULL, NULL }
 };
 

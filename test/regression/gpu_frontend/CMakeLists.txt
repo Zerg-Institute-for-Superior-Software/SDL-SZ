@@ -6,4 +6,5 @@ add_sdl_regression_test(gpu_frontend
     DEFINITIONS SDL_GPU_PRIVATE
     CASES
         blit_in_two_threads
+        blit_from_layers_and_slices
 )
