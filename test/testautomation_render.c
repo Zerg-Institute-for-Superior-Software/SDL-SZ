@@ -3747,6 +3747,60 @@ static int SDLCALL render_testLockYUVTexture(void *arg)
 }
 
 /**
+ * Tests locking MJPG textures, which don't have a fixed number of bytes for a row of pixels
+ */
+static int SDLCALL render_testLockMJPGTexture(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_MJPG, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB8888 };
+    const SDL_Rect rects[] = { { 0, 0, 16, 16 }, { 4, 4, 8, 8 } };
+    SDL_Renderer *software;
+    SDL_Surface *surface;
+    int i, j;
+
+    software = createSurfaceRenderer(16, 16, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        const bool expected = (formats[i] != SDL_PIXELFORMAT_MJPG);
+        SDL_Texture *texture = SDL_CreateTexture(software, formats[i], SDL_TEXTUREACCESS_STREAMING, 16, 16);
+        SDLTest_AssertCheck(texture != NULL, "Create %s texture", name);
+        if (!texture) {
+            continue;
+        }
+        for (j = 0; j <= SDL_arraysize(rects); ++j) {
+            const SDL_Rect *rect = (j < SDL_arraysize(rects)) ? &rects[j] : NULL;
+            SDL_Surface *locked = NULL;
+            void *pixels = NULL;
+            int pitch = 0;
+            bool ok;
+
+            SDL_ClearError();
+            ok = SDL_LockTexture(texture, rect, &pixels, &pitch);
+            SDLTest_AssertCheck(ok == expected, "SDL_LockTexture(%s), expected: %s, got: %s, %s", name, expected ? "true" : "false", ok ? "true" : "false", SDL_GetError());
+            if (ok) {
+                SDLTest_AssertCheck(pixels != NULL && pitch >= 16 * SDL_BYTESPERPIXEL(formats[i]), "Locked pixels and pitch, got: %p, %d", pixels, pitch);
+                SDL_UnlockTexture(texture);
+            } else {
+                SDLTest_AssertCheck(*SDL_GetError() != '\0', "There should be an error message");
+            }
+
+            ok = SDL_LockTextureToSurface(texture, rect, &locked);
+            SDLTest_AssertCheck(ok == expected, "SDL_LockTextureToSurface(%s), expected: %s, got: %s", name, expected ? "true" : "false", ok ? "true" : "false");
+            if (ok) {
+                SDL_UnlockTexture(texture);
+            }
+        }
+        SDL_DestroyTexture(texture);
+    }
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -3947,6 +4001,10 @@ static const SDLTest_TestCaseReference renderTestLockYUVTexture = {
     render_testLockYUVTexture, "render_testLockYUVTexture", "Tests locking YUV textures", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestLockMJPGTexture = {
+    render_testLockMJPGTexture, "render_testLockMJPGTexture", "Tests locking MJPG textures", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -3989,6 +4047,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUpdateYUVTexturePadding,
     &renderTestUpdatePackedYUVTextureParts,
     &renderTestLockYUVTexture,
+    &renderTestLockMJPGTexture,
     &renderTestSoftware,
     NULL
 };

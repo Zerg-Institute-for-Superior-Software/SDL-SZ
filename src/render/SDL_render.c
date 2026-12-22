@@ -2793,6 +2793,11 @@ static bool SDL_LockTexturePaletteSurface(SDL_Texture *texture, const SDL_Rect *
 
 static bool SDL_LockTextureNative(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
 {
+    if (!texture->pixels) {
+        // MJPG data doesn't have a fixed size
+        return SDL_SetError("%s textures can't be locked", SDL_GetPixelFormatName(texture->format));
+    }
+
     texture->locked_rect = *rect;
     *pixels = (void *)((Uint8 *)texture->pixels +
                        rect->y * texture->pitch +
