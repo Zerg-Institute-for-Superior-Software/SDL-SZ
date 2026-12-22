@@ -6543,6 +6543,12 @@ char const * const *SDL_Vulkan_GetInstanceExtensions(Uint32 *count)
         count = &tmpcount;
     }
 
+    if (!_this) {
+        *count = 0;
+        SDL_UninitializedVideo();
+        return NULL;
+    }
+
     if (!_this->Vulkan_GetInstanceExtensions) {
         *count = 0;
         SDL_Unsupported();
