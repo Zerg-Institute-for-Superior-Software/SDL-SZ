@@ -659,7 +659,7 @@ SDL_ListNode *X11Toolkit_MakeTextElements(SDL_ToolkitWindowX11 *data, char *txt,
             element->sz = SDL_strlen(buffer);
             element->str_free = SDL_free;
             
-            SDL_ListAdd(&list, element);
+            SDL_ListAppend(&list, element);
             
             SDL_free(buffer);
             buffer = SDL_malloc(1);

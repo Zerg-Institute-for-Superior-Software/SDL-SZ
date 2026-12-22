@@ -16,4 +16,5 @@ add_sdl_regression_test(x11toolkit
         no_font_set
         thai_without_libthai
         thai_without_converter
+        thai_between_latin
 )

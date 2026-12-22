@@ -905,6 +905,30 @@ static void thai_without_converter(void)
 #endif
 }
 
+static void CheckMixedText(SDL_ToolkitWindowX11 *window)
+{
+    SDL_ListNode *list = MakeText(window, "Open " THAI_WORD " failed");
+
+    CHECK_INT(FindText(list, "Open ")->rect.x, 0);
+    CHECK_INT(FindText(list, THAI_WORD)->rect.x, 6 * strlen("Open "));
+    CHECK_INT(FindText(list, " failed")->rect.x, 6 * strlen("Open " THAI_WORD));
+    X11Toolkit_FreeTextElements(list);
+}
+
+static void thai_between_latin(void)
+{
+    SDL_ToolkitWindowX11 window;
+
+    InitOfflineWindow(&window);
+    CheckMixedText(&window);
+
+#ifdef HAVE_FRIBIDI_H
+    window.fribidi = SDL_FriBidi_Create();
+    CheckMixedText(&window);
+    SDL_FriBidi_Destroy(window.fribidi);
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -917,6 +941,7 @@ static const RegressionCase cases[] = {
     { "no_font_set", no_font_set },
     { "thai_without_libthai", thai_without_libthai },
     { "thai_without_converter", thai_without_converter },
+    { "thai_between_latin", thai_between_latin },
     { NULL, NULL }
 };
 
