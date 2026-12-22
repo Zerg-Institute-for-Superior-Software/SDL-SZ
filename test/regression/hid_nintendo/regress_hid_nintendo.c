@@ -674,6 +674,17 @@ static void pair_player_leds(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static void pair_serial(void)
+{
+    static FakeSwitch left, right;
+    SDL_Gamepad *gamepad = OpenPair(&left, &right);
+    const char *serial = SDL_GetGamepadSerial(gamepad);
+
+    REQUIRE(serial != NULL);
+    CHECK(SDL_strcmp(serial, "01-02-03-04-05-01,01-02-03-04-05-02") == 0);
+    SDL_CloseGamepad(gamepad);
+}
+
 /* ---------------------------------------------------------------------------
  * Nintendo Switch 2
  * ------------------------------------------------------------------------- */
@@ -1057,6 +1068,7 @@ static const RegressionCase cases[] = {
     { "switch_simple_report_held_while_opening", switch_simple_report_held_while_opening },
     { "switch_input_only_held_while_opening", switch_input_only_held_while_opening },
     { "pair_player_leds", pair_player_leds },
+    { "pair_serial", pair_serial },
     SWITCH2_CASE(switch2_player_led_hint),
     SWITCH2_CASE(switch2_gyro_speed),
     SWITCH2_CASE(switch2_gyro_enabled_again),

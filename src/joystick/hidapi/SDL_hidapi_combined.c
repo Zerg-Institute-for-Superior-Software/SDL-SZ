@@ -84,21 +84,19 @@ static bool HIDAPI_DriverCombined_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Jo
         }
 
         // Extend the serial number with the child serial number
-        if (joystick->serial) {
-            new_length = serial_length + 1 + SDL_strlen(joystick->serial);
+        if (child->serial) {
+            new_length = serial_length + 1 + SDL_strlen(child->serial);
             new_serial = (char *)SDL_realloc(serial, new_length);
             if (new_serial) {
                 if (serial) {
                     SDL_strlcat(new_serial, ",", new_length);
-                    SDL_strlcat(new_serial, joystick->serial, new_length);
+                    SDL_strlcat(new_serial, child->serial, new_length);
                 } else {
-                    SDL_strlcpy(new_serial, joystick->serial, new_length);
+                    SDL_strlcpy(new_serial, child->serial, new_length);
                 }
                 serial = new_serial;
                 serial_length = new_length;
             }
-            SDL_free(joystick->serial);
-            joystick->serial = NULL;
         }
     }
 
