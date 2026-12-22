@@ -8,6 +8,7 @@ add_sdl_regression_test(camera_pipewire
     CASES
         capture
         daemon_quits_during_init
+        daemon_quits_while_open
         failed_connect
         open_second_camera
         open_unplugged_camera

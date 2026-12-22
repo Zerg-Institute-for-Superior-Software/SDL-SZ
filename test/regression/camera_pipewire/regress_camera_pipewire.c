@@ -961,6 +961,23 @@ static int TakeCameraEvents(Uint32 type, SDL_CameraID id)
     return count;
 }
 
+/* There has to be one such event for both cameras, and no other. */
+static void CheckRemovedEvents(SDL_CameraID id1, SDL_CameraID id2)
+{
+    SDL_Event event;
+    int count1 = 0, count2 = 0, count = 0;
+
+    SDL_PumpEvents();
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_CAMERA_DEVICE_REMOVED, SDL_EVENT_CAMERA_DEVICE_REMOVED) > 0) {
+        count++;
+        count1 += (event.cdevice.which == id1);
+        count2 += (event.cdevice.which == id2);
+    }
+    CHECK_INT(count, 2);
+    CHECK_INT(count1, 1);
+    CHECK_INT(count2, 1);
+}
+
 static bool HasQueuedFrame(SDL_Camera *camera)
 {
     bool result;
@@ -1066,6 +1083,41 @@ static void daemon_quits_during_init(void)
     SetupRGB(&nodes[0], "Webcam");
     StartCameras();
     CHECK_INT(CountCameras(), 1);
+    SDL_Quit();
+}
+
+static void daemon_quits_while_open(void)
+{
+    SDL_Camera *camera;
+    SDL_CameraID open_id, other_id;
+    SDL_Surface *frame = NULL;
+    int i;
+
+    SetupRGB(&nodes[0], "Front");
+    SetupRGB(&nodes[1], "Back");
+    StartCameras();
+    other_id = FindCamera("Front");
+    CHECK(other_id != 0);
+    camera = OpenCamera("Back");
+    open_id = SDL_GetCameraID(camera);
+    SDL_ReleaseCameraFrame(camera, WaitForPicture(camera));
+    while ((frame = SDL_AcquireCameraFrame(camera, NULL)) != NULL) {
+        SDL_ReleaseCameraFrame(camera, frame);
+    }
+
+    /* There are no events for the cameras then, only this error. */
+    RunOnLoop(SendConnectionError, NULL);
+    WAIT_FOR(FindCamera("Front") == 0);
+    CHECK_INT(FindCamera("Front"), 0);
+    for (i = 0; i < 3; i++) {
+        WAIT_FOR((frame = SDL_AcquireCameraFrame(camera, NULL)) != NULL);
+        REQUIRE(frame != NULL);
+        CHECK(IsBlank(frame));
+        SDL_ReleaseCameraFrame(camera, frame);
+    }
+    SDL_CloseCamera(camera);
+    CHECK_INT(CountCameras(), 0);
+    CheckRemovedEvents(open_id, other_id);
     SDL_Quit();
 }
 
@@ -1291,6 +1343,7 @@ static void unplug_while_open(void)
 static const RegressionCase cases[] = {
     { "capture", capture },
     { "daemon_quits_during_init", daemon_quits_during_init },
+    { "daemon_quits_while_open", daemon_quits_while_open },
     { "failed_connect", failed_connect },
     { "open_second_camera", open_second_camera },
     { "open_unplugged_camera", open_unplugged_camera },

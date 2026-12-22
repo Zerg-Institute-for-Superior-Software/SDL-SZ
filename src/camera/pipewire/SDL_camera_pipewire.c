@@ -982,15 +982,21 @@ static void SDLCALL disconnect_camera(void *userdata)
     SDL_CameraDisconnected(SDL_FindPhysicalCameraByCallback(find_camera_by_handle, userdata));
 }
 
-/** proxy */
-static void proxy_removed(void *data)
+// called with thread_loop lock
+static void remove_device(struct global *g)
 {
-    struct global *g = data;
     if (g->handle && hotplug.events_enabled) {
         // The thread of an open camera can hold the device lock and wait for the thread_loop lock that we hold here,
         // so this can't be done right now.
         SDL_RunOnMainThread(disconnect_camera, g->handle, false);
     }
+}
+
+/** proxy */
+static void proxy_removed(void *data)
+{
+    struct global *g = data;
+    remove_device(g);
     PIPEWIRE_pw_proxy_destroy(g->proxy);
 }
 
@@ -1132,6 +1138,13 @@ static void hotplug_core_error_callback(void *object, uint32_t id, int seq, int 
 {
     // The core also reports harmless errors, -EPIPE means that the connection is lost.
     if (id == PW_ID_CORE && res == -EPIPE) {
+        struct global *g;
+
+        // The cameras are all gone, but nobody is left who could send an event for each of them.
+        spa_list_for_each (g, &hotplug.global_list, link) {
+            remove_device(g);
+        }
+
         hotplug.init_failed = true;
         PIPEWIRE_pw_thread_loop_signal(hotplug.loop, false);
     }
