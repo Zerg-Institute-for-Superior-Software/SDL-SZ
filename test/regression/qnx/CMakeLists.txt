@@ -38,6 +38,7 @@ if(SDL_DUMMYAUDIO)
         CASES
             partial_writes
             busy_device
+            first_device
     )
 endif()
 

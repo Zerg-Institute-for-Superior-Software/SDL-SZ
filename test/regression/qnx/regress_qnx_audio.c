@@ -12,6 +12,8 @@
 
 /* The QNX audio driver, with a fake sound library. It takes the place of the dummy driver. */
 
+#define SDL_ASSERT_LEVEL 2 /* Check the assertions of the driver in every build */
+
 #include "SDL_internal.h"
 
 #define _NTO_VERSION 700 /* The compiler for QNX sets this */
@@ -312,9 +314,34 @@ static void test_busy_device(void)
     close_audio(stream);
 }
 
+static SDL_AssertState SDLCALL count_assertion(const SDL_AssertData *data, void *userdata)
+{
+    printf("assertion failed: %s\n", data->condition);
+    ++*(int *)userdata;
+    return SDL_ASSERTION_IGNORE;
+}
+
+/* The first device of the first card is a device like all others, and usually the only one. */
+static void test_first_device(void)
+{
+    SDL_AudioStream *stream;
+    int num_assertions = 0;
+
+    SDL_SetAssertionHandler(count_assertion, &num_assertions);
+    preferred_card = 0;
+    preferred_device = 0;
+    stream = open_audio();
+    CHECK(SDL_ResumeAudioStreamDevice(stream));
+    check_played_sound();
+    close_audio(stream);
+    CHECK_INT(num_assertions, 0);
+    SDL_SetAssertionHandler(NULL, NULL);
+}
+
 static const RegressionCase cases[] = {
     { "partial_writes", test_partial_writes },
     { "busy_device", test_busy_device },
+    { "first_device", test_first_device },
     { NULL, NULL }
 };
 
