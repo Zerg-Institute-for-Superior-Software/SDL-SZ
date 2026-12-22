@@ -107,6 +107,9 @@ typedef struct SDL_LibUringFunctions
 static SDL_LibUringFunctions liburing;
 
 
+// The kernel doesn't read or write more than about 2 gigabytes at once, so larger tasks are done in several parts of this size.
+#define LIBURING_MAX_PART_SIZE (1024 * 1024 * 1024)
+
 typedef struct LibUringAsyncIOQueueData
 {
     SDL_Mutex *sqe_lock;
@@ -268,15 +271,22 @@ static SDL_AsyncIOTask *ProcessCQE(LibUringAsyncIOQueueData *queuedata, struct i
             task->result = SDL_ASYNCIO_FAILURE;
             // !!! FIXME: fill in task->error.
         } else {
-            if ((task->type == SDL_ASYNCIO_TASK_WRITE) && (((Uint64) cqe->res) < task->requested_size)) {
+            if ((task->type == SDL_ASYNCIO_TASK_READ) || (task->type == SDL_ASYNCIO_TASK_WRITE)) {
+                task->result_size += (Uint64) cqe->res;
+                if ((cqe->res == LIBURING_MAX_PART_SIZE) && (task->result_size < task->requested_size)) {
+                    SDL_AsyncIO *asyncio = task->asyncio;
+                    if ((task->type == SDL_ASYNCIO_TASK_WRITE) ? asyncio->iface.write(asyncio->userdata, task) : asyncio->iface.read(asyncio->userdata, task)) {
+                        return NULL;  // the next part was started, so the task isn't finished and might belong to another thread already.
+                    }
+                    task->result = SDL_ASYNCIO_FAILURE;
+                }
+            }
+
+            if ((task->type == SDL_ASYNCIO_TASK_WRITE) && (task->result_size < task->requested_size)) {
                 task->result = SDL_ASYNCIO_FAILURE;  // it's always a failure on short writes.
             }
 
             // don't explicitly mark it as COMPLETE; that's the default value and a linked task might have failed in an earlier operation and this would overwrite it.
-
-            if ((task->type == SDL_ASYNCIO_TASK_READ) || (task->type == SDL_ASYNCIO_TASK_WRITE)) {
-                task->result_size = (Uint64) cqe->res;
-            }
         }
 
         if (task && (task->type == SDL_ASYNCIO_TASK_CLOSE) && task->flush) {
@@ -411,11 +421,14 @@ static bool liburing_asyncio_read(void *userdata, SDL_AsyncIOTask *task)
     LibUringAsyncIOQueueData *queuedata = (LibUringAsyncIOQueueData *) task->queue->userdata;
     const int fd = (int) (intptr_t) userdata;
 
-    // !!! FIXME: `unsigned` is likely smaller than requested_size's Uint64. If we overflow it, we could try submitting multiple SQEs
-    // !!! FIXME:  and make a note in the task that there are several in sequence.
-    if (task->requested_size > ((Uint64) ~((unsigned) 0))) {
+    if (task->requested_size > SDL_SIZE_MAX) {
         return SDL_SetError("io_uring: i/o task is too large");
     }
+
+    // this starts after the parts that are already done, if any.
+    void *ptr = ((Uint8 *) task->buffer) + task->result_size;
+    const Uint64 offset = task->offset + task->result_size;
+    const unsigned size = (unsigned) SDL_min(task->requested_size - task->result_size, LIBURING_MAX_PART_SIZE);
 
     // have to hold a lock because otherwise two threads could get_sqe and submit while one request isn't fully set up.
     SDL_LockMutex(queuedata->sqe_lock);
@@ -424,7 +437,7 @@ static bool liburing_asyncio_read(void *userdata, SDL_AsyncIOTask *task)
     if (!sqe) {
         retval = SDL_SetError("io_uring: submission queue is full");
     } else {
-        liburing.io_uring_prep_read(sqe, fd, task->buffer, (unsigned) task->requested_size, task->offset);
+        liburing.io_uring_prep_read(sqe, fd, ptr, size, offset);
         liburing.io_uring_sqe_set_data(sqe, task);
         // If the data isn't cached, the kernel would continue the read on the thread that submits it, so it would fail if that thread ends.
         // This makes it use its own worker threads. Writes that have to wait and fsync always do that.
@@ -440,11 +453,14 @@ static bool liburing_asyncio_write(void *userdata, SDL_AsyncIOTask *task)
     LibUringAsyncIOQueueData *queuedata = (LibUringAsyncIOQueueData *) task->queue->userdata;
     const int fd = (int) (intptr_t) userdata;
 
-    // !!! FIXME: `unsigned` is likely smaller than requested_size's Uint64. If we overflow it, we could try submitting multiple SQEs
-    // !!! FIXME:  and make a note in the task that there are several in sequence.
-    if (task->requested_size > ((Uint64) ~((unsigned) 0))) {
+    if (task->requested_size > SDL_SIZE_MAX) {
         return SDL_SetError("io_uring: i/o task is too large");
     }
+
+    // this starts after the parts that are already done, if any.
+    void *ptr = ((Uint8 *) task->buffer) + task->result_size;
+    const Uint64 offset = task->offset + task->result_size;
+    const unsigned size = (unsigned) SDL_min(task->requested_size - task->result_size, LIBURING_MAX_PART_SIZE);
 
     // have to hold a lock because otherwise two threads could get_sqe and submit while one request isn't fully set up.
     SDL_LockMutex(queuedata->sqe_lock);
@@ -453,7 +469,7 @@ static bool liburing_asyncio_write(void *userdata, SDL_AsyncIOTask *task)
     if (!sqe) {
         retval = SDL_SetError("io_uring: submission queue is full");
     } else {
-        liburing.io_uring_prep_write(sqe, fd, task->buffer, (unsigned) task->requested_size, task->offset);
+        liburing.io_uring_prep_write(sqe, fd, ptr, size, offset);
         liburing.io_uring_sqe_set_data(sqe, task);
         retval = task->queue->iface.queue_task(task->queue->userdata, task);
     }

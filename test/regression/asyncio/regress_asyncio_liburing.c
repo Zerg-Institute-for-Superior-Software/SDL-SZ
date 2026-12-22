@@ -17,6 +17,7 @@
 
 #include "regression.h"
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 static SDL_AsyncIOQueue *CreateQueue(void)
@@ -108,7 +109,125 @@ static void read_from_ended_thread(void)
     SDL_Quit();
 }
 
+typedef struct Transfer
+{
+    const Uint8 *buffer;
+    Uint64 size;
+    Uint64 offset;
+    bool okay;
+} Transfer;
+
+static Transfer transfer;  /* everything that the kernel was asked for, in one piece */
+static SDL_fntype_io_uring_prep_write real_prep_write;
+
+static void AddTransfer(const void *buffer, unsigned size, Uint64 offset)
+{
+    if (transfer.size == 0) {
+        transfer.buffer = (const Uint8 *)buffer;
+        transfer.offset = offset;
+        transfer.okay = true;
+    } else if ((const Uint8 *)buffer != transfer.buffer + transfer.size || offset != transfer.offset + transfer.size) {
+        transfer.okay = false;
+    }
+    transfer.size += size;
+}
+
+static void PrepareWrite(struct io_uring_sqe *sqe, int fd, const void *buffer, unsigned size, __u64 offset)
+{
+    AddTransfer(buffer, size, offset);
+    real_prep_write(sqe, fd, buffer, size, offset);
+}
+
+/* Writes the buffer to /dev/null instead of reading into it, so this doesn't need gigabytes of memory */
+static void PrepareRead(struct io_uring_sqe *sqe, int fd, void *buffer, unsigned size, __u64 offset)
+{
+    AddTransfer(buffer, size, offset);
+    real_prep_write(sqe, fd, buffer, size, offset);
+}
+
+static void WaitForResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome)
+{
+    while (!SDL_WaitAsyncIOResult(queue, outcome, -1)) {
+    }
+}
+
+/* The size is a Uint64, but the kernel doesn't transfer more than 2 GiB at once */
+static void large_transfers(void)
+{
+    static const Uint64 sizes[] = { SDL_UINT64_C(0x7ffff000), SDL_UINT64_C(0x7ffff001), SDL_UINT64_C(0xc0000000), SDL_UINT64_C(0x140001234) };
+    const Uint64 offset = 12345;
+    const size_t mapping_size = (size_t)sizes[SDL_arraysize(sizes) - 1];
+    SDL_AsyncIOQueue *queue = CreateQueue();
+    SDL_fntype_io_uring_prep_read real_prep_read = liburing.io_uring_prep_read;
+    const char *name = "regress_asyncio_small.tmp";
+    SDL_AsyncIO *file;
+    SDL_AsyncIOOutcome outcome;
+    Uint8 *buffer;
+    int i, j;
+
+    if (sizeof(size_t) < 8) {
+        SKIP("needs a 64-bit address space");
+    }
+    buffer = (Uint8 *)mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (buffer == MAP_FAILED) {
+        SKIP("can't reserve the address space");
+    }
+
+    real_prep_write = liburing.io_uring_prep_write;
+    liburing.io_uring_prep_write = PrepareWrite;
+    liburing.io_uring_prep_read = PrepareRead;
+    file = SDL_AsyncIOFromFile("/dev/null", "r+");
+    REQUIRE(file != NULL);
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        for (j = 0; j < 2; ++j) {
+            const bool started = j ? SDL_ReadAsyncIO(file, buffer, offset, sizes[i], queue, &transfer) :
+                                     SDL_WriteAsyncIO(file, buffer, offset, sizes[i], queue, &transfer);
+            CHECK(started);
+            if (started) {
+                SDL_zero(outcome);
+                WaitForResult(queue, &outcome);
+                CHECK_INT(outcome.type, j ? SDL_ASYNCIO_TASK_READ : SDL_ASYNCIO_TASK_WRITE);
+                CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+                CHECK_INT(outcome.bytes_requested, sizes[i]);
+                CHECK_INT(outcome.bytes_transferred, sizes[i]);
+                CHECK(outcome.userdata == &transfer);
+                CHECK(transfer.okay);
+                CHECK(transfer.buffer == buffer);
+                CHECK_INT(transfer.offset, offset);
+                CHECK_INT(transfer.size, sizes[i]);
+            }
+            SDL_zero(transfer);
+        }
+    }
+    liburing.io_uring_prep_write = real_prep_write;
+    liburing.io_uring_prep_read = real_prep_read;
+    CHECK(SDL_CloseAsyncIO(file, false, queue, NULL));
+    WaitForResult(queue, &outcome);
+    CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_CLOSE);
+
+    /* The end of the file still ends a large read */
+    REQUIRE(SDL_SaveFile(name, "0123456789", 10));
+    file = SDL_AsyncIOFromFile(name, "r");
+    REQUIRE(file != NULL);
+    if (SDL_ReadAsyncIO(file, buffer, 4, mapping_size, queue, NULL)) {
+        WaitForResult(queue, &outcome);
+        CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_READ);
+        CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+        CHECK_INT(outcome.bytes_transferred, 6);
+        CHECK(SDL_memcmp(buffer, "456789\0", 7) == 0);
+    } else {
+        CHECK(!"SDL_ReadAsyncIO");
+    }
+    CHECK(SDL_CloseAsyncIO(file, false, queue, NULL));
+
+    SDL_DestroyAsyncIOQueue(queue);
+    SDL_RemovePath(name);
+    munmap(buffer, mapping_size);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
+    { "large_transfers", large_transfers },
     { "read_from_ended_thread", read_from_ended_thread },
     { NULL, NULL }
 };
