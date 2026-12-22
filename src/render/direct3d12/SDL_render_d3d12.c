@@ -1469,6 +1469,8 @@ static HRESULT D3D12_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
 #endif
 
 done:
+    // If this failed, there is no back buffer, so try it again before drawing the next frame
+    data->pixelSizeChanged = FAILED(result);
     return result;
 }
 
@@ -3237,8 +3239,9 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
     }
 
     if (rendererData->pixelSizeChanged) {
-        D3D12_UpdateForWindowSizeChange(renderer);
-        rendererData->pixelSizeChanged = false;
+        if (FAILED(D3D12_UpdateForWindowSizeChange(renderer))) {
+            return false;
+        }
     }
 
     if (rendererData->currentViewportRotation != viewportRotation) {
@@ -3609,6 +3612,17 @@ static bool D3D12_RenderPresent(SDL_Renderer *renderer)
 
     if (!data->d3dDevice) {
         return SDL_SetError("Device lost and couldn't be recovered");
+    }
+
+    if (!data->renderTargets[data->currentBackBufferIndex]) {
+        // The swap chain couldn't be resized, maybe because the device was removed
+        if (FAILED(ID3D12Device1_GetDeviceRemovedReason(data->d3dDevice))) {
+            if (D3D12_HandleDeviceLost(renderer)) {
+                SDL_SetError("Present failed, device lost");
+            }
+            return false;
+        }
+        return SDL_SetError("Back buffer is not currently available");
     }
 
     // Transition the render target to present state

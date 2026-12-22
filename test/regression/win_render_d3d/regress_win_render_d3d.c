@@ -764,6 +764,81 @@ static void d3d12_read_after_failed_recovery(void)
     CloseRenderer();
 }
 
+#define RESIZED_W (IMAGE_W + 40)
+#define RESIZED_H (IMAGE_H + 30)
+
+static void ResizeWindow(void)
+{
+    REQUIRE(SDL_SetWindowSize(window, RESIZED_W, RESIZED_H));
+    REQUIRE(SDL_SyncWindow(window));
+}
+
+/* Checks that the back buffer has the new size of the window */
+static void CheckResizedBuffer(void)
+{
+    SDL_Surface *surface;
+
+    Clear(0, 255, 0);
+    surface = ReadPixels();
+    REQUIRE(surface->w == RESIZED_W);
+    REQUIRE(surface->h == RESIZED_H);
+    CHECK_INT(GetSurfacePixel(surface, RESIZED_W - 1, RESIZED_H - 1), 0x00FF00);
+    SDL_DestroySurface(surface);
+}
+
+/* Loses the device and resizes the window before the next frame */
+static void CheckResizeAfterDeviceLost(void (*lose_device)(void))
+{
+    Clear(0, 0, 0);
+    SDL_RenderPresent(renderer);
+    lose_device();
+    ResizeWindow();
+    Clear(0, 0, 0);
+    SDL_DestroySurface(SDL_RenderReadPixels(renderer, NULL));
+    Clear(0, 0, 0);
+    CheckRecovery();
+    CheckResizedBuffer();
+}
+
+/* The swap chain can't be resized while the program holds a reference to a back buffer */
+static void CheckFailedResize(const char *swapchain_property, const GUID *buffer_iid)
+{
+    IDXGISwapChain *swapchain = (IDXGISwapChain *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), swapchain_property, NULL);
+    IUnknown *buffer = NULL;
+
+    Clear(0, 0, 0);
+    SDL_RenderPresent(renderer);
+    REQUIRE(swapchain != NULL);
+    REQUIRE(SUCCEEDED(IDXGISwapChain_GetBuffer(swapchain, 0, buffer_iid, (void **)&buffer)));
+    ResizeWindow();
+    Clear(0, 0, 0);
+    SDL_DestroySurface(SDL_RenderReadPixels(renderer, NULL));
+    Clear(0, 0, 0);
+    SDL_RenderPresent(renderer);
+
+    IUnknown_Release(buffer);
+    Clear(0, 0, 0);
+    SDL_RenderPresent(renderer);
+    CheckResizedBuffer();
+    CHECK_INT(GetDeviceEvent(), 0);
+}
+
+static void d3d12_resize_after_device_lost(void)
+{
+    OpenRenderer("direct3d12");
+    CheckResizeAfterDeviceLost(LoseD3D12Device);
+    CloseRenderer();
+}
+
+static void d3d12_failed_resize(void)
+{
+    static const GUID iid = { 0x696442be, 0xa72e, 0x4059, { 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad } };
+
+    OpenRenderer("direct3d12");
+    CheckFailedResize(SDL_PROP_RENDERER_D3D12_SWAPCHAIN_POINTER, &iid);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -780,6 +855,8 @@ int main(int argc, char *argv[])
         { "d3d12_device_lost_before_big_frame", d3d12_device_lost_before_big_frame },
         { "d3d11_vsync_after_failed_recovery", d3d11_vsync_after_failed_recovery },
         { "d3d12_read_after_failed_recovery", d3d12_read_after_failed_recovery },
+        { "d3d12_resize_after_device_lost", d3d12_resize_after_device_lost },
+        { "d3d12_failed_resize", d3d12_failed_resize },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

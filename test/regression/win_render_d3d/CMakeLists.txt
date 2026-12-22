@@ -18,4 +18,6 @@ add_sdl_regression_test(win_render_d3d
         d3d12_device_lost_before_big_frame
         d3d11_vsync_after_failed_recovery
         d3d12_read_after_failed_recovery
+        d3d12_resize_after_device_lost
+        d3d12_failed_resize
 )
