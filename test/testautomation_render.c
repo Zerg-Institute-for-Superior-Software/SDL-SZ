@@ -5299,6 +5299,76 @@ static int SDLCALL render_testRightAngleScaled(void *arg)
 }
 
 /**
+ * Tests that nothing is drawn if a flipped or rotated part of a texture starts right behind the texture
+ */
+static int SDLCALL render_testRotatedSourceOutside(void *arg)
+{
+    static const SDL_FRect sources[] = { { 8.0f, 0.0f, 8.0f, 8.0f }, { 0.0f, 8.0f, 8.0f, 8.0f }, { 8.0f, 8.0f, 8.0f, 8.0f } };
+    static const struct
+    {
+        double angle;
+        SDL_FlipMode flip;
+    } copies[] = {
+        { 0.0, SDL_FLIP_NONE }, { 0.0, SDL_FLIP_HORIZONTAL }, { 90.0, SDL_FLIP_NONE }, { 45.0, SDL_FLIP_NONE }
+    };
+    static const SDL_BlendMode blend_modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888 };
+    const SDL_FRect dst = { 8.0f, 8.0f, 8.0f, 8.0f };
+    int i, j, k, m, scale, x, y;
+    Uint32 pixels[8 * 8];
+    SDL_Surface *surface, *surface_before;
+    SDL_Renderer *software = createFormatRenderer(SDL_PIXELFORMAT_XRGB8888, 48, 48, &surface);
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    SDL_memset(pixels, 0xFF, sizeof(pixels));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Texture *texture = SDL_CreateTexture(software, formats[i], SDL_TEXTUREACCESS_STATIC, 8, 8);
+
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, 8 * 4))
+        for (j = 0; j < SDL_arraysize(blend_modes); ++j) {
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, blend_modes[j]))
+            for (k = 0; k < SDL_arraysize(sources); ++k) {
+                for (m = 0; m < SDL_arraysize(copies); ++m) {
+                    for (scale = 1; scale <= 2; ++scale) {
+                        int num_drawn = 0;
+
+                        CHECK_FUNC(SDL_SetRenderScale, (software, (float)scale, (float)scale))
+                        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 200, 0, 255))
+                        CHECK_FUNC(SDL_RenderClear, (software))
+                        CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, &sources[k], &dst, copies[m].angle, NULL, copies[m].flip))
+                        /* Leave memory behind that isn't zero and has the size of the scaled image */
+                        surface_before = SDL_CreateSurface((int)dst.w, (int)dst.h, SDL_PIXELFORMAT_ARGB8888);
+                        CHECK_FUNC(SDL_ClearSurface, (surface_before, 1.0f, 0.0f, 0.0f, 1.0f))
+                        SDL_DestroySurface(surface_before);
+                        CHECK_FUNC(SDL_FlushRenderer, (software))
+                        for (y = 0; y < surface->h; ++y) {
+                            for (x = 0; x < surface->w; ++x) {
+                                Uint8 r = 0, g = 0, b = 0;
+                                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &r, &g, &b, NULL))
+                                if (r != 0 || g != 200 || b != 0) {
+                                    ++num_drawn;
+                                }
+                            }
+                        }
+                        SDLTest_AssertCheck(num_drawn == 0, "Validate a copy from %g,%g of an 8x8 %s texture, rotated by %g degrees, flip %d, blend mode %d, scale %d, expected: 0 changed pixels, got: %d",
+                                            sources[k].x, sources[k].y, SDL_GetPixelFormatName(formats[i]), copies[m].angle, copies[m].flip, (int)blend_modes[j], scale, num_drawn);
+                    }
+                }
+            }
+        }
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Draw something with all blend modes on 16-bit formats, and check the color and alpha of the pixel at 16,16
  */
 static int checkBlendingOn16BitFormats(bool (SDLCALL *draw)(SDL_Renderer *target), const char *what)
@@ -6279,6 +6349,10 @@ static const SDLTest_TestCaseReference renderTestRightAngleScaled = {
     render_testRightAngleScaled, "render_testRightAngleScaled", "Tests flipped textures and right angles with a render scale", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestRotatedSourceOutside = {
+    render_testRotatedSourceOutside, "render_testRotatedSourceOutside", "Tests flipped and rotated copies from the edge of a texture", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestBlend16BitFormats = {
     render_testBlend16BitFormats, "render_testBlend16BitFormats", "Tests rectangles and points with blend modes on 16-bit formats", TEST_ENABLED
 };
@@ -6374,6 +6448,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestRotatedBlendModeMul,
     &renderTestRotatedScaledPosition,
     &renderTestRightAngleScaled,
+    &renderTestRotatedSourceOutside,
     &renderTestBlend16BitFormats,
     &renderTestBlendLines16BitFormats,
     &renderTestBlendTrianglesLowAlphaFormats,

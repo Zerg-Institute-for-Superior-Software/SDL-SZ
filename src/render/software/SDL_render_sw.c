@@ -493,6 +493,11 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
         return false;
     }
 
+    // The source is clipped to the texture, but it can be an empty rectangle at its right or bottom edge
+    if (srcrect->x >= src->w || srcrect->y >= src->h) {
+        return true; // no texels to draw
+    }
+
     tmp_rect.x = 0;
     tmp_rect.y = 0;
     tmp_rect.w = final_rect->w;
