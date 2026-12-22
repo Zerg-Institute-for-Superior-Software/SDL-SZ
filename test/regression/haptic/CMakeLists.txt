@@ -35,5 +35,6 @@ if(SDL_HIDAPI_JOYSTICK)
             spherical_direction
             set_autocenter_with_locked_joysticks
             quit_while_playing
+            leftover_effects
     )
 endif()

@@ -725,7 +725,7 @@ static int lg4ff_init_slots(struct lg4ff_device *device)
     for (i = 0; i < 4; i++) {
         device->slots[i].id = i;
         lg4ff_update_slot(&device->slots[i], &parameters);
-        ret = SDL_SendJoystickEffect(device->hid_handle, cmd, 7);
+        ret = SDL_SendJoystickEffect(device->hid_handle, device->slots[i].current_cmd, 7);
         if (!ret) {
             return -1;
         }

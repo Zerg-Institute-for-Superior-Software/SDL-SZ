@@ -730,6 +730,31 @@ static void quit_while_playing(void)
     CHECK_INT(wheel_force, 0x80);
 }
 
+static void leftover_effects(void)
+{
+    SDL_HapticEffect effect;
+    FakeHidWrite write;
+    int stopped_slots = 0;
+
+    /* Another program has crashed while the wheel had a force */
+    OpenWheel();
+    WaitForTimer();
+    while (FakeHid_NextWrite(&write)) {
+        const int slot = write.data[0] >> 4;
+        const int op = write.data[0] & 0xf;
+
+        if (op == 0x3 || (slot == 1 && op == 0x1 && write.data[2] == 0x80)) {
+            stopped_slots |= slot;
+        }
+    }
+    CHECK_INT(stopped_slots, 0xf);
+
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x4000);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -744,6 +769,7 @@ static const RegressionCase cases[] = {
     { "spherical_direction", spherical_direction },
     { "set_autocenter_with_locked_joysticks", set_autocenter_with_locked_joysticks },
     { "quit_while_playing", quit_while_playing },
+    { "leftover_effects", leftover_effects },
     { NULL, NULL }
 };
 
