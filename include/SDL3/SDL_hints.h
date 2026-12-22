@@ -631,7 +631,7 @@ extern "C" {
 /**
  * A variable that causes SDL to not ignore audio "monitors".
  *
- * This is currently only used by the PulseAudio driver.
+ * This is currently only used by the PulseAudio and WASAPI drivers.
  *
  * By default, SDL ignores audio devices that aren't associated with physical
  * hardware. Changing this hint to "1" will expose anything SDL sees that

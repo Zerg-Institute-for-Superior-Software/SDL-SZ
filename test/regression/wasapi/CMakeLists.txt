@@ -10,4 +10,5 @@ add_sdl_regression_test(wasapi
         default_change_during_recovery
         format_change_of_locked_device
         replug_while_polling
+        replug_with_monitors
 )

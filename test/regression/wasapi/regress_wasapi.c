@@ -424,11 +424,137 @@ static void replug_while_polling(void)
     QuitAudio();
 }
 
+/* With SDL_HINT_AUDIO_INCLUDE_MONITORS, everything that plays sound is a playback device and a recording device */
+
+static int CountDevices(bool recording, const char *name)
+{
+    SDL_AudioDeviceID *devices = recording ? SDL_GetAudioRecordingDevices(NULL) : SDL_GetAudioPlaybackDevices(NULL);
+    int count = 0;
+    int i;
+
+    for (i = 0; devices && devices[i]; i++) {
+        if (DeviceIs(devices[i], name)) {
+            count++;
+        }
+    }
+    SDL_free(devices);
+    return count;
+}
+
+/* This ignores the events of the logical devices */
+static void CheckDeviceEvents(SDL_EventType type, int num_playback, int num_recording)
+{
+    SDL_Event event;
+
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) == 1) {
+        if (SDL_IsAudioDevicePhysical(event.adevice.which)) {
+            if (event.adevice.recording) {
+                num_recording--;
+            } else {
+                num_playback--;
+            }
+        }
+    }
+    CHECK_INT(num_playback, 0);
+    CHECK_INT(num_recording, 0);
+}
+
+static void CheckReplug(FakeEndpoint *endpoint, const char *name, int num_playback, int num_recording)
+{
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_AUDIO_DEVICE_ADDED, SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED);
+    CHECK_INT(CountDevices(false, name), num_playback);
+    CHECK_INT(CountDevices(true, name), num_recording);
+
+    CHECK(FakeNotifyDeviceState(endpoint, DEVICE_STATE_NOTPRESENT));
+    SDL_PumpEvents();
+    CHECK_INT(CountDevices(false, name), 0);
+    CHECK_INT(CountDevices(true, name), 0);
+    CheckDeviceEvents(SDL_EVENT_AUDIO_DEVICE_REMOVED, num_playback, num_recording);
+
+    CHECK(FakeNotifyDeviceState(endpoint, DEVICE_STATE_ACTIVE));
+    SDL_PumpEvents();
+    CHECK_INT(CountDevices(false, name), num_playback);
+    CHECK_INT(CountDevices(true, name), num_recording);
+    CheckDeviceEvents(SDL_EVENT_AUDIO_DEVICE_ADDED, num_playback, num_recording);
+
+    /* A device that is known already isn't added again */
+    CHECK(FakeNotifyDeviceState(endpoint, DEVICE_STATE_ACTIVE));
+    CHECK_INT(CountDevices(false, name), num_playback);
+    CHECK_INT(CountDevices(true, name), num_recording);
+}
+
+/* The default playback device changes, and the default recording device doesn't */
+static void CheckDefaultPlaybackChange(FakeEndpoint *endpoint, const char *name)
+{
+    CHECK(FakeNotifyDefaultDevice(endpoint));
+    WAIT_FOR(DeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, name) || DeviceIs(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, name));
+    CHECK(DeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, name));
+    CHECK(DeviceIs(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, "Microphone"));
+}
+
+static void CheckMonitors(FakeEndpoint *headphones, FakeEndpoint *headset, FakeEndpoint *speakers, bool monitors, bool keep_open)
+{
+    SDL_AudioStream *playback;
+    SDL_AudioStream *recording;
+    int i;
+
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_INCLUDE_MONITORS, monitors ? "1" : "0", SDL_HINT_OVERRIDE);
+    CHECK(FakeNotifyDefaultDevice(speakers));
+    InitAudio();
+    playback = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL, NULL, NULL);
+    recording = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, NULL, NULL, NULL);
+    REQUIRE(playback != NULL && recording != NULL);
+    if (keep_open) {  /* then the old devices still exist when the new ones are added */
+        CHECK(SDL_OpenAudioDevice(FindDevice("Headphones", false)->instance_id, NULL) != 0);
+        CHECK(SDL_OpenAudioDevice(FindDevice("Headset", true)->instance_id, NULL) != 0);
+        if (monitors) {
+            CHECK(SDL_OpenAudioDevice(FindDevice("Headphones", true)->instance_id, NULL) != 0);
+        }
+    }
+
+    CheckReplug(headphones, "Headphones", 1, monitors ? 1 : 0);
+    CheckReplug(headset, "Headset", 0, 1);
+
+    CheckDefaultPlaybackChange(headphones, "Headphones");
+    WAIT_FOR(DeviceIs(SDL_GetAudioStreamDevice(playback), "Headphones"));
+    CHECK(DeviceIs(SDL_GetAudioStreamDevice(recording), "Microphone"));
+    SDL_DestroyAudioStream(playback);
+    SDL_DestroyAudioStream(recording);
+    CheckDefaultPlaybackChange(speakers, "Speakers");
+
+    /* The devices get a new id every time, so they will be in any order in the list of devices */
+    for (i = 0; i < 16; i++) {
+        CheckReplug(headset, "Headset", 0, 1);
+        CheckReplug(headphones, "Headphones", 1, monitors ? 1 : 0);
+        CheckDefaultPlaybackChange(headphones, "Headphones");
+        CheckDefaultPlaybackChange(speakers, "Speakers");
+    }
+
+    QuitAudio();
+}
+
+static void replug_with_monitors(void)
+{
+    FakeEndpoint *speakers = FakeAddEndpoint(eRender, L"Speakers");
+    FakeEndpoint *headphones = FakeAddEndpoint(eRender, L"Headphones");
+    FakeEndpoint *headset;
+
+    FakeAddEndpoint(eCapture, L"Microphone");
+    headset = FakeAddEndpoint(eCapture, L"Headset");
+
+    CheckMonitors(headphones, headset, speakers, false, false);
+    CheckMonitors(headphones, headset, speakers, false, true);
+    CheckMonitors(headphones, headset, speakers, true, false);
+    CheckMonitors(headphones, headset, speakers, true, true);
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
     { "format_change_of_locked_device", format_change_of_locked_device },
     { "replug_while_polling", replug_while_polling },
+    { "replug_with_monitors", replug_with_monitors },
     { NULL, NULL }
 };
 
