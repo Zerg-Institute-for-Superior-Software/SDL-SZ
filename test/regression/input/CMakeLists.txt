@@ -1,0 +1,5 @@
+add_sdl_regression_test(input
+    SOURCES regress_input.c
+    CASES
+        keysym_without_unicode
+)
