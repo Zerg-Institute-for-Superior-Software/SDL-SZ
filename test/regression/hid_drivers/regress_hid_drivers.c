@@ -307,11 +307,44 @@ static void flydigi_stop_rumble_on_close(void)
     CHECK_INT(high, 0);
 }
 
+static void lg4ff_first_report_after_open(void)
+{
+    /* The D-pad up, the first button pressed, the wheel at the right end and the first pedal all the way down */
+    static const Uint8 held[12] = { 0x10, 0, 0, 0, 0xff, 0xff, 0x00, 0xff, 0xff };
+    static const Uint8 idle[12] = { 0x08, 0, 0, 0, 0x00, 0x80, 0xff, 0xff, 0xff };
+    int i;
+
+    FakeHid_Plug(0x046d, 0xc24f, 0, 0, 0);
+    FakeHid_GetInfo()->release_number = 0x1350;
+    InitJoysticks();
+
+    for (i = 0; i < 2; ++i) {
+        SDL_Joystick *joystick = OpenJoystick();
+
+        SendReport(held, sizeof(held));
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_UP);
+        CHECK(SDL_GetJoystickButton(joystick, 0));
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 32767);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), -32768);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 32767);
+
+        SendReport(idle, sizeof(idle));
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+        CHECK(!SDL_GetJoystickButton(joystick, 0));
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 0);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX), 32767);
+
+        SendReport(held, sizeof(held));
+        SDL_CloseJoystick(joystick);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
     { "ps4_rumble_and_led_bluetooth", ps4_rumble_and_led_bluetooth },
     { "flydigi_stop_rumble_on_close", flydigi_stop_rumble_on_close },
+    { "lg4ff_first_report_after_open", lg4ff_first_report_after_open },
     { NULL, NULL }
 };
 
