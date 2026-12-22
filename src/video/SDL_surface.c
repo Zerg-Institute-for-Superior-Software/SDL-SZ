@@ -1218,6 +1218,31 @@ bool SDL_BlitSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst
     return SDL_BlitSurfaceUnchecked(src, &r_src, dst, &r_dst);
 }
 
+// Check that no pixel can be translucent, without the alpha mod
+static bool SDL_SurfaceIsOpaque(SDL_Surface *surface)
+{
+    if (surface->palette) {
+        bool is_opaque, has_alpha_channel;
+        SDL_DetectPalette(surface->palette, &is_opaque, &has_alpha_channel);
+        return is_opaque;
+    }
+    return !SDL_ISPIXELFORMAT_ALPHA(surface->format);
+}
+
+// Get the color of the colorkey. This fails if there is none, or if it can't match any pixel.
+static bool SDL_GetSurfaceColorKeyRGB(SDL_Surface *surface, Uint8 *r, Uint8 *g, Uint8 *b)
+{
+    const Uint32 key = surface->map.info.colorkey;
+
+    if (!SDL_SurfaceHasColorKey(surface) ||
+        SDL_ISPIXELFORMAT_FOURCC(surface->format) || SDL_BYTESPERPIXEL(surface->format) > sizeof(key) ||
+        (surface->palette && key >= (Uint32)surface->palette->ncolors)) {
+        return false;
+    }
+    SDL_GetRGB(key, surface->fmt, surface->palette, r, g, b);
+    return true;
+}
+
 static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, int height, SDL_ScaleMode scaleMode);
 
 static bool SDL_BlitSurfaceClippedScaled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst, const SDL_Rect *dstrect, SDL_ScaleMode scaleMode)
@@ -1428,8 +1453,10 @@ bool SDL_BlitSurfaceUncheckedScaled(SDL_Surface *src, const SDL_Rect *srcrect, S
             bool result;
             SDL_Rect srcrect2;
             int is_complex_copy_flags = (src->map.info.flags & complex_copy_flags);
+            bool colorkey_to_alpha = false;
 
             Uint8 r, g, b;
+            Uint8 key_r = 0, key_g = 0, key_b = 0;
             Uint8 alpha;
             SDL_BlendMode blendMode;
 
@@ -1442,8 +1469,20 @@ bool SDL_BlitSurfaceUncheckedScaled(SDL_Surface *src, const SDL_Rect *srcrect, S
             srcrect2.w = srcrect->w;
             srcrect2.h = srcrect->h;
 
+            const bool has_colorkey = SDL_GetSurfaceColorKeyRGB(src, &key_r, &key_g, &key_b);
+            if (has_colorkey) {
+                // The filter mixes the colorkey with other colors, so convert it to alpha if the blend mode can skip these pixels
+                if (blendMode == SDL_BLENDMODE_NONE && SDL_SurfaceIsOpaque(src) &&
+                    (alpha == SDL_ALPHA_OPAQUE || !SDL_ISPIXELFORMAT_ALPHA(dst->format))) {
+                    // Blending is the same as copying for opaque pixels, if the alpha mod isn't used
+                    blendMode = SDL_BLENDMODE_BLEND;
+                    alpha = SDL_ALPHA_OPAQUE;
+                }
+                colorkey_to_alpha = (blendMode == SDL_BLENDMODE_BLEND || blendMode == SDL_BLENDMODE_ADD);
+            }
+
             // Change source format if not appropriate for scaling
-            if (!SDL_ISPIXELFORMAT_PACKED_8888(src->format)) {
+            if (!SDL_ISPIXELFORMAT_PACKED_8888(src->format) || colorkey_to_alpha) {
                 SDL_PixelFormat fmt = SDL_PromotePixelFormatTo8888(dst->format);
                 if (is_complex_copy_flags && !SDL_ISPIXELFORMAT_ALPHA(fmt)) {
                     fmt = SDL_PromotePixelFormatToAlpha(fmt);
@@ -1478,6 +1517,9 @@ bool SDL_BlitSurfaceUncheckedScaled(SDL_Surface *src, const SDL_Rect *srcrect, S
                 SDL_SetSurfaceColorMod(tmp2, r, g, b);
                 SDL_SetSurfaceAlphaMod(tmp2, alpha);
                 SDL_SetSurfaceBlendMode(tmp2, blendMode);
+                if (has_colorkey && !colorkey_to_alpha) {
+                    SDL_SetSurfaceColorKey(tmp2, true, SDL_MapSurfaceRGB(tmp2, key_r, key_g, key_b));
+                }
 
                 tmprect.x = 0;
                 tmprect.y = 0;

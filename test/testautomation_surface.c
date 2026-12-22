@@ -2086,6 +2086,140 @@ static int SDLCALL surface_testBlitScaledClippedSelf(void *arg)
 }
 
 /**
+ * Tests linear scaled blits from surfaces with a colorkey
+ */
+static int SDLCALL surface_testBlitScaledLinearColorkey(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_ARGB4444,
+        SDL_PIXELFORMAT_INDEX8,
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_RGB565,
+    };
+    const int num_alpha_formats = 3; /* The first ones in the list can have translucent pixels */
+    static const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_ARGB8888,
+    };
+    /* Results for green on the background color, see SDL_blendmode.h and the table at SDL_BlitSurface() */
+    static const struct
+    {
+        const char *name;
+        SDL_BlendMode mode;
+        Uint8 alpha;
+        Uint8 alpha_mod;
+        SDL_Color expected;
+    } blends[] = {
+        { "NONE", SDL_BLENDMODE_NONE, 255, 255, { 0, 255, 0, 255 } },
+        { "NONE with alpha mod", SDL_BLENDMODE_NONE, 255, 128, { 0, 255, 0, 128 } },
+        { "NONE with alpha", SDL_BLENDMODE_NONE, 136, 255, { 0, 255, 0, 136 } },
+        { "BLEND", SDL_BLENDMODE_BLEND, 255, 255, { 0, 255, 0, 255 } },
+        { "BLEND with alpha mod", SDL_BLENDMODE_BLEND, 255, 128, { 8, 144, 24, 255 } },
+        { "BLEND with alpha", SDL_BLENDMODE_BLEND, 136, 255, { 7, 151, 22, 255 } },
+        { "BLEND_PREMULTIPLIED", SDL_BLENDMODE_BLEND_PREMULTIPLIED, 255, 255, { 0, 255, 0, 255 } },
+        { "ADD", SDL_BLENDMODE_ADD, 255, 255, { 16, 255, 48, 255 } },
+        { "ADD_PREMULTIPLIED", SDL_BLENDMODE_ADD_PREMULTIPLIED, 255, 255, { 16, 255, 48, 255 } },
+        { "MOD", SDL_BLENDMODE_MOD, 255, 255, { 0, 32, 0, 255 } },
+        { "MUL", SDL_BLENDMODE_MUL, 255, 255, { 0, 32, 0, 255 } },
+    };
+    const SDL_Color background = { 16, 32, 48, 255 };
+    /* The source rectangle has 4 pixels with the colorkey around 4x4 green ones, everything else is green */
+    const SDL_Rect srcrect = { 2, 3, 12, 12 };
+    const SDL_Rect sprite = { 6, 7, 4, 4 };
+    const SDL_Rect dstrect = { 1, 1, 48, 48 };
+    int i, j, k, rle, x, y;
+
+    for (j = 0; j < SDL_arraysize(blends); ++j) {
+        const int num_formats = (blends[j].alpha != 255) ? num_alpha_formats : SDL_arraysize(formats);
+
+        for (i = 0; i < num_formats; ++i) {
+            for (rle = 0; rle < 2; ++rle) {
+                SDL_Surface *src = SDL_CreateSurface(20, 20, formats[i]);
+                Uint32 key, green;
+
+                SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(formats[i]));
+                if (!src) {
+                    return TEST_ABORTED;
+                }
+                if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+                    SDL_Color colors[2] = { { 255, 0, 255, 255 }, { 0, 255, 0, 255 } };
+                    colors[1].a = blends[j].alpha;
+                    CHECK_FUNC(SDL_SetPaletteColors, (SDL_CreateSurfacePalette(src), colors, 0, 2));
+                    key = 0;
+                    green = 1;
+                } else {
+                    key = SDL_MapSurfaceRGB(src, 255, 0, 255);
+                    green = SDL_MapSurfaceRGBA(src, 0, 255, 0, blends[j].alpha);
+                }
+                CHECK_FUNC(SDL_FillSurfaceRect, (src, NULL, green));
+                CHECK_FUNC(SDL_FillSurfaceRect, (src, &srcrect, key));
+                CHECK_FUNC(SDL_FillSurfaceRect, (src, &sprite, green));
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, key));
+                CHECK_FUNC(SDL_SetSurfaceRLE, (src, rle != 0));
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, blends[j].mode));
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, blends[j].alpha_mod));
+
+                for (k = 0; k < SDL_arraysize(dst_formats); ++k) {
+                    const bool dst_alpha = SDL_ISPIXELFORMAT_ALPHA(dst_formats[k]);
+                    /* The edges can't be blended if the alpha has to be copied */
+                    const bool copies_alpha = SDL_ISPIXELFORMAT_ALPHA(formats[i]) || blends[j].alpha != 255 || (blends[j].alpha_mod != 255 && dst_alpha);
+                    const bool blended_edges = (blends[j].mode == SDL_BLENDMODE_BLEND || blends[j].mode == SDL_BLENDMODE_ADD ||
+                                                (blends[j].mode == SDL_BLENDMODE_NONE && !copies_alpha));
+                    SDL_Surface *dst = SDL_CreateSurface(50, 50, dst_formats[k]);
+                    int wrong_key = 0, wrong_edge = 0, wrong_sprite = 0;
+
+                    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(dst_formats[k]));
+                    if (!dst) {
+                        SDL_DestroySurface(src);
+                        return TEST_ABORTED;
+                    }
+                    CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, background.r, background.g, background.b)));
+                    CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, dst, &dstrect, SDL_SCALEMODE_LINEAR));
+
+                    for (y = 0; y < dst->h; ++y) {
+                        for (x = 0; x < dst->w; ++x) {
+                            /* The distance from the center of the sprite, its edge is at 8 and is filtered up to 2 pixels away */
+                            const int distance = SDL_max(SDL_abs(2 * x + 1 - dst->w), SDL_abs(2 * y + 1 - dst->h)) / 2;
+                            Uint8 r = 0, g = 0, b = 0, a = 0;
+
+                            if (!SDL_ReadSurfacePixel(dst, x, y, &r, &g, &b, &a)) {
+                                ++wrong_key;
+                            }
+                            if (distance > 10) {
+                                if (r != background.r || g != background.g || b != background.b || a != background.a) {
+                                    ++wrong_key;
+                                }
+                            } else if (distance < 5) {
+                                const SDL_Color *expected = &blends[j].expected;
+                                const int expected_alpha = dst_alpha ? expected->a : 255;
+                                if (SDL_abs(r - expected->r) > 1 || SDL_abs(g - expected->g) > 1 || SDL_abs(b - expected->b) > 1 || SDL_abs(a - expected_alpha) > 1) {
+                                    ++wrong_sprite;
+                                }
+                            } else if (blended_edges) {
+                                /* There's no red in the sprite. The colorkey is at most half visible with half of the alpha. */
+                                if (r > 255 / 4 + background.r) {
+                                    ++wrong_edge;
+                                }
+                            }
+                        }
+                    }
+                    SDLTest_AssertCheck(wrong_key == 0 && wrong_edge == 0 && wrong_sprite == 0,
+                                        "%s%s to %s, %s: wrong pixels in the area with the colorkey: %d, at the edge: %d, in the sprite: %d, expected: 0, 0, 0",
+                                        SDL_GetPixelFormatName(formats[i]), rle ? " with RLE" : "", SDL_GetPixelFormatName(dst_formats[k]),
+                                        blends[j].name, wrong_key, wrong_edge, wrong_sprite);
+                    SDL_DestroySurface(dst);
+                }
+                SDL_DestroySurface(src);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -11227,6 +11361,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedSelf = {
     surface_testBlitScaledClippedSelf, "surface_testBlitScaledClippedSelf", "Tests clipped scaled blitting within a surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledLinearColorkey = {
+    surface_testBlitScaledLinearColorkey, "surface_testBlitScaledLinearColorkey", "Tests linear scaled blitting with a colorkey.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitScaledLargeSourceRect = {
     surface_testBlitScaledLargeSourceRect, "surface_testBlitScaledLargeSourceRect", "Tests scaled blitting with a very large source rectangle.", TEST_ENABLED
 };
@@ -11705,6 +11843,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitTiled,
     &surfaceTestBlitScaledClippedRLE,
     &surfaceTestBlitScaledClippedSelf,
+    &surfaceTestBlitScaledLinearColorkey,
     &surfaceTestBlitScaledLargeSourceRect,
     &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,
