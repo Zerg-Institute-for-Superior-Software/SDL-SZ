@@ -427,11 +427,28 @@ static void read_pixels_of_rect(void)
     quit();
 }
 
+static void read_pixels_before_present(void)
+{
+    SDL_Renderer *renderer = create_renderer();
+    int i;
+
+    for (i = 0; i < 5; ++i) {
+        const Uint8 blue = (Uint8)(50 + i * 40);
+
+        printf("frame %d\n", i);
+        draw_squares(renderer, blue);
+        check_read_pixels(renderer, NULL, blue);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
     { "nv12_partial_update", nv12_partial_update },
     { "read_pixels_of_rect", read_pixels_of_rect },
+    { "read_pixels_before_present", read_pixels_before_present },
     { "too_many_vertices", too_many_vertices },
     { "too_many_vertices_to_clip", too_many_vertices_to_clip },
     { NULL, NULL }

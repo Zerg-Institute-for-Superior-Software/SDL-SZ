@@ -1165,32 +1165,31 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
     return true;
 }
 
-void read_pixels(int x, int y, size_t width, size_t height, void *data)
+void read_pixels(VITA_GXM_RenderData *data, int x, int y, size_t width, size_t height, void *pixels)
 {
-    SceDisplayFrameBuf pParam;
     int i, j;
     Uint32 *out32;
     Uint32 *in32;
 
-    pParam.size = sizeof(SceDisplayFrameBuf);
+    // make sure that rendering is finished
+    sceGxmFinish(data->gxm_context);
 
-    sceDisplayGetFrameBuf(&pParam, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    out32 = (Uint32 *)pixels;
+    in32 = (Uint32 *)data->displayBufferData[data->backBufferIndex];
 
-    out32 = (Uint32 *)data;
-    in32 = (Uint32 *)pParam.base;
-
-    in32 += (x + y * pParam.pitch);
+    in32 += (x + y * VITA_GXM_SCREEN_STRIDE);
 
     for (i = 0; i < height; i++) {
         for (j = 0; j < width; j++) {
             out32[i * width + j] = in32[j];
         }
-        in32 += pParam.pitch;
+        in32 += VITA_GXM_SCREEN_STRIDE;
     }
 }
 
 static SDL_Surface *VITA_GXM_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 {
+    VITA_GXM_RenderData *data = (VITA_GXM_RenderData *)renderer->internal;
     Uint32 format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_ABGR8888;
     SDL_Surface *surface;
 
@@ -1205,7 +1204,7 @@ static SDL_Surface *VITA_GXM_RenderReadPixels(SDL_Renderer *renderer, const SDL_
         return NULL;
     }
 
-    read_pixels(rect->x, rect->y, rect->w, rect->h, surface->pixels);
+    read_pixels(data, rect->x, rect->y, rect->w, rect->h, surface->pixels);
     return surface;
 }
 

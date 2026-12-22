@@ -92,6 +92,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             many_vertices
             nv12_partial_update
             read_pixels_of_rect
+            read_pixels_before_present
             too_many_vertices
             too_many_vertices_to_clip
     )
