@@ -1281,6 +1281,58 @@ static void touch_coordinates(void)
     stop_video();
 }
 
+static bool dropped_repeat;
+
+/* Drops the first repeat, but only after the next one is due. */
+static bool SDLCALL drop_first_repeat(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.repeat && !dropped_repeat) {
+        dropped_repeat = true;
+        SDL_Delay(100);
+        return false;
+    }
+    return true;
+}
+
+/* The next key repeat has to end the wait for events, even if it was due before the wait started. */
+static void key_repeat_due_before_wait(void)
+{
+    static const char keymap[] = KEYMAP("<Y> = 29;", "name[group1] = \"US\"; key <Y> { [ y ] };");
+    struct wl_resource *keyboard;
+    SDL_Window *window;
+    SDL_Event event;
+
+    AddSeat("seat0", SEAT_KEYBOARD, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    LockCompositor();
+    keyboard = FindObject("wl_keyboard", 0);
+    send_keymap(keyboard, keymap);
+    SendEvent(keyboard, "repeat_info", 25, 300); /* Every 40 ms, after 300 ms */
+    keyboard_enter(keyboard, get_surface(window));
+    UnlockCompositor();
+    settle();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    SDL_SetEventFilter(drop_first_repeat, NULL);
+    LockCompositor();
+    send_key(keyboard, KEY_Y, true);
+    UnlockCompositor();
+    REQUIRE(SDL_WaitEventTimeout(&event, 5000));
+    CHECK_INT(event.type, SDL_EVENT_KEY_DOWN);
+    CHECK(!event.key.repeat);
+
+    SDL_zero(event);
+    CHECK(SDL_WaitEventTimeout(&event, 1500));
+    CHECK_INT(event.type, SDL_EVENT_KEY_DOWN);
+    CHECK(event.key.repeat);
+    CHECK(dropped_repeat);
+    SDL_SetEventFilter(NULL, NULL);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -1294,6 +1346,7 @@ static const RegressionCase cases[] = {
     { "destroy_window_under_pen", destroy_window_under_pen },
     { "destroy_window_during_pen_stroke", destroy_window_during_pen_stroke },
     { "key_release_older_than_press", key_release_older_than_press },
+    { "key_repeat_due_before_wait", key_repeat_due_before_wait },
     { "shift_before_dead_key_release", shift_before_dead_key_release },
     { "shift_while_dead_key_repeats", shift_while_dead_key_repeats },
     { "mouse_rect_in_emulated_mode", mouse_rect_in_emulated_mode },

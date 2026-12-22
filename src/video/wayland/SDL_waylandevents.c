@@ -563,7 +563,8 @@ int Wayland_WaitEventTimeout(SDL_VideoDevice *_this, Sint64 timeoutNS)
     wl_list_for_each (seat, &d->seat_list, link) {
         if (seat->keyboard.repeat.key) {
             const Uint64 elapsed = start - seat->keyboard.repeat.sdl_press_time_ns;
-            const Uint64 next_repeat_wait_time = (seat->keyboard.repeat.next_repeat_ns - elapsed) + 1;
+            const Uint64 next_repeat_ns = seat->keyboard.repeat.next_repeat_ns;
+            const Uint64 next_repeat_wait_time = next_repeat_ns > elapsed ? (next_repeat_ns - elapsed) + 1 : 0;
             if (timeoutNS < 0 || next_repeat_wait_time <= timeoutNS) {
                 timeoutNS = next_repeat_wait_time;
                 poll_alarm_set = true;
