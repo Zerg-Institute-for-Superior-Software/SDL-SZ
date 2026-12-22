@@ -746,12 +746,12 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
 
     SDL_TrayEntry **new_entries = (SDL_TrayEntry **)SDL_realloc(menu->entries, (menu->nEntries + 2) * sizeof(*new_entries));
     if (!new_entries) {
-        SDL_free(entry);
         SDL_free(label_w);
         if (entry->submenu) {
             DestroyMenu(entry->submenu->hMenu);
             SDL_free(entry->submenu);
         }
+        SDL_free(entry);
         return NULL;
     }
 

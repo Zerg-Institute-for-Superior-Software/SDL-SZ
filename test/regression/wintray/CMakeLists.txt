@@ -7,5 +7,6 @@ if(WIN32)
             null_label
             separator_label
             many_new_entries
+            insert_out_of_memory
     )
 endif()

@@ -30,6 +30,77 @@ static BOOL WINAPI FakeShell_NotifyIconW(DWORD message, NOTIFYICONDATAW *data)
 
 #include "regression.h"
 
+/* An allocator that can fail, and that can keep freed blocks around with all bytes set to 0 */
+typedef union BlockHeader
+{
+    size_t size;
+    Uint8 padding[16];
+} BlockHeader;
+
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int allocated_blocks;
+static int allocations_until_failure = -1;
+static bool keep_freed_blocks;
+static BlockHeader *freed_blocks[64];
+static int num_freed_blocks;
+
+static void *SDLCALL test_malloc(size_t size)
+{
+    BlockHeader *block;
+
+    if (allocations_until_failure >= 0 && allocations_until_failure-- == 0) {
+        return NULL;
+    }
+    block = (BlockHeader *)original_malloc(sizeof(*block) + size);
+    if (!block) {
+        return NULL;
+    }
+    block->size = size;
+    ++allocated_blocks;
+    return block + 1;
+}
+
+static void *SDLCALL test_calloc(size_t nmemb, size_t size)
+{
+    void *mem = test_malloc(nmemb * size);
+
+    if (mem) {
+        memset(mem, 0, nmemb * size);
+    }
+    return mem;
+}
+
+static void SDLCALL test_free(void *mem)
+{
+    BlockHeader *block;
+
+    if (!mem) {
+        return;
+    }
+    block = (BlockHeader *)mem - 1;
+    --allocated_blocks;
+    if (keep_freed_blocks && num_freed_blocks < (int)SDL_arraysize(freed_blocks)) {
+        memset(mem, 0, block->size);
+        freed_blocks[num_freed_blocks++] = block;
+    } else {
+        original_free(block);
+    }
+}
+
+static void *SDLCALL test_realloc(void *mem, size_t size)
+{
+    void *new_mem = test_malloc(size);
+
+    if (new_mem && mem) {
+        memcpy(new_mem, mem, SDL_min(((BlockHeader *)mem - 1)->size, size));
+        test_free(mem);
+    }
+    return new_mem;
+}
+
 static SDL_Tray *create_tray(void)
 {
     SDL_Tray *tray;
@@ -253,16 +324,61 @@ static void many_new_entries(void)
     destroy_tray(tray);
 }
 
+static void insert_out_of_memory(void)
+{
+    static const SDL_TrayEntryFlags types[] = { SDL_TRAYENTRY_BUTTON, SDL_TRAYENTRY_SUBMENU };
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    int i, failures;
+
+    REQUIRE(SDL_InsertTrayEntryAt(menu, -1, "First", SDL_TRAYENTRY_BUTTON) != NULL);
+
+    /* The first error of a thread allocates memory that stays */
+    SDL_SetError("Test");
+
+    for (i = 0; i < (int)SDL_arraysize(types); ++i) {
+        SDL_TrayEntry *entry = NULL;
+
+        /* Let each allocation of the function fail once */
+        for (failures = 0; failures < 100 && !entry; ++failures) {
+            const int blocks_before = allocated_blocks;
+
+            keep_freed_blocks = true;
+            allocations_until_failure = failures;
+            entry = SDL_InsertTrayEntryAt(menu, 0, "Second", types[i]);
+            allocations_until_failure = -1;
+            keep_freed_blocks = false;
+
+            if (!entry) {
+                CHECK_INT(allocated_blocks, blocks_before);
+                check_order(menu, "First ");
+            }
+            while (num_freed_blocks > 0) {
+                original_free(freed_blocks[--num_freed_blocks]);
+            }
+        }
+        CHECK(failures > 3);
+        REQUIRE(entry != NULL);
+        check_order(menu, "Second First ");
+        SDL_RemoveTrayEntry(entry);
+    }
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
     { "submenu_position", submenu_position },
     { "null_label", null_label },
     { "separator_label", separator_label },
     { "many_new_entries", many_new_entries },
+    { "insert_out_of_memory", insert_out_of_memory },
     { NULL, NULL }
 };
 
 int main(int argc, char *argv[])
 {
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(test_malloc, test_calloc, test_realloc, test_free);
+
     return RunRegressionCases(argc, argv, cases);
 }
