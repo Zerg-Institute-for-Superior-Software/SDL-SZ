@@ -789,6 +789,84 @@ static void no_font_set(void)
 
 #endif /* X_HAVE_UTF8_STRING */
 
+/* "file" in Thai: three characters and a mark above the last one, 3 bytes each */
+#define THAI_WORD "\xE0\xB9\x84\xE0\xB8\x9F\xE0\xB8\xA5\xE0\xB9\x8C"
+
+/* A font that gives every byte the same size, so that text can be measured without an X server */
+static int FixedTextExtents(XFontStruct *font, _Xconst char *text, int length, int *direction, int *ascent, int *descent, XCharStruct *overall)
+{
+    *direction = FontLeftToRight;
+    *ascent = 10;
+    *descent = 4;
+    SDL_zerop(overall);
+    overall->width = (short)(length * 6);
+    overall->ascent = 9;
+    overall->descent = 3;
+    return 0;
+}
+
+static void InitOfflineWindow(SDL_ToolkitWindowX11 *window)
+{
+    SDL_zerop(window);
+    window->thai_font = SDL_TOOLKIT_THAI_FONT_X11_CELL;
+    X11_XTextExtents = FixedTextExtents;
+}
+
+static SDL_ListNode *MakeText(SDL_ToolkitWindowX11 *window, const char *text)
+{
+    char *copy = SDL_strdup(text);
+    SDL_ListNode *list;
+
+#ifdef HAVE_FRIBIDI_H
+    list = X11Toolkit_MakeTextElements(window, copy, strlen(copy), NULL);
+#else
+    list = X11Toolkit_MakeTextElements(window, copy, strlen(copy));
+#endif
+    X11Toolkit_ShapeTextElements(window, list);
+    SDL_free(copy);
+    return list;
+}
+
+static const SDL_ToolkitTextElementX11 *FindText(const SDL_ListNode *list, const char *text)
+{
+    const SDL_ToolkitTextElementX11 *element = NULL;
+
+    for (; list && !element; list = list->next) {
+        element = (const SDL_ToolkitTextElementX11 *)list->entry;
+        if (strcmp(element->str, text) != 0) {
+            element = NULL;
+        }
+    }
+    REQUIRE(element != NULL);
+    return element;
+}
+
+static void CheckUnshapedThai(SDL_ToolkitWindowX11 *window)
+{
+    SDL_ListNode *list = MakeText(window, THAI_WORD);
+    const SDL_ToolkitTextElementX11 *element = FindText(list, THAI_WORD);
+
+    CHECK_INT(element->rect.w, 6 * strlen(THAI_WORD));
+    CHECK_INT(element->rect.h, 12);
+    CHECK_INT(element->rect.y, 9);
+    CHECK_INT(element->font_h, 14);
+    X11Toolkit_FreeTextElements(list);
+}
+
+static void thai_without_libthai(void)
+{
+    SDL_ToolkitWindowX11 window;
+
+    REQUIRE(SDL_SetMemoryFunctions(DirtyMalloc, calloc, realloc, free));
+
+    InitOfflineWindow(&window);
+    CheckUnshapedThai(&window);
+
+    /* Fonts that place the marks themselves don't need libthai */
+    window.thai_font = SDL_TOOLKIT_THAI_FONT_X11_OFFSET;
+    CheckUnshapedThai(&window);
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -799,6 +877,7 @@ static const RegressionCase cases[] = {
     { "scale_becomes_fractional", scale_becomes_fractional },
     { "scale_becomes_whole", scale_becomes_whole },
     { "no_font_set", no_font_set },
+    { "thai_without_libthai", thai_without_libthai },
     { NULL, NULL }
 };
 
