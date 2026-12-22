@@ -68,7 +68,6 @@ static bool SetSelectionData(SDL_VideoDevice *_this, Atom selection, SDL_Clipboa
     Display *display = videodata->display;
     Window window;
     SDLX11_ClipboardData *clipboard;
-    bool clipboard_owner = false;
 
     window = GetWindow(_this);
     if (window == None) {
@@ -81,10 +80,8 @@ static bool SetSelectionData(SDL_VideoDevice *_this, Atom selection, SDL_Clipboa
         clipboard = &videodata->clipboard;
     }
 
-    clipboard_owner = X11_XGetSelectionOwner(display, selection) == window;
-
     // If we are canceling our own data we need to clean it up
-    if (clipboard_owner && clipboard->sequence == 0) {
+    if (clipboard->sequence == 0) {
         SDL_free(clipboard->userdata);
     }
 

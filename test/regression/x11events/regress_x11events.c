@@ -584,6 +584,23 @@ static void PeerPaste(Atom selection, const char *target)
     SDL_PumpEvents();
 }
 
+static char *GetPastedText(void)
+{
+    Atom type;
+    int format;
+    unsigned long count, bytes_left;
+    unsigned char *data = NULL;
+    char *text = NULL;
+
+    if (paste_property != None &&
+        X11_XGetWindowProperty(peer, peer_window, paste_property, 0, 1000, False, AnyPropertyType,
+                               &type, &format, &count, &bytes_left, &data) == Success) {
+        text = SDL_strdup((const char *)data);
+        X11_XFree(data);
+    }
+    return text;
+}
+
 static void clipboard_targets_out_of_memory(void)
 {
     int refused = 0;
@@ -672,6 +689,53 @@ static void clipboard_unanswered_after_paste(void)
     SDL_Quit();
 }
 
+#define CHECK_PASTED(expected) CheckText("the text that the peer got", GetPastedText(), expected, __LINE__)
+
+/* The other application copies something, and SDL does too before it looks for events. The last one wins. */
+static void clipboard_set_before_loss_is_noticed(void)
+{
+    const char *type = "UTF8_STRING";
+
+    StartPeer();
+    CreateWindow();
+    CHECK(SDL_SetClipboardText("one"));
+    SDL_PumpEvents();
+    PeerOwnSelection(PeerAtom("CLIPBOARD"));
+    CHECK(SDL_SetClipboardText("two"));
+    SDL_PumpEvents();
+    CHECK_CLIPBOARD("two");
+    PeerPaste(PeerAtom("CLIPBOARD"), type);
+    CHECK_PASTED("two");
+
+    /* This time it isn't taken back */
+    PeerOwnSelection(PeerAtom("CLIPBOARD"));
+    SDL_PumpEvents();
+    CHECK_CLIPBOARD("");
+    SDL_Quit();
+}
+
+static void primary_selection_set_before_loss_is_noticed(void)
+{
+    const char *type = "UTF8_STRING";
+
+    StartPeer();
+    CreateWindow();
+    owner_text = "theirs";
+    CHECK(SDL_SetPrimarySelectionText("one"));
+    SDL_PumpEvents();
+    PeerOwnSelection(XA_PRIMARY);
+    CHECK(SDL_SetPrimarySelectionText("two"));
+    SDL_PumpEvents();
+    CHECK_PRIMARY("two");
+    PeerPaste(XA_PRIMARY, type);
+    CHECK_PASTED("two");
+
+    PeerOwnSelection(XA_PRIMARY);
+    SDL_PumpEvents();
+    CHECK_PRIMARY("theirs");
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -687,6 +751,8 @@ static const RegressionCase cases[] = {
     { "clipboard_targets_out_of_memory", clipboard_targets_out_of_memory },
     { "clipboard_refused_after_paste", clipboard_refused_after_paste },
     { "clipboard_unanswered_after_paste", clipboard_unanswered_after_paste },
+    { "clipboard_set_before_loss_is_noticed", clipboard_set_before_loss_is_noticed },
+    { "primary_selection_set_before_loss_is_noticed", primary_selection_set_before_loss_is_noticed },
     { NULL, NULL }
 };
 

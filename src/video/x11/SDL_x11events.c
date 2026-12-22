@@ -1015,6 +1015,11 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
                xevent->xselection.requestor, xevent->xselection.target);
 #endif
 
+        if (X11_XGetSelectionOwner(display, xevent->xselectionclear.selection) == videodata->clipboard_window) {
+            // This is about older data, the application has set new data since then
+            break;
+        }
+
         if (xevent->xselectionclear.selection == XA_PRIMARY) {
             clipboard = &videodata->primary_selection;
         } else if (XA_CLIPBOARD != None && xevent->xselectionclear.selection == XA_CLIPBOARD) {
