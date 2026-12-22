@@ -1250,6 +1250,38 @@ static void content_scale_from_xsettings(void)
     SDL_Quit();
 }
 
+static void xsettings_added_and_removed_together(void)
+{
+    const XSetting dpi[] = { XFT_DPI(300) };
+    const XSetting before_dpi[] = { { "Gtk/CanChangeAccels", 1 } };
+    const XSetting after_dpi[] = { { "Xft/Hinting", 1 } };
+    const XSetting between[] = { { "Gtk/CanChangeAccels", 1 }, XFT_DPI(200), { "Xft/Hinting", 1 } };
+
+    StartPeer();
+    PublishSettings(dpi, SDL_arraysize(dpi));
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_PumpEvents();
+
+    PublishSettings(before_dpi, SDL_arraysize(before_dpi));
+    SDL_PumpEvents();
+    CHECK_INT(GetScalePercent(), 100);
+    PublishSettings(dpi, SDL_arraysize(dpi));
+    SDL_PumpEvents();
+    CHECK_INT(GetScalePercent(), 300);
+
+    PublishSettings(after_dpi, SDL_arraysize(after_dpi));
+    SDL_PumpEvents();
+    CHECK_INT(GetScalePercent(), 100);
+    PublishSettings(dpi, SDL_arraysize(dpi));
+    SDL_PumpEvents();
+    CHECK_INT(GetScalePercent(), 300);
+
+    PublishSettings(between, SDL_arraysize(between));
+    SDL_PumpEvents();
+    CHECK_INT(GetScalePercent(), 200);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -1279,6 +1311,7 @@ static const RegressionCase cases[] = {
     { "keymap_out_of_memory", keymap_out_of_memory },
     { "move_window_with_child_windows", move_window_with_child_windows },
     { "content_scale_from_xsettings", content_scale_from_xsettings },
+    { "xsettings_added_and_removed_together", xsettings_added_and_removed_together },
     { NULL, NULL }
 };
 
