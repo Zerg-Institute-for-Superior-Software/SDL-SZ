@@ -122,11 +122,14 @@ SDL_AppResult SDL_IterateMainCallbacks(bool pump_events)
     if (iterate_currently_running) {
         return SDL_APP_CONTINUE;
     }
-    iterate_currently_running = true;
 
+    // Some platforms stay in here while the user moves or resizes a window, and iterate from there to keep the app running.
     if (pump_events) {
         SDL_PumpEvents();
     }
+
+    iterate_currently_running = true;
+
     SDL_DispatchMainCallbackEvents();
 
     SDL_AppResult rc = (SDL_AppResult)SDL_GetAtomicInt(&apprc);
