@@ -17,6 +17,8 @@
 
 #include "dbustest.h"
 
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define PORTAL_NAME    "org.freedesktop.portal.Desktop"
@@ -515,6 +517,38 @@ static void portal_save_name(void)
     stop();
 }
 
+/* The session bus is gone when SDL is started again */
+static void portal_bus_ends(void)
+{
+    const char *bus_name = DBUS_SERVICE_DBUS;
+    dbus_uint32_t pid = 0;
+    DBusMessage *call, *reply;
+
+    start();
+    open_and_choose("file:///tmp/1", NULL);
+    CHECK_INT(result.num_files, 1);
+
+    call = dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "GetConnectionUnixProcessID");
+    dbus_message_append_args(call, DBUS_TYPE_STRING, &bus_name, DBUS_TYPE_INVALID);
+    reply = dbus_connection_send_with_reply_and_block(test_dbus->session_conn, call, 10000, NULL);
+    REQUIRE(reply && dbus_message_get_args(reply, NULL, DBUS_TYPE_UINT32, &pid, DBUS_TYPE_INVALID));
+    dbus_message_unref(reply);
+    dbus_message_unref(call);
+    stop();
+    REQUIRE(pid > 1 && waitpid((pid_t)pid, NULL, WNOHANG) == 0); /* it's the child process that StartTestBus() made */
+    REQUIRE(kill((pid_t)pid, SIGTERM) == 0);
+    REQUIRE(waitpid((pid_t)pid, NULL, 0) == (pid_t)pid);
+
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+    SDL_zero(result);
+    SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, NULL, false);
+    CHECK_INT(result.count, 1);
+    CHECK(result.failed);
+    CHECK(SDL_strstr(result.error, "Failed to connect to DBus") != NULL);
+    SDL_Quit();
+}
+
 static void check_driver_unsupported(void)
 {
     const int dialogs = portal_dialogs;
@@ -631,6 +665,7 @@ static const RegressionCase cases[] = {
     { "portal_request_fails", portal_request_fails },
     { "portal_match_rules", portal_match_rules },
     { "portal_save_name", portal_save_name },
+    { "portal_bus_ends", portal_bus_ends },
     { "driver_hint", driver_hint },
     { "zenity_ignored_filter_count", zenity_ignored_filter_count },
     { "zenity_all_files", zenity_all_files },
