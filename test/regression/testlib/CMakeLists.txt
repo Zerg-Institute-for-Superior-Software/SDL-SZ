@@ -17,3 +17,14 @@ add_sdl_regression_test(testlib/memory
         realloc_fails
         realloc_address_reused_by_thread
 )
+
+if(NOT WIN32)
+    # The code for libunwind before version 1.8, with a fake library
+    add_sdl_regression_test(testlib/libunwind
+        SOURCES regress_testlib_libunwind.c
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/fake_unwind"
+        DEFINITIONS HAVE_LIBUNWIND_H=1
+        CASES
+            function_without_symbol
+    )
+endif()

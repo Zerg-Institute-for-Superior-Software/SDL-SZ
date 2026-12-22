@@ -168,6 +168,8 @@ static void SDL_TrackAllocation(void *mem, size_t size)
 #ifdef SDLTEST_UNWIND_NO_PROC_NAME_BY_IP
             if (s_unwind_symbol_names && unw_get_proc_name(&cursor, sym, sizeof(sym), &offset) == 0) {
                 SDL_snprintf(entry->stack_names[stack_index], sizeof(entry->stack_names[stack_index]), "%s+0x%llx", sym, (unsigned long long)offset);
+            } else {
+                SDL_strlcpy(entry->stack_names[stack_index], "???", sizeof(entry->stack_names[stack_index]));
             }
 #endif
             ++stack_index;
