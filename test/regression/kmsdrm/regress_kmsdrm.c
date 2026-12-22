@@ -1213,6 +1213,41 @@ static void cursor_after_vt_switch(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void CheckWindowProperties(SDL_Window *window, bool has_gbm)
+{
+    const SDL_VideoData *viddata = SDL_GetVideoDevice()->internal;
+    const SDL_PropertiesID props = SDL_GetWindowProperties(window);
+
+    CHECK((viddata->gbm_dev != NULL) == has_gbm);
+    CHECK(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_KMSDRM_GBM_DEVICE_POINTER, NULL) == viddata->gbm_dev);
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_KMSDRM_DRM_FD_NUMBER, -2), viddata->drm_fd);
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_KMSDRM_DEVICE_INDEX_NUMBER, -2), 0);
+}
+
+/* SDL_CreateRenderer() makes an OpenGL window of a plain one. The device is opened only then on old kernels. */
+static void reconfigured_window_properties(void)
+{
+    int old_kernel;
+
+    for (old_kernel = 0; old_kernel <= 1; ++old_kernel) {
+        SDL_Window *window;
+
+        fakekms.cannot_drop_master = (old_kernel != 0);
+        Init(SWAP_DOUBLE_BUFFERED);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        CheckWindowProperties(window, true);
+        SDL_DestroyWindow(window);
+
+        window = CreateWindow(0);
+        CheckWindowProperties(window, false);
+        CHECK(SDL_ReconfigureWindow(window, SDL_WINDOW_OPENGL));
+        CheckWindowProperties(window, true);
+        SDL_DestroyWindow(window);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1238,6 +1273,7 @@ int main(int argc, char *argv[])
         { "windows_of_different_sizes", windows_of_different_sizes },
         { "cursor_hot_spot", cursor_hot_spot },
         { "cursor_after_vt_switch", cursor_after_vt_switch },
+        { "reconfigured_window_properties", reconfigured_window_properties },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

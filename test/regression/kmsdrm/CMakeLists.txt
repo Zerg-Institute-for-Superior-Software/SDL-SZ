@@ -30,6 +30,7 @@ add_sdl_regression_test(kmsdrm
         windows_of_different_sizes
         cursor_hot_spot
         cursor_after_vt_switch
+        reconfigured_window_properties
 )
 
 # Don't show warnings about the headers of the libraries.
