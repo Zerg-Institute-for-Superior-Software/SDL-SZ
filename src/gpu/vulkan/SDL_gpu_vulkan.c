@@ -3253,6 +3253,8 @@ static void VULKAN_INTERNAL_RemoveFramebuffersContainingView(
     CheckOneFramebufferForRemovalData data;
     data.view = view;
 
+    // Removing a framebuffer takes disposeLock, and some callers hold it already, so it always has to be the first one
+    SDL_LockMutex(renderer->disposeLock);
     SDL_LockMutex(renderer->framebufferFetchLock);
 
     do {
@@ -3265,6 +3267,7 @@ static void VULKAN_INTERNAL_RemoveFramebuffersContainingView(
     } while (data.keysToRemoveCount == SDL_arraysize(data.keysToRemove));
 
     SDL_UnlockMutex(renderer->framebufferFetchLock);
+    SDL_UnlockMutex(renderer->disposeLock);
 }
 
 static void VULKAN_INTERNAL_DestroyTexture(

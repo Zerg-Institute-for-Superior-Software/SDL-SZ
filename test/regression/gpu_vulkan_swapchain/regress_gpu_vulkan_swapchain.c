@@ -1,0 +1,182 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Windows, swapchains and the submission of command buffers in the Vulkan GPU driver */
+#include "SDL_internal.h"
+
+#include "regression.h"
+
+#include "fake_swapchain.h"
+
+typedef enum FrameResult
+{
+    FRAME_FAILED,  /* no swapchain texture because of an error */
+    FRAME_SKIPPED, /* no swapchain texture, but that isn't an error */
+    FRAME_PRESENTED
+} FrameResult;
+
+static SDL_GPUDevice *CreateDevice(void)
+{
+    SDL_GPUDevice *device;
+
+    FakeSwapchain_Init();
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    return device;
+}
+
+static SDL_Window *CreateClaimedWindow(SDL_GPUDevice *device)
+{
+    SDL_Window *window = SDL_CreateWindow("regression", 64, 64, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    return window;
+}
+
+/* Clears a window */
+static FrameResult PresentFrame(SDL_GPUDevice *device, SDL_Window *window)
+{
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    const int num_presents = fake_queue.num_presents;
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *render_pass;
+    bool acquired;
+
+    REQUIRE(command_buffer != NULL);
+    SDL_zero(target);
+    acquired = SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &target.texture, NULL, NULL);
+    if (target.texture) {
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        render_pass = SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL);
+        REQUIRE(render_pass != NULL);
+        SDL_EndGPURenderPass(render_pass);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    CHECK_INT(fake_queue.num_presents - num_presents, target.texture ? 1 : 0);
+    if (!acquired) {
+        CHECK(target.texture == NULL);
+        return FRAME_FAILED;
+    }
+    return target.texture ? FRAME_PRESENTED : FRAME_SKIPPED;
+}
+
+static struct
+{
+    SDL_ThreadID window_thread;
+    SDL_Semaphore *cleanup_can_start;
+    SDL_Semaphore *cleanup_has_started;
+    SDL_Semaphore *finished;
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *textures[2];
+    int num_cleanups;
+    int num_recreations;
+} threads;
+
+/* Lets the cleanup start when one of two swapchain images is gone, and then lets the window thread go on
+   when one of two textures is gone */
+static void InterleaveThreads(void)
+{
+    if (SDL_GetCurrentThreadID() == threads.window_thread) {
+        if (threads.num_recreations++ == 0) {
+            SDL_SignalSemaphore(threads.cleanup_can_start);
+            SDL_WaitSemaphore(threads.cleanup_has_started);
+        }
+    } else {
+        if (threads.num_cleanups++ == 0) {
+            SDL_SignalSemaphore(threads.cleanup_has_started);
+            SDL_Delay(200);
+        }
+    }
+}
+
+static int SDLCALL CleanupThread(void *data)
+{
+    SDL_WaitSemaphore(threads.cleanup_can_start);
+    SDL_ReleaseGPUTexture(threads.device, threads.textures[0]);
+    SDL_ReleaseGPUTexture(threads.device, threads.textures[1]);
+    CHECK(SDL_WaitForGPUIdle(threads.device));
+    return 0;
+}
+
+static int SDLCALL WatchdogThread(void *data)
+{
+    const bool threads_finished = SDL_WaitSemaphoreTimeout(threads.finished, 10000);
+    REQUIRE(threads_finished);
+    return 0;
+}
+
+/* A window can get a new swapchain while another thread waits for its command buffers */
+static void recreation_during_cleanup(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_GPUTextureCreateInfo info;
+    SDL_Thread *cleanup, *watchdog;
+    int i;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    for (i = 0; i < SDL_arraysize(threads.textures); ++i) {
+        threads.textures[i] = SDL_CreateGPUTexture(device, &info);
+        REQUIRE(threads.textures[i] != NULL);
+    }
+
+    /* Every image of the swapchain gets a framebuffer */
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_FRAMEBUFFER), 2);
+
+    threads.device = device;
+    threads.window_thread = SDL_GetCurrentThreadID();
+    threads.cleanup_can_start = SDL_CreateSemaphore(0);
+    threads.cleanup_has_started = SDL_CreateSemaphore(0);
+    threads.finished = SDL_CreateSemaphore(0);
+    cleanup = SDL_CreateThread(CleanupThread, "cleanup", NULL);
+    watchdog = SDL_CreateThread(WatchdogThread, "watchdog", NULL);
+    REQUIRE(cleanup != NULL && watchdog != NULL);
+
+    fake_queue.after_view_is_destroyed = InterleaveThreads;
+    CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC));
+    SDL_WaitThread(cleanup, NULL);
+    fake_queue.after_view_is_destroyed = NULL;
+    SDL_SignalSemaphore(threads.finished);
+    SDL_WaitThread(watchdog, NULL);
+    CHECK_INT(threads.num_recreations, 2);
+    CHECK_INT(threads.num_cleanups, 2);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+
+    SDL_DestroySemaphore(threads.cleanup_can_start);
+    SDL_DestroySemaphore(threads.cleanup_has_started);
+    SDL_DestroySemaphore(threads.finished);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "recreation_during_cleanup", recreation_during_cleanup },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
