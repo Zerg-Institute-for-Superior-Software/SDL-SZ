@@ -629,6 +629,36 @@ static void unknown_conversion(void)
     }
 }
 
+static void bracket_in_set(void)
+{
+    char first[16], second[16];
+
+    memset(first, '~', sizeof(first));
+    memset(second, '~', sizeof(second));
+
+    /* A ']' at the start is a member of the set */
+    CHECK_INT(scan("]]x", "%15[]]", first), 1);
+    CHECK_STRING(first, "]]");
+    CHECK_INT(scan("a]b", "%[]a]%[b]", first, second), 2);
+    CHECK_STRING(first, "a]");
+    CHECK_STRING(second, "b");
+    CHECK_INT(scan("ab]c", "%[^]]%[]c]", first, second), 2);
+    CHECK_STRING(first, "ab");
+    CHECK_STRING(second, "]c");
+    CHECK_INT(scan("[name]=5", "[%[^]=]%*[]=]%[0-9]", first, second), 2);
+    CHECK_STRING(first, "name");
+    CHECK_STRING(second, "5");
+
+    /* It ends the set everywhere else */
+    CHECK_INT(scan("ab]c", "%[ab]]%[c]", first, second), 2);
+    CHECK_STRING(first, "ab");
+    CHECK_STRING(second, "c");
+    CHECK_INT(scan("xy]c", "%[^a]", first), 1);
+    CHECK_STRING(first, "xy]c");
+    CHECK_INT(scan("a^b", "%[a^]", first), 1);
+    CHECK_STRING(first, "a^");
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -642,6 +672,7 @@ static const RegressionCase cases[] = {
     { "float_and_pointer_width", float_and_pointer_width },
     { "white_space_in_format", white_space_in_format },
     { "unknown_conversion", unknown_conversion },
+    { "bracket_in_set", bracket_in_set },
     { NULL, NULL }
 };
 

@@ -13,4 +13,5 @@ add_sdl_regression_test(string_scan
         float_and_pointer_width
         white_space_in_format
         unknown_conversion
+        bracket_in_set
 )

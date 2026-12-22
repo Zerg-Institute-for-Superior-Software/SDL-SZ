@@ -1927,7 +1927,13 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     break;
                 case '[':
                 {
-                    const char *set = fmt + 1;
+                    const char *set = ++fmt;
+                    if (*fmt == '^') {
+                        ++fmt;
+                    }
+                    if (*fmt == ']') {
+                        ++fmt; // it's a member of the set here
+                    }
                     while (*fmt && *fmt != ']') {
                         ++fmt;
                     }
