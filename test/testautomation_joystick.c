@@ -812,6 +812,39 @@ static int SDLCALL joystick_testReloadMappingsWithDefaultMapping(void *arg)
 #endif
 }
 
+/**
+ * Elements of a mapping can have up to 127 characters.
+ */
+static int SDLCALL joystick_testMappingLongElement(void *arg)
+{
+    int length;
+
+    for (length = 126; length <= 129; ++length) {
+        const bool valid = (length <= 127);
+        SDL_JoystickID device_id = 0;
+        SDL_Gamepad *gamepad;
+        char mapping[256];
+        size_t start;
+        bool has_button;
+
+        /* The number has leading zeros: a:b000[...]0001 */
+        SDL_strlcpy(mapping, "*,Long element,a:b", sizeof(mapping));
+        start = SDL_strlen(mapping);
+        SDL_memset(&mapping[start], '0', length - 2);
+        SDL_strlcpy(&mapping[start + length - 2], "1,", sizeof(mapping) - (start + length - 2));
+
+        gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678, mapping, &device_id);
+        SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with an element of %d characters in the mapping", length);
+        if (gamepad) {
+            has_button = SDL_GamepadHasButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
+            SDLTest_AssertCheck(has_button == valid, "Button \"a\" with an element of %d characters is %s (expected %s)", length, has_button ? "bound" : "ignored", valid ? "bound" : "ignored");
+        }
+        CloseVirtualGamepad(gamepad, device_id);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -843,6 +876,9 @@ static const SDLTest_TestCaseReference joystickTestChangeMappingOfUnpluggedGamep
 static const SDLTest_TestCaseReference joystickTestReloadMappingsWithDefaultMapping = {
     joystick_testReloadMappingsWithDefaultMapping, "joystick_testReloadMappingsWithDefaultMapping", "Test resetting the mappings after adding a default mapping", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestMappingLongElement = {
+    joystick_testMappingLongElement, "joystick_testMappingLongElement", "Test mappings with elements that are too long", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -855,6 +891,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestReloadMappingsWithOpenGamepad,
     &joystickTestChangeMappingOfUnpluggedGamepad,
     &joystickTestReloadMappingsWithDefaultMapping,
+    &joystickTestMappingLongElement,
     NULL
 };
 

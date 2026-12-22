@@ -2085,14 +2085,14 @@ static bool SDL_PrivateParseGamepadConfigString(SDL_Gamepad *gamepad, const char
             SDL_zeroa(szJoystickButton);
 
         } else if (bGameButton) {
-            if (i >= sizeof(szGameButton)) {
+            if (i >= sizeof(szGameButton) - 1) {
                 szGameButton[sizeof(szGameButton) - 1] = '\0';
                 return SDL_SetError("Button name too large: %s", szGameButton);
             }
             szGameButton[i] = *pchPos;
             i++;
         } else {
-            if (i >= sizeof(szJoystickButton)) {
+            if (i >= sizeof(szJoystickButton) - 1) {
                 szJoystickButton[sizeof(szJoystickButton) - 1] = '\0';
                 return SDL_SetError("Joystick button name too large: %s", szJoystickButton);
             }
