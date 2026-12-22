@@ -156,6 +156,10 @@ void SDL_SYS_HapticClose(SDL_Haptic *haptic)
 {
     ((SDL_hapticlist_item *)haptic->hwdata)->haptic = NULL;
     haptic->hwdata = NULL;
+
+    SDL_free(haptic->effects);
+    haptic->effects = NULL;
+    haptic->neffects = 0;
 }
 
 void SDL_SYS_HapticQuit(void)

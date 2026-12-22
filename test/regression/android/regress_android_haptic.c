@@ -98,7 +98,68 @@ static void test_stop_all_effects(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int num_blocks;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    ++num_blocks;
+    return original_malloc(size);
+}
+
+static void *SDLCALL counting_calloc(size_t nmemb, size_t size)
+{
+    ++num_blocks;
+    return original_calloc(nmemb, size);
+}
+
+static void *SDLCALL counting_realloc(void *mem, size_t size)
+{
+    if (!mem) {
+        ++num_blocks;
+    }
+    return original_realloc(mem, size);
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    if (mem) {
+        --num_blocks;
+    }
+    original_free(mem);
+}
+
+static void test_close_frees_memory(void)
+{
+    SDL_Haptic *haptic;
+    int blocks_before = 0;
+    int i;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+    REQUIRE(SDL_Init(SDL_INIT_HAPTIC));
+
+    /* The first round is only for what SDL allocates once */
+    for (i = 0; i < 4; ++i) {
+        haptic = open_vibrator();
+        REQUIRE(haptic != NULL);
+        CHECK_INT(create_effect(haptic, 100), 0);
+        SDL_CloseHaptic(haptic);
+        if (i == 0) {
+            blocks_before = num_blocks;
+        }
+    }
+    CHECK_INT(num_blocks, blocks_before);
+
+    SDL_Quit();
+    REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+}
+
 static const RegressionCase cases[] = {
+    { "close_frees_memory", test_close_frees_memory },
     { "stop_all_effects", test_stop_all_effects },
     { NULL, NULL }
 };

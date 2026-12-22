@@ -22,6 +22,7 @@ if(SDL_HAPTIC)
     add_android_regression_test(haptic
         SOURCES regress_android_haptic.c
         CASES
+            close_frees_memory
             stop_all_effects
     )
 endif()
