@@ -3801,6 +3801,112 @@ static int SDLCALL render_testLockMJPGTexture(void *arg)
 }
 
 /**
+ * Tests that pixels in the colorspace of a texture give the same color, no matter how they are written
+ */
+static int SDLCALL render_testLockTextureColorspace(void *arg)
+{
+    /* The software renderer doesn't support these formats, so the pixels are converted */
+    const struct {
+        SDL_PixelFormat format;
+        SDL_Colorspace colorspace;
+        float value;
+    } tests[] = {
+        /* The same gray in each colorspace, 0x80 in sRGB */
+        { SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_COLORSPACE_SRGB, 0.501961f },
+        { SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_COLORSPACE_SRGB_LINEAR, 0.215861f },
+        { SDL_PIXELFORMAT_XRGB2101010, SDL_COLORSPACE_SRGB, 0.501961f },
+    };
+    const char *methods[] = { "SDL_UpdateTexture()", "SDL_LockTexture()", "SDL_LockTextureToSurface()", "a blit to the locked surface" };
+    SDL_Renderer *software;
+    SDL_Surface *surface, *gray;
+    int i, j;
+
+    software = createSurfaceRenderer(1, 1, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    gray = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(gray != NULL, "Create gray surface");
+    if (!gray) {
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_WriteSurfacePixel, (gray, 0, 0, 0x80, 0x80, 0x80, 0xFF))
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const float value = tests[i].value;
+        const float pixel_float[4] = { value, value, value, 1.0f };
+        const Uint32 value10 = (Uint32)SDL_lroundf(value * 1023.0f);
+        const Uint32 pixel10 = (value10 << 20) | (value10 << 10) | value10;
+        const void *pixel = (tests[i].format == SDL_PIXELFORMAT_XRGB2101010) ? (const void *)&pixel10 : (const void *)pixel_float;
+        const size_t size = SDL_BYTESPERPIXEL(tests[i].format);
+        SDL_PropertiesID props;
+
+        for (j = 0; j < SDL_arraysize(methods); ++j) {
+            SDL_Texture *texture;
+            SDL_Surface *locked = NULL;
+            void *pixels = NULL;
+            int pitch = 0;
+            Uint8 r = 0, g = 0, b = 0, a = 0;
+
+            props = SDL_CreateProperties();
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, tests[i].format);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 1);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 1);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, tests[i].colorspace);
+            texture = SDL_CreateTextureWithProperties(software, props);
+            SDL_DestroyProperties(props);
+            SDLTest_AssertCheck(texture != NULL, "Create %s texture", SDL_GetPixelFormatName(tests[i].format));
+            if (!texture) {
+                continue;
+            }
+
+            switch (j) {
+            case 0:
+                CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixel, (int)size))
+                break;
+            case 1:
+                CHECK_FUNC(SDL_LockTexture, (texture, NULL, &pixels, &pitch))
+                if (pixels) {
+                    SDL_memcpy(pixels, pixel, size);
+                }
+                SDL_UnlockTexture(texture);
+                break;
+            default:
+                CHECK_FUNC(SDL_LockTextureToSurface, (texture, NULL, &locked))
+                if (locked) {
+                    const SDL_Colorspace colorspace = SDL_GetSurfaceColorspace(locked);
+                    SDLTest_AssertCheck(colorspace == tests[i].colorspace, "Colorspace of the locked surface, expected: 0x%x, got: 0x%x", (unsigned int)tests[i].colorspace, (unsigned int)colorspace);
+                    if (j == 2) {
+                        SDL_memcpy(locked->pixels, pixel, size);
+                    } else {
+                        CHECK_FUNC(SDL_BlitSurface, (gray, NULL, locked, NULL))
+                    }
+                }
+                SDL_UnlockTexture(texture);
+                break;
+            }
+
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, NULL))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 0, 0, &r, &g, &b, &a))
+            SDLTest_AssertCheck(SDL_abs(r - 0x80) <= 1 && r == g && r == b,
+                                "Color of a %s texture with colorspace 0x%x written with %s, expected: 80 80 80, got: %.2x %.2x %.2x",
+                                SDL_GetPixelFormatName(tests[i].format), (unsigned int)tests[i].colorspace, methods[j], r, g, b);
+            SDL_DestroyTexture(texture);
+        }
+    }
+    SDL_DestroySurface(gray);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4005,6 +4111,10 @@ static const SDLTest_TestCaseReference renderTestLockMJPGTexture = {
     render_testLockMJPGTexture, "render_testLockMJPGTexture", "Tests locking MJPG textures", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestLockTextureColorspace = {
+    render_testLockTextureColorspace, "render_testLockTextureColorspace", "Tests writing the pixels of locked textures that have a colorspace", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4048,6 +4158,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUpdatePackedYUVTextureParts,
     &renderTestLockYUVTexture,
     &renderTestLockMJPGTexture,
+    &renderTestLockTextureColorspace,
     &renderTestSoftware,
     NULL
 };

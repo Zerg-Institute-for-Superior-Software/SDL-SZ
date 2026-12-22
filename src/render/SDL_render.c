@@ -2878,6 +2878,10 @@ bool SDL_LockTextureToSurface(SDL_Texture *texture, const SDL_Rect *rect, SDL_Su
         SDL_UnlockTexture(texture);
         return false;
     }
+    if (texture->native && !texture->palette_surface) {
+        // The pixels are converted from this colorspace when the texture is unlocked
+        SDL_SetSurfaceColorspace(texture->locked_surface, texture->colorspace);
+    }
     if (texture->public_palette) {
         SDL_SetSurfacePalette(texture->locked_surface, texture->public_palette);
     }
@@ -2927,9 +2931,9 @@ static void SDL_UnlockTextureNative(SDL_Texture *texture)
     if (!SDL_LockTexture(native, rect, &native_pixels, &native_pitch)) {
         return;
     }
-    SDL_ConvertPixels(rect->w, rect->h,
-                      texture->format, pixels, pitch,
-                      native->format, native_pixels, native_pitch);
+    SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
+                                   texture->format, texture->colorspace, 0, pixels, pitch,
+                                   native->format, native->colorspace, 0, native_pixels, native_pitch);
     SDL_UnlockTexture(native);
 }
 
