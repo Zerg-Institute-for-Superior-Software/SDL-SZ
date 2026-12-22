@@ -1138,6 +1138,9 @@ typedef struct WebGPUGraphicsPipeline
 
     SDL_GPUGraphicsPipelineCreateInfo createInfo;
 
+    // Strips can only be drawn with this type of indices. Undefined for other primitives.
+    WGPUIndexFormat stripIndexFormat;
+
     // The kinds of bindings that the pipeline was created for. It is created again if they change.
     Uint32 currentPipelineHash;
     bool hasBeenCreated;
@@ -2301,6 +2304,15 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(WebG
     hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, (void *)&entriesVert, sizeof(WebGPUBindGroupLayoutEntryType) * 64);
     hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, (void *)&entriesFrag, sizeof(WebGPUBindGroupLayoutEntryType) * 64);
 
+    // Any pipeline works if there are no indices.
+    WGPUIndexFormat stripIndexFormat = cmdBuf->boundGraphicsPipeline->stripIndexFormat;
+    if (cmdBuf->vertexStageBinds.boundIndexBuffer.buffer &&
+        (cmdBuf->boundGraphicsPipeline->createInfo.primitive_type == SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP ||
+         cmdBuf->boundGraphicsPipeline->createInfo.primitive_type == SDL_GPU_PRIMITIVETYPE_LINESTRIP)) {
+        stripIndexFormat = cmdBuf->vertexStageBinds.indexFormat;
+    }
+    hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, (void *)&stripIndexFormat, sizeof(stripIndexFormat));
+
     if (cmdBuf->boundGraphicsPipeline->currentPipelineHash == hash && hash != 0xAAAA1BEE) {
         goto finish;
     }
@@ -2329,6 +2341,7 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(WebG
     cmdBuf->boundGraphicsPipeline->fragmentBindGroupLayouts.samplerStorageBindGroupLayout = wgpuDeviceCreateBindGroupLayout(cmdBuf->device, &samplerLayoutFragDesc);
     cmdBuf->boundGraphicsPipeline->fragmentBindGroupLayouts.uniformBindGroupLayout = cmdBuf->renderer->uniformBufferBindGroupLayouts[1]; // frg
 
+    cmdBuf->boundGraphicsPipeline->stripIndexFormat = stripIndexFormat;
     cmdBuf->boundGraphicsPipeline->currentPipelineHash = hash;
 
     goto finish;
@@ -3840,7 +3853,7 @@ static void WEBGPU_INTERNAL_EnsureGraphicsPipelineExists(WebGPURenderer *rendere
     WGPUPrimitiveState primitiveState = {
         .cullMode = SDLToWebGPU_CullMode[pipeline->createInfo.rasterizer_state.cull_mode],
         .frontFace = SDLToWebGPU_FrontFace[pipeline->createInfo.rasterizer_state.front_face],
-        .stripIndexFormat = (pipeline->createInfo.primitive_type == SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP) ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Undefined,
+        .stripIndexFormat = pipeline->stripIndexFormat,
         .topology = SDLToWebGPU_PrimitiveType[pipeline->createInfo.primitive_type],
         .unclippedDepth = !pipeline->createInfo.rasterizer_state.enable_depth_clip,
         .nextInChain = NULL,
@@ -5177,11 +5190,16 @@ static void WEBGPU_BindVertexBuffers(SDL_GPUCommandBuffer *renderPass, Uint32 fi
 static void WEBGPU_BindIndexBuffer(SDL_GPUCommandBuffer *renderPass, const SDL_GPUBufferBinding *binding, SDL_GPUIndexElementSize elementSize)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)renderPass;
+    WGPUIndexFormat indexFormat = SDLToWebGPU_IndexFormat[elementSize];
+
+    if (!cmdBuf->vertexStageBinds.boundIndexBuffer.buffer || cmdBuf->vertexStageBinds.indexFormat != indexFormat) {
+        cmdBuf->hasBoundGraphicsPipeline = false; // It can depend on the type of the indices.
+    }
 
     cmdBuf->vertexStageBinds.boundIndexBuffer.buffer = ((WebGPUBufferContainer *)binding->buffer)->activeBuffer;
     cmdBuf->vertexStageBinds.boundIndexBuffer.offset = binding->offset;
 
-    cmdBuf->vertexStageBinds.indexFormat = SDLToWebGPU_IndexFormat[elementSize];
+    cmdBuf->vertexStageBinds.indexFormat = indexFormat;
     cmdBuf->vertexStageBinds.shouldBindIndexBuffer = true;
 
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)binding->buffer)->activeBuffer);

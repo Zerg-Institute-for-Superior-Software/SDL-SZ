@@ -1371,6 +1371,11 @@ void wgpuPipelineLayoutRelease(WGPUPipelineLayout layout)
     FakeRelease(layout, FAKE_PIPELINE_LAYOUT);
 }
 
+static bool FakeIsStrip(WGPURenderPipeline pipeline)
+{
+    return pipeline->primitive.topology == WGPUPrimitiveTopology_TriangleStrip || pipeline->primitive.topology == WGPUPrimitiveTopology_LineStrip;
+}
+
 WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice device, const WGPURenderPipelineDescriptor *descriptor)
 {
     WGPURenderPipeline pipeline = (WGPURenderPipeline)FakeCreate(FAKE_RENDER_PIPELINE, sizeof(*pipeline));
@@ -1383,6 +1388,7 @@ WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice device, const WGPUR
     FakeKeep(pipeline, descriptor->vertex.module);
     pipeline->layout = descriptor->layout;
     pipeline->primitive = descriptor->primitive;
+    FakeCheck(FakeIsStrip(pipeline) || descriptor->primitive.stripIndexFormat == WGPUIndexFormat_Undefined, "only strips have an index format");
     pipeline->sample_count = descriptor->multisample.count;
     pipeline->num_vertex_buffers = descriptor->vertex.bufferCount;
     if (descriptor->depthStencil) {
@@ -1988,6 +1994,15 @@ static void FakeUseIndirect(FakePass *pass, WGPUBuffer buffer, uint64_t offset, 
     pass->state.indirect_buffer = buffer;
 }
 
+/* The common part of indexed draws */
+static void FakeCheckIndices(const FakeDraw *state)
+{
+    WGPURenderPipeline pipeline = state->render_pipeline;
+
+    FakeCheck(state->index_buffer != NULL, "indexed draw without an index buffer");
+    FakeCheck(!pipeline || !FakeIsStrip(pipeline) || pipeline->primitive.stripIndexFormat == state->index_format, "the pipeline is for strips with another index format");
+}
+
 void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder encoder, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance)
 {
     (void)num_vertices;
@@ -2010,7 +2025,8 @@ void wgpuRenderPassEncoderDrawIndexed(WGPURenderPassEncoder encoder, uint32_t nu
     (void)num_instances;
     (void)base_vertex;
     (void)first_instance;
-    if (FakeCheck(state->index_buffer != NULL, "indexed draw without an index buffer")) {
+    FakeCheckIndices(state);
+    if (state->index_buffer) {
         const uint64_t max_indices = state->index_size / (state->index_format == WGPUIndexFormat_Uint16 ? 2 : 4);
         FakeCheck((uint64_t)first_index + num_indices <= max_indices, "indices %u + %u are outside of an index buffer with %u", (unsigned int)first_index, (unsigned int)num_indices, (unsigned int)max_indices);
     }
@@ -2019,7 +2035,7 @@ void wgpuRenderPassEncoderDrawIndexed(WGPURenderPassEncoder encoder, uint32_t nu
 
 void wgpuRenderPassEncoderDrawIndexedIndirect(WGPURenderPassEncoder encoder, WGPUBuffer buffer, uint64_t offset)
 {
-    FakeCheck(encoder->pass.state.index_buffer != NULL, "indexed draw without an index buffer");
+    FakeCheckIndices(&encoder->pass.state);
     FakeUseIndirect(&encoder->pass, buffer, offset, 20);
     FakeDrawCommon(encoder);
 }

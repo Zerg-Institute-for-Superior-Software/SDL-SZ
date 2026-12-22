@@ -3091,6 +3091,87 @@ static void depth_bias_lines(void)
     DestroyDevice(device);
 }
 
+/* Strips can be drawn with both types of indices, and without them */
+static void TestStripIndices(SDL_GPUPrimitiveType primitive_type)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUBuffer *indirect_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDIRECT, 20);
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUColorTargetDescription target_info;
+    SDL_GPUShaderCreateInfo2 shader_info;
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUTextureSamplerBinding sampler;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUBufferBinding binding;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass;
+    int i;
+
+    SDL_zero(target_info);
+    target_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(info);
+    info.primitive_type = primitive_type;
+    info.target_info.color_target_descriptions = &target_info;
+    info.target_info.num_color_targets = 1;
+    SDL_zero(shader_info);
+    shader_info.num_samplers = 1;
+    pipeline = CreatePipelineFromInfo(device, &info, NULL, &shader_info);
+    SDL_zero(sampler_info);
+    sampler.sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(sampler.sampler != NULL);
+    sampler.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
+    SDL_zero(binding);
+    binding.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDEX, 32);
+
+    pass = BeginRenderPass(cmd, target);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_BindGPUFragmentSamplers(pass, 0, &sampler, 1);
+    SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
+    SDL_BindGPUIndexBuffer(pass, &binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    SDL_DrawGPUIndexedPrimitives(pass, 4, 1, 0, 0, 0);
+    SDL_DrawGPUIndexedPrimitivesIndirect(pass, indirect_buffer, 0, 1);
+    SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
+    SDL_BindGPUIndexBuffer(pass, &binding, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    SDL_DrawGPUIndexedPrimitives(pass, 4, 1, 0, 0, 0);
+    SDL_BindGPUIndexBuffer(pass, &binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    SDL_DrawGPUIndexedPrimitives(pass, 4, 1, 0, 0, 0);
+    SDL_EndGPURenderPass(pass);
+
+    /* The first draw of another pass has no index buffer, so the pipeline doesn't have to change for it */
+    pass = BeginRenderPass(cmd, target);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_BindGPUFragmentSamplers(pass, 0, &sampler, 1);
+    SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
+    SDL_BindGPUIndexBuffer(pass, &binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    SDL_DrawGPUIndexedPrimitives(pass, 4, 1, 0, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    CHECK_INT(fake.num_draws, 8);
+    for (i = 1; i < 4; ++i) {
+        CHECK(fake.draws[i].render_pipeline == fake.draws[1].render_pipeline);
+    }
+    for (i = 5; i < 8; ++i) {
+        CHECK(fake.draws[i].render_pipeline == fake.draws[5].render_pipeline);
+    }
+
+    SDL_ReleaseGPUTexture(device, sampler.texture);
+    SDL_ReleaseGPUSampler(device, sampler.sampler);
+    SDL_ReleaseGPUBuffer(device, binding.buffer);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUBuffer(device, indirect_buffer);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
+static void strip_indices(void)
+{
+    TestStripIndices(SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP);
+    TestStripIndices(SDL_GPU_PRIMITIVETYPE_LINESTRIP);
+    TestStripIndices(SDL_GPU_PRIMITIVETYPE_TRIANGLELIST);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3155,6 +3236,7 @@ static const RegressionCase cases[] = {
     { "swapchain_target_cycle", swapchain_target_cycle },
     { "supported_formats", supported_formats },
     { "depth_bias_lines", depth_bias_lines },
+    { "strip_indices", strip_indices },
     { NULL, NULL }
 };
 
