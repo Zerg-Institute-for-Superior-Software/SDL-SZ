@@ -1615,6 +1615,35 @@ static void removed_device_descriptors(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* There is no fence that was used before, and such a device can't create a new one. */
+static void removed_device_submission(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *frame;
+    Uint32 available;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    frame = DrawFrame(device, window, 64, 48);
+    available = test_renderer->availableCommandBufferCount;
+    REQUIRE(test_renderer->availableFenceCount == 0);
+    RemoveDevice();
+
+    SDL_ClearError();
+    CHECK(!SDL_SubmitGPUCommandBuffer(frame));
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(test_renderer->availableCommandBufferCount, available + 1);
+    CHECK_INT(D3D12_INTERNAL_FetchWindowData(window)->acquiredTextureCount, 0);
+    CHECK(SDL_SubmitGPUCommandBufferAndAcquireFence(AcquireCommandBuffer(device)) == NULL);
+    CHECK_INT(test_renderer->availableCommandBufferCount, available + 1);
+
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1640,6 +1669,7 @@ static const RegressionCase cases[] = {
     { "large_uniform_data", large_uniform_data },
     { "removed_device_fence", removed_device_fence },
     { "removed_device_descriptors", removed_device_descriptors },
+    { "removed_device_submission", removed_device_submission },
     { NULL, NULL }
 };
 

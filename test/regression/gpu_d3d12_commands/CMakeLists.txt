@@ -29,4 +29,5 @@ add_sdl_regression_test(gpu_d3d12_commands
         large_uniform_data
         removed_device_fence
         removed_device_descriptors
+        removed_device_submission
 )

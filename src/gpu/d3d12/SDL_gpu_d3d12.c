@@ -9270,15 +9270,10 @@ static bool D3D12_INTERNAL_CleanCommandBuffer(
     return true;
 }
 
-// Gives back everything that a command buffer uses if its command list couldn't be closed
-static bool D3D12_INTERNAL_CleanInvalidCommandBuffer(
-    D3D12Renderer *renderer,
+// Gives back the swapchain textures of a command buffer that won't be submitted
+static void D3D12_INTERNAL_ReleasePresentTextures(
     D3D12CommandBuffer *commandBuffer)
 {
-    ID3D12GraphicsCommandList *commandList;
-    HRESULT res;
-
-    // The swapchain textures won't be presented
     for (Uint32 i = 0; i < commandBuffer->presentDataCount; i += 1) {
         D3D12WindowData *windowData = commandBuffer->presentDatas[i].windowData;
 
@@ -9288,6 +9283,17 @@ static bool D3D12_INTERNAL_CleanInvalidCommandBuffer(
         windowData->acquiredTextureCount -= 1;
     }
     commandBuffer->presentDataCount = 0;
+}
+
+// Gives back everything that a command buffer uses if its command list couldn't be closed
+static bool D3D12_INTERNAL_CleanInvalidCommandBuffer(
+    D3D12Renderer *renderer,
+    D3D12CommandBuffer *commandBuffer)
+{
+    ID3D12GraphicsCommandList *commandList;
+    HRESULT res;
+
+    D3D12_INTERNAL_ReleasePresentTextures(commandBuffer);
 
     // The command list can't be reset after an error, so replace it
     res = ID3D12Device_CreateCommandList(
@@ -9370,6 +9376,16 @@ static bool D3D12_INTERNAL_Submit(
         CHECK_D3D12_ERROR_AND_RETURN("Failed to close command list!", false);
     }
 
+    // Acquire a fence and set it to the in-flight fence. This is done first
+    // because the command buffer can't be given back once it is executed.
+    d3d12CommandBuffer->inFlightFence = D3D12_INTERNAL_AcquireFence(renderer);
+    if (!d3d12CommandBuffer->inFlightFence) {
+        D3D12_INTERNAL_ReleasePresentTextures(d3d12CommandBuffer);
+        D3D12_INTERNAL_CleanCommandBuffer(renderer, d3d12CommandBuffer, true);
+        SDL_UnlockMutex(renderer->submitLock);
+        return false;
+    }
+
     res = ID3D12GraphicsCommandList_QueryInterface(
         d3d12CommandBuffer->graphicsCommandList,
         D3D_GUID(D3D_IID_ID3D12CommandList),
@@ -9386,13 +9402,6 @@ static bool D3D12_INTERNAL_Submit(
         commandLists);
 
     ID3D12CommandList_Release(commandLists[0]);
-
-    // Acquire a fence and set it to the in-flight fence
-    d3d12CommandBuffer->inFlightFence = D3D12_INTERNAL_AcquireFence(renderer);
-    if (!d3d12CommandBuffer->inFlightFence) {
-        SDL_UnlockMutex(renderer->submitLock);
-        return false;
-    }
 
     // Mark that a fence should be signaled after command list execution
     res = ID3D12CommandQueue_Signal(
