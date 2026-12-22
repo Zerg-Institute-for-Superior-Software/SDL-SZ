@@ -14,6 +14,7 @@
 
 #include "SDL_internal.h"
 
+#include "../../testautomation_memory.h"
 #include "regression.h"
 
 #define TEST_ROOT "regress_unix_filesystem.tmp"
@@ -118,8 +119,41 @@ static void relative_xdg_paths(void)
     SDL_Quit();
 }
 
+/* Every allocation can fail. The path isn't remembered until one call works, so this looks it up again each time. */
+static void user_folder_out_of_memory(void)
+{
+    static const SDL_Folder folders[] = { SDL_FOLDER_HOME, SDL_FOLDER_DESKTOP };
+    static const char *expected[] = { "/", "/Desktop/" };
+    const char *home = "/" TEST_ROOT;  /* doesn't exist */
+    int i;
+
+    SetVariable("HOME", home);
+    SetVariable("XDG_CONFIG_HOME", home);
+
+    /* These allocate memory the first time */
+    SDL_OutOfMemory();
+    SDL_getenv("HOME");
+    SDL_getenv("XDG_CONFIG_HOME");
+
+    for (i = 0; i < (int)SDL_arraysize(folders); ++i) {
+        const char *path = NULL;
+        int index;
+
+        for (index = 0; !path && index < 20; ++index) {
+            bool failed;
+            FailAllocation(index);
+            path = SDL_GetUserFolder(folders[i]);
+            failed = RestoreAllocations();
+            CHECK(path || failed);
+        }
+        CheckPath(path, home, expected[i]);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "relative_xdg_paths", relative_xdg_paths },
+    { "user_folder_out_of_memory", user_folder_out_of_memory },
     { NULL, NULL }
 };
 

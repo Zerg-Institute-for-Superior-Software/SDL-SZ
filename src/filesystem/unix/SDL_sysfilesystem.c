@@ -566,6 +566,9 @@ char *SDL_SYS_GetUserFolder(SDL_Folder folder)
         }
 
         result = SDL_strdup(param);
+        if (!result) {
+            return NULL;
+        }
         goto append_slash;
 
     case SDL_FOLDER_DESKTOP:
