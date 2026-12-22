@@ -4,5 +4,7 @@ add_sdl_regression_test(render_vulkan
         draws_around_texture_update
         out_of_memory_vertices
         draws_of_unfinished_frames
+        out_of_memory_constants
+        out_of_memory_read_pixels
         update_planar_texture
 )

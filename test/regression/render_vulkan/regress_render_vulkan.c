@@ -81,6 +81,86 @@ static void draws_of_unfinished_frames(void)
     DestroyRenderer(renderer);
 }
 
+static void FillStackWithGarbage(void)
+{
+    volatile Uint8 garbage[32 * 1024];
+    size_t i;
+    for (i = 0; i < sizeof(garbage); ++i) {
+        garbage[i] = 0xA5;
+    }
+}
+
+/* A volatile pointer, so that this isn't inlined */
+static void (*volatile fill_stack_with_garbage)(void) = FillStackWithGarbage;
+
+/* Every draw needs its own shader constants, and all of them don't fit into the first buffer for them */
+static void DrawWithManyConstants(SDL_Renderer *renderer)
+{
+    int i;
+    for (i = 0; i < 400; ++i) {
+        CHECK(SDL_SetRenderColorScale(renderer, 1.0f + i));
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+    }
+}
+
+/* If there is no memory for more shader constants, only memory that was allocated may be freed */
+static void out_of_memory_constants(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+    bool failed = true;
+
+    for (i = 0; i < 20 && failed; ++i) {
+        DrawWithManyConstants(renderer);
+        fake.failing_function = "vkAllocateMemory";
+        fake.failing_after = i;
+        fill_stack_with_garbage();
+        SDL_ClearError();
+        SDL_FlushRenderer(renderer);
+        failed = (SDL_strstr(SDL_GetError(), "vkAllocateMemory") != NULL);
+        fake.failing_function = NULL;
+        CHECK_INT(fake.num_errors, 0);
+
+        fake.num_draws = 0;
+        DrawWithManyConstants(renderer);
+        CHECK(SDL_RenderPresent(renderer));
+        CHECK_INT(fake.num_draws, 400);
+
+        /* Start again with one buffer for the constants */
+        SDL_DestroyRenderer(renderer);
+        renderer = SDL_CreateRenderer(window, "vulkan");
+        REQUIRE(renderer != NULL);
+    }
+    CHECK(!failed && i > 1);
+
+    DestroyRenderer(renderer);
+}
+
+static void out_of_memory_read_pixels(void)
+{
+    static const char *const functions[] = { "vkCreateBuffer", "vkAllocateMemory", "vkBindBufferMemory", "vkMapMemory" };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Surface *surface;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_FlushRenderer(renderer));
+        fake.failing_function = functions[i];
+        fill_stack_with_garbage();
+        surface = SDL_RenderReadPixels(renderer, NULL);
+        fake.failing_function = NULL;
+        CHECK(surface == NULL);
+        CHECK_INT(fake.num_errors, 0);
+
+        surface = SDL_RenderReadPixels(renderer, NULL);
+        CHECK(surface != NULL);
+        SDL_DestroySurface(surface);
+    }
+
+    DestroyRenderer(renderer);
+}
+
 /* Gives each byte of the three planes a value that depends on its place */
 static Uint8 GetPlaneByte(int plane, int byte, int y)
 {
@@ -261,6 +341,8 @@ static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "draws_of_unfinished_frames", draws_of_unfinished_frames },
+    { "out_of_memory_constants", out_of_memory_constants },
+    { "out_of_memory_read_pixels", out_of_memory_read_pixels },
     { "update_planar_texture", update_planar_texture },
     { NULL, NULL }
 };
