@@ -157,6 +157,7 @@ char *SDL_FriBidi_Process(SDL_FriBidi *fribidi, char *utf8, ssize_t utf8_len, bo
     SDL_free(levels);
     SDL_free(props);
     SDL_free(types);
+    SDL_free(str);
 
     /* Return */
     if (out_par_type) {

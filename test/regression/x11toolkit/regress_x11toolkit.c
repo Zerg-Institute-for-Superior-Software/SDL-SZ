@@ -147,6 +147,50 @@ static void *SDLCALL DirtyMalloc(size_t size)
     return mem;
 }
 
+/* The number of blocks that SDL has in use, after UseCountingAllocator() */
+static SDL_AtomicInt live_blocks;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *mem = malloc(size);
+    if (mem) {
+        SDL_AddAtomicInt(&live_blocks, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = calloc(nmemb, size);
+    if (mem) {
+        SDL_AddAtomicInt(&live_blocks, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    void *new_mem = realloc(mem, size);
+    if (new_mem && !mem) {
+        SDL_AddAtomicInt(&live_blocks, 1);
+    }
+    return new_mem;
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&live_blocks, -1);
+        free(mem);
+    }
+}
+
+/* Must run before anything else that allocates memory */
+static void UseCountingAllocator(void)
+{
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+}
+
 static void PressTab(SDL_ToolkitWindowX11 *window)
 {
     PressKey(XK_Tab);
@@ -303,9 +347,37 @@ static void fribidi_invalid_utf8(void)
     SDL_FriBidi_Destroy(fribidi);
 }
 
+static void fribidi_frees_buffers(void)
+{
+    char text[] = "Hello";
+    SDL_FriBidi *fribidi;
+    char *result;
+    int before;
+
+    UseCountingAllocator();
+
+    fribidi = SDL_FriBidi_Create();
+    if (!fribidi) {
+        SKIP("libfribidi is missing");
+    }
+
+    before = SDL_GetAtomicInt(&live_blocks);
+    result = SDL_FriBidi_Process(fribidi, text, -1, true, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&live_blocks), before + 1);
+    SDL_free(result);
+    CHECK_INT(SDL_GetAtomicInt(&live_blocks), before);
+
+    SDL_FriBidi_Destroy(fribidi);
+}
+
 #else
 
 static void fribidi_invalid_utf8(void)
+{
+    SKIP("SDL was built without FriBidi");
+}
+
+static void fribidi_frees_buffers(void)
 {
     SKIP("SDL was built without FriBidi");
 }
@@ -315,6 +387,7 @@ static void fribidi_invalid_utf8(void)
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
+    { "fribidi_frees_buffers", fribidi_frees_buffers },
     { NULL, NULL }
 };
 
