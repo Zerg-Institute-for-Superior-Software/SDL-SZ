@@ -896,6 +896,10 @@ drmModeObjectPropertiesPtr drmModeObjectGetProperties(int fd, uint32_t object_id
         errno = ENOENT;
         return NULL;
     }
+    if (object_type == fakekms.no_properties && GetObjectType(object_id + 1) != object_type) {
+        errno = ENOENT; /* it was removed */
+        return NULL;
+    }
     props = (drmModeObjectPropertiesPtr)AllocObject(sizeof(*props));
     props->props = (uint32_t *)AllocArray(SDL_arraysize(properties), sizeof(uint32_t));
     props->prop_values = (uint64_t *)AllocArray(SDL_arraysize(properties), sizeof(uint64_t));

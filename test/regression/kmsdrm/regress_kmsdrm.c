@@ -1312,6 +1312,42 @@ static void unusable_displays(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* A display can disappear while SDL looks at it, for example one that is connected to a docking station. */
+static void missing_properties(void)
+{
+    int num_blocks_before;
+    int method;
+
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
+    SDL_SetError("The buffer for error messages is kept");
+    fakekms.num_displays = 2;
+    FindDisplays(2);
+    num_blocks_before = FindDisplays(2);
+
+    fakekms.no_properties = DRM_MODE_OBJECT_CONNECTOR;
+    CHECK_INT(FindDisplays(1), num_blocks_before);
+    fakekms.no_properties = DRM_MODE_OBJECT_CRTC;
+    CHECK_INT(FindDisplays(1), num_blocks_before);
+
+    /* The only plane for pictures. Without the atomic interface it isn't needed. */
+    fakekms.num_displays = 1;
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window;
+
+        fakekms.no_properties = DRM_MODE_OBJECT_PLANE;
+        Init((SwapMethod)method);
+        window = SDL_CreateWindow("", 640, 480, SDL_WINDOW_OPENGL);
+        CHECK((window != NULL) == (method == SWAP_LEGACY));
+        SDL_DestroyWindow(window);
+        fakekms.no_properties = 0;
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        SDL_DestroyWindow(window);
+        Quit();
+        CHECK_INT(fakekms.num_drm_objects, 0);
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1340,6 +1376,7 @@ int main(int argc, char *argv[])
         { "reconfigured_window_properties", reconfigured_window_properties },
         { "shared_planes", shared_planes },
         { "unusable_displays", unusable_displays },
+        { "missing_properties", missing_properties },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

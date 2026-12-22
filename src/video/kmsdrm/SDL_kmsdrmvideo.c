@@ -403,7 +403,7 @@ static uint32_t get_plane_id(SDL_VideoDevice *_this, unsigned int crtc_id, uint3
 
             /* Iterate on the plane props to find the type of the plane,
                to see if it's of the type we want. */
-            for (j = 0; j < props->count_props && rank > result_rank; j++) {
+            for (j = 0; props && j < props->count_props && rank > result_rank; j++) {
 
                 drmModePropertyPtr p = KMSDRM_drmModeGetProperty(viddata->drm_fd, props->props[j]);
 
@@ -472,6 +472,10 @@ bool setup_plane(SDL_VideoDevice *_this, SDL_DisplayData *dispdata, KMSDRM_plane
         unsigned int i;
         (*_plane)->props = KMSDRM_drmModeObjectGetProperties(viddata->drm_fd,
         (*_plane)->plane->plane_id, DRM_MODE_OBJECT_PLANE);
+        if (!(*_plane)->props) {
+            ret = SDL_SetError("Couldn't get the properties of a plane");
+            goto cleanup;
+        }
         (*_plane)->props_info = SDL_calloc((*_plane)->props->count_props, sizeof(*(*_plane)->props_info));
 
         if ( !((*_plane)->props_info) ) {
@@ -1329,6 +1333,11 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
     }
 
     dispdata->crtc.props = KMSDRM_drmModeObjectGetProperties(viddata->drm_fd, crtc->crtc_id, DRM_MODE_OBJECT_CRTC);
+    if (!dispdata->crtc.props) {
+        SDL_SetError("Couldn't get the CRTC properties.");
+        ret = -1;
+        goto cleanup;
+    }
     dispdata->crtc.props_info = SDL_calloc(dispdata->crtc.props->count_props, sizeof(*dispdata->crtc.props_info));
     if (!dispdata->crtc.props_info) {
         ret = -1;
@@ -1341,6 +1350,11 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
 
     /* Get connector properties */
     dispdata->connector.props = KMSDRM_drmModeObjectGetProperties(viddata->drm_fd, conn->connector_id, DRM_MODE_OBJECT_CONNECTOR);
+    if (!dispdata->connector.props) {
+        SDL_SetError("Couldn't get the connector properties.");
+        ret = -1;
+        goto cleanup;
+    }
     dispdata->connector.props_info = SDL_calloc(dispdata->connector.props->count_props, sizeof(*dispdata->connector.props_info));
     if (!dispdata->connector.props_info) {
         ret = -1;

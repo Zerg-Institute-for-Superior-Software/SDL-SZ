@@ -68,6 +68,7 @@ typedef struct FakeKMS
     bool no_plane;            /* no plane works with any CRTC */
     bool no_encoder;          /* for the last display */
     bool no_crtc;             /* that works with the encoder of the last display */
+    Uint32 no_properties;     /* a DRM_MODE_OBJECT_* type, for the last object of this type */
     bool no_gbm_device;
     bool no_gbm_surface;
     bool no_egl_library;
