@@ -743,6 +743,9 @@ int drmModePageFlip(int fd, uint32_t crtc_id, uint32_t fb_id, uint32_t flags, vo
     if (crtcs[display].mode.hdisplay > fb->width || crtcs[display].mode.vdisplay > fb->height) {
         return -ENOSPC;
     }
+    if (Fails(&fakekms.failing_commits)) {
+        return -EBUSY;
+    }
     ShowFramebuffer((int)display, fb_id, crtcs[display].mode.hdisplay, crtcs[display].mode.vdisplay);
     if ((flags & DRM_MODE_PAGE_FLIP_EVENT) && !fakekms.lost_flips) {
         FlipEvent event;

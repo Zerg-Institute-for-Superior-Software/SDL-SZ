@@ -655,6 +655,85 @@ static void current_window_stays_current(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static int CountOpenFiles(void)
+{
+    int result = 0;
+    int fd;
+
+    for (fd = 0; fd < 256; ++fd) {
+        if (fcntl(fd, F_GETFD) >= 0) {
+            ++result;
+        }
+    }
+    return result;
+}
+
+static void CheckFailedFrames(SDL_Window *window, int *num_failures)
+{
+    const int visible_frame = fakekms.screens[0].frame;
+    int i;
+
+    /* More frames than there are buffers */
+    *num_failures = 6;
+    for (i = 0; i < 6; ++i) {
+        CHECK(!ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].frame, visible_frame);
+    }
+    CHECK_INT(*num_failures, 0);
+    for (i = 0; i < 6; ++i) {
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].w, 640);
+    }
+}
+
+/* If a frame can't be shown, the previous one stays, and the app can go on with the next one. */
+static void failed_frames(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window;
+        SDL_GLContext context;
+        int num_files;
+        int i;
+
+        Init((SwapMethod)method);
+        num_files = CountOpenFiles();
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CheckFailedFrames(window, &fakekms.failing_mode_changes);
+        CheckFailedFrames(window, &fakekms.failing_commits);
+        CheckFailedFrames(window, &fakekms.failing_swaps);
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        CHECK_INT(fakekms.screens[0].frame, 0);
+
+        /* Every buffer needs a framebuffer when it is shown for the first time. */
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CheckFailedFrames(window, &fakekms.failing_framebuffers);
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+
+        /* The first frame is on the display before the atomic commit. */
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        fakekms.failing_commits = 1;
+        CHECK_INT(SDL_GL_SwapWindow(window), method == SWAP_LEGACY);
+        fakekms.failing_commits = 0;
+        for (i = 0; i < 6; ++i) {
+            CHECK(ShowFrame(window, 0));
+        }
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+
+        CheckCardIsUnused();
+        CHECK_INT(CountOpenFiles(), num_files);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -667,6 +746,7 @@ int main(int argc, char *argv[])
         { "cursor_with_two_windows", cursor_with_two_windows },
         { "unshown_window", unshown_window },
         { "current_window_stays_current", current_window_stays_current },
+        { "failed_frames", failed_frames },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

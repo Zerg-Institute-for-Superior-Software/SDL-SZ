@@ -113,6 +113,21 @@ static EGLSyncKHR create_fence(SDL_VideoDevice *_this, int fd)
     return fence;
 }
 
+/* Give back what belongs to a frame that can't be shown, or there would be no
+   buffers left after a few of them. The previous frame stays on the screen. */
+static void CancelFrame(SDL_WindowData *windata, SDL_DisplayData *dispdata)
+{
+    if (windata->next_bo && windata->next_bo != windata->bo) {
+        KMSDRM_gbm_surface_release_buffer(windata->gs, windata->next_bo);
+    }
+    windata->next_bo = windata->bo;
+
+    if (dispdata->kms_in_fence_fd != -1) {
+        close(dispdata->kms_in_fence_fd);
+        dispdata->kms_in_fence_fd = -1;
+    }
+}
+
 /***********************************************************************************/
 /* Comments about buffer access protection mechanism (=fences) are the ones boxed. */
 /* Also, DON'T remove the asserts: if a fence-related call fails, it's better that */
@@ -176,10 +191,12 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
        called after eglSwapBuffers(). */
     windata->next_bo = KMSDRM_gbm_surface_lock_front_buffer(windata->gs);
     if (!windata->next_bo) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to lock frontbuffer");
     }
     fb = KMSDRM_FBFromBO(_this, windata->next_bo);
     if (!fb) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to get a new framebuffer from BO");
     }
 
@@ -193,8 +210,10 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
                                     &dispdata->connector.connector->connector_id, 1, &dispdata->mode);
 
         if (ret) {
+            CancelFrame(windata, dispdata);
             return SDL_SetError("Could not set videomode on CRTC.");
         }
+        windata->bo = windata->next_bo;
     }
 
     /* Add the pageflip to the request list. */
@@ -252,12 +271,13 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
     /* frame, even if the just-requested pageflip hasnt't completed. */
     /*****************************************************************/
     if (drm_atomic_commit(_this, dispdata, false, modesetting)) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to issue atomic commit on pageflip");
     }
 
     /* Release the previous front buffer so EGL can chose it as back buffer
        and render on it again. */
-    if (windata->bo) {
+    if (windata->bo != windata->next_bo) {
         KMSDRM_gbm_surface_release_buffer(windata->gs, windata->bo);
     }
     /* Take note of the buffer about to become front buffer, so next
@@ -321,10 +341,12 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
        to request the pageflip on it. */
     windata->next_bo = KMSDRM_gbm_surface_lock_front_buffer(windata->gs);
     if (!windata->next_bo) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to lock frontbuffer");
      }
     fb = KMSDRM_FBFromBO(_this, windata->next_bo);
     if (!fb) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to get a new framebuffer BO");
     }
 
@@ -338,8 +360,10 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
                                     &dispdata->connector.connector->connector_id, 1, &dispdata->mode);
 
         if (ret) {
+            CancelFrame(windata, dispdata);
             return SDL_SetError("Could not set videomode on CRTC.");
         }
+        windata->bo = windata->next_bo;
     }
 
     /* Add the pageflip to the request list. */
@@ -370,11 +394,12 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
     /* Issue the one and only atomic commit where all changes will be requested!
        Blocking for double buffering: won't return until completed. */
     if (drm_atomic_commit(_this, dispdata, true, modesetting)) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to issue atomic commit on pageflip");
     }
 
     /* Release last front buffer so EGL can chose it as back buffer and render on it again. */
-    if (windata->bo) {
+    if (windata->bo != windata->next_bo) {
         KMSDRM_gbm_surface_release_buffer(windata->gs, windata->bo);
     }
 
@@ -417,8 +442,8 @@ static bool KMSDRM_GLES_SwapWindowLegacy(SDL_VideoDevice *_this, SDL_Window *win
         return SDL_SetError("Wait for previous pageflip failed");
     }
 
-    // Release the previous front buffer
-    if (windata->bo) {
+    // Release the previous front buffer, unless it's still on the screen because the last frame failed
+    if (windata->bo && windata->bo != windata->next_bo) {
         KMSDRM_gbm_surface_release_buffer(windata->gs, windata->bo);
     }
 
@@ -436,12 +461,14 @@ static bool KMSDRM_GLES_SwapWindowLegacy(SDL_VideoDevice *_this, SDL_Window *win
        from drawing into it!) */
     windata->next_bo = KMSDRM_gbm_surface_lock_front_buffer(windata->gs);
     if (!windata->next_bo) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Could not lock front buffer on GBM surface");
     }
 
     // Get an actual usable fb for the next front buffer.
     fb_info = KMSDRM_FBFromBO(_this, windata->next_bo);
     if (!fb_info) {
+        CancelFrame(windata, dispdata);
         return SDL_SetError("Could not get a framebuffer");
     }
 
@@ -454,6 +481,7 @@ static bool KMSDRM_GLES_SwapWindowLegacy(SDL_VideoDevice *_this, SDL_Window *win
                                     &dispdata->connector.connector->connector_id, 1, &dispdata->mode);
 
         if (ret) {
+            CancelFrame(windata, dispdata);
             return SDL_SetError("Could not set videomode on CRTC.");
         }
     } else {
@@ -486,6 +514,7 @@ static bool KMSDRM_GLES_SwapWindowLegacy(SDL_VideoDevice *_this, SDL_Window *win
         if (ret == 0) {
             windata->waiting_for_flip = true;
         } else {
+            CancelFrame(windata, dispdata);
             SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Could not queue pageflip: %d", ret);
         }
 

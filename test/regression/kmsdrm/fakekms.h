@@ -59,7 +59,7 @@ typedef struct FakeKMS
     bool cannot_drop_master; /* a kernel before 5.8 */
 
     /* Set by the tests at any time, makes calls fail */
-    int failing_commits;      /* the number of atomic commits that fail from now on */
+    int failing_commits;      /* the number of atomic commits and page flips that fail from now on */
     int failing_mode_changes; /* the same for drmModeSetCrtc() */
     int failing_framebuffers; /* for the creation of framebuffers */
     int failing_swaps;        /* for eglSwapBuffers() */
