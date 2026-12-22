@@ -21,6 +21,21 @@
 #include <unistd.h>
 #endif
 
+/* The host name of the machine is not known here, so use one that the test can choose */
+#if defined(HAVE_GETHOSTNAME) && !defined(SDL_PLATFORM_WINDOWS)
+static const char *host_name = "box";
+
+static int FakeGetHostname(char *name, size_t size)
+{
+    SDL_strlcpy(name, host_name, size);
+    return 0;
+}
+#define gethostname FakeGetHostname
+#define HAVE_FAKE_HOST_NAME
+#endif
+
+#include "SDL_utils.c"
+
 #include "regression.h"
 
 #define GUARD_SIZE 16
@@ -122,9 +137,24 @@ static void uri_too_short(void)
     CheckURI("", NULL);
 }
 
+static void uri_with_host_and_two_slashes(void)
+{
+    CheckLocalFiles();
+    CheckURI("file:////tmp/file.txt", "//tmp/file.txt");
+    CheckURI("file://localhost//tmp/file.txt", "//tmp/file.txt");
+    CheckURI("file://LOCALHOST//tmp/file.txt", "//tmp/file.txt");
+    CheckURI("file://otherhost.invalid//tmp/file.txt", NULL);
+#ifdef HAVE_FAKE_HOST_NAME
+    CheckURI("file://box/tmp/file.txt", "/tmp/file.txt");
+    CheckURI("file://box//tmp/file.txt", "//tmp/file.txt");
+    CheckURI("file://BOX//tmp/file.txt", "//tmp/file.txt");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "uri_without_file_scheme", uri_without_file_scheme },
     { "uri_too_short", uri_too_short },
+    { "uri_with_host_and_two_slashes", uri_with_host_and_two_slashes },
     { NULL, NULL }
 };
 

@@ -393,19 +393,15 @@ int SDL_URIToLocal(const char *src, char *dst)
                 hostname[256] = '\0';
                 hostname_len = SDL_strlen(hostname);
                 if (hostname_len == src_len && SDL_strncasecmp(src + 1, hostname, src_len) == 0) {
-                    src = hostname_end + 1;
-                    local = true;
+                    return SDL_URIDecode(hostname_end, dst, 0);
                 }
             }
 #endif
 
-            if (!local) {
-                static const char *localhost = "localhost";
-                hostname_len = SDL_strlen(localhost);
-                if (hostname_len == src_len && SDL_strncasecmp(src + 1, localhost, src_len) == 0) {
-                    src = hostname_end + 1;
-                    local = true;
-                }
+            static const char *localhost = "localhost";
+            hostname_len = SDL_strlen(localhost);
+            if (hostname_len == src_len && SDL_strncasecmp(src + 1, localhost, src_len) == 0) {
+                return SDL_URIDecode(hostname_end, dst, 0);
             }
         }
     }
