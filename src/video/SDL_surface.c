@@ -651,6 +651,7 @@ bool SDL_SurfaceHasRLE(SDL_Surface *surface)
 bool SDL_SetSurfaceColorKey(SDL_Surface *surface, bool enabled, Uint32 key)
 {
     int flags;
+    Uint32 old_key;
 
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         return SDL_InvalidParamError("surface");
@@ -661,13 +662,14 @@ bool SDL_SetSurfaceColorKey(SDL_Surface *surface, bool enabled, Uint32 key)
     }
 
     flags = surface->map.info.flags;
+    old_key = surface->map.info.colorkey;
     if (enabled) {
         surface->map.info.flags |= SDL_COPY_COLORKEY;
         surface->map.info.colorkey = key;
     } else {
         surface->map.info.flags &= ~SDL_COPY_COLORKEY;
     }
-    if (surface->map.info.flags != flags) {
+    if (surface->map.info.flags != flags || surface->map.info.colorkey != old_key) {
         SDL_InvalidateMap(&surface->map);
     }
 

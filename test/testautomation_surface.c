@@ -5063,6 +5063,52 @@ static int SDLCALL surface_testRLEColorkeyIndexed(void *arg)
 }
 
 /**
+ * Tests changing the colorkey of a surface after it was RLE encoded by a blit
+ */
+static int SDLCALL surface_testRLEColorkeyChange(void *arg)
+{
+    const Uint32 image[3] = { 0xFF0000, 0x00FF00, 0x0000FF };
+    const Uint32 background = 0x808080;
+    /* The index of the key in the image, or -1 for no key */
+    const int keys[] = { 0, 1, 1, 2, -1, 2, 0 };
+    SDL_Surface *src, *dst;
+    int i, j, x;
+
+    dst = SDL_CreateSurface(3, 1, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!dst) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < 2; ++i) {
+        src = SDL_CreateSurface(3, 1, SDL_PIXELFORMAT_XRGB8888);
+        SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface()");
+        if (!src) {
+            SDL_DestroySurface(dst);
+            return TEST_ABORTED;
+        }
+        SDL_memcpy(src->pixels, image, sizeof(image));
+        CHECK_FUNC(SDL_SetSurfaceRLE, (src, (i > 0)));
+
+        for (j = 0; j < SDL_arraysize(keys); ++j) {
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (src, (keys[j] >= 0), (keys[j] >= 0) ? image[keys[j]] : 0));
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+            CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+            for (x = 0; x < 3; ++x) {
+                const Uint32 expected = (x == keys[j]) ? background : image[x];
+                const Uint32 actual = ((Uint32 *)dst->pixels)[x] & 0xFFFFFF;
+                SDLTest_AssertCheck(actual == expected, "RLE %s, blit %d, the colorkey is pixel %d, pixel %d, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32,
+                                    (i > 0) ? "enabled" : "disabled", j, keys[j], x, expected, actual);
+            }
+        }
+        SDL_DestroySurface(src);
+    }
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -5850,6 +5896,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEColorkeyIndexed = {
     surface_testRLEColorkeyIndexed, "surface_testRLEColorkeyIndexed", "Test blitting surfaces with a palette, a colorkey and RLE.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEColorkeyChange = {
+    surface_testRLEColorkeyChange, "surface_testRLEColorkeyChange", "Test changing the colorkey of RLE encoded surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -5943,6 +5993,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEAlphaMod10Bit,
     &surfaceTestRLEHugeSurface,
     &surfaceTestRLEColorkeyIndexed,
+    &surfaceTestRLEColorkeyChange,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,
