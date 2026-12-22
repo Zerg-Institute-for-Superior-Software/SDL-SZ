@@ -462,6 +462,8 @@ static void SDL_Emscripten_TimerHelper(void *userdata)
         entry->timeoutID = emscripten_set_timeout(&SDL_Emscripten_TimerHelper,
                                                   SDL_NS_TO_MS(entry->interval),
                                                   entry);
+    } else {
+        SDL_RemoveTimer(timerID);
     }
 }
 

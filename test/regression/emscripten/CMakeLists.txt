@@ -14,4 +14,5 @@ endfunction()
 add_emscripten_regression_test(timer
     CASES
         remove_from_callback
+        finished_timer
 )

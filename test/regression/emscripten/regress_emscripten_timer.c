@@ -173,8 +173,79 @@ static void remove_from_callback(void)
     SDL_QuitTimers();
 }
 
+static int num_allocations;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *mem = malloc(size);
+    num_allocations += (mem != NULL);
+    return mem;
+}
+
+static void *SDLCALL counting_calloc(size_t nmemb, size_t size)
+{
+    void *mem = calloc(nmemb, size);
+    num_allocations += (mem != NULL);
+    return mem;
+}
+
+static void *SDLCALL counting_realloc(void *mem, size_t size)
+{
+    void *new_mem = realloc(mem, size);
+    num_allocations += (!mem && new_mem);
+    return new_mem;
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    num_allocations -= (mem != NULL);
+    free(mem);
+}
+
+static Uint32 SDLCALL one_shot_callback(void *userdata, SDL_TimerID timerID, Uint32 interval)
+{
+    ++*(int *)userdata;
+    return 0;
+}
+
+static void finished_timer(void)
+{
+    TimerTest periodic = { 0, 0, 0, false };
+    SDL_TimerID periodic_timer;
+    SDL_TimerID timer;
+    int calls = 0;
+    int before;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    periodic_timer = SDL_AddTimer(10, timer_callback, &periodic);
+    timer = SDL_AddTimer(5, one_shot_callback, &calls);
+    REQUIRE(periodic_timer != 0 && timer != 0);
+    run_event_loop(25);
+    CHECK_INT(calls, 1);
+    CHECK_INT(periodic.calls, 2);
+    CHECK(!SDL_RemoveTimer(timer));
+
+    before = num_allocations;
+    for (i = 0; i < 100; ++i) {
+        REQUIRE(SDL_AddTimer(5, one_shot_callback, &calls) != 0);
+        run_event_loop(5);
+    }
+    CHECK_INT(calls, 101);
+    CHECK_INT(num_allocations - before, 0);
+
+    /* The other timer isn't affected */
+    CHECK_INT(periodic.calls, 52);
+    CHECK(SDL_RemoveTimer(periodic_timer));
+    CHECK_INT(num_timeouts, 0);
+
+    SDL_QuitTimers();
+}
+
 static const RegressionCase cases[] = {
     { "remove_from_callback", remove_from_callback },
+    { "finished_timer", finished_timer },
     { NULL, NULL }
 };
 
