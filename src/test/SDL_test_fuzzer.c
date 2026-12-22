@@ -202,7 +202,7 @@ static Uint64 SDLTest_GenerateUnsignedBoundaryValues(const Uint64 maxValue, Uint
             do {
                 tempBuf[index] = b1 + index;
                 index++;
-            } while (index < delta);
+            } while (index <= delta);
         } else {
             tempBuf[index] = b1;
             index++;
@@ -328,7 +328,7 @@ static Sint64 SDLTest_GenerateSignedBoundaryValues(const Sint64 minValue, const 
             do {
                 tempBuf[index] = b1 + index;
                 index++;
-            } while (index < delta);
+            } while (index <= delta);
         } else {
             tempBuf[index] = b1;
             index++;

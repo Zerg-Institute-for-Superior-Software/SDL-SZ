@@ -1049,6 +1049,57 @@ static int SDLCALL sdltest_randomBoundaryNumberSint64(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Draws many boundary values of a range with up to 4 values. All of them are boundary values and must be returned. */
+#define CHECK_NARROW_RANGE(type, function, first, last)                                                              \
+    do {                                                                                                             \
+        int seen[4] = { 0, 0, 0, 0 };                                                                                \
+        int outside = 0;                                                                                             \
+        int missing = 0;                                                                                             \
+        int draw, index;                                                                                             \
+        for (draw = 0; draw < 200; ++draw) {                                                                         \
+            const type value = function((type)(first), (type)(last), true);                                          \
+            if (value < (type)(first) || value > (type)(last)) {                                                     \
+                ++outside;                                                                                           \
+            } else {                                                                                                 \
+                ++seen[value - (type)(first)];                                                                       \
+            }                                                                                                        \
+        }                                                                                                            \
+        for (index = 0; index <= (last) - (first); ++index) {                                                        \
+            if (!seen[index]) {                                                                                      \
+                ++missing;                                                                                           \
+            }                                                                                                        \
+        }                                                                                                            \
+        SDLTest_AssertCheck(outside == 0 && missing == 0,                                                            \
+                            "Verify values of " #function "(%d, %d, true); expected: all in range, got: %d missing, %d outside", \
+                            (first), (last), missing, outside);                                                      \
+    } while (0)
+
+/**
+ * Calls to random boundary number generators with very small ranges
+ */
+static int SDLCALL sdltest_randomBoundaryNumberNarrowRange(void *arg)
+{
+    int size;
+
+    for (size = 2; size <= 4; ++size) {
+        const int first = 10;
+        const int last = first + size - 1;
+        const int signed_first = -2;
+        const int signed_last = signed_first + size - 1;
+
+        CHECK_NARROW_RANGE(Uint8, SDLTest_RandomUint8BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Uint16, SDLTest_RandomUint16BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Uint32, SDLTest_RandomUint32BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Uint64, SDLTest_RandomUint64BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Sint8, SDLTest_RandomSint8BoundaryValue, signed_first, signed_last);
+        CHECK_NARROW_RANGE(Sint16, SDLTest_RandomSint16BoundaryValue, signed_first, signed_last);
+        CHECK_NARROW_RANGE(Sint32, SDLTest_RandomSint32BoundaryValue, signed_first, signed_last);
+        CHECK_NARROW_RANGE(Sint64, SDLTest_RandomSint64BoundaryValue, signed_first, signed_last);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Calls to SDLTest_RandomIntegerInRange
  */
@@ -1421,11 +1472,16 @@ static const SDLTest_TestCaseReference sdltestTest17 = {
     sdltest_commonEventAltArrow, "sdltest_commonEventAltArrow", "Checks for a memory leak when Alt+arrow moves a window", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference sdltestTest18 = {
+    sdltest_randomBoundaryNumberNarrowRange, "sdltest_randomBoundaryNumberNarrowRange", "Calls to random boundary number generators with very small ranges", TEST_ENABLED
+};
+
 /* Sequence of SDL_test test cases */
 static const SDLTest_TestCaseReference *sdltestTests[] = {
     &sdltestTest1, &sdltestTest2, &sdltestTest3, &sdltestTest4, &sdltestTest5, &sdltestTest6,
     &sdltestTest7, &sdltestTest8, &sdltestTest9, &sdltestTest10, &sdltestTest11, &sdltestTest12,
-    &sdltestTest13, &sdltestTest14, &sdltestTest15, &sdltestTest16, &sdltestTest17, NULL
+    &sdltestTest13, &sdltestTest14, &sdltestTest15, &sdltestTest16, &sdltestTest17, &sdltestTest18,
+    NULL
 };
 
 /* SDL_test test suite (global) */
