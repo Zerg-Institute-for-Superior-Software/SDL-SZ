@@ -3907,6 +3907,153 @@ static int SDLCALL render_testLockTextureColorspace(void *arg)
 }
 
 /**
+ * Create a software renderer that draws to a surface of a specific format
+ */
+static SDL_Renderer *createFormatRenderer(SDL_PixelFormat format, int w, int h, SDL_Surface **surface)
+{
+    SDL_Renderer *software = NULL;
+
+    *surface = SDL_CreateSurface(w, h, format);
+    SDLTest_AssertCheck(*surface != NULL, "Check SDL_CreateSurface(%s) result: %s", SDL_GetPixelFormatName(format), *surface != NULL ? "success" : SDL_GetError());
+    if (*surface) {
+        /* 10-bit formats are HDR10 by default */
+        CHECK_FUNC(SDL_SetSurfaceColorspace, (*surface, SDL_COLORSPACE_SRGB))
+        software = SDL_CreateSoftwareRenderer(*surface);
+        SDLTest_AssertCheck(software != NULL, "Check SDL_CreateSoftwareRenderer result: %s", software != NULL ? "success" : SDL_GetError());
+        if (!software) {
+            SDL_DestroySurface(*surface);
+            *surface = NULL;
+        }
+    }
+    return software;
+}
+
+/**
+ * Check the color and alpha of a pixel
+ */
+static void checkPixel(SDL_Surface *surface, int x, int y, int r, int g, int b, int a, int allowable_error, const char *what)
+{
+    Uint8 actual_r = 0, actual_g = 0, actual_b = 0, actual_a = 0;
+
+    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &actual_r, &actual_g, &actual_b, &actual_a))
+    SDLTest_AssertCheck(SDL_abs(actual_r - r) <= allowable_error && SDL_abs(actual_g - g) <= allowable_error &&
+                        SDL_abs(actual_b - b) <= allowable_error && SDL_abs(actual_a - a) <= allowable_error,
+                        "Validate %s, expected: %d,%d,%d,%d, got: %d,%d,%d,%d", what, r, g, b, a, actual_r, actual_g, actual_b, actual_a);
+}
+
+/**
+ * Create a 1x1 texture with the sRGB colorspace
+ */
+static SDL_Texture *createPixelTexture(SDL_Renderer *target, SDL_PixelFormat format, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
+{
+    const Uint32 pixel = SDL_MapRGBA(SDL_GetPixelFormatDetails(format), NULL, r, g, b, a);
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Texture *texture;
+
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 1);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 1);
+    texture = SDL_CreateTextureWithProperties(target, props);
+    SDL_DestroyProperties(props);
+
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureWithProperties(%s) result", SDL_GetPixelFormatName(format));
+    if (texture) {
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, &pixel, sizeof(pixel)))
+    }
+    return texture;
+}
+
+/**
+ * Tests blending on surfaces with 10 bits per channel
+ */
+static int SDLCALL render_testBlend10BitFormats(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_XBGR2101010, SDL_PIXELFORMAT_ARGB2101010, SDL_PIXELFORMAT_ABGR2101010
+    };
+    /* The background is 100,60,200, the color is 255,128,0 with an alpha of 128 */
+    static const struct
+    {
+        const char *name;
+        SDL_BlendMode mode;
+        bool premultiplied;
+        int r, g, b;
+    } tests[] = {
+        { "SDL_BLENDMODE_BLEND", SDL_BLENDMODE_BLEND, false, 178, 94, 100 },
+        { "SDL_BLENDMODE_BLEND_PREMULTIPLIED", SDL_BLENDMODE_BLEND_PREMULTIPLIED, true, 178, 94, 100 },
+        { "SDL_BLENDMODE_ADD", SDL_BLENDMODE_ADD, false, 228, 124, 200 },
+        { "SDL_BLENDMODE_ADD_PREMULTIPLIED", SDL_BLENDMODE_ADD_PREMULTIPLIED, true, 228, 124, 200 },
+        { "SDL_BLENDMODE_MOD", SDL_BLENDMODE_MOD, false, 100, 30, 0 },
+        { "SDL_BLENDMODE_MUL", SDL_BLENDMODE_MUL, false, 150, 60, 100 }
+    };
+    const SDL_FRect rect = { 0.0f, 0.0f, 4.0f, 4.0f };
+    SDL_Vertex vertices[4];
+    int i, j;
+
+    /* The first three corners of the rectangle are drawn, so its bottom left half stays empty */
+    setRectangle(vertices, 0.0f, 8.0f, 8.0f, 8.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *surface;
+        SDL_Renderer *software = createFormatRenderer(formats[i], 16, 16, &surface);
+        if (!software) {
+            return TEST_ABORTED;
+        }
+
+        for (j = 0; j < SDL_arraysize(tests); ++j) {
+            const int r = tests[j].r, g = tests[j].g, b = tests[j].b;
+            const Uint8 color_r = tests[j].premultiplied ? 128 : 255;
+            const Uint8 color_g = tests[j].premultiplied ? 64 : 128;
+            SDL_Texture *texture = createPixelTexture(software, SDL_PIXELFORMAT_ARGB8888, color_r, color_g, 0, 128);
+
+            SDLTest_AssertPass("Drawing with %s on %s", tests[j].name, SDL_GetPixelFormatName(formats[i]));
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 100, 60, 200, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, color_r, color_g, 0, 128))
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, tests[j].mode))
+            CHECK_FUNC(SDL_RenderFillRect, (software, &rect))
+            CHECK_FUNC(SDL_RenderPoint, (software, 5.0f, 0.0f))
+            CHECK_FUNC(SDL_RenderLine, (software, 0.0f, 6.0f, 4.0f, 6.0f))
+            CHECK_FUNC(SDL_RenderLine, (software, 7.0f, 0.0f, 7.0f, 4.0f))
+            CHECK_FUNC(SDL_RenderLine, (software, 9.0f, 0.0f, 13.0f, 4.0f))
+            CHECK_FUNC(SDL_RenderLine, (software, 9.0f, 5.0f, 15.0f, 7.0f))
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, tests[j].mode))
+            CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 3, NULL, 0))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+
+            checkPixel(surface, 2, 2, r, g, b, 255, 2, "a rectangle");
+            checkPixel(surface, 5, 0, r, g, b, 255, 2, "a point");
+            checkPixel(surface, 2, 6, r, g, b, 255, 2, "a horizontal line");
+            checkPixel(surface, 7, 2, r, g, b, 255, 2, "a vertical line");
+            checkPixel(surface, 11, 2, r, g, b, 255, 2, "a diagonal line");
+            checkPixel(surface, 12, 6, r, g, b, 255, 2, "another line");
+            checkPixel(surface, 6, 10, r, g, b, 255, 2, "a triangle with a texture");
+            checkPixel(surface, 1, 14, 100, 60, 200, 255, 2, "the background");
+            SDL_DestroyTexture(texture);
+        }
+
+        {
+            /* The same with a texture that has the format of the surface: 100 + 100, 60 + 80, 200 + 40 */
+            SDL_Texture *texture = createPixelTexture(software, formats[i], 100, 80, 40, 255);
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_ADD))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 100, 60, 200, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 3, NULL, 0))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            checkPixel(surface, 6, 10, 200, 140, 240, 255, 2, "a triangle with a texture of the same format");
+            SDL_DestroyTexture(texture);
+        }
+
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4115,6 +4262,10 @@ static const SDLTest_TestCaseReference renderTestLockTextureColorspace = {
     render_testLockTextureColorspace, "render_testLockTextureColorspace", "Tests writing the pixels of locked textures that have a colorspace", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestBlend10BitFormats = {
+    render_testBlend10BitFormats, "render_testBlend10BitFormats", "Tests blending on surfaces with 10 bits per channel", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4159,6 +4310,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestLockYUVTexture,
     &renderTestLockMJPGTexture,
     &renderTestLockTextureColorspace,
+    &renderTestBlend10BitFormats,
     &renderTestSoftware,
     NULL
 };

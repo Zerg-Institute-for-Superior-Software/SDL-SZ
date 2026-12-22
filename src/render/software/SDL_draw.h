@@ -312,31 +312,81 @@
     DRAW_SETPIXELXY(x, y, Uint32, 4, DRAW_SETPIXEL_MUL_ARGB8888)
 
 /*
+ * Get and set the channels of a pixel, which can have up to 10 bits
+ */
+
+#define DRAW_RGB_FROM_PIXEL(Pixel, fmt, r, g, b)                    \
+    {                                                               \
+        if (fmt->Rbits == 10) {                                     \
+            r = ((Pixel & fmt->Rmask) >> fmt->Rshift) >> 2;         \
+            g = ((Pixel & fmt->Gmask) >> fmt->Gshift) >> 2;         \
+            b = ((Pixel & fmt->Bmask) >> fmt->Bshift) >> 2;         \
+        } else {                                                    \
+            RGB_FROM_PIXEL(Pixel, fmt, r, g, b);                    \
+        }                                                           \
+    }
+
+#define DRAW_PIXEL_FROM_RGB(Pixel, fmt, r, g, b)                        \
+    {                                                                   \
+        if (fmt->Rbits == 10) {                                         \
+            Pixel = ((Uint32)SDL_expand_byte_10[r] << fmt->Rshift) |    \
+                    ((Uint32)SDL_expand_byte_10[g] << fmt->Gshift) |    \
+                    ((Uint32)SDL_expand_byte_10[b] << fmt->Bshift);     \
+        } else {                                                        \
+            PIXEL_FROM_RGB(Pixel, fmt, r, g, b);                        \
+        }                                                               \
+    }
+
+#define DRAW_RGBA_FROM_PIXEL(Pixel, fmt, r, g, b, a)                                \
+    {                                                                               \
+        if (fmt->Rbits == 10) {                                                     \
+            r = ((Pixel & fmt->Rmask) >> fmt->Rshift) >> 2;                         \
+            g = ((Pixel & fmt->Gmask) >> fmt->Gshift) >> 2;                         \
+            b = ((Pixel & fmt->Bmask) >> fmt->Bshift) >> 2;                         \
+            a = SDL_expand_byte[fmt->Abits][((Pixel & fmt->Amask) >> fmt->Ashift)]; \
+        } else {                                                                    \
+            RGBA_FROM_PIXEL(Pixel, fmt, r, g, b, a);                                \
+        }                                                                           \
+    }
+
+#define DRAW_PIXEL_FROM_RGBA(Pixel, fmt, r, g, b, a)                    \
+    {                                                                   \
+        if (fmt->Rbits == 10) {                                         \
+            Pixel = ((Uint32)SDL_expand_byte_10[r] << fmt->Rshift) |    \
+                    ((Uint32)SDL_expand_byte_10[g] << fmt->Gshift) |    \
+                    ((Uint32)SDL_expand_byte_10[b] << fmt->Bshift) |    \
+                    ((a >> (8 - fmt->Abits)) << fmt->Ashift);           \
+        } else {                                                        \
+            PIXEL_FROM_RGBA(Pixel, fmt, r, g, b, a);                    \
+        }                                                               \
+    }
+
+/*
  * Define draw operators for general RGB
  */
 
 #define DRAW_SETPIXEL_RGB \
-    DRAW_SETPIXEL(PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
+    DRAW_SETPIXEL(DRAW_PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
 
-#define DRAW_SETPIXEL_BLEND_RGB                                  \
-    DRAW_SETPIXEL_BLEND(RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
-                        PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
+#define DRAW_SETPIXEL_BLEND_RGB                                       \
+    DRAW_SETPIXEL_BLEND(DRAW_RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
+                        DRAW_PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
 
-#define DRAW_SETPIXEL_BLEND_CLAMPED_RGB                                  \
-    DRAW_SETPIXEL_BLEND_CLAMPED(RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
-                                PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
+#define DRAW_SETPIXEL_BLEND_CLAMPED_RGB                                       \
+    DRAW_SETPIXEL_BLEND_CLAMPED(DRAW_RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
+                                DRAW_PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
 
-#define DRAW_SETPIXEL_ADD_RGB                                  \
-    DRAW_SETPIXEL_ADD(RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
-                      PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
+#define DRAW_SETPIXEL_ADD_RGB                                       \
+    DRAW_SETPIXEL_ADD(DRAW_RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
+                      DRAW_PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
 
-#define DRAW_SETPIXEL_MOD_RGB                                  \
-    DRAW_SETPIXEL_MOD(RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
-                      PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
+#define DRAW_SETPIXEL_MOD_RGB                                       \
+    DRAW_SETPIXEL_MOD(DRAW_RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
+                      DRAW_PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
 
-#define DRAW_SETPIXEL_MUL_RGB                                  \
-    DRAW_SETPIXEL_MUL(RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
-                      PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
+#define DRAW_SETPIXEL_MUL_RGB                                       \
+    DRAW_SETPIXEL_MUL(DRAW_RGB_FROM_PIXEL(*pixels, fmt, sr, sg, sb),\
+                      DRAW_PIXEL_FROM_RGB(*pixels, fmt, sr, sg, sb))
 
 #define DRAW_SETPIXELXY2_RGB(x, y) \
     DRAW_SETPIXELXY(x, y, Uint16, 2, DRAW_SETPIXEL_RGB)
@@ -379,27 +429,27 @@
  */
 
 #define DRAW_SETPIXEL_RGBA \
-    DRAW_SETPIXEL(PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
+    DRAW_SETPIXEL(DRAW_PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
 
-#define DRAW_SETPIXEL_BLEND_RGBA                                      \
-    DRAW_SETPIXEL_BLEND(RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
-                        PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
+#define DRAW_SETPIXEL_BLEND_RGBA                                           \
+    DRAW_SETPIXEL_BLEND(DRAW_RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
+                        DRAW_PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
 
-#define DRAW_SETPIXEL_BLEND_CLAMPED_RGBA                                      \
-    DRAW_SETPIXEL_BLEND_CLAMPED(RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
-                                PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
+#define DRAW_SETPIXEL_BLEND_CLAMPED_RGBA                                           \
+    DRAW_SETPIXEL_BLEND_CLAMPED(DRAW_RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
+                                DRAW_PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
 
-#define DRAW_SETPIXEL_ADD_RGBA                                      \
-    DRAW_SETPIXEL_ADD(RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
-                      PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
+#define DRAW_SETPIXEL_ADD_RGBA                                           \
+    DRAW_SETPIXEL_ADD(DRAW_RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
+                      DRAW_PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
 
-#define DRAW_SETPIXEL_MOD_RGBA                                      \
-    DRAW_SETPIXEL_MOD(RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
-                      PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
+#define DRAW_SETPIXEL_MOD_RGBA                                           \
+    DRAW_SETPIXEL_MOD(DRAW_RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
+                      DRAW_PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
 
-#define DRAW_SETPIXEL_MUL_RGBA                                      \
-    DRAW_SETPIXEL_MUL(RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
-                      PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
+#define DRAW_SETPIXEL_MUL_RGBA                                           \
+    DRAW_SETPIXEL_MUL(DRAW_RGBA_FROM_PIXEL(*pixels, fmt, sr, sg, sb, sa),\
+                      DRAW_PIXEL_FROM_RGBA(*pixels, fmt, sr, sg, sb, sa))
 
 #define DRAW_SETPIXELXY4_RGBA(x, y) \
     DRAW_SETPIXELXY(x, y, Uint32, 4, DRAW_SETPIXEL_RGBA)

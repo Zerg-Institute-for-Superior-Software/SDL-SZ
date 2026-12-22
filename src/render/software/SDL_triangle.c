@@ -744,7 +744,8 @@ end:
 #define FORMAT_ALPHA                0
 #define FORMAT_NO_ALPHA             -1
 #define FORMAT_INDEX8               -2
-#define FORMAT_2101010              1
+#define FORMAT_ARGB2101010          1
+#define FORMAT_ABGR2101010          2
 #define FORMAT_INDEXED(format)      format == FORMAT_INDEX8
 #define FORMAT_HAS_ALPHA(format)    format == 0
 #define FORMAT_HAS_NO_ALPHA(format) format < 0
@@ -752,8 +753,10 @@ static int detect_format(const SDL_PixelFormatDetails *pf)
 {
     if (SDL_ISPIXELFORMAT_INDEXED(pf->format)) {
         return FORMAT_INDEX8;
-    } if (pf->format == SDL_PIXELFORMAT_ARGB2101010) {
-        return FORMAT_2101010;
+    } else if (pf->format == SDL_PIXELFORMAT_XRGB2101010 || pf->format == SDL_PIXELFORMAT_ARGB2101010) {
+        return FORMAT_ARGB2101010;
+    } else if (pf->format == SDL_PIXELFORMAT_XBGR2101010 || pf->format == SDL_PIXELFORMAT_ABGR2101010) {
+        return FORMAT_ABGR2101010;
     } else if (pf->Amask) {
         return FORMAT_ALPHA;
     } else {
@@ -814,9 +817,16 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
             DISEMBLE_RGB(src, srcbpp, src_fmt, srcpixel, srcR, srcG, srcB);
             srcA = 0xFF;
         } else {
-            // SDL_PIXELFORMAT_ARGB2101010
+            // 10 bits per channel
             srcpixel = *((Uint32 *)(src));
-            RGBA_FROM_ARGB2101010(srcpixel, srcR, srcG, srcB, srcA);
+            if (srcfmt_val == FORMAT_ARGB2101010) {
+                RGBA_FROM_ARGB2101010(srcpixel, srcR, srcG, srcB, srcA);
+            } else {
+                RGBA_FROM_ABGR2101010(srcpixel, srcR, srcG, srcB, srcA);
+            }
+            if (!src_fmt->Amask) {
+                srcA = 0xFF;
+            }
         }
         if (flags & SDL_COPY_COLORKEY) {
             // srcpixel isn't set for 24 bpp
@@ -835,9 +845,16 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
                 DISEMBLE_RGB(dst, dstbpp, dst_fmt, dstpixel, dstR, dstG, dstB);
                 dstA = 0xFF;
             } else {
-                // SDL_PIXELFORMAT_ARGB2101010
+                // 10 bits per channel
                 dstpixel = *((Uint32 *) (dst));
-                RGBA_FROM_ARGB2101010(dstpixel, dstR, dstG, dstB, dstA);
+                if (dstfmt_val == FORMAT_ARGB2101010) {
+                    RGBA_FROM_ARGB2101010(dstpixel, dstR, dstG, dstB, dstA);
+                } else {
+                    RGBA_FROM_ABGR2101010(dstpixel, dstR, dstG, dstB, dstA);
+                }
+                if (!dst_fmt->Amask) {
+                    dstA = 0xFF;
+                }
             }
         } else {
             // don't care
@@ -939,9 +956,13 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
         } else if (FORMAT_HAS_NO_ALPHA(dstfmt_val)) {
             ASSEMBLE_RGB(dst, dstbpp, dst_fmt, dstR, dstG, dstB);
         } else {
-            // SDL_PIXELFORMAT_ARGB2101010
+            // 10 bits per channel
             Uint32 pixelvalue;
-            ARGB2101010_FROM_RGBA(pixelvalue, dstR, dstG, dstB, dstA);
+            if (dstfmt_val == FORMAT_ARGB2101010) {
+                ARGB2101010_FROM_RGBA(pixelvalue, dstR, dstG, dstB, dstA);
+            } else {
+                ABGR2101010_FROM_RGBA(pixelvalue, dstR, dstG, dstB, dstA);
+            }
             *(Uint32 *)dst = pixelvalue;
         }
     }
