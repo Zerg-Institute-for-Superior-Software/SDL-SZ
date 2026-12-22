@@ -1251,6 +1251,27 @@ static int hid_write_output_report(hid_device *dev, const unsigned char *data, s
 		return -1;
 }
 
+#if defined(__GNUC__) && __GNUC__ >= 8
+# pragma GCC diagnostic push
+# pragma GCC diagnostic ignored "-Wcast-function-type"
+#endif
+/* Cancels one I/O operation of the device, or all of them if ol is NULL */
+static void cancel_io(hid_device *dev, OVERLAPPED *ol)
+{
+	typedef BOOL (WINAPI *CancelIoEx_t)(HANDLE hFile, LPOVERLAPPED lpOverlapped);
+	CancelIoEx_t CancelIoExFunc = (CancelIoEx_t)GetProcAddress(GetModuleHandle(TEXT("kernel32.dll")), "CancelIoEx");
+
+	if (CancelIoExFunc) {
+		CancelIoExFunc(dev->device_handle, ol);
+	} else {
+		/* Windows XP, this will only cancel I/O on the current thread */
+		CancelIo(dev->device_handle);
+	}
+}
+#if defined(__GNUC__) && __GNUC__ >= 8
+# pragma GCC diagnostic pop
+#endif
+
 int HID_API_EXPORT HID_API_CALL hid_write(hid_device *dev, const unsigned char *data, size_t length)
 {
 	DWORD bytes_written = 0;
@@ -1310,6 +1331,15 @@ int HID_API_EXPORT HID_API_CALL hid_write(hid_device *dev, const unsigned char *
 		if (res != WAIT_OBJECT_0) {
 			/* There was a Timeout. */
 			register_winapi_error(dev, L"hid_write/WaitForSingleObject");
+
+			/* The next write uses the same OVERLAPPED, so this one must not stay in progress. */
+			cancel_io(dev, &dev->write_ol);
+			res = GetOverlappedResult(dev->device_handle, &dev->write_ol, &bytes_written, TRUE/*wait*/);
+			if (res) {
+				/* It completed just before it was canceled. */
+				register_string_error(dev, NULL);
+				function_result = bytes_written;
+			}
 			goto end_of_function;
 		}
 
@@ -1532,33 +1562,18 @@ int HID_API_EXPORT HID_API_CALL hid_get_input_report(hid_device *dev, unsigned c
 	return hid_get_report(dev, IOCTL_HID_GET_INPUT_REPORT, data, length);
 }
 
-#if defined(__GNUC__) && __GNUC__ >= 8
-# pragma GCC diagnostic push
-# pragma GCC diagnostic ignored "-Wcast-function-type"
-#endif
 void HID_API_EXPORT HID_API_CALL hid_close(hid_device *dev)
 {
-	typedef BOOL (WINAPI *CancelIoEx_t)(HANDLE hFile, LPOVERLAPPED lpOverlapped);
-	CancelIoEx_t CancelIoExFunc = (CancelIoEx_t)GetProcAddress(GetModuleHandle(TEXT("kernel32.dll")), "CancelIoEx");
-
 	if (!dev)
 		return;
 
-	if (CancelIoExFunc) {
-		CancelIoExFunc(dev->device_handle, NULL);
-	} else {
-		/* Windows XP, this will only cancel I/O on the current thread */
-		CancelIo(dev->device_handle);
-	}
+	cancel_io(dev, NULL);
 	if (dev->read_pending) {
 		DWORD bytes_read = 0;
 		GetOverlappedResult(dev->device_handle, &dev->ol, &bytes_read, TRUE/*wait*/);
 	}
 	free_hid_device(dev);
 }
-#if defined(__GNUC__) && __GNUC__ >= 8
-# pragma GCC diagnostic pop
-#endif
 
 int HID_API_EXPORT_CALL HID_API_CALL hid_get_manufacturer_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
