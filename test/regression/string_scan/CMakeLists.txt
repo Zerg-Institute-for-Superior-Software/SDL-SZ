@@ -7,4 +7,5 @@ add_sdl_regression_test(string_scan
         format_after_char
         digits_beyond_base
         leading_decimal_point
+        large_float
 )

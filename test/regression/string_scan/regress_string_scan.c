@@ -382,6 +382,40 @@ static void leading_decimal_point(void)
     }
 }
 
+static void large_float(void)
+{
+    static const struct
+    {
+        const char *text;
+        double value;
+    } numbers[] = {
+        { "18446744073709551615", 18446744073709551615.0 },
+        { "18446744073709551616", 18446744073709551616.0 },
+        { "100000000000000000000", 1e20 },
+        { "-36893488147419103232.75", -36893488147419103232.75 },
+        { "123456789012345678901234567890", 123456789012345678901234567890.0 },
+        { "1000000000000000000000000000000000000000000000000000000000000", 1e60 },
+        { "1234567890123456789", 1234567890123456789.0 },
+        { "0000000000000000000000000000000000012.5", 12.5 },
+        { "0", 0.0 }
+    };
+    float number = 0.0f;
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(numbers); ++i) {
+        const char *text = numbers[i].text;
+        char *end;
+
+        CHECK_FLOAT(text, SDL_strtod(text, &end), numbers[i].value);
+        CHECK_INT(end - text, strlen(text));
+        CHECK_FLOAT(text, SDL_atof(text), numbers[i].value);
+    }
+
+    /* 2^100 is a large number that a float can store */
+    CHECK_INT(scan("1267650600228229401496703205376", "%f", &number), 1);
+    CHECK_FLOAT("2^100", number, 1267650600228229401496703205376.0);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -389,6 +423,7 @@ static const RegressionCase cases[] = {
     { "format_after_char", format_after_char },
     { "digits_beyond_base", digits_beyond_base },
     { "leading_decimal_point", leading_decimal_point },
+    { "large_float", large_float },
     { NULL, NULL }
 };
 

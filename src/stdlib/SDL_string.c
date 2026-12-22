@@ -731,7 +731,18 @@ static size_t SDL_ScanFloat(const char *text, double *valuep)
     number_start = text;
     if (SDL_isdigit(*text) || (*text == '.' && SDL_isdigit(text[1]))) {
         if (*text != '.') {
-            value += SDL_strtoull(text, (char **)(&text), 10);
+            // An integer is more precise, so this uses one for all of the digits that fit.
+            const unsigned long long ullong_max = ~0ULL;
+            unsigned long long integer = 0;
+            while (SDL_isdigit(*text) && integer <= (ullong_max - (*text - '0')) / 10) {
+                integer = integer * 10 + (*text - '0');
+                ++text;
+            }
+            value = (double)integer;
+            while (SDL_isdigit(*text)) {
+                value = value * 10 + (*text - '0');
+                ++text;
+            }
         }
         if (*text == '.') {
             double denom = 10;
