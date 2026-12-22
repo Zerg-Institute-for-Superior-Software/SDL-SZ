@@ -6,8 +6,10 @@ endif()
 add_sdl_regression_test(alsa
     SOURCES regress_alsa.c fakealsa.c
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}"
+    DEFINITIONS SDL_ASSERT_LEVEL=2
     CASES
         suspend
         card_unplugged_during_scan
         card_list_fails
+        replug_while_open
 )

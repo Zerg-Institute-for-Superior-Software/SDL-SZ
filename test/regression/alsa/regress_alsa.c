@@ -63,6 +63,7 @@ static void QuitAudio(void)
     CHECK_INT(fakealsa.num_errors, 0);
     CHECK_INT(checked_memory.num_double_frees, 0);
     CHECK_INT(checked_memory.num_overflows, 0);
+    CHECK_INT(GetNumCheckedBlocks(), 0);
 }
 
 static void PlugInHeadset(void)
@@ -335,6 +336,45 @@ static void card_list_fails(void)
     QuitAudio();
 }
 
+static void replug_while_open(void)
+{
+    SDL_AudioDeviceID logical[10];
+    int i;
+
+    SetupCards();
+    InitAudio();
+
+    /* The app doesn't close the lost devices, so SDL has to keep them. The devices for the next time are new
+       ones, and must not be mistaken for the old ones, even if they get memory that was used for those. */
+    for (i = 0; i < SDL_arraysize(logical); i++) {
+        SDL_AudioDeviceID playback = 0;
+        SDL_AudioDeviceID recording = 0;
+
+        PlugInHeadset();
+        ScanCards();
+        REQUIRE(FindDevices(false, "USB Headset", &playback) == 1);
+        REQUIRE(FindDevices(true, "USB Headset", &recording) == 1);
+        logical[i] = SDL_OpenAudioDevice(playback, NULL);
+        REQUIRE(logical[i] != 0);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+        FakeALSA_Unplug(1);
+        ScanCards();
+        CHECK_INT(FindDevices(false, "USB Headset", NULL), 0);
+        CHECK_INT(FindDevices(true, "USB Headset", NULL), 0);
+        CHECK_INT(CountRemovedEvents(playback), 1);
+        CHECK_INT(CountRemovedEvents(recording), 1);
+        CHECK_INT(CountRemovedEvents(logical[i]), 1);
+    }
+
+    for (i = 0; i < SDL_arraysize(logical); i++) {
+        SDL_CloseAudioDevice(logical[i]);
+    }
+    CHECK_INT(FindDevices(false, "Built-in", NULL), 1);
+    CHECK_INT(FindDevices(true, "Built-in", NULL), 1);
+    QuitAudio();
+}
+
 static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void *userdata)
 {
     printf("%s:%d: assertion failed: %s\n", data->filename, data->linenum, data->condition);
@@ -347,6 +387,7 @@ static const RegressionCase cases[] = {
     { "suspend", suspend },
     { "card_unplugged_during_scan", card_unplugged_during_scan },
     { "card_list_fails", card_list_fails },
+    { "replug_while_open", replug_while_open },
     { NULL, NULL }
 };
 

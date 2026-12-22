@@ -323,6 +323,7 @@ typedef struct ALSA_Device
     char *name;
     bool recording;
     struct ALSA_Device *next;
+    SDL_AtomicInt refcount; // hotplug_devices has a reference, and the SDL_AudioDevice that uses this as its handle has another one.
 } ALSA_Device;
 
 static const ALSA_Device default_playback_handle = {
@@ -330,7 +331,8 @@ static const ALSA_Device default_playback_handle = {
     0,
     "default",
     false,
-    NULL
+    NULL,
+    { 0 }
 };
 
 static const ALSA_Device default_recording_handle = {
@@ -338,8 +340,18 @@ static const ALSA_Device default_recording_handle = {
     0,
     "default",
     true,
-    NULL
+    NULL,
+    { 0 }
 };
+
+static void UnrefALSADevice(ALSA_Device *adev)
+{
+    if (SDL_AtomicDecRef(&adev->refcount)) {
+        SDL_free(adev->id);
+        SDL_free(adev->name);
+        SDL_free(adev);
+    }
+}
 
 // TODO: Figure out the "right"(TM) way. For the moment we presume that if a system is using a
 // software mixer for application audio sharing which is not the linux native alsa[dmix], for
@@ -1297,6 +1309,14 @@ static void ALSA_ThreadInit(SDL_AudioDevice *device)
     ALSA_snd_pcm_start(device->hidden->pcm);
 }
 
+static void ALSA_FreeDeviceHandle(SDL_AudioDevice *device)
+{
+    ALSA_Device *adev = (ALSA_Device *)device->handle;
+    if ((adev != &default_playback_handle) && (adev != &default_recording_handle)) { // these are static.
+        UnrefALSADevice(adev);
+    }
+}
+
 static ALSA_Device *hotplug_devices = NULL;
 
 static int hotplug_device_process(snd_ctl_t *ctl, snd_ctl_card_info_t *ctl_card_info, int dev_idx,
@@ -1372,6 +1392,7 @@ static int hotplug_device_process(snd_ctl_t *ctl, snd_ctl_card_info_t *ctl_card_
 
             adev->device_index = dev_idx;
             adev->recording = (direction == SND_PCM_STREAM_CAPTURE);
+            SDL_SetAtomicInt(&adev->refcount, 2);
 
             char *container_id = NULL;
 #ifdef SDL_PLATFORM_LINUX
@@ -1467,10 +1488,8 @@ static void ALSA_HotplugIteration(bool *has_default_output, bool *has_default_re
     // remove only the unseen devices
     while (unseen) {
         SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByHandle(unseen));
-        SDL_free(unseen->name);
-        SDL_free(unseen->id);
         ALSA_Device *next = unseen->next;
-        SDL_free(unseen);
+        UnrefALSADevice(unseen);
         unseen = next;
     }
 
@@ -1483,20 +1502,16 @@ failed:
     // remove the unseen
     while (unseen) {
         SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByHandle(unseen));
-        SDL_free(unseen->name);
-        SDL_free(unseen->id);
         ALSA_Device *next = unseen->next;
-        SDL_free(unseen);
+        UnrefALSADevice(unseen);
         unseen = next;
     }
 
     // remove the seen
     while (seen) {
         SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByHandle(seen));
-        SDL_free(seen->name);
-        SDL_free(seen->id);
         ALSA_Device *next = seen->next;
-        SDL_free(seen);
+        UnrefALSADevice(seen);
         seen = next;
     }
 
@@ -1628,9 +1643,7 @@ static void ALSA_DeinitializeStart(void)
     for (dev = hotplug_devices; dev; dev = next) {
         //SDL_LogInfo(SDL_LOG_CATEGORY_AUDIO, "ALSA: at shutdown, removing %s device '%s'", dev->recording ? "recording" : "playback", dev->name);
         next = dev->next;
-        SDL_free(dev->id);
-        SDL_free(dev->name);
-        SDL_free(dev);
+        UnrefALSADevice(dev);
     }
     hotplug_devices = NULL;
 }
@@ -1653,6 +1666,7 @@ static bool ALSA_Init(SDL_AudioDriverImpl *impl)
     impl->GetDeviceBuf = ALSA_GetDeviceBuf;
     impl->PlayDevice = ALSA_PlayDevice;
     impl->CloseDevice = ALSA_CloseDevice;
+    impl->FreeDeviceHandle = ALSA_FreeDeviceHandle;
     impl->DeinitializeStart = ALSA_DeinitializeStart;
     impl->Deinitialize = ALSA_Deinitialize;
     impl->WaitRecordingDevice = ALSA_WaitDevice;
