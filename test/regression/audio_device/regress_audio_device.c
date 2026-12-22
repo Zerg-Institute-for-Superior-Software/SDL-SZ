@@ -1021,6 +1021,79 @@ static void default_change_during_post_open(void)
     }
 }
 
+static SDL_AudioDevice *other_device;
+static SDL_AudioDeviceID id_on_other_device;
+
+static void SDLCALL UseOtherDeviceInCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    SDL_AudioDevice *device = (SDL_AudioDevice *)userdata;
+
+    SDL_SetAudioStreamGetCallback(stream, NULL, NULL);
+    StartHelperAndWait(&second_helper, ChangeDefaultToHeadphones, device->lock);
+    REQUIRE(IsDeviceFree(other_device));  /* or the next line would wait forever */
+    CHECK(SDL_PauseAudioDevice(id_on_other_device));
+}
+
+static void ChangeDefaultAndCheckOtherDevice(void)
+{
+    StartHelperAndWait(&second_helper, ChangeDefaultToHeadphones, NULL);
+    REQUIRE(IsDeviceFree(other_device));
+}
+
+/* The default device changes while a callback of the old or the new one is running. The callback can use the other one of the two.
+   So the thread that changes the default can't have that one while it waits for the callback, or for one of them to start. */
+static void default_change_during_callback(void)
+{
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        const bool wait_for_new_device = (i % 2) != 0;
+        SDL_AudioDevice *device;
+
+        printf("test #%d\n", i);
+        StartAudio();
+        device = wait_for_new_device ? headphones : speakers;
+        other_device = wait_for_new_device ? speakers : headphones;
+
+        if (i < 2) {
+            playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+            headphones_id = SDL_OpenAudioDevice(headphones->instance_id, NULL);
+            id_on_other_device = wait_for_new_device ? playback_id : headphones_id;
+            effect = CreateStream();
+            REQUIRE(playback_id && headphones_id);
+            REQUIRE(SDL_BindAudioStream(wait_for_new_device ? headphones_id : playback_id, effect));
+            REQUIRE(SDL_SetAudioStreamGetCallback(effect, UseOtherDeviceInCallback, device));
+            SDL_PlaybackAudioThreadIterate(device);
+            FinishWaitingHelper(&second_helper);
+            CHECK(SDL_AudioDevicePaused(id_on_other_device));
+            CHECK_INT(SDL_GetAudioStreamDevice(effect), wait_for_new_device ? headphones_id : playback_id);
+            DestroyEffect();
+        } else {
+            if (wait_for_new_device) {
+                playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+                hardware.on_next_post_open = ChangeDefaultAndCheckOtherDevice;
+                headphones_id = SDL_OpenAudioDevice(headphones->instance_id, NULL);
+            } else {
+                headphones_id = SDL_OpenAudioDevice(headphones->instance_id, NULL);
+                hardware.on_next_post_open = ChangeDefaultAndCheckOtherDevice;
+                playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+            }
+            CHECK(hardware.on_next_post_open == NULL);
+            FinishWaitingHelper(&second_helper);
+            REQUIRE(playback_id && headphones_id);
+        }
+
+        CheckHardware(playback_id, headphones);
+        CheckHardware(headphones_id, headphones);
+        CHECK(speakers->hidden == NULL);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(headphones));
+        CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), 1);
+        CHECK_INT(SDL_GetAtomicInt(&headphones->refcount), 4);  /* it exists, is the default, and has two logical devices */
+        SDL_Quit();
+    }
+}
+
 /* The hardware is unplugged while a thread waits for it to start. */
 static void unplug_during_post_open(void)
 {
@@ -1557,6 +1630,7 @@ static const RegressionCase cases[] = {
     { "keep_streams_over_quit", keep_streams_over_quit },
     { "leave_device_during_reopen", leave_device_during_reopen },
     { "default_change_during_post_open", default_change_during_post_open },
+    { "default_change_during_callback", default_change_during_callback },
     { "unplug_during_post_open", unplug_during_post_open },
     { "use_in_callback_during_post_open", use_in_callback_during_post_open },
     { "reopen_post_open_fails", reopen_post_open_fails },

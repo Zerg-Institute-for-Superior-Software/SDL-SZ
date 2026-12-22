@@ -1868,6 +1868,13 @@ SDL_PropertiesID SDL_GetAudioDeviceProperties(SDL_AudioDeviceID devid)
 }
 
 
+// Another thread is closing this device, or it runs PostOpenDevice. You must hold the device lock when calling this.
+static bool IsPhysicalDeviceBusy(SDL_AudioDevice *device)
+{
+    // `processing` means that this is an audio callback. It can't wait for PostOpenDevice, because it keeps the device locked.
+    return SDL_GetAtomicInt(&device->shutdown) || (device->post_opening && !device->processing);
+}
+
 // this is awkward, but this makes sure we can release the device lock
 //  so the device thread can terminate but also not have two things
 //  race to close or open the device while the lock is unprotected.
@@ -1876,9 +1883,31 @@ SDL_PropertiesID SDL_GetAudioDeviceProperties(SDL_AudioDeviceID devid)
 // BE CAREFUL WITH THIS.
 static void SerializePhysicalDeviceClose(SDL_AudioDevice *device)
 {
-    // `processing` means that this is an audio callback. It can't wait for PostOpenDevice, because it keeps the device locked.
-    while (SDL_GetAtomicInt(&device->shutdown) || (device->post_opening && !device->processing)) {
+    while (IsPhysicalDeviceBusy(device)) {
         SDL_WaitCondition(device->close_cond, device->lock);
+    }
+}
+
+// Lock two devices while no other thread is opening or closing them. You need a reference to both. This never waits for one of them while it
+//  holds the other, because the thread that it waits for might need that one, for example if an audio callback uses the other device.
+static void LockPhysicalAudioDevicePair(SDL_AudioDevice *device, SDL_AudioDevice *other) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    SDL_LockMutex(device->lock);
+    while (true) {
+        SerializePhysicalDeviceClose(device);
+        if (!SDL_TryLockMutex(other->lock)) {
+            SDL_UnlockMutex(device->lock);
+            SDL_LockMutex(other->lock);
+        } else if (IsPhysicalDeviceBusy(other)) {
+            SDL_UnlockMutex(device->lock);
+        } else {
+            return;
+        }
+
+        // we only have the other one now, so wait for that, and then try to get this one.
+        SDL_AudioDevice *swap = device;
+        device = other;
+        other = swap;
     }
 }
 
@@ -2711,7 +2740,15 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     const SDL_AudioDeviceID current_devid = recording ? current_audio.default_recording_device_id : current_audio.default_playback_device_id;
     // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
     const bool changed = (new_default_device->instance_id != current_devid) && RefFoundPhysicalAudioDevice(new_default_device);
+    SDL_AudioDevice *current_default_device = NULL;
     if (changed) {
+        // reference both devices until we're done here.
+        RefPhysicalAudioDevice(new_default_device);
+        SDL_FindInHashTable(current_audio.device_hash_physical, (const void *) (uintptr_t) current_devid, (const void **) &current_default_device);
+        if (current_default_device) {
+            RefPhysicalAudioDevice(current_default_device);
+        }
+
         if (recording) {
             current_audio.default_recording_device_id = new_default_device->instance_id;
         } else {
@@ -2731,16 +2768,12 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     pending.next = NULL;
     SDL_PendingAudioDeviceEvent *pending_tail = &pending;
 
-    ObtainPhysicalAudioDeviceObj(new_default_device);
-
-    SDL_AudioDevice *current_default_device = ObtainPhysicalAudioDevice(current_devid);
-
     if (current_default_device) {
         // migrate any logical devices that were opened as a default to the new physical device...
 
         SDL_assert(current_default_device->recording == recording);
 
-        SerializePhysicalDeviceClose(current_default_device);  // if another thread is opening it right now, its new logical device has to migrate, too.
+        LockPhysicalAudioDevicePair(new_default_device, current_default_device);  // if another thread is opening the old one right now, its new logical device has to migrate, too.
 
         // See if we have to open the new physical device, and if so, find the best audiospec for it.
         SDL_AudioSpec spec;
@@ -2830,14 +2863,13 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
         }
 
         ReleaseAudioDevice(current_default_device);
+        SDL_UnlockMutex(new_default_device->lock);
+
+        // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
+        UnrefPhysicalAudioDevice(current_default_device);  // (despite the name, it's no longer current at this point)
     }
 
-    ReleaseAudioDevice(new_default_device);
-
-    // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
-    if (current_default_device) {  // (despite the name, it's no longer current at this point)
-        UnrefPhysicalAudioDevice(current_default_device);
-    }
+    UnrefPhysicalAudioDevice(new_default_device);
 
     if (pending.next) {
         SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
