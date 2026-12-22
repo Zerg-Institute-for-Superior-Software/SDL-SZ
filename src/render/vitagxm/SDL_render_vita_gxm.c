@@ -1054,6 +1054,7 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
                     SDL_copyp(&data->drawstate.cliprect, viewport);
                     data->drawstate.cliprect.x = 0;
                     data->drawstate.cliprect.y = 0;
+                    data->drawstate.cliprect_dirty = true;
                 }
             }
 
