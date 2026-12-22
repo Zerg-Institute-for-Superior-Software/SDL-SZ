@@ -2118,6 +2118,12 @@ static size_t SDL_PrintStringW(char *text, size_t maxlen, SDL_FormatInfo *info, 
             wide_length = SDL_wcslen(wide_string);
         }
         char *string = SDL_iconv_string("UTF-8", "WCHAR_T", (const char *)wide_string, wide_length * sizeof(*wide_string));
+        if (string && info && info->precision > 0 && SDL_strlen(string) > (size_t)info->precision) {
+            // The precision is a number of bytes, but only whole characters are printed.
+            while (info->precision > 0 && UTF8_IsTrailingByte((unsigned char)string[info->precision])) {
+                --info->precision;
+            }
+        }
         length = SDL_PrintString(TEXT_AND_LEN_ARGS, info, string);
         SDL_free(string);
     } else {

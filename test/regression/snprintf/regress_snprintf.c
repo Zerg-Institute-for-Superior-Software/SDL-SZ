@@ -412,6 +412,28 @@ static void char_width(void)
     CHECK(memcmp(text, "\0  |\0~~~", 8) == 0);
 }
 
+static void wide_precision_whole_characters(void)
+{
+    /* Three characters with 1, 2 and 3 bytes in UTF-8 */
+    const wchar_t text[] = { L'a', 0xE9, 0x30B2, L'\0' };
+
+    CHECK_FORMAT("", "%.0ls", text);
+    CHECK_FORMAT("a", "%.1ls", text);
+    CHECK_FORMAT("a", "%.2ls", text);
+    CHECK_FORMAT("a\xC3\xA9", "%.3ls", text);
+    CHECK_FORMAT("a\xC3\xA9", "%.4ls", text);
+    CHECK_FORMAT("a\xC3\xA9", "%.5ls", text);
+    CHECK_FORMAT("a\xC3\xA9\xE3\x82\xB2", "%.6ls", text);
+    CHECK_FORMAT("a\xC3\xA9\xE3\x82\xB2", "%.7ls", text);
+    CHECK_FORMAT("a\xC3\xA9\xE3\x82\xB2", "%.100ls", text);
+    CHECK_FORMAT("a\xC3\xA9\xE3\x82\xB2", "%ls", text);
+    CHECK_FORMAT("", "%.2S", &text[2]);
+
+    /* The width is filled up to the same number of bytes */
+    CHECK_FORMAT("[   a]", "[%4.2ls]", text);
+    CHECK_FORMAT("[a   ]", "[%-4.2ls]", text);
+}
+
 static SDL_malloc_func original_malloc;
 static int mallocs_before_failure;
 
@@ -472,6 +494,7 @@ static const RegressionCase cases[] = {
     { "pointer_width", pointer_width },
     { "arguments_in_order", arguments_in_order },
     { "char_width", char_width },
+    { "wide_precision_whole_characters", wide_precision_whole_characters },
     { "swprintf_out_of_memory", swprintf_out_of_memory },
     { NULL, NULL }
 };
