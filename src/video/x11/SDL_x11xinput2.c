@@ -751,6 +751,11 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
             SDL_WindowData *windowdata = X11_FindWindow(videodata, xev->event);
             int x_ticks = 0, y_ticks = 0;
 
+            if (!windowdata) {
+                // An external window still sends events after its SDL window was destroyed.
+                break;
+            }
+
             if (xev->deviceid != videodata->xinput_master_pointer_device) {
                 /* Ignore slave button events on non-focused windows, as they can arrive before FocusIn events,
                  * or result in focus being incorrectly set while a grab is active.
