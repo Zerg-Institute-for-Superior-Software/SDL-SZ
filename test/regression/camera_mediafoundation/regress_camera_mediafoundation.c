@@ -775,12 +775,61 @@ static void rgb_channel_order(void)
     }
 }
 
+static void CheckYUVFrame(SDL_Surface *frame)
+{
+    const Uint8 *pixels = (const Uint8 *)frame->pixels;
+    DWORD i;
+
+    CHECK_INT(frame->pitch, camera.pitch);
+
+    for (i = 0; i < camera.length; ++i) {
+        if (pixels[i] != (BYTE)(i + 1)) {
+            printf("%s, byte %d of %d\n", SDL_GetPixelFormatName(frame->format), (int)i, (int)camera.length);
+            CHECK_INT(pixels[i], (BYTE)(i + 1));
+            break;
+        }
+    }
+}
+
+static void CheckYUVCamera(const GUID *subtype, BufferType buffer_type, LONG pitch)
+{
+    DWORD i;
+
+    PlugInCamera(subtype, buffer_type, 8, 6, pitch, false);
+    for (i = 0; i < camera.length; ++i) {
+        camera.start[i] = (BYTE)(i + 1);
+    }
+    TakePicture(SDL_PIXELFORMAT_UNKNOWN, CheckYUVFrame);
+    UnplugCamera();
+}
+
+/* The chroma planes follow the luma plane */
+static void planar_2d_buffer(void)
+{
+    static const GUID *subtypes[] = {
+        &SDL_MFVideoFormat_YUY2, /* not planar */
+        &SDL_MFVideoFormat_NV12,
+        &SDL_MFVideoFormat_NV21,
+        &SDL_MFVideoFormat_YV12,
+        &SDL_MFVideoFormat_IYUV
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(subtypes); ++i) {
+        CheckYUVCamera(subtypes[i], BUFFER_2D, 0);
+        CheckYUVCamera(subtypes[i], BUFFER_2D, 32);
+        CheckYUVCamera(subtypes[i], BUFFER_2D_WITH_SIZE, 32);
+        CheckYUVCamera(subtypes[i], BUFFER_1D, 0);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "bottom_up_buffer", bottom_up_buffer },
     { "bottom_up_2d_buffer", bottom_up_2d_buffer },
     { "bottom_up_2d_buffer_with_size", bottom_up_2d_buffer_with_size },
     { "top_down_buffer", top_down_buffer },
     { "rgb_channel_order", rgb_channel_order },
+    { "planar_2d_buffer", planar_2d_buffer },
     { NULL, NULL }
 };
 

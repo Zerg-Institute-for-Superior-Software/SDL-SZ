@@ -625,6 +625,10 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                 result = SDL_CAMERA_FRAME_ERROR;
             } else {
                 buflen = SDL_abs((int)pitch) * frame->h;
+                if (frame->format == SDL_PIXELFORMAT_YV12 || frame->format == SDL_PIXELFORMAT_IYUV ||
+                    frame->format == SDL_PIXELFORMAT_NV12 || frame->format == SDL_PIXELFORMAT_NV21) {
+                    buflen += buflen / 2; // the chroma planes follow the luma plane.
+                }
                 result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
                 IMF2DBuffer_Unlock2D(buffer2d);
             }
