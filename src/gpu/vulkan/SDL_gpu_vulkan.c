@@ -12277,6 +12277,16 @@ static void VULKAN_INTERNAL_ReleaseCommandBuffer(VulkanCommandBuffer *vulkanComm
     renderer->submittedCommandBufferCount += 1;
 }
 
+static void VULKAN_INTERNAL_AbandonCommandBuffer(
+    VulkanRenderer *renderer,
+    VulkanCommandBuffer *vulkanCommandBuffer)
+{
+    // The application can't use the command buffer anymore. Without a swapchain image it can be reused.
+    if (vulkanCommandBuffer->presentDataCount == 0) {
+        VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
+    }
+}
+
 static bool VULKAN_INTERNAL_Submit(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUFence **fence)
@@ -12320,16 +12330,14 @@ static bool VULKAN_INTERNAL_Submit(
     }
 
     if (!VULKAN_INTERNAL_EndCommandBuffer(renderer, vulkanCommandBuffer)) {
+        VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
         SDL_UnlockMutex(renderer->submitLock);
         return false;
     }
 
     vulkanCommandBuffer->inFlightFence = VULKAN_INTERNAL_AcquireFenceFromPool(renderer);
     if (vulkanCommandBuffer->inFlightFence == NULL) {
-        // The application can't use the command buffer anymore. Without a swapchain image it can be reused.
-        if (vulkanCommandBuffer->presentDataCount == 0) {
-            VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
-        }
+        VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
         SDL_UnlockMutex(renderer->submitLock);
         return false;
     }
@@ -12355,6 +12363,7 @@ static bool VULKAN_INTERNAL_Submit(
         vulkanCommandBuffer->inFlightFence->fence);
 
     if (vulkanResult != VK_SUCCESS) {
+        VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
         SDL_UnlockMutex(renderer->submitLock);
         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkQueueSubmit, false);
     }

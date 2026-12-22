@@ -260,6 +260,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL test_vkResetFences(VkDevice device, uint32
     return fake_vkResetFences(device, count, fences);
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkEndCommandBuffer(VkCommandBuffer command_buffer)
+{
+    return FakeFails("vkEndCommandBuffer") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence)
+{
+    return FakeFails("vkQueueSubmit") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+}
+
 static PFN_vkVoidFunction GetFunction(const char *name)
 {
     static const struct
@@ -287,6 +297,8 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkCreateBuffer),
         TEST_FUNCTION(vkCreateImage),
         TEST_FUNCTION(vkCreateImageView),
+        TEST_FUNCTION(vkEndCommandBuffer),
+        TEST_FUNCTION(vkQueueSubmit),
         TEST_FUNCTION(vkResetFences),
 #undef TEST_FUNCTION
     };
@@ -1386,6 +1398,59 @@ static void failed_fence_reset(void)
     DestroyDevice(device);
 }
 
+/* Uses resources that are released right after that */
+static void SubmitTemporaryResources(SDL_GPUDevice *device, bool should_work)
+{
+    SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+    Resource buffer, texture;
+
+    SDL_zero(buffer);
+    SDL_zero(texture);
+    CreateResource(device, VK_OBJECT_TYPE_BUFFER, &buffer);
+    CreateResource(device, VK_OBJECT_TYPE_IMAGE, &texture);
+    WriteResource(command_buffer, &buffer, false);
+    WriteResource(command_buffer, &texture, false);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer) == should_work);
+    SDL_ReleaseGPUBuffer(device, buffer.buffer);
+    SDL_ReleaseGPUTexture(device, texture.texture);
+}
+
+/* Everything that a command buffer used can be used again or destroyed if it couldn't be submitted */
+static void failed_submission(void)
+{
+    static const char * const functions[] = { "vkEndCommandBuffer", "vkQueueSubmit" };
+    static const VkObjectType types[] = { VK_OBJECT_TYPE_BUFFER, VK_OBJECT_TYPE_IMAGE, VK_OBJECT_TYPE_FENCE, VK_OBJECT_TYPE_COMMAND_BUFFER };
+    int counts[SDL_arraysize(types)];
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        SDL_GPUDevice *device = CreateDevice();
+
+        printf("%s\n", functions[i]);
+        fflush(stdout);
+        SubmitTemporaryResources(device, true);
+        SubmitTemporaryResources(device, true);
+        CHECK(SDL_WaitForGPUIdle(device));
+        for (j = 0; j < SDL_arraysize(types); ++j) {
+            counts[j] = CountObjects(types[j]);
+        }
+
+        for (j = 0; j < 5; ++j) {
+            fake.failing_function = functions[i];
+            fake.failing_after = 1; /* creating the texture submits something as well */
+            SubmitTemporaryResources(device, false);
+            fake.failing_function = NULL;
+        }
+
+        SubmitTemporaryResources(device, true);
+        CHECK(SDL_WaitForGPUIdle(device));
+        for (j = 0; j < SDL_arraysize(types); ++j) {
+            CHECK_INT(CountObjects(types[j]), counts[j]);
+        }
+        DestroyDevice(device);
+    }
+}
+
 typedef enum PassType
 {
     RENDER_PASS_WITH_TIMESTAMPS,
@@ -1537,6 +1602,7 @@ static const RegressionCase cases[] = {
     { "failed_memory_allocation", failed_memory_allocation },
     { "failed_memory_mapping", failed_memory_mapping },
     { "failed_fence_reset", failed_fence_reset },
+    { "failed_submission", failed_submission },
     { "query_buffers", query_buffers },
     { NULL, NULL }
 };
