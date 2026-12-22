@@ -8,6 +8,7 @@ if(SDL_HAPTIC_LINUX)
         SOURCES regress_haptic_linux.c
         CASES
             close_one_of_two_devices
+            unplug_device
     )
 endif()
 

@@ -139,6 +139,8 @@ static bool FakeWriteEvent(int fd, const struct input_event *event)
 #define SDL_EVDEV_WriteEvent(fd, event) FakeWriteEvent(fd, event)
 
 #ifdef SDL_USE_LIBUDEV
+static SDL_UDEV_Callback udev_callback;
+
 static bool FakeUdevInit(void)
 {
     return true;
@@ -150,11 +152,13 @@ static void FakeUdevQuit(void)
 
 static bool FakeUdevAddCallback(SDL_UDEV_Callback callback)
 {
+    udev_callback = callback;
     return true;
 }
 
 static void FakeUdevDelCallback(SDL_UDEV_Callback callback)
 {
+    udev_callback = NULL;
 }
 
 #define SDL_UDEV_Init        FakeUdevInit
@@ -274,8 +278,85 @@ static void close_one_of_two_devices(void)
     SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
 }
 
+#ifdef SDL_USE_LIBUDEV
+typedef struct UdevEvent
+{
+    SDL_UDEV_deviceevent type;
+    int udev_class;
+    const char *path;
+} UdevEvent;
+
+static int SDLCALL UdevEventThread(void *userdata)
+{
+    const UdevEvent *event = (const UdevEvent *)userdata;
+
+    udev_callback(event->type, event->udev_class, event->path);
+    return 0;
+}
+
+/* The event arrives while another thread uses the devices, they must not change until it's done */
+static void SendUdevEvent(SDL_UDEV_deviceevent type, int udev_class, const char *path)
+{
+    const int count = UpdateHaptics();
+    UdevEvent event;
+    SDL_Thread *thread;
+
+    event.type = type;
+    event.udev_class = udev_class;
+    event.path = path;
+
+    SDL_LockJoysticks();
+    thread = SDL_CreateThread(UdevEventThread, "UdevEvent", &event);
+    REQUIRE(thread != NULL);
+    SDL_Delay(50);
+    CHECK_INT(UpdateHaptics(), count);
+    SDL_UnlockJoysticks();
+    SDL_WaitThread(thread, NULL);
+}
+#endif
+
+static void unplug_device(void)
+{
+#ifdef SDL_USE_LIBUDEV
+    SDL_HapticID first_id, second_id;
+    const char *path;
+
+    PlugWheel(0);
+    PlugWheel(1);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(udev_callback != NULL);
+    REQUIRE(UpdateHaptics() == 2);
+    first_id = haptics[0];
+    second_id = haptics[1];
+
+    /* udev doesn't know the class of a device that is gone */
+    path = devices[0].path;
+    devices[0].path = NULL;
+    SendUdevEvent(SDL_UDEV_DEVICEREMOVED, 0, path);
+    REQUIRE(UpdateHaptics() == 1);
+    CHECK_INT(haptics[0], second_id);
+    CHECK(SDL_OpenHaptic(first_id) == NULL);
+
+    /* It comes back with the same path, first as something else */
+    PlugWheel(0);
+    SendUdevEvent(SDL_UDEV_DEVICEADDED, SDL_UDEV_DEVICE_KEYBOARD, path);
+    CHECK_INT(UpdateHaptics(), 1);
+    SendUdevEvent(SDL_UDEV_DEVICEADDED, SDL_UDEV_DEVICE_JOYSTICK, path);
+    REQUIRE(UpdateHaptics() == 2);
+    CHECK_INT(haptics[0], second_id);
+    CHECK(haptics[1] != first_id && haptics[1] != second_id);
+    CHECK(SDL_OpenHaptic(haptics[1]) != NULL);
+
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+    CHECK(udev_callback == NULL);
+#else
+    SKIP("SDL was built without libudev");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
+    { "unplug_device", unplug_device },
     { NULL, NULL }
 };
 

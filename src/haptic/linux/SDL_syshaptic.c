@@ -210,17 +210,24 @@ static SDL_hapticlist_item *HapticByInstanceID(SDL_HapticID instance_id)
 #ifdef SDL_USE_LIBUDEV
 static void haptic_udev_callback(SDL_UDEV_deviceevent udev_type, int udev_class, const char *devpath)
 {
-    if (!devpath || !(udev_class & SDL_UDEV_DEVICE_JOYSTICK)) {
+    if (!devpath) {
         return;
     }
 
     switch (udev_type) {
     case SDL_UDEV_DEVICEADDED:
+        if (!(udev_class & SDL_UDEV_DEVICE_JOYSTICK)) {
+            return;
+        }
+        SDL_LockJoysticks();
         MaybeAddDevice(devpath);
+        SDL_UnlockJoysticks();
         break;
 
     case SDL_UDEV_DEVICEREMOVED:
+        SDL_LockJoysticks();
         MaybeRemoveDevice(devpath);
+        SDL_UnlockJoysticks();
         break;
 
     default:
