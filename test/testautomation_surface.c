@@ -1871,6 +1871,167 @@ static int SDLCALL surface_testLoadFailure(void *arg)
     return TEST_COMPLETED;
 }
 
+/* The compression methods of BMP files */
+#define BMP_RGB  0
+#define BMP_RLE8 1
+#define BMP_RLE4 2
+
+/**
+ * Helper that creates a stream with a BMP file, bitmaps with up to 8 bits per pixel get a gray palette
+ */
+static SDL_IOStream *CreateBMPStream(int width, int height, int bpp, Uint32 compression, const Uint8 *data, size_t data_size)
+{
+    const int ncolors = (bpp <= 8) ? (1 << bpp) : 0;
+    const Uint32 offset = 14 + 40 + ncolors * 4;
+    SDL_IOStream *stream = SDL_IOFromDynamicMem();
+    bool result;
+    int i;
+
+    SDLTest_AssertCheck(stream != NULL, "Verify iostream is not NULL");
+    if (stream == NULL) {
+        return NULL;
+    }
+
+    result = SDL_WriteU8(stream, 'B') &&
+             SDL_WriteU8(stream, 'M') &&
+             SDL_WriteU32LE(stream, offset + (Uint32)data_size) &&
+             SDL_WriteU32LE(stream, 0) &&
+             SDL_WriteU32LE(stream, offset) &&
+             SDL_WriteU32LE(stream, 40) &&
+             SDL_WriteS32LE(stream, width) &&
+             SDL_WriteS32LE(stream, height) &&
+             SDL_WriteU16LE(stream, 1) &&
+             SDL_WriteU16LE(stream, (Uint16)bpp) &&
+             SDL_WriteU32LE(stream, compression) &&
+             SDL_WriteU32LE(stream, (Uint32)data_size) &&
+             SDL_WriteS32LE(stream, 0) &&
+             SDL_WriteS32LE(stream, 0) &&
+             SDL_WriteU32LE(stream, ncolors) &&
+             SDL_WriteU32LE(stream, 0);
+    for (i = 0; i < ncolors; ++i) {
+        result = result && SDL_WriteU32LE(stream, (i * 255 / (ncolors - 1)) * 0x010101);
+    }
+    if (data_size > 0) {
+        result = result && SDL_WriteIO(stream, data, data_size) == data_size;
+    }
+    result = result && SDL_SeekIO(stream, 0, SDL_IO_SEEK_SET) == 0;
+    SDLTest_AssertCheck(result == true, "Verify that the BMP file was written");
+    return stream;
+}
+
+/**
+ * Helper that checks the pixels of an INDEX8 or INDEX4MSB surface
+ */
+static void CheckIndexedPixels(SDL_Surface *surface, const Uint8 *expected, const char *description)
+{
+    int x, y;
+    int wrong = 0;
+
+    for (y = 0; y < surface->h; ++y) {
+        const Uint8 *row = (const Uint8 *)surface->pixels + y * surface->pitch;
+        for (x = 0; x < surface->w; ++x) {
+            const int want = expected[y * surface->w + x];
+            int actual;
+            if (surface->format == SDL_PIXELFORMAT_INDEX8) {
+                actual = row[x];
+            } else {
+                actual = (x & 1) ? (row[x / 2] & 0x0F) : (row[x / 2] >> 4);
+            }
+            if (actual != want && wrong++ == 0) {
+                SDLTest_Log("%s: pixel %d,%d is 0x%x, expected 0x%x", description, x, y, actual, want);
+            }
+        }
+    }
+    SDLTest_AssertCheck(wrong == 0, "%s: verify pixels, expected: 0 wrong pixels, got: %d", description, wrong);
+}
+
+static SDL_malloc_func original_malloc;
+
+static void *SDLCALL GarbageMalloc(size_t size)
+{
+    void *mem = original_malloc(size);
+    if (mem) {
+        SDL_memset(mem, 0xAA, size);
+    }
+    return mem;
+}
+
+/**
+ * Tests that the pixels an RLE compressed BMP file leaves out are cleared
+ */
+static int SDLCALL surface_testLoadBMPRLEUnsetPixels(void *arg)
+{
+    static const Uint8 empty_data[] = {
+        0, 1            /* end of bitmap */
+    };
+    static const Uint8 rle8_data[] = {
+        3, 0x22,        /* 3 pixels */
+        0, 0,           /* end of line */
+        0, 2, 4, 1,     /* move by 4,1 */
+        2, 0x11,        /* 2 pixels */
+        0, 1            /* end of bitmap */
+    };
+    static const Uint8 rle4_data[] = {
+        4, 0x12,
+        0, 0,
+        0, 2, 4, 1,
+        2, 0x34,
+        0, 1
+    };
+    static const Uint8 empty_pixels[4 * 8] = { 0 };
+    static const Uint8 rle8_pixels[4 * 8] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x11, 0x11, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x22, 0x22, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    static const Uint8 rle4_pixels[4 * 8] = {
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 3, 4, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 2, 1, 2, 0, 0, 0, 0
+    };
+    const struct {
+        const char *description;
+        int bpp;
+        Uint32 compression;
+        const Uint8 *data;
+        size_t data_size;
+        const Uint8 *pixels;
+    } files[] = {
+        { "Empty RLE8 bitmap", 8, BMP_RLE8, empty_data, sizeof(empty_data), empty_pixels },
+        { "Empty RLE4 bitmap", 4, BMP_RLE4, empty_data, sizeof(empty_data), empty_pixels },
+        { "RLE8 bitmap", 8, BMP_RLE8, rle8_data, sizeof(rle8_data), rle8_pixels },
+        { "RLE4 bitmap", 4, BMP_RLE4, rle4_data, sizeof(rle4_data), rle4_pixels },
+    };
+    SDL_calloc_func original_calloc;
+    SDL_realloc_func original_realloc;
+    SDL_free_func original_free;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(files); ++i) {
+        SDL_Surface *surface;
+        SDL_IOStream *stream = CreateBMPStream(8, 4, files[i].bpp, files[i].compression, files[i].data, files[i].data_size);
+        if (stream == NULL) {
+            return TEST_ABORTED;
+        }
+
+        /* Make sure that new memory isn't zero by chance */
+        SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+        SDL_SetMemoryFunctions(GarbageMalloc, original_calloc, original_realloc, original_free);
+        surface = SDL_LoadBMP_IO(stream, true);
+        SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+
+        SDLTest_AssertCheck(surface != NULL, "%s: verify result from SDL_LoadBMP_IO is not NULL", files[i].description);
+        if (surface != NULL) {
+            CheckIndexedPixels(surface, files[i].pixels, files[i].description);
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests blitting from a zero sized source rectangle
  */
@@ -2920,6 +3081,10 @@ static const SDLTest_TestCaseReference surfaceTestIndex1SaveLoad = {
     surface_testIndexed1SaveLoad, "surface_testIndexed1SaveLoad", "Test saving and loading 1-bit indexed sprites as BMP.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadBMPRLEUnsetPixels = {
+    surface_testLoadBMPRLEUnsetPixels, "surface_testLoadBMPRLEUnsetPixels", "Tests that pixels left out by an RLE compressed BMP are cleared.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3047,6 +3212,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestIndex8SaveLoad,
     &surfaceTestIndex4SaveLoad,
     &surfaceTestIndex1SaveLoad,
+    &surfaceTestLoadBMPRLEUnsetPixels,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

@@ -442,7 +442,12 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
 
         // Get the pixel format
         format = SDL_GetPixelFormatForMasks(biBitCount, Rmask, Gmask, Bmask, Amask);
-        surface = SDL_CreateSurfaceUninitialized(biWidth, biHeight, format);
+        if (biCompression == BI_RLE4 || biCompression == BI_RLE8) {
+            // RLE data doesn't have to set all pixels
+            surface = SDL_CreateSurfaceZeroed(biWidth, biHeight, format);
+        } else {
+            surface = SDL_CreateSurfaceUninitialized(biWidth, biHeight, format);
+        }
 
         if (!surface) {
             goto done;
