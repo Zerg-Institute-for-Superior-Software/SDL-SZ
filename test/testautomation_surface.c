@@ -5529,6 +5529,62 @@ static int SDLCALL surface_testRLESameSurface(void *arg)
 }
 
 /**
+ * Tests that the unused bit of 15-bit formats doesn't change the colors when blending, with and without RLE
+ */
+static int SDLCALL surface_testRLEUnusedBit(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XBGR1555 };
+    const Uint8 alpha_mods[] = { 100, 128 };
+    const SDL_Color background = { 0x00, 0x00, 0x00, 0xFF };
+    /* The first pixel is the colorkey */
+    const SDL_Color image[6] = {
+        { 0xFF, 0x00, 0xFF, 0xFF }, { 0x52, 0x52, 0x52, 0xFF }, { 0x00, 0xFF, 0x00, 0xFF }, { 0x52, 0x00, 0x52, 0xFF }, { 0x00, 0x00, 0x00, 0xFF }, { 0xFF, 0xFF, 0xFF, 0xFF }
+    };
+    int i, j, unused_bit, x;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *src = SDL_CreateSurface(SDL_arraysize(image), 1, formats[i]);
+        SDL_Surface *dst = SDL_CreateSurface(SDL_arraysize(image), 1, formats[i]);
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create two %s surfaces", SDL_GetPixelFormatName(formats[i]));
+        if (!src || !dst) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, SDL_MapSurfaceRGB(src, image[0].r, image[0].g, image[0].b)));
+        CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+
+        for (unused_bit = 0; unused_bit < 2; ++unused_bit) {
+            CHECK_FUNC(SDL_LockSurface, (src));
+            for (x = 0; x < SDL_arraysize(image); ++x) {
+                ((Uint16 *)src->pixels)[x] = (Uint16)(SDL_MapSurfaceRGB(src, image[x].r, image[x].g, image[x].b) | (unused_bit << 15));
+            }
+            SDL_UnlockSurface(src);
+            for (j = 0; j < SDL_arraysize(alpha_mods); ++j) {
+                const int alpha = alpha_mods[j];
+                char description[32];
+                SDL_Color expected[6];
+
+                expected[0] = background;
+                for (x = 1; x < SDL_arraysize(image); ++x) {
+                    /* The background is black */
+                    expected[x].r = (Uint8)(image[x].r * alpha / 255);
+                    expected[x].g = (Uint8)(image[x].g * alpha / 255);
+                    expected[x].b = (Uint8)(image[x].b * alpha / 255);
+                    expected[x].a = 0xFF;
+                }
+                (void)SDL_snprintf(description, sizeof(description), "alpha %d, unused bit %d", alpha, unused_bit);
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, alpha_mods[j]));
+                /* 32 levels of a color are 8 or 9 apart */
+                CheckBlitWithRLE(src, dst, background, expected, 17, description);
+            }
+        }
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -6459,6 +6515,10 @@ static const SDLTest_TestCaseReference surfaceTestRLESameSurface = {
     surface_testRLESameSurface, "surface_testRLESameSurface", "Test blits within an RLE surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEUnusedBit = {
+    surface_testRLEUnusedBit, "surface_testRLEUnusedBit", "Test blending RLE surfaces that have an unused bit set.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -6564,6 +6624,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEColorspace,
     &surfaceTestRLEColorkeyBlend,
     &surfaceTestRLESameSurface,
+    &surfaceTestRLEUnusedBit,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestBlitLargePitch,

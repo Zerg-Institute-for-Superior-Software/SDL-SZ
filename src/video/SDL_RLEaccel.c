@@ -291,7 +291,7 @@
     ALPHA_BLIT16_50(to, from, length, bpp, alpha, 0xf7deU)
 
 #define ALPHA_BLIT16_555_50(to, from, length, bpp, alpha) \
-    ALPHA_BLIT16_50(to, from, length, bpp, alpha, 0xfbdeU)
+    ALPHA_BLIT16_50(to, from, length, bpp, alpha, 0x7bdeU)
 
 #define CHOOSE_BLIT(blitter, alpha, fmt)                                                                                                              \
     do {                                                                                                                                              \
