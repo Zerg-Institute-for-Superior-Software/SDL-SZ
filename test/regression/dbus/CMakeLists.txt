@@ -26,4 +26,5 @@ add_sdl_regression_test(dbus/tray
         event_group_quits
         click_entry
         initial_entry_state
+        entry_list_memory
 )

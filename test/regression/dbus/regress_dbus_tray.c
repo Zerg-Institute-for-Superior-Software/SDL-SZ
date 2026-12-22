@@ -40,6 +40,8 @@ typedef union BlockHeader
     char align[16];
 } BlockHeader;
 
+static int allocated_blocks;
+
 static void *SDLCALL test_malloc(size_t size)
 {
     BlockHeader *block = (BlockHeader *)malloc(sizeof(*block) + size);
@@ -47,6 +49,7 @@ static void *SDLCALL test_malloc(size_t size)
     if (!block) {
         return NULL;
     }
+    ++allocated_blocks;
     block->size = size;
     memset(block + 1, UNSET_BYTE, size);
     return block + 1;
@@ -69,6 +72,7 @@ static void SDLCALL test_free(void *mem)
     if (!mem) {
         return;
     }
+    --allocated_blocks;
     block = (BlockHeader *)mem - 1;
     memset(mem, FREED_BYTE, block->size);
 #ifdef HAVE_ASAN
@@ -804,6 +808,64 @@ static void initial_entry_state(void)
     destroy_tray(tray);
 }
 
+/* Compares the entries of SDL_GetTrayEntries(), given as a list of labels with a space after each */
+static const SDL_TrayEntry **check_entries(SDL_TrayMenu *menu, int expected_count, const char *expected)
+{
+    int count = -1;
+    const SDL_TrayEntry **entries = SDL_GetTrayEntries(menu, &count);
+    char labels[256] = "";
+    int i;
+
+    REQUIRE(entries != NULL);
+    CHECK_INT(count, expected_count);
+    for (i = 0; entries[i]; ++i) {
+        SDL_strlcat(labels, SDL_GetTrayEntryLabel((SDL_TrayEntry *)entries[i]), sizeof(labels));
+        SDL_strlcat(labels, " ", sizeof(labels));
+    }
+    CHECK_INT(i, expected_count);
+    CHECK(SDL_strcmp(labels, expected) == 0);
+    return entries;
+}
+
+static void entry_list_memory(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayMenu *submenu = SDL_CreateTraySubmenu(add_entry(menu, "Submenu", SDL_TRAYENTRY_SUBMENU));
+    const SDL_TrayEntry **entries;
+    SDL_TrayEntry *third = NULL;
+    int i, blocks = 0;
+
+    REQUIRE(submenu != NULL);
+    check_entries(submenu, 0, "");
+    add_entry(submenu, "First", SDL_TRAYENTRY_BUTTON);
+    add_entry(submenu, "Second", SDL_TRAYENTRY_BUTTON);
+
+    /* The application doesn't free the lists, so they must not pile up */
+    for (i = 0; i < 10; ++i) {
+        check_entries(menu, 1, "Submenu ");
+        check_entries(submenu, 2, "First Second ");
+        third = add_entry(submenu, "Third", SDL_TRAYENTRY_BUTTON);
+        check_entries(submenu, 3, "First Second Third ");
+        SDL_RemoveTrayEntry(third);
+        check_entries(submenu, 2, "First Second ");
+        if (i == 0) {
+            blocks = allocated_blocks;
+        }
+        CHECK_INT(allocated_blocks, blocks);
+    }
+
+    /* A list stays valid until the menu changes, even if the application asks again */
+    entries = check_entries(submenu, 2, "First Second ");
+    check_entries(submenu, 2, "First Second ");
+    check_entries(menu, 1, "Submenu ");
+    CHECK(SDL_strcmp(SDL_GetTrayEntryLabel((SDL_TrayEntry *)entries[0]), "First") == 0);
+    CHECK(SDL_strcmp(SDL_GetTrayEntryLabel((SDL_TrayEntry *)entries[1]), "Second") == 0);
+    CHECK(entries[2] == NULL);
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -817,6 +879,7 @@ static const RegressionCase cases[] = {
     { "event_group_quits", event_group_quits },
     { "click_entry", click_entry },
     { "initial_entry_state", initial_entry_state },
+    { "entry_list_memory", entry_list_memory },
     { NULL, NULL }
 };
 
