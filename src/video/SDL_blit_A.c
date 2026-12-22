@@ -524,7 +524,7 @@ static void SDL_TARGETING("mmx") Blit555to555SurfaceAlphaMMX(SDL_BlitInfo *info)
 {
     unsigned alpha = info->a;
     if (alpha == 128) {
-        Blit16to16SurfaceAlpha128(info, 0xfbde);
+        Blit16to16SurfaceAlpha128(info, 0x7bde);
     } else {
         int width = info->dst_w;
         int height = info->dst_h;
@@ -702,7 +702,7 @@ static void Blit555to555SurfaceAlpha(SDL_BlitInfo *info)
 {
     unsigned alpha = info->a; // downscale alpha to 5 bits
     if (alpha == 128) {
-        Blit16to16SurfaceAlpha128(info, 0xfbde);
+        Blit16to16SurfaceAlpha128(info, 0x7bde);
     } else {
         int width = info->dst_w;
         int height = info->dst_h;

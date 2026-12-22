@@ -5723,6 +5723,69 @@ static int SDLCALL surface_testBlitAlphaModDestinationAlpha(void *arg)
 }
 
 /**
+ * Helper that blends 16-bit pixels with an alpha mod of 128, for all alignments of the pixels in the two surfaces
+ */
+static void CheckBlitHalfAlphaMod(SDL_PixelFormat format)
+{
+    static const Uint16 from[] = { 0x8000, 0x0000, 0x8000, 0xFFFF, 0x7FFF, 0x8421, 0x83E0, 0xFC1F, 0x9234 };
+    static const Uint16 to[] = { 0x0000, 0x8000, 0x8000, 0x8000, 0xFFFF, 0x0000, 0x7FFF, 0x8000, 0x4321 };
+    enum { COUNT = SDL_arraysize(from) };
+    const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(format);
+    int src_x, dst_x, i, c;
+
+    for (src_x = 0; src_x < 2; ++src_x) {
+        for (dst_x = 0; dst_x < 2; ++dst_x) {
+            const SDL_Rect srcrect = { src_x, 0, COUNT, 1 };
+            const SDL_Rect dstrect = { dst_x, 0, COUNT, 1 };
+            SDL_Surface *src = SDL_CreateSurface(COUNT + 1, 1, format);
+            SDL_Surface *dst = SDL_CreateSurface(COUNT + 1, 1, format);
+
+            SDLTest_AssertCheck(src != NULL && dst != NULL && details != NULL, "Verify that the surfaces were created");
+            if (src != NULL && dst != NULL && details != NULL) {
+                const Uint32 masks[] = { details->Rmask, details->Gmask, details->Bmask };
+                const Uint8 shifts[] = { details->Rshift, details->Gshift, details->Bshift };
+
+                SDL_memcpy((Uint16 *)src->pixels + src_x, from, sizeof(from));
+                SDL_memcpy((Uint16 *)dst->pixels + dst_x, to, sizeof(to));
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, 128));
+                CHECK_FUNC(SDL_BlitSurface, (src, &srcrect, dst, &dstrect));
+                for (i = 0; i < COUNT; ++i) {
+                    const Uint16 pixel = ((const Uint16 *)dst->pixels)[dst_x + i];
+                    int expected[3], actual[3];
+                    bool matches = true;
+
+                    for (c = 0; c < SDL_arraysize(masks); ++c) {
+                        const int s = (int)((from[i] & masks[c]) >> shifts[c]);
+                        const int d = (int)((to[i] & masks[c]) >> shifts[c]);
+                        expected[c] = (s * 128 + d * 127) / 255;
+                        actual[c] = (int)((pixel & masks[c]) >> shifts[c]);
+                        if (SDL_abs(actual[c] - expected[c]) > 1) {
+                            matches = false;
+                        }
+                    }
+                    SDLTest_AssertCheck(matches, "%s, blend 0x%04x at x = %d over 0x%04x at x = %d, expected channels: %d,%d,%d, got: %d,%d,%d", SDL_GetPixelFormatName(format),
+                                        from[i], src_x + i, to[i], dst_x + i, expected[0], expected[1], expected[2], actual[0], actual[1], actual[2]);
+                }
+            }
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+        }
+    }
+}
+
+/**
+ * Tests that the unused bit of 15-bit pixels doesn't change the colors when blending with alpha mod
+ */
+static int SDLCALL surface_testBlitAlphaModUnusedBit(void *arg)
+{
+    CheckBlitHalfAlphaMod(SDL_PIXELFORMAT_XRGB1555);
+    CheckBlitHalfAlphaMod(SDL_PIXELFORMAT_XBGR1555);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests all blend modes with formats that have more than 8 bits per channel
  */
 static int SDLCALL surface_testBlitBlendWideFormat(void *arg)
@@ -10718,6 +10781,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitAlphaModDestinationAlpha =
     surface_testBlitAlphaModDestinationAlpha, "surface_testBlitAlphaModDestinationAlpha", "Tests the alpha channel of the destination after blending with alpha mod.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitAlphaModUnusedBit = {
+    surface_testBlitAlphaModUnusedBit, "surface_testBlitAlphaModUnusedBit", "Tests blending 15-bit pixels with alpha mod if the unused bit is set.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitBlendBlend = {
     surface_testBlitBlendBlend, "surface_testBlitBlendBlend", "Tests blitting routines with blend blending mode.", TEST_ENABLED
 };
@@ -11062,6 +11129,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitAlphaModDestinationAlpha,
+    &surfaceTestBlitAlphaModUnusedBit,
     &surfaceTestBlitBlendBlend,
     &surfaceTestBlitBlendPremultiplied,
     &surfaceTestBlitBlendAdd,
