@@ -1545,8 +1545,9 @@ bool SDL_SaveFile_IO(SDL_IOStream *src, const void *data, size_t datasize, bool 
     }
 
 done:
-    if (closeio && src) {
-        SDL_CloseIO(src);
+    // buffered data may not be written until the stream is closed
+    if (closeio && src && !SDL_CloseIO(src)) {
+        success = false;
     }
 
     return success;

@@ -876,6 +876,8 @@ typedef struct
     size_t max_write;    /* the most that one write takes, 0 for no limit */
     int not_ready_every; /* every n-th write takes nothing, 0 for never */
     int num_writes;
+    bool fail_close;
+    int num_closes;
 } TestSink;
 
 static size_t SDLCALL TestSinkWrite(void *userdata, const void *ptr, size_t size, SDL_IOStatus *status)
@@ -899,6 +901,17 @@ static size_t SDLCALL TestSinkWrite(void *userdata, const void *ptr, size_t size
     return bytes;
 }
 
+static bool SDLCALL TestSinkClose(void *userdata)
+{
+    TestSink *sink = (TestSink *)userdata;
+
+    ++sink->num_closes;
+    if (sink->fail_close) {
+        return SDL_SetError("The sink is full");
+    }
+    return true;
+}
+
 static SDL_IOStream *OpenTestSink(TestSink *sink)
 {
     SDL_IOStreamInterface iface;
@@ -906,6 +919,7 @@ static SDL_IOStream *OpenTestSink(TestSink *sink)
 
     SDL_INIT_INTERFACE(&iface);
     iface.write = TestSinkWrite;
+    iface.close = TestSinkClose;
     stream = SDL_OpenIO(&iface, sink);
     SDLTest_AssertCheck(stream != NULL, "Verify that SDL_OpenIO() does not return NULL");
     return stream;
@@ -946,6 +960,57 @@ static int SDLCALL iostrm_testSaveFilePartialWrites(void *arg)
         SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveFile_IO, expected true, got %s", result ? "true" : "false");
         SDLTest_AssertCheck(sink.size == size, "Verify number of saved bytes, expected %d, got %d", (int)size, (int)sink.size);
         SDLTest_AssertCheck(SDL_memcmp(sink.data, IOStreamAlphabetString, size) == 0, "Verify saved data, expected '%s', got '%.*s'", IOStreamAlphabetString, (int)SDL_min(sink.size, sizeof(sink.data)), (const char *)sink.data);
+    }
+
+    return TEST_COMPLETED;
+}
+
+static bool IsDevice(const char *path)
+{
+    SDL_PathInfo info;
+
+    return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_OTHER;
+}
+
+/**
+ * Tests saving to a stream that can't write its buffered data when it is closed.
+ *
+ * \sa SDL_SaveFile
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFileCloseFailure(void *arg)
+{
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        const bool fail_close = (i & 1) != 0;
+        const bool closeio = (i & 2) != 0;
+        const bool expected = !(fail_close && closeio);
+        TestSink sink;
+        SDL_IOStream *stream;
+        bool result;
+
+        SDL_zero(sink);
+        sink.fail_close = fail_close;
+        stream = OpenTestSink(&sink);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDL_ClearError();
+        result = SDL_SaveFile_IO(stream, IOStreamAlphabetString, size, closeio);
+        SDLTest_AssertCheck(result == expected, "Verify result from SDL_SaveFile_IO with closeio=%d if closing %s, expected %s, got %s", closeio, fail_close ? "fails" : "works", expected ? "true" : "false", result ? "true" : "false");
+        SDLTest_AssertCheck((*SDL_GetError() == '\0') == expected, "Verify that an error is set only on failure, got '%s'", SDL_GetError());
+        SDLTest_AssertCheck(sink.num_closes == (closeio ? 1 : 0), "Verify number of times that the stream was closed, expected %d, got %d", closeio ? 1 : 0, sink.num_closes);
+        if (!closeio) {
+            SDL_CloseIO(stream);
+        }
+    }
+
+    if (IsDevice("/dev/full")) {
+        const bool result = SDL_SaveFile("/dev/full", IOStreamAlphabetString, size);
+        SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile on a full device, expected false, got %s", result ? "true" : "false");
     }
 
     return TEST_COMPLETED;
@@ -1006,11 +1071,15 @@ static const SDLTest_TestCaseReference iostrmTestSaveFilePartialWrites = {
     iostrm_testSaveFilePartialWrites, "iostrm_testSaveFilePartialWrites", "Tests saving to a stream that takes the data in pieces", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestSaveFileCloseFailure = {
+    iostrm_testSaveFileCloseFailure, "iostrm_testSaveFileCloseFailure", "Tests saving to a stream that fails when it is closed", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
-    &iostrmTestSaveFilePartialWrites,
+    &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure,
     NULL
 };
 
