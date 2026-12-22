@@ -209,9 +209,81 @@ static void framebuffer_rects_shm(void)
 #endif
 }
 
+#ifndef NO_SHARED_MEMORY
+/* The memory functions of an application, which know how much memory SDL hasn't freed yet */
+static SDL_AtomicInt sdl_allocations;
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    SDL_AddAtomicInt(&sdl_allocations, 1);
+    return original_malloc(size);
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    SDL_AddAtomicInt(&sdl_allocations, 1);
+    return original_calloc(nmemb, size);
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    if (!mem) {
+        SDL_AddAtomicInt(&sdl_allocations, 1);
+    }
+    return original_realloc(mem, size);
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&sdl_allocations, -1);
+    }
+    original_free(mem);
+}
+#endif
+
+/* What SDL allocates with the memory functions of the application must be freed with them too, not by Xlib */
+static void framebuffer_memory_functions(void)
+{
+#ifdef NO_SHARED_MEMORY
+    SKIP("SDL was built without shared memory");
+#else
+    int before, i;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+
+    StartPeer();
+    SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(FB_W, FB_H, 0);
+
+    /* The first surface is with shared memory, if there is any, the others are without */
+    REQUIRE(SDL_GetWindowSurface(window) != NULL);
+    CHECK(SDL_DestroyWindowSurface(window));
+    X11_XShmQueryExtension = NoShmQueryExtension;
+
+    before = SDL_GetAtomicInt(&sdl_allocations);
+    for (i = 0; i < 3; ++i) {
+        REQUIRE(SDL_GetWindowSurface(window) != NULL);
+        CHECK(SDL_GetAtomicInt(&sdl_allocations) > before);
+        CHECK(SDL_UpdateWindowSurface(window));
+        CHECK(SDL_DestroyWindowSurface(window));
+        CHECK_INT(SDL_GetAtomicInt(&sdl_allocations), before);
+    }
+
+    QuitPeer();
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
+    { "framebuffer_memory_functions", framebuffer_memory_functions },
     { NULL, NULL }
 };
 

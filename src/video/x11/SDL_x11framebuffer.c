@@ -219,6 +219,14 @@ void X11_DestroyWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window)
     display = data->videodata->display;
 
     if (data->ximage) {
+#ifndef NO_SHARED_MEMORY
+        if (!data->use_mitshm)
+#endif
+        {
+            // XDestroyImage() would use the wrong free()
+            SDL_free(data->ximage->data);
+            data->ximage->data = NULL;
+        }
         XDestroyImage(data->ximage);
 
 #ifndef NO_SHARED_MEMORY
