@@ -944,6 +944,49 @@ static void hidden_cursor(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static bool CreateVulkanSurface(SDL_Window *window)
+{
+    static int fake_instance;
+    const VkInstance instance = (VkInstance)&fake_instance;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+
+    if (!SDL_Vulkan_CreateSurface(window, instance, NULL, &surface)) {
+        printf("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+        return false;
+    }
+    CHECK(surface != VK_NULL_HANDLE);
+    SDL_Vulkan_DestroySurface(instance, surface, NULL);
+    return true;
+}
+
+/* The Vulkan driver can know fewer displays than SDL, for example because they belong to another graphics card. */
+static void vulkan_displays(void)
+{
+    int display;
+
+    SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree);
+    fakekms.num_displays = 3;
+    Init(SWAP_DOUBLE_BUFFERED);
+    for (fakekms.num_vulkan_displays = 0; fakekms.num_vulkan_displays <= 3; ++fakekms.num_vulkan_displays) {
+        for (display = 0; display < fakekms.num_displays; ++display) {
+            SDL_Window *window = CreateWindowOnDisplay(SDL_WINDOW_VULKAN, display);
+
+            SDL_ClearError();
+            if (display < fakekms.num_vulkan_displays) {
+                CHECK(CreateVulkanSurface(window));
+            } else {
+                CHECK(!CreateVulkanSurface(window));
+                CHECK(*SDL_GetError() != '\0');
+            }
+            CHECK_INT(fakekms.num_errors, 0);
+            SDL_DestroyWindow(window);
+        }
+    }
+    Quit();
+    CHECK_INT(fakekms.num_vulkan_surfaces, 0);
+    CHECK_INT(num_overflows, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -963,6 +1006,7 @@ int main(int argc, char *argv[])
         { "drm_objects_are_freed", drm_objects_are_freed },
         { "mode_blobs_are_destroyed", mode_blobs_are_destroyed },
         { "hidden_cursor", hidden_cursor },
+        { "vulkan_displays", vulkan_displays },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

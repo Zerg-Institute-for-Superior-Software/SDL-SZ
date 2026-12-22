@@ -336,6 +336,12 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
                                             &display_count,
                                             display_props);
 
+    // The GPU doesn't need to have all displays that SDL knows.
+    if (display_index < 0 || (uint32_t)display_index >= display_count) {
+        SDL_SetError("Vulkan can't find the display of the window.");
+        goto clean;
+    }
+
     // Get the chosen display based on the display index.
     display = display_props[display_index].display;
 
