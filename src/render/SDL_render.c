@@ -454,12 +454,21 @@ static SDL_RenderCommand *AllocateRenderCommand(SDL_Renderer *renderer)
     return result;
 }
 
+// Whole numbers can be slightly off after scaling, don't let that turn into another pixel
+static float RemoveScaleError(float value)
+{
+    // Calculating the logical scale, multiplying it with the render scale, and using the result are rounded by up to half an epsilon each
+    const float tolerance = SDL_fabsf(value) * (1.5f * SDL_FLT_EPSILON);
+    const float nearest = SDL_roundf(value);
+    return (SDL_fabsf(value - nearest) <= tolerance) ? nearest : value;
+}
+
 // Convert a range of pixels to integers, with edges that are far outside of any output but can still be added to others
-static void GetPixelRange(float position, float size, int *pixel_position, int *pixel_size)
+static void GetPixelRange(float position, float offset, float size, int *pixel_position, int *pixel_size)
 {
     const double limit = (double)(1 << 28);
-    const double start = SDL_floorf(position);
-    const double end = start + SDL_ceilf(size);
+    const double start = SDL_floorf(RemoveScaleError(position) + offset);
+    const double end = start + SDL_ceilf(RemoveScaleError(size));
 
     *pixel_position = (int)SDL_clamp(start, -limit, limit);
     *pixel_size = (int)SDL_clamp(end, -limit, limit) - *pixel_position;
@@ -467,12 +476,12 @@ static void GetPixelRange(float position, float size, int *pixel_position, int *
 
 static void UpdatePixelViewport(SDL_Renderer *renderer, SDL_RenderViewState *view)
 {
-    const float x = (view->viewport.x * view->current_scale.x) + view->logical_offset.x;
-    const float y = (view->viewport.y * view->current_scale.y) + view->logical_offset.y;
+    const float x = view->viewport.x * view->current_scale.x;
+    const float y = view->viewport.y * view->current_scale.y;
     const float w = (view->viewport.w >= 0) ? (view->viewport.w * view->current_scale.x) : (float)view->pixel_w;
     const float h = (view->viewport.h >= 0) ? (view->viewport.h * view->current_scale.y) : (float)view->pixel_h;
-    GetPixelRange(x, w, &view->pixel_viewport.x, &view->pixel_viewport.w);
-    GetPixelRange(y, h, &view->pixel_viewport.y, &view->pixel_viewport.h);
+    GetPixelRange(x, view->logical_offset.x, w, &view->pixel_viewport.x, &view->pixel_viewport.w);
+    GetPixelRange(y, view->logical_offset.y, h, &view->pixel_viewport.y, &view->pixel_viewport.h);
 }
 
 static bool QueueCmdSetViewport(SDL_Renderer *renderer)
@@ -506,8 +515,8 @@ static void UpdatePixelClipRect(SDL_Renderer *renderer, SDL_RenderViewState *vie
 {
     const float scale_x = view->current_scale.x;
     const float scale_y = view->current_scale.y;
-    GetPixelRange(view->clip_rect.x * scale_x, view->clip_rect.w * scale_x, &view->pixel_clip_rect.x, &view->pixel_clip_rect.w);
-    GetPixelRange(view->clip_rect.y * scale_y, view->clip_rect.h * scale_y, &view->pixel_clip_rect.y, &view->pixel_clip_rect.h);
+    GetPixelRange(view->clip_rect.x * scale_x, 0.0f, view->clip_rect.w * scale_x, &view->pixel_clip_rect.x, &view->pixel_clip_rect.w);
+    GetPixelRange(view->clip_rect.y * scale_y, 0.0f, view->clip_rect.h * scale_y, &view->pixel_clip_rect.y, &view->pixel_clip_rect.h);
 }
 
 static bool QueueCmdSetClipRect(SDL_Renderer *renderer)
@@ -3409,10 +3418,10 @@ static int FloatToInt(float value)
 
 static void GetEnclosingRect(const SDL_FRect *frect, SDL_Rect *rect)
 {
-    rect->x = FloatToInt(SDL_floorf(frect->x));
-    rect->y = FloatToInt(SDL_floorf(frect->y));
-    rect->w = FloatToInt(SDL_ceilf(frect->w));
-    rect->h = FloatToInt(SDL_ceilf(frect->h));
+    rect->x = FloatToInt(SDL_floorf(RemoveScaleError(frect->x)));
+    rect->y = FloatToInt(SDL_floorf(RemoveScaleError(frect->y)));
+    rect->w = FloatToInt(SDL_ceilf(RemoveScaleError(frect->w)));
+    rect->h = FloatToInt(SDL_ceilf(RemoveScaleError(frect->h)));
 }
 
 bool SDL_SetRenderViewport(SDL_Renderer *renderer, const SDL_Rect *rect)

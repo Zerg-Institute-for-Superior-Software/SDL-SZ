@@ -7338,6 +7338,122 @@ static int SDLCALL render_testHugeClipRect(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helper: Fill a clip rectangle or viewport of a square renderer and count the wrong pixels in the first row and column of it
+ */
+static int countWrongScaledPixels(SDL_Renderer *software, SDL_Surface *surface, int logical, int position, int size, bool use_viewport)
+{
+    const SDL_Rect rect = { position, position, size, size };
+    const SDL_FRect fill = { 0.0f, 0.0f, 2.0f * logical, 2.0f * logical };
+    /* Partial pixels are included at the end, and the size is not reduced if there is one at the start */
+    const int first = (position * surface->w) / logical;
+    const int last = SDL_min(first + ((size * surface->w) + logical - 1) / logical, surface->w);
+    const Uint32 *row, *column;
+    int i, wrong = 0;
+    bool result = true;
+
+    result &= SDL_SetRenderDrawColor(software, 0, 0, 0, 255);
+    result &= SDL_RenderClear(software);
+    result &= use_viewport ? SDL_SetRenderViewport(software, &rect) : SDL_SetRenderClipRect(software, &rect);
+    result &= SDL_SetRenderDrawColor(software, 255, 255, 255, 255);
+    result &= SDL_RenderFillRect(software, &fill);
+    result &= SDL_FlushRenderer(software);
+    result &= SDL_SetRenderViewport(software, NULL);
+    result &= SDL_SetRenderClipRect(software, NULL);
+    if (!result) {
+        return surface->w;
+    }
+
+    row = (const Uint32 *)((const Uint8 *)surface->pixels + first * surface->pitch);
+    column = (const Uint32 *)surface->pixels + first;
+    for (i = 0; i < surface->w; ++i) {
+        const Uint32 expected = (i >= first && i < last) ? 0x00FFFFFF : 0;
+        if ((row[i] & 0x00FFFFFF) != expected || (column[i * (surface->pitch / 4)] & 0x00FFFFFF) != expected) {
+            ++wrong;
+        }
+    }
+    return wrong;
+}
+
+/**
+ * Tests that viewports and clip rectangles don't get an additional pixel with a logical size
+ *
+ * \sa SDL_GetRenderViewport
+ * \sa SDL_SetRenderLogicalPresentation
+ */
+static int SDLCALL render_testLogicalSizeRounding(void *arg)
+{
+    const struct
+    {
+        int output_w, output_h, logical_w, logical_h;
+        SDL_RendererLogicalPresentation mode;
+    } sizes[] = {
+        { 100, 100, 97, 97, SDL_LOGICAL_PRESENTATION_STRETCH },
+        { 100, 100, 50, 50, SDL_LOGICAL_PRESENTATION_STRETCH },
+        { 1024, 768, 854, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX },
+        { 1680, 1050, 800, 600, SDL_LOGICAL_PRESENTATION_STRETCH },
+        { 1920, 1080, 800, 600, SDL_LOGICAL_PRESENTATION_STRETCH }
+    };
+    const char *names[] = { "clip rectangles", "viewports" };
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    SDL_Rect viewport = { 0, 0, 0, 0 };
+    int i, logical, size;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        software = createSurfaceRenderer(sizes[i].output_w, sizes[i].output_h, &surface);
+        if (!software) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, sizes[i].logical_w, sizes[i].logical_h, sizes[i].mode))
+        CHECK_FUNC(SDL_GetRenderViewport, (software, &viewport))
+        SDLTest_AssertCheck(viewport.x == 0 && viewport.y == 0 && viewport.w == sizes[i].logical_w && viewport.h == sizes[i].logical_h,
+                            "Validate the viewport with an output size of %dx%d, expected: 0,0 %dx%d, got: %d,%d %dx%d", sizes[i].output_w, sizes[i].output_h,
+                            sizes[i].logical_w, sizes[i].logical_h, viewport.x, viewport.y, viewport.w, viewport.h);
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    /* A part of a pixel is still included */
+    software = createSurfaceRenderer(25, 15, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetRenderScale, (software, 2.0f, 2.0f))
+    CHECK_FUNC(SDL_GetRenderViewport, (software, &viewport))
+    SDLTest_AssertCheck(viewport.w == 13 && viewport.h == 8, "Validate the size of the viewport with a scale, expected: 13x8, got: %dx%d", viewport.w, viewport.h);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    software = createSurfaceRenderer(100, 100, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    for (i = 0; i < SDL_arraysize(names); ++i) {
+        int wrong_sizes = 0, wrong_positions = 0;
+
+        for (logical = 1; logical <= 200; ++logical) {
+            if (!SDL_SetRenderLogicalPresentation(software, logical, logical, SDL_LOGICAL_PRESENTATION_STRETCH)) {
+                ++wrong_sizes;
+            }
+            for (size = 1; size <= logical; size += 3) {
+                if (countWrongScaledPixels(software, surface, logical, 0, size, i == 1) > 0) {
+                    ++wrong_sizes;
+                }
+                if (countWrongScaledPixels(software, surface, logical, logical - size, size, i == 1) > 0) {
+                    ++wrong_positions;
+                }
+            }
+        }
+        SDLTest_AssertCheck(wrong_sizes == 0, "Validate the size of scaled %s, expected: 0 wrong ones, got: %d", names[i], wrong_sizes);
+        SDLTest_AssertCheck(wrong_positions == 0, "Validate the position of scaled %s, expected: 0 wrong ones, got: %d", names[i], wrong_positions);
+    }
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7649,6 +7765,10 @@ static const SDLTest_TestCaseReference renderTestHugeClipRect = {
     render_testHugeClipRect, "render_testHugeClipRect", "Tests clip rectangles and viewports that are a lot larger than the output", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestLogicalSizeRounding = {
+    render_testLogicalSizeRounding, "render_testLogicalSizeRounding", "Tests the rounding of viewports and clip rectangles with a logical size", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7740,6 +7860,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareSetOutputViewport,
     &renderTestSoftwareWithoutOutput,
     &renderTestHugeClipRect,
+    &renderTestLogicalSizeRounding,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
