@@ -187,6 +187,153 @@ static void index_buffer_offset(void)
     DestroyDevice(device);
 }
 
+static Uint8 *GetBufferData(SDL_GPUBuffer *buffer)
+{
+    return ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer->data;
+}
+
+/* Fills the transfer buffer with consecutive numbers */
+static void FillTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *buffer, Uint32 size, Uint8 first, bool cycle)
+{
+    Uint8 *data = (Uint8 *)SDL_MapGPUTransferBuffer(device, buffer, cycle);
+    Uint32 i;
+
+    REQUIRE(data != NULL);
+    for (i = 0; i < size; ++i) {
+        data[i] = (Uint8)(first + i);
+    }
+    SDL_UnmapGPUTransferBuffer(device, buffer);
+}
+
+static void CheckBuffer(SDL_GPUBuffer *buffer, Uint32 offset, Uint32 size, Uint8 first)
+{
+    const Uint8 *data = GetBufferData(buffer);
+    Uint32 i;
+
+    for (i = 0; i < size; ++i) {
+        if (data[offset + i] != (Uint8)(first + i)) {
+            printf("byte %u of the buffer\n", (unsigned int)(offset + i));
+            CHECK_INT(data[offset + i], (Uint8)(first + i));
+            break;
+        }
+    }
+}
+
+static void Upload(SDL_GPUCopyPass *pass, SDL_GPUTransferBuffer *transfer_buffer, Uint32 transfer_offset, SDL_GPUBuffer *buffer, Uint32 offset, Uint32 size)
+{
+    SDL_GPUTransferBufferLocation source;
+    SDL_GPUBufferRegion destination;
+
+    source.transfer_buffer = transfer_buffer;
+    source.offset = transfer_offset;
+    destination.buffer = buffer;
+    destination.offset = offset;
+    destination.size = size;
+    SDL_UploadToGPUBuffer(pass, &source, &destination, false);
+}
+
+/* Each command sees what was uploaded before it, and not what is uploaded later */
+static void TestUploadOrder(Uint32 pseudo_map_threshold)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTransferBuffer *transfer_buffer;
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+    SDL_GPUBuffer *copies = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 48);
+    SDL_GPUBufferLocation from, to;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+
+    ((WebGPURenderer *)device->driverData)->pseudoMapBufferSizeThreshold = pseudo_map_threshold;
+    transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 32);
+
+    from.buffer = buffer;
+    from.offset = 0;
+    to.buffer = copies;
+    to.offset = 0;
+    FillTransferBuffer(device, transfer_buffer, 32, 10, false);
+    Upload(pass, transfer_buffer, 0, buffer, 0, 16);
+    SDL_CopyGPUBufferToBuffer(pass, &from, &to, 16, false);
+    Upload(pass, transfer_buffer, 16, buffer, 0, 16);
+    to.offset = 16;
+    SDL_CopyGPUBufferToBuffer(pass, &from, &to, 16, false);
+    FillTransferBuffer(device, transfer_buffer, 32, 100, true);
+    Upload(pass, transfer_buffer, 4, buffer, 0, 16);
+    to.offset = 32;
+    SDL_CopyGPUBufferToBuffer(pass, &from, &to, 16, false);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    CheckBuffer(copies, 0, 16, 10);
+    CheckBuffer(copies, 16, 16, 26);
+    CheckBuffer(copies, 32, 16, 104);
+    CheckBuffer(buffer, 0, 16, 104);
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUBuffer(device, copies);
+    DestroyDevice(device);
+}
+
+static void upload_order(void)
+{
+    TestUploadOrder(1024);
+    TestUploadOrder(0);
+}
+
+static void cancelled_upload(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 16);
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+
+    FillTransferBuffer(device, transfer_buffer, 16, 10, false);
+    Upload(pass, transfer_buffer, 0, buffer, 0, 16);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckBuffer(buffer, 0, 16, 10);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = SDL_BeginGPUCopyPass(cmd);
+    FillTransferBuffer(device, transfer_buffer, 16, 100, true);
+    Upload(pass, transfer_buffer, 0, buffer, 0, 16);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_CancelGPUCommandBuffer(cmd));
+    CheckBuffer(buffer, 0, 16, 10);
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    DestroyDevice(device);
+}
+
+/* WebGPU copies between buffers only from and to multiples of 4 */
+static void unaligned_upload(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 23);
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 64);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+
+    FillTransferBuffer(device, transfer_buffer, 23, 1, false);
+    Upload(pass, transfer_buffer, 0, buffer, 0, 23);
+    Upload(pass, transfer_buffer, 5, buffer, 24, 16);
+    Upload(pass, transfer_buffer, 14, buffer, 44, 9);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    CheckBuffer(buffer, 0, 23, 1);
+    CheckBuffer(buffer, 24, 16, 6);
+    CHECK_INT(GetBufferData(buffer)[40], 0);
+    CheckBuffer(buffer, 44, 9, 15);
+    CHECK_INT(GetBufferData(buffer)[56], 0);
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    DestroyDevice(device);
+}
+
 typedef struct UsedResources
 {
     SDL_GPUTransferBuffer *transfer_buffer;
@@ -293,6 +440,9 @@ static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
     { "failed_submission", failed_submission },
+    { "upload_order", upload_order },
+    { "cancelled_upload", cancelled_upload },
+    { "unaligned_upload", unaligned_upload },
     { NULL, NULL }
 };
 

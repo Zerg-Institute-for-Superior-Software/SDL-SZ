@@ -4542,7 +4542,8 @@ static void *WEBGPU_MapTransferBuffer(SDL_GPURenderer *device, SDL_GPUTransferBu
     if (((WebGPUBufferContainer *)transferBuffer)->shouldPseudomap) {
         // Time to do our magic tricks.
         if (((WebGPUBufferContainer *)transferBuffer)->pseudoMappedRange == NULL) {
-            ((WebGPUBufferContainer *)transferBuffer)->pseudoMappedRange = SDL_calloc(((WebGPUBufferContainer *)transferBuffer)->size, 1);
+            // The size of an upload is rounded up to a multiple of 4, so up to 3 more bytes can be read.
+            ((WebGPUBufferContainer *)transferBuffer)->pseudoMappedRange = SDL_calloc((size_t)((WebGPUBufferContainer *)transferBuffer)->size + 3, 1);
         }
 
         // Mapped on CPU.
@@ -4616,36 +4617,51 @@ static void WEBGPU_CopyTextureToTexture(SDL_GPUCommandBuffer *copyPass, const SD
     wgpuCommandEncoderCopyTextureToTexture(cmdBuf->encoder, &sourceInfo, &destInfo, &(WGPUExtent3D){ ALIGN_VALUE(w, blockWidthDest), ALIGN_VALUE(h, blockHeightDest), d });
 }
 
-// This was originally a full-blown public function but I decided against it, so that's why it has the opaque types as arguments.
-static void WEBGPU_INTERNAL_UploadToBufferFromCPU(SDL_GPUCommandBuffer *copy_pass, const SDL_GPUBufferRegion *region, const void *data, bool cycle)
+// Bring a part of a pseudo-mapped transfer buffer to the GPU, for the commands that are recorded next.
+// Queue writes happen before everything in this command buffer, so only the transfer buffer itself may be written this way.
+static void WEBGPU_INTERNAL_WriteTransferBuffer(WebGPUCommandBuffer *cmdBuf, WebGPUBufferContainer *transferBuffer, Uint64 offset, Uint64 size)
 {
-    WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)copy_pass;
-
-    if (cycle) {
-        WEBGPU_INTERNAL_CycleBufferContainer(cmdBuf->renderer, (WebGPUBufferContainer *)region->buffer);
+    if (!transferBuffer->shouldPseudomap || transferBuffer->pseudoMappedRange == NULL) {
+        return;
     }
 
+    Uint64 start = offset / 4 * 4;
+    Uint64 end = SDL_min(ALIGN_VALUE((offset + size), 4), transferBuffer->size);
+
     // FIXME: This function is not thread-safe!
-    wgpuQueueWriteBuffer(cmdBuf->queue, ((WebGPUBufferContainer *)region->buffer)->activeBuffer->buffer,
-                         region->offset, data, ALIGN_VALUE(region->size, 4));
+    if (start < end) {
+        wgpuQueueWriteBuffer(cmdBuf->queue, transferBuffer->activeBuffer->buffer, start,
+                             (Uint8 *)transferBuffer->pseudoMappedRange + start, (size_t)(end - start));
+    }
 }
 
 static void WEBGPU_UploadToBuffer(SDL_GPUCommandBuffer *copyPass, const SDL_GPUTransferBufferLocation *source, const SDL_GPUBufferRegion *destination, bool cycle)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)copyPass;
+    WebGPUBufferContainer *transferBuffer = (WebGPUBufferContainer *)source->transfer_buffer;
 
     if (cycle) {
         WEBGPU_INTERNAL_CycleBufferContainer(((WebGPUCommandBuffer *)copyPass)->renderer, (WebGPUBufferContainer *)destination->buffer);
     }
 
-    WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)source->transfer_buffer)->activeBuffer);
+    WEBGPU_INTERNAL_TrackBuffer(cmdBuf, transferBuffer->activeBuffer);
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)destination->buffer)->activeBuffer);
 
-    // Spaghetti code here. Opaque pointers are terrifying.
-    if (((WebGPUBufferContainer *)source->transfer_buffer)->shouldPseudomap) {
-        WEBGPU_INTERNAL_UploadToBufferFromCPU(copyPass, destination, (Uint8 *)((WebGPUBufferContainer *)source->transfer_buffer)->pseudoMappedRange + source->offset, false);
+    if (source->offset % 4 != 0 && transferBuffer->pseudoMappedRange != NULL) {
+        // A buffer can only be copied from a multiple of 4, so let the data start at the beginning of another buffer.
+        WebGPUBufferContainer *interimBuffer = WEBGPU_INTERNAL_CreateBufferContainer(cmdBuf->renderer, destination->size, 0, WEBGPU_BUFFER_TYPE_TRANSFER_GPUONLY,
+                                                                                     false, "SDLGPU Unaligned Upload Buffer");
+
+        wgpuQueueWriteBuffer(cmdBuf->queue, interimBuffer->activeBuffer->buffer, 0,
+                             (Uint8 *)transferBuffer->pseudoMappedRange + source->offset, ALIGN_VALUE(destination->size, 4));
+        WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf->encoder, interimBuffer, 0,
+                                           (WebGPUBufferContainer *)destination->buffer, destination->offset, ALIGN_VALUE(destination->size, 4));
+
+        WEBGPU_INTERNAL_TrackBuffer(cmdBuf, interimBuffer->activeBuffer);
+        WEBGPU_INTERNAL_QueueBufferContainerForRelease(cmdBuf->renderer, interimBuffer);
     } else {
-        WEBGPU_INTERNAL_CopyBufferToBuffer(((WebGPUCommandBuffer *)copyPass)->encoder, (WebGPUBufferContainer *)source->transfer_buffer, source->offset,
+        WEBGPU_INTERNAL_WriteTransferBuffer(cmdBuf, transferBuffer, source->offset, destination->size);
+        WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf->encoder, transferBuffer, source->offset,
                                            (WebGPUBufferContainer *)destination->buffer, destination->offset, ALIGN_VALUE(destination->size, 4));
     }
 }
