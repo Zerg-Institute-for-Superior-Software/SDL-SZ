@@ -36,6 +36,7 @@ typedef struct FakePipeWireServer
     const char *default_sink;   /* the JSON value of default.audio.sink */
     const char *default_source; /* the JSON value of default.audio.source */
 
+    bool connection_lost; /* the daemon quits right after it has accepted the connection */
     void (*context_hook)(void); /* called when the client creates a context */
 } FakePipeWireServer;
 

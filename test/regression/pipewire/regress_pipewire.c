@@ -80,6 +80,17 @@ static bool DefaultDeviceIs(SDL_AudioDeviceID default_devid, const char *descrip
     return name && SDL_strcmp(name, description) == 0;
 }
 
+/* Fails the test if the function doesn't return, instead of blocking it. The data has to stay valid then. */
+static void RunOnThread(SDL_ThreadFunction function, void *data)
+{
+    SDL_Thread *thread = SDL_CreateThread(function, "RunOnThread", data);
+
+    REQUIRE(thread != NULL);
+    WAIT_FOR(SDL_GetThreadState(thread) == SDL_THREAD_COMPLETE);
+    REQUIRE(SDL_GetThreadState(thread) == SDL_THREAD_COMPLETE);
+    SDL_WaitThread(thread, NULL);
+}
+
 static int SDLCALL OpenDeviceThread(void *data)
 {
     SDL_AudioDeviceID *devid = (SDL_AudioDeviceID *)data;
@@ -88,18 +99,12 @@ static int SDLCALL OpenDeviceThread(void *data)
     return 0;
 }
 
-/* Fails the test if the device doesn't open, instead of blocking it. */
 static SDL_AudioDeviceID OpenDevice(SDL_AudioDeviceID devid)
 {
-    static SDL_AudioDeviceID result; /* the thread may still use this when the test ends */
-    SDL_Thread *thread;
+    static SDL_AudioDeviceID result;
 
     result = devid;
-    thread = SDL_CreateThread(OpenDeviceThread, "OpenDevice", &result);
-    REQUIRE(thread != NULL);
-    WAIT_FOR(SDL_GetThreadState(thread) == SDL_THREAD_COMPLETE);
-    REQUIRE(SDL_GetThreadState(thread) == SDL_THREAD_COMPLETE);
-    SDL_WaitThread(thread, NULL);
+    RunOnThread(OpenDeviceThread, &result);
     REQUIRE(result != 0);
     return result;
 }
@@ -130,8 +135,68 @@ static void default_changes_during_open(void)
     SDL_DestroySemaphore(default_change_started);
 }
 
+static int SDLCALL InitAudioThread(void *data)
+{
+    *(bool *)data = SDL_InitSubSystem(SDL_INIT_AUDIO);
+    return 0;
+}
+
+static void daemon_quits_during_init(void)
+{
+    static bool result;
+
+    SetupServer();
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "pipewire", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    fakepipewire.connection_lost = true;
+    result = true;
+    RunOnThread(InitAudioThread, &result);
+    CHECK(!result);
+    CHECK(SDL_GetCurrentAudioDriver() == NULL);
+
+    fakepipewire.connection_lost = false;
+    RunOnThread(InitAudioThread, &result);
+    CHECK(result);
+    CHECK(FindDevice(false, "Speakers") != 0);
+
+    SDL_Quit();
+}
+
+static int SDLCALL PreferredInitThread(void *data)
+{
+    SDL_AudioDriverImpl impl;
+
+    SDL_zero(impl);
+    *(bool *)data = PIPEWIRE_PREFERRED_Init(&impl);
+    return 0;
+}
+
+/* This is tried before PulseAudio. */
+static void daemon_quits_during_preferred_init(void)
+{
+    static bool result;
+
+    SetupServer();
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    fakepipewire.connection_lost = true;
+    result = true;
+    RunOnThread(PreferredInitThread, &result);
+    CHECK(!result);
+
+    fakepipewire.connection_lost = false;
+    RunOnThread(PreferredInitThread, &result);
+    CHECK(result);
+
+    PIPEWIRE_Deinitialize();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
+    { "daemon_quits_during_init", daemon_quits_during_init },
+    { "daemon_quits_during_preferred_init", daemon_quits_during_preferred_init },
     { NULL, NULL }
 };
 

@@ -8,6 +8,8 @@ add_sdl_regression_test(pipewire
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}"
     CASES
         default_changes_during_open
+        daemon_quits_during_init
+        daemon_quits_during_preferred_init
 )
 
 # Don't show warnings about the headers of PipeWire.

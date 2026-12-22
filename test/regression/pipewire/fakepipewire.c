@@ -123,6 +123,14 @@ static void PostJob(struct pw_thread_loop *loop, const Job *template)
     SDL_SignalSemaphore(loop->wakeup);
 }
 
+/* Sends an event to the client. */
+static void SendEvent(const Job *job)
+{
+    if (!fakepipewire.connection_lost) {
+        PostJob(core.loop, job);
+    }
+}
+
 static void DropJobs(struct pw_thread_loop *loop, const void *object)
 {
     Job **i;
@@ -290,6 +298,11 @@ static void SendCoreDone(const Job *job)
     spa_hook_list_call(&core.listeners, struct pw_core_events, done, 0, job->id, job->seq);
 }
 
+static void SendConnectionError(const Job *job)
+{
+    spa_hook_list_call(&core.listeners, struct pw_core_events, error, 0, PW_ID_CORE, 0, -EPIPE, "connection error");
+}
+
 static void SendGlobal(const Job *job)
 {
     if (job->id == METADATA_ID) {
@@ -366,11 +379,11 @@ static int RegistryAddListener(void *object, struct spa_hook *listener, const st
     for (i = 0; i < FAKEPIPEWIRE_MAX_NODES; i++) {
         if (fakepipewire.nodes[i].id) {
             job.id = fakepipewire.nodes[i].id;
-            PostJob(core.loop, &job);
+            SendEvent(&job);
         }
     }
     job.id = METADATA_ID;
-    PostJob(core.loop, &job);
+    SendEvent(&job);
     return 0;
 }
 
@@ -385,18 +398,18 @@ static void *RegistryBind(void *object, uint32_t id, const char *type, uint32_t 
         if (fakepipewire.default_sink) {
             job.key = "default.audio.sink";
             job.value = fakepipewire.default_sink;
-            PostJob(core.loop, &job);
+            SendEvent(&job);
         }
         if (fakepipewire.default_source) {
             job.key = "default.audio.source";
             job.value = fakepipewire.default_source;
-            PostJob(core.loop, &job);
+            SendEvent(&job);
         }
     } else {
         Job job = { SendNodeInfo };
         proxy = NewProxy(type, &node_methods, id, user_data_size);
         job.object = proxy;
-        PostJob(core.loop, &job);
+        SendEvent(&job);
     }
     return proxy;
 }
@@ -415,7 +428,7 @@ static int CoreSync(void *object, uint32_t id, int seq)
 
     job.id = id;
     job.seq = ++core.seq;
-    PostJob(core.loop, &job);
+    SendEvent(&job);
     return job.seq;
 }
 
@@ -446,12 +459,13 @@ void pw_context_destroy(struct pw_context *context)
 
 struct pw_core *pw_context_connect(struct pw_context *context, struct pw_properties *properties, size_t user_data_size)
 {
-    const Job job = { SendCoreInfo, &core };
+    const Job info = { SendCoreInfo, &core };
+    const Job error = { SendConnectionError, &core };
 
     core.iface = SPA_INTERFACE_INIT(PW_TYPE_INTERFACE_Core, PW_VERSION_CORE, &core_methods, &core);
     spa_hook_list_init(&core.listeners);
     core.loop = context->loop;
-    PostJob(core.loop, &job);
+    PostJob(core.loop, fakepipewire.connection_lost ? &error : &info);
     return &core;
 }
 
@@ -611,5 +625,5 @@ void FakePipeWire_SetDefaultSink(const char *value, SDL_Semaphore *started)
     job.key = "default.audio.sink";
     job.value = value;
     job.started = started;
-    PostJob(core.loop, &job);
+    SendEvent(&job);
 }

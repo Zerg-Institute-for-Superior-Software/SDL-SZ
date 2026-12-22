@@ -263,6 +263,7 @@ static struct spa_list hotplug_io_list;
 static SDL_Mutex *hotplug_io_list_lock;  // only the hotplug thread changes the list. Don't take other locks while holding this.
 static int hotplug_init_seq_val;
 static bool hotplug_init_complete;
+static bool hotplug_init_failed;
 static bool hotplug_events_enabled;
 
 static bool pipewire_have_session_services;
@@ -445,6 +446,15 @@ static void core_events_hotplug_init_callback(void *object, uint32_t id, int seq
     }
 }
 
+static void core_events_hotplug_error_callback(void *object, uint32_t id, int seq, int res, const char *message)
+{
+    // The core also reports harmless errors, -EPIPE means that the connection is lost.
+    if (id == PW_ID_CORE && res == -EPIPE) {
+        hotplug_init_failed = true;
+        PIPEWIRE_pw_thread_loop_signal(hotplug_loop, false);
+    }
+}
+
 static void core_events_hotplug_info_callback(void *data, const struct pw_core_info *info)
 {
     if (SDL_sscanf(info->version, "%d.%d.%d", &pipewire_version_major, &pipewire_version_minor, &pipewire_version_patch) < 3) {
@@ -481,7 +491,7 @@ static void core_events_generic_callback(void *object, uint32_t id, int seq)
     }
 }
 
-static const struct pw_core_events hotplug_init_core_events = { PW_VERSION_CORE_EVENTS, .info = core_events_hotplug_info_callback, .done = core_events_hotplug_init_callback };
+static const struct pw_core_events hotplug_init_core_events = { PW_VERSION_CORE_EVENTS, .info = core_events_hotplug_info_callback, .done = core_events_hotplug_init_callback, .error = core_events_hotplug_error_callback };
 static const struct pw_core_events interface_core_events = { PW_VERSION_CORE_EVENTS, .done = core_events_interface_callback };
 static const struct pw_core_events generic_core_events = { PW_VERSION_CORE_EVENTS, .done = core_events_generic_callback };
 
@@ -861,6 +871,18 @@ static bool hotplug_loop_init(void)
         return SDL_SetError("Pipewire: Failed to start hotplug detection loop");
     }
 
+    // Wait until the initial registry enumeration is complete
+    PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
+    while (!hotplug_init_complete && !hotplug_init_failed) {
+        PIPEWIRE_pw_thread_loop_wait(hotplug_loop);
+    }
+    const bool complete = hotplug_init_complete;
+    PIPEWIRE_pw_thread_loop_unlock(hotplug_loop);
+
+    if (!complete) {
+        return SDL_SetError("Pipewire: Lost the connection during the initial enumeration");
+    }
+
     return true;
 }
 
@@ -874,6 +896,7 @@ static void hotplug_loop_destroy(void)
     io_list_clear();
 
     hotplug_init_complete = false;
+    hotplug_init_failed = false;
     hotplug_events_enabled = false;
 
     if (pipewire_default_sink_id) {
@@ -914,11 +937,6 @@ static void PIPEWIRE_DetectDevices(SDL_AudioDevice **default_playback, SDL_Audio
     struct io_node *io;
 
     PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
-
-    // Wait until the initial registry enumeration is complete
-    if (!hotplug_init_complete) {
-        PIPEWIRE_pw_thread_loop_wait(hotplug_loop);
-    }
 
     spa_list_for_each (io, &hotplug_io_list, link) {
         SDL_AudioDevice *device = AddPipewireAudioDevice(io);
@@ -1470,11 +1488,6 @@ static bool PIPEWIRE_PREFERRED_Init(SDL_AudioDriverImpl *impl)
 
     // run device detection but don't add any devices to SDL; we're just waiting to see if PipeWire sees any devices. If not, fall back to the next backend.
     PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
-
-    // Wait until the initial registry enumeration is complete
-    if (!hotplug_init_complete) {
-        PIPEWIRE_pw_thread_loop_wait(hotplug_loop);
-    }
 
     const bool no_devices = spa_list_is_empty(&hotplug_io_list);
 
