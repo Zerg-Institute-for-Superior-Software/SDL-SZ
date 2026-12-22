@@ -403,10 +403,8 @@ static void ParseLogPriorities(const char *hint, SDL_LogPriority *priorities)
     SDL_UnlockMutex(SDL_log_lock);
 }
 
-void SDL_ResetLogPriorities(void)
+static void ResetLogPriorities(const char *hint)
 {
-    SDL_CheckInitLog();
-
     SDL_LockMutex(SDL_log_lock);
     {
         const char *env = SDL_getenv("DEBUG_INVOCATION");
@@ -422,7 +420,6 @@ void SDL_ResetLogPriorities(void)
             priorities[i] = SDL_LOG_PRIORITY_INVALID;
         }
 
-        const char *hint = SDL_GetHint(SDL_HINT_LOGGING);
         if (hint) {
             ParseLogPriorities(hint, priorities);
         }
@@ -464,6 +461,22 @@ void SDL_ResetLogPriorities(void)
         }
     }
     SDL_UnlockMutex(SDL_log_lock);
+}
+
+void SDL_ResetLogPriorities(void)
+{
+    SDL_CheckInitLog();
+
+    // SDL_LoggingChanged() takes SDL_log_lock while the hints are locked, so don't call SDL_GetHint() with SDL_log_lock held
+    const char *hint = SDL_GetHint(SDL_HINT_LOGGING);
+    const char *used_hint;
+    do {
+        used_hint = hint;
+        ResetLogPriorities(used_hint);
+
+        // Do it again if another thread has changed the hint, or the old value could replace the new one
+        hint = SDL_GetHint(SDL_HINT_LOGGING);
+    } while (hint != used_hint && (!hint || !used_hint || SDL_strcmp(hint, used_hint) != 0));
 }
 
 static void CleanupLogPrefixes(void)
