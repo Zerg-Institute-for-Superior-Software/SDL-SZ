@@ -42,6 +42,11 @@ static bool drag_status_accepted;
 static int drag_finished_count;         /* XdndFinished messages */
 static bool drag_finished_accepted;
 
+/* The owner of the clipboard */
+static Atom owner_targets[4];           /* the types that it has the data in */
+static int owner_num_targets;
+static int owner_targets_format = 32;
+
 static void DestroyPeerWindow(void)
 {
     X11_XDestroyWindow(peer, peer_window);
@@ -64,6 +69,11 @@ static void AnswerRequest(const XSelectionRequestEvent *request)
     if (request->selection == PeerAtom("XdndSelection") && drag_text) {
         X11_XChangeProperty(peer, request->requestor, request->property, request->target, 8, PropModeReplace,
                             (const unsigned char *)drag_text, (int)SDL_strlen(drag_text));
+        reply.xselection.property = request->property;
+    } else if (request->target == PeerAtom("TARGETS")) {
+        const int count = owner_num_targets * (owner_targets_format == 32 ? 1 : sizeof(Atom));
+        X11_XChangeProperty(peer, request->requestor, request->property, XA_ATOM, owner_targets_format, PropModeReplace,
+                            (const unsigned char *)owner_targets, count);
         reply.xselection.property = request->property;
     }
     X11_XSendEvent(peer, request->requestor, False, NoEventMask, &reply);
@@ -488,6 +498,60 @@ static void drag_dropped_without_usable_type(void)
     SDL_Quit();
 }
 
+/* Copies something in the other application */
+static void PeerOwnSelection(Atom selection)
+{
+    X11_XSetSelectionOwner(peer, selection, peer_window, CurrentTime);
+    X11_XSync(peer, False);
+}
+
+/* The list has to be an array of atoms, which are 32-bit items */
+static void clipboard_targets_with_format_8(void)
+{
+    size_t count = 1;
+
+    StartPeer();
+    owner_targets[0] = PeerAtom("text/plain");
+    owner_targets[1] = PeerAtom("text/plain;charset=utf-8");
+    owner_num_targets = 2;
+    owner_targets_format = 8;
+    PeerOwnSelection(PeerAtom("CLIPBOARD"));
+
+    /* SDL asks for the types when it starts */
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_PumpEvents();
+    SDL_free(SDL_GetClipboardMimeTypes(&count));
+    CHECK_INT(count, 0);
+    SDL_Quit();
+}
+
+/* An atom that doesn't exist is skipped, the types around it can still be used */
+static void clipboard_targets_that_are_no_atoms(void)
+{
+    const Atom no_atom = 0x1ffffff0;
+    char **types;
+    size_t count = 0;
+
+    StartPeer();
+    owner_targets[0] = no_atom;
+    owner_targets[1] = PeerAtom("text/plain");
+    owner_targets[2] = no_atom;
+    owner_targets[3] = PeerAtom("text/plain;charset=utf-8");
+    owner_num_targets = 4;
+    PeerOwnSelection(PeerAtom("CLIPBOARD"));
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_PumpEvents();
+    types = SDL_GetClipboardMimeTypes(&count);
+    CHECK_INT(count, 2);
+    REQUIRE(types && count == 2);
+    CHECK(SDL_strcmp(types[0], "text/plain") == 0);
+    CHECK(SDL_strcmp(types[1], "text/plain;charset=utf-8") == 0);
+    CHECK(types[2] == NULL);
+    SDL_free(types);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -498,6 +562,8 @@ static const RegressionCase cases[] = {
     { "drag_data_refused", drag_data_refused },
     { "drag_data_refused_after_a_drop", drag_data_refused_after_a_drop },
     { "drag_dropped_without_usable_type", drag_dropped_without_usable_type },
+    { "clipboard_targets_with_format_8", clipboard_targets_with_format_8 },
+    { "clipboard_targets_that_are_no_atoms", clipboard_targets_that_are_no_atoms },
     { NULL, NULL }
 };
 

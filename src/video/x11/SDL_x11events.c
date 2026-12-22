@@ -954,13 +954,25 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
 
             X11_XGetWindowProperty(display, GetWindow(_this), videodata->atoms.SDL_FORMATS, 0, 200,
                                             0, XA_ATOM, &atom, &format_property, &length, &bytes_left, &data);
+            if (format_property != 32) {
+                length = 0;
+            }
+
+            // Leave out what isn't an atom, asking for its name is an error
+            unsigned long num_atoms = 0;
+            XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
 
             int allocationsize = (length + 1) * sizeof(char *);
             for (j = 0, patom = (Atom *)data; j < length; j++, patom++) {
                 char *atomStr = X11_XGetAtomName(display, *patom);
-                allocationsize += SDL_strlen(atomStr) + 1;
-                X11_XFree(atomStr);
+                if (atomStr) {
+                    allocationsize += SDL_strlen(atomStr) + 1;
+                    X11_XFree(atomStr);
+                    ((Atom *)data)[num_atoms++] = *patom;
+                }
             }
+            X11_XSetErrorHandler(prev_handler);
+            length = num_atoms;
 
             char **new_mime_types = SDL_AllocateTemporaryMemory(allocationsize);
             if (new_mime_types) {
