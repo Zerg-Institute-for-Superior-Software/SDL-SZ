@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 #include "core/windows/SDL_windows.h"
 #include "video/directx/SDL_d3d12.h"
+#include <d3d11.h>
 #include "render/SDL_sysrender.h"
 #include "video/SDL_surface_c.h"
 
@@ -284,6 +285,46 @@ static void LoseD3D12Device(void)
     ID3D12Device5_RemoveDevice(device5);
     ID3D12Device5_Release(device5);
     REQUIRE(FAILED(ID3D12Device_GetDeviceRemovedReason(device)));
+}
+
+/* Removes the software device with a copy from far outside of a texture */
+static void LoseD3D11Device(void)
+{
+    ID3D11Device *device = (ID3D11Device *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D11_DEVICE_POINTER, NULL);
+    const D3D11_BOX box = { 0, 0, 0, 100000, 100000, 1 };
+    ID3D11DeviceContext *context = NULL;
+    ID3D11Texture2D *src = NULL;
+    ID3D11Texture2D *dst = NULL;
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_MAPPED_SUBRESOURCE mapped;
+
+    REQUIRE(device != NULL);
+    SDL_zero(desc);
+    desc.Width = 16;
+    desc.Height = 16;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &src)));
+    desc.Width = 4096;
+    desc.Height = 4096;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &dst)));
+
+    ID3D11Device_GetImmediateContext(device, &context);
+    ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)dst, 0, 0, 0, 0, (ID3D11Resource *)src, 0, &box);
+    if (SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)dst, 0, D3D11_MAP_READ, 0, &mapped))) {
+        ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)dst, 0);
+    }
+    ID3D11Texture2D_Release(src);
+    ID3D11Texture2D_Release(dst);
+    ID3D11DeviceContext_Release(context);
+
+    if (SUCCEEDED(ID3D11Device_GetDeviceRemovedReason(device))) {
+        SKIP("the device couldn't be removed");
+    }
 }
 
 /* Returns SDL_EVENT_RENDER_DEVICE_RESET or SDL_EVENT_RENDER_DEVICE_LOST if there was exactly one such event */
@@ -624,6 +665,43 @@ static void d3d12_device_lost_after_update(void)
     CloseRenderer();
 }
 
+/* Uses a render target that belonged to the lost device */
+static void CheckOldRenderTarget(void (*lose_device)(void))
+{
+    SDL_Texture *target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 16, 16);
+
+    REQUIRE(target != NULL);
+    CHECK(SDL_SetRenderTarget(renderer, target));
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+
+    Clear(0, 0, 0);
+    lose_device();
+    SDL_RenderPresent(renderer);
+    CHECK_INT(GetDeviceEvent(), SDL_EVENT_RENDER_DEVICE_RESET);
+    CHECK(!SDL_SetRenderTarget(renderer, target));
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+    SDL_DestroyTexture(target);
+
+    target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 16, 16);
+    REQUIRE(target != NULL);
+    CHECK(SDL_SetRenderTarget(renderer, target));
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+}
+
+static void d3d11_set_target_after_device_lost(void)
+{
+    OpenRenderer("direct3d11");
+    CheckOldRenderTarget(LoseD3D11Device);
+    CloseRenderer();
+}
+
+static void d3d12_set_target_after_device_lost(void)
+{
+    OpenRenderer("direct3d12");
+    CheckOldRenderTarget(LoseD3D12Device);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -635,6 +713,8 @@ int main(int argc, char *argv[])
         { "d3d11_lock_yuv_part", d3d11_lock_yuv_part },
         { "d3d12_lock_yuv_part", d3d12_lock_yuv_part },
         { "d3d12_device_lost_after_update", d3d12_device_lost_after_update },
+        { "d3d11_set_target_after_device_lost", d3d11_set_target_after_device_lost },
+        { "d3d12_set_target_after_device_lost", d3d12_set_target_after_device_lost },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

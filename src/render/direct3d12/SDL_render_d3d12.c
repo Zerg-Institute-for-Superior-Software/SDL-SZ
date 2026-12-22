@@ -2502,6 +2502,10 @@ static bool D3D12_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 
     textureData = (D3D12_TextureData *)texture->internal;
 
+    if (!textureData) {
+        return SDL_SetError("Texture is not currently available");
+    }
+
     if (!textureData->mainTextureRenderTargetView.ptr) {
         return SDL_SetError("specified texture is not a render target");
     }
