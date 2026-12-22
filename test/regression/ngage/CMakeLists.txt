@@ -25,6 +25,7 @@ if(SDL_DUMMYAUDIO)
             buffer_size
             out_of_memory
             restart_subsystem
+            quit_without_device
     )
 endif()
 

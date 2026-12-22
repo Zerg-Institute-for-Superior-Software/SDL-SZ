@@ -320,10 +320,27 @@ static void restart_subsystem(void)
     CHECK_INT(SDL_GetAtomicInt(&uses_after_free), 0);
 }
 
+/* The audio threads run in every app, even if it doesn't play anything */
+static void quit_without_device(void)
+{
+    static const Uint32 flags[] = { 0, SDL_INIT_AUDIO };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(flags); ++i) {
+        printf("SDL_Init(0x%x)\n", (unsigned int)flags[i]);
+        start_app();
+        REQUIRE(SDL_Init(flags[i]));
+        SDL_Delay(100); /* The threads wait for a device */
+        quit_app();
+        CHECK(!SDL_WasInit(0));
+    }
+}
+
 static const RegressionCase cases[] = {
     { "buffer_size", buffer_size },
     { "out_of_memory", out_of_memory },
     { "restart_subsystem", restart_subsystem },
+    { "quit_without_device", quit_without_device },
     { NULL, NULL }
 };
 

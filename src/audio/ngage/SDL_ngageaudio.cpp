@@ -296,14 +296,17 @@ void CAudio::MaoscOpenComplete(TInt aError)
     if (aError == KErrNone) {
         /*setting the volume to max, users can change the volume later of their channels individually in code*/
         iStream->SetVolume(iStream->MaxVolume());
-        iStreamStarted = ETrue;
 
         /* Wait until SDL has set devptr and hidden data*/
         while (!NGAGE_GetAudioDeviceAddr()) {
+            if (!gAudioRunning) {
+                return; /* The app ends, and it never opened a device.*/
+            }
             User::After(10000); // 10ms poll
         }
 
         /* Now start the ProcessThreadCB thread*/
+        iStreamStarted = ETrue;
         StartThread();
 
         /* Kickstart: device is guaranteed valid now*/
