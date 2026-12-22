@@ -9154,6 +9154,89 @@ static int SDLCALL surface_testConvertLargePalette(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Returns the brightness of the first pixel of a gray surface in the sRGB colorspace, this uses the white point of the surface
+ */
+static float GetSRGBBrightness(SDL_Surface *surface)
+{
+    SDL_Surface *converted = SDL_ConvertSurfaceAndColorspace(surface, SDL_PIXELFORMAT_RGBA128_FLOAT, NULL, SDL_COLORSPACE_SRGB, 0);
+    float result = -1.0f;
+
+    SDLTest_AssertCheck(converted != NULL, "Convert %s to sRGB", SDL_GetPixelFormatName(surface->format));
+    if (converted) {
+        result = ((const float *)converted->pixels)[1];
+        SDL_DestroySurface(converted);
+    }
+    return result;
+}
+
+/**
+ * Tests that the SDR white point of a converted surface matches its pixels
+ */
+static int SDLCALL surface_testConvertWhitePoint(void *arg)
+{
+    const struct
+    {
+        SDL_Colorspace colorspace;
+        float white_point;
+        float new_white_point;
+    } colorspaces[] = {
+        { SDL_COLORSPACE_HDR10, 100.0f, 300.0f },
+        { SDL_COLORSPACE_SRGB_LINEAR, 1.5f, 1.2f },
+        { SDL_COLORSPACE_SRGB, 2.0f, 3.0f } /* The white point has no effect here */
+    };
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_RGBA128_FLOAT };
+    /* Without properties, with the ones of the original surface, and with a new white point */
+    enum { NO_PROPS, SURFACE_PROPS, NEW_PROPS, NUM_PROPS };
+    const float gray[4] = { 0.5f, 0.5f, 0.5f, 1.0f };
+    SDL_Surface *surface, *dst;
+    SDL_PropertiesID props, new_props;
+    float expected, brightness;
+    int src_format, src_space, dst_format, dst_space, mode;
+
+    new_props = SDL_CreateProperties();
+    SDLTest_AssertCheck(new_props != 0, "SDL_CreateProperties()");
+
+    for (src_format = 0; src_format < SDL_arraysize(formats); ++src_format) {
+        for (src_space = 0; src_space < SDL_arraysize(colorspaces); ++src_space) {
+            surface = SDL_CreateSurface(1, 1, formats[src_format]);
+            SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(formats[src_format]));
+            if (!surface) {
+                continue;
+            }
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (surface, colorspaces[src_space].colorspace));
+            props = SDL_GetSurfaceProperties(surface);
+            CHECK_FUNC(SDL_SetFloatProperty, (props, SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, colorspaces[src_space].white_point));
+            CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (1, 1, SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_COLORSPACE_SRGB, 0, gray, sizeof(gray),
+                                                        surface->format, colorspaces[src_space].colorspace, props, surface->pixels, surface->pitch));
+            expected = GetSRGBBrightness(surface);
+
+            for (dst_format = 0; dst_format < SDL_arraysize(formats); ++dst_format) {
+                for (dst_space = 0; dst_space < SDL_arraysize(colorspaces); ++dst_space) {
+                    for (mode = 0; mode < NUM_PROPS; ++mode) {
+                        CHECK_FUNC(SDL_SetFloatProperty, (new_props, SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, colorspaces[dst_space].new_white_point));
+                        dst = SDL_ConvertSurfaceAndColorspace(surface, formats[dst_format], NULL, colorspaces[dst_space].colorspace,
+                                                              (mode == NO_PROPS) ? 0 : (mode == SURFACE_PROPS) ? props : new_props);
+                        SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurfaceAndColorspace()");
+                        if (dst) {
+                            brightness = GetSRGBBrightness(dst);
+                            SDLTest_AssertCheck(SDL_fabsf(brightness - expected) < 0.01f, "Brightness after converting %s 0x%x to %s 0x%x, properties %d, expected: %g, got: %g with white point %g",
+                                                SDL_GetPixelFormatName(formats[src_format]), (unsigned int)colorspaces[src_space].colorspace,
+                                                SDL_GetPixelFormatName(formats[dst_format]), (unsigned int)colorspaces[dst_space].colorspace, mode, expected, brightness,
+                                                SDL_GetFloatProperty(SDL_GetSurfaceProperties(dst), SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT, 0.0f));
+                            SDL_DestroySurface(dst);
+                        }
+                    }
+                }
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+    SDL_DestroyProperties(new_props);
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9699,6 +9782,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertLargePalette = {
     surface_testConvertLargePalette, "surface_testConvertLargePalette", "Test conversions with a palette that is too large.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertWhitePoint = {
+    surface_testConvertWhitePoint, "surface_testConvertWhitePoint", "Test the SDR white point of converted surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9818,6 +9905,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertColorkeyNULLPixels,
     &surfaceTestConvertUnusedPalette,
     &surfaceTestConvertLargePalette,
+    &surfaceTestConvertWhitePoint,
     &surfaceTest16BitTo32Bit,
     NULL
 };

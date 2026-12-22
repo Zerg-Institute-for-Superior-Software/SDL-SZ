@@ -2059,6 +2059,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     bool has_colorkey;
     bool set_opaque = false;
     bool palette_ck_transform = false;
+    bool new_white_point = false;
     SDL_Palette *saved_palette = NULL;
 
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
@@ -2167,6 +2168,9 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
 
         goto end;
     }
+
+    // The blit adjusts the pixels to the white point of the new surface, except in the case above
+    new_white_point = (colorspace != src_colorspace || SDL_BYTESPERPIXEL(surface->format) > 4 || SDL_BYTESPERPIXEL(format) > 4);
 
     // Save the original copy flags
     copy_flags = surface->map.info.flags;
@@ -2369,6 +2373,9 @@ end:
     }
 
     // The requested color properties replace the ones of the original surface
+    if (new_white_point && surface->props) {
+        SDL_ClearProperty(SDL_GetSurfaceProperties(convert), SDL_PROP_SURFACE_SDR_WHITE_POINT_FLOAT);
+    }
     if (!SDL_CopyColorPropertiesToSurface(color_props, convert)) {
         goto error;
     }
