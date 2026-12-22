@@ -1,0 +1,13 @@
+if(NOT WIN32)
+    return()
+endif()
+
+# The process that the tests start. It doesn't use SDL or user32, so it has no message queue.
+add_executable(regress_win_process_child win_process_child.c)
+
+add_sdl_regression_test(win_process
+    SOURCES regress_win_process.c
+    DEPENDS regress_win_process_child
+    CASES
+        stop_console_child
+)

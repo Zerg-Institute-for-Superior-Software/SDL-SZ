@@ -554,9 +554,7 @@ bool SDL_SYS_KillProcess(SDL_Process *process, bool force)
         if (term_info[1] || PostThreadMessage(process->internal->process_information.dwThreadId, WM_CLOSE, 0, 0)) {
             return true;
         }
-        if (GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, term_info[0])) {
-            return true;
-        }
+        // Don't use GenerateConsoleCtrlEvent() here. The process isn't the root of a process group, so the event could reach this application.
     }
     if (!TerminateProcess(process->internal->process_information.hProcess, 1)) {
         return WIN_SetError("TerminateProcess failed");
