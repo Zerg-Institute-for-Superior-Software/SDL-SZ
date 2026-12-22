@@ -1162,6 +1162,46 @@ static void bind_stream_twice(void)
     }
 }
 
+static SDL_AtomicInt num_allocations;  /* the number of blocks that weren't freed yet */
+
+static void ChangeFormat(void)
+{
+    SDL_AudioSpec spec = speakers->spec;
+
+    spec.freq /= 2;
+    CHECK(SDL_AudioDeviceFormatChanged(speakers, &spec, speakers->sample_frames));
+}
+
+/* The hardware can still report changes while SDL_Quit() closes it. Nothing gets these events anymore. */
+static void change_format_during_quit(void)
+{
+    int expected = 0;
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        const bool change_before = (i & 1) != 0;
+        const bool change_during = (i & 2) != 0;
+
+        StartAudio();
+        REQUIRE(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL));
+        SDL_PumpEvents();
+        if (change_before) {
+            ChangeFormat();
+        }
+        if (change_during) {
+            hardware.on_next_close = ChangeFormat;
+        }
+        SDL_Quit();
+        CHECK(hardware.on_next_close == NULL);
+        CHECK_INT(hardware.num_open, 0);
+
+        if (i == 0) {
+            expected = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -1180,6 +1220,7 @@ static const RegressionCase cases[] = {
     { "reopen_post_open_fails", reopen_post_open_fails },
     { "bind_bound_streams", bind_bound_streams },
     { "bind_stream_twice", bind_stream_twice },
+    { "change_format_during_quit", change_format_during_quit },
     { NULL, NULL }
 };
 
@@ -1216,6 +1257,7 @@ static void *SDLCALL TestMalloc(size_t size)
         return NULL;
     }
     block->info.size = size;
+    SDL_AddAtomicInt(&num_allocations, 1);
     return block + 1;
 }
 
@@ -1223,6 +1265,7 @@ static void SDLCALL TestFree(void *ptr)
 {
     if (ptr) {
         MemoryBlock *block = (MemoryBlock *)ptr - 1;
+        SDL_AddAtomicInt(&num_allocations, -1);
         memset(ptr, FREED_BYTE, block->info.size);
 #ifdef HAVE_ASAN  /* it needs to know about freed memory, and finds more */
         free(block);

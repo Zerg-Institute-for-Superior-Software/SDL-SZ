@@ -1236,23 +1236,22 @@ void SDL_QuitAudio(void)
     SDL_HashTable *device_hash_physical = current_audio.device_hash_physical;
     SDL_HashTable *device_hash_logical = current_audio.device_hash_logical;
     current_audio.device_hash_physical = current_audio.device_hash_logical = NULL;
-    SDL_PendingAudioDeviceEvent *pending_events = current_audio.pending_events.next;
-    current_audio.pending_events.next = NULL;
     SDL_SetAtomicInt(&current_audio.playback_device_count, 0);
     SDL_SetAtomicInt(&current_audio.recording_device_count, 0);
     SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-
-    SDL_PendingAudioDeviceEvent *pending_next = NULL;
-    for (SDL_PendingAudioDeviceEvent *i = pending_events; i; i = pending_next) {
-        pending_next = i->next;
-        SDL_free(i);
-    }
 
     SDL_IterateHashTable(device_hash_physical, DestroyOnePhysicalAudioDevice, NULL);
     // device_hash_* will _not_ be empty because we nulled them out in current_audio, but all their items are now free'd pointers. Just destroy the hashes, below.
 
     // Free the driver data
     current_audio.impl.Deinitialize();
+
+    // the backend might have added more events until now.
+    SDL_PendingAudioDeviceEvent *pending_next = NULL;
+    for (SDL_PendingAudioDeviceEvent *i = current_audio.pending_events.next; i; i = pending_next) {
+        pending_next = i->next;
+        SDL_free(i);
+    }
 
     SDL_DestroyRWLock(current_audio.subsystem_rwlock);
     SDL_DestroyHashTable(device_hash_physical);

@@ -19,4 +19,5 @@ add_sdl_regression_test(audio_device
         reopen_post_open_fails
         bind_bound_streams
         bind_stream_twice
+        change_format_during_quit
 )
