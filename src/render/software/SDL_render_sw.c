@@ -50,7 +50,26 @@ typedef struct
 {
     SDL_Surface *surface;
     SDL_Surface *window;
+    SDL_Surface *output; // The application's surface, if we're holding a reference to one
 } SW_RenderData;
+
+static void SW_SetOutputSurface(SW_RenderData *data, SDL_Surface *surface)
+{
+    SDL_Surface *previous = data->output;
+
+    // Window surfaces belong to the window, which tells us when they go away.
+    // Anything else has to stay alive for as long as we're drawing to it.
+    if (surface && !(surface->internal_flags & SDL_INTERNAL_SURFACE_DONTFREE)) {
+        ++surface->refcount;
+        data->output = surface;
+    } else {
+        data->output = NULL;
+    }
+    data->surface = surface;
+    data->window = surface;
+
+    SDL_DestroySurface(previous);
+}
 
 static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
 {
@@ -1058,7 +1077,10 @@ static void SW_DestroyRenderer(SDL_Renderer *renderer)
     if (window) {
         SDL_DestroyWindowSurface(window);
     }
-    SDL_free(data);
+    if (data) {
+        SDL_DestroySurface(data->output);
+        SDL_free(data);
+    }
 }
 
 static void SW_SelectBestFormats(SDL_Renderer *renderer, SDL_PixelFormat format)
@@ -1175,8 +1197,7 @@ bool SW_UpdateRendererSurface(SDL_Renderer *renderer, SDL_Surface *surface)
     }
 
     if (data->surface != surface) {
-        data->surface = surface;
-        data->window = surface;
+        SW_SetOutputSurface(data, surface);
 
         if (surface) {
             renderer->num_texture_formats = 0;
@@ -1213,8 +1234,7 @@ bool SW_CreateRendererForSurface(SDL_Renderer *renderer, SDL_Surface *surface, S
     if (!data) {
         return false;
     }
-    data->surface = surface;
-    data->window = surface;
+    SW_SetOutputSurface(data, surface);
 
     renderer->WindowEvent = SW_WindowEvent;
     renderer->GetOutputSize = SW_GetOutputSize;

@@ -2364,6 +2364,18 @@ static int SDLCALL render_testSoftware(void *arg)
     CHECK_FUNC(SDL_RenderFillRect, (renderer, NULL));
     CHECK_FUNC(SDL_RenderPresent, (renderer));
 
+    // Verify that the renderer kept the surface alive and is still drawing to it
+    CHECK_FUNC(SDL_SetRenderDrawColor, (renderer, 0x11, 0x22, 0x33, 0xFF));
+    CHECK_FUNC(SDL_RenderClear, (renderer));
+    surface = SDL_RenderReadPixels(renderer, NULL);
+    SDLTest_AssertCheck(surface != NULL, "Check SDL_RenderReadPixels result: %s", surface != NULL ? "success" : SDL_GetError());
+    if (surface) {
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+        CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 0, 0, &r, &g, &b, &a));
+        SDLTest_AssertCheck(r == 0x11 && g == 0x22 && b == 0x33 && a == 0xFF, "Check pixel, expected 11 22 33 ff, got %.2x %.2x %.2x %.2x", r, g, b, a);
+        SDL_DestroySurface(surface);
+    }
+
     // Verify that we can attach to a window again
     SDLTest_AssertPass("Trying to attach to a window");
     CHECK_FUNC(SDL_SetSoftwareRendererWindow, (renderer, window));
