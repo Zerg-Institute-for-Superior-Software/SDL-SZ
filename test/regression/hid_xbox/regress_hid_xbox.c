@@ -1126,6 +1126,51 @@ static void xboxone_short_packets(void)
     CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 19999);
 }
 
+static void xboxone_early_chunk_end(void)
+{
+    static const Uint8 serial[16] = {
+        GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK,
+        0x30, 0x39, 0x37, 0x31, 0x32, 0x33, 0x33, 0x32, 0x33, 0x35, 0x34, 0x30, 0x33, 0x36
+    };
+    const unsigned int flags = SYSTEM | GIP_FLAG_FRAGMENT;
+    SDL_Joystick *joystick;
+
+    REQUIRE(SDL_SetMemoryFunctions(FillingMalloc, calloc, realloc, free));
+    joystick = OpenXboxOneController(0x02ea);
+
+    /* The end of the message is missing */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, sizeof(serial), serial, 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, sizeof(serial), NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickSerial(joystick) == NULL);
+
+    /* A part in the middle is missing */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, sizeof(serial), serial, 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 4, 12, &serial[12], 4);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, sizeof(serial), NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickSerial(joystick) == NULL);
+
+    /* The first part comes twice, but nothing else */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, sizeof(serial), serial, 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 8, 0, serial, 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, sizeof(serial), NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickSerial(joystick) == NULL);
+
+    /* The controller sends the second part twice */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 6, sizeof(serial), serial, 6);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 4, 6, &serial[6], 4);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 4, 6, &serial[6], 4);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 6, 10, &serial[10], 6);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, sizeof(serial), NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickSerial(joystick) != NULL);
+    if (SDL_GetJoystickSerial(joystick)) {
+        CHECK(SDL_strcmp(SDL_GetJoystickSerial(joystick), "3039373132333332333534303336") == 0);
+    }
+}
+
 /* Opens the first of the four buzzers of an Xbox 360 Big Button receiver */
 static SDL_Joystick *OpenBigButtonController(void)
 {
@@ -1278,6 +1323,7 @@ static const RegressionCase cases[] = {
     { "gip_early_end_marker", gip_early_end_marker },
     { "gip_padded_packets", gip_padded_packets },
     { "gip_long_type_name", gip_long_type_name },
+    { "xboxone_early_chunk_end", xboxone_early_chunk_end },
     { NULL, NULL }
 };
 

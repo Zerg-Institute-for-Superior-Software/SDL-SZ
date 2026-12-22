@@ -36,4 +36,5 @@ add_sdl_regression_test(hid_xbox
         gip_early_end_marker
         gip_padded_packets
         gip_long_type_name
+        xboxone_early_chunk_end
 )

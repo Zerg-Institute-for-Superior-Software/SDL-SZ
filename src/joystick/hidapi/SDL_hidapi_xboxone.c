@@ -154,6 +154,7 @@ typedef struct
     Uint8 last_state[USB_PACKET_LENGTH];
     Uint8 *chunk_buffer;
     Uint32 chunk_length;
+    Uint32 chunk_received; // Without the bytes after a gap
 } SDL_DriverXboxOne_Context;
 
 static bool ControllerHasColorLED(Uint16 vendor_id, Uint16 product_id)
@@ -1959,6 +1960,7 @@ static bool HIDAPI_GIP_CreateChunkBuffer(SDL_DriverXboxOne_Context *ctx, Uint32 
     ctx->chunk_buffer = (Uint8 *)SDL_malloc(size);
     if (ctx->chunk_buffer) {
         ctx->chunk_length = size;
+        ctx->chunk_received = 0;
         return true;
     } else {
         return false;
@@ -1979,10 +1981,13 @@ static bool HIDAPI_GIP_ProcessPacketChunked(SDL_Joystick *joystick, SDL_DriverXb
 
     if (hdr->packet_length) {
         SDL_memcpy(ctx->chunk_buffer + hdr->chunk_offset, data, hdr->packet_length);
+        if (hdr->chunk_offset <= ctx->chunk_received) {
+            ctx->chunk_received = SDL_max(ctx->chunk_received, hdr->chunk_offset + hdr->packet_length);
+        }
         return true;
     }
 
-    result = HIDAPI_GIP_DispatchPacket(joystick, ctx, hdr, ctx->chunk_buffer, ctx->chunk_length);
+    result = HIDAPI_GIP_DispatchPacket(joystick, ctx, hdr, ctx->chunk_buffer, ctx->chunk_received);
 
     HIDAPI_GIP_DestroyChunkBuffer(ctx);
 
