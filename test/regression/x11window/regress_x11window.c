@@ -1,0 +1,221 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Windows of the X11 driver, on a real X server.
+ *
+ * The peer is another client of the same X server in the same process, with its own connection. It looks at what SDL
+ * has done there, and plays the part of a window manager or of the desktop.
+ *
+ * An X error that SDL doesn't handle ends the process, like it does in an application.
+ */
+#include "SDL_internal.h"
+
+#include "video/x11/SDL_x11video.h"
+
+#include "regression.h"
+
+static Display *peer;
+static Window root;
+
+static Atom PeerAtom(const char *name)
+{
+    return X11_XInternAtom(peer, name, False);
+}
+
+/* Must run first in every test */
+static void StartPeer(void)
+{
+    Atom type;
+    int format;
+    unsigned long count, bytes_left;
+    unsigned char *data;
+
+    /* Nothing from the environment may change how SDL behaves */
+    SDL_setenv_unsafe("SDL_IM_MODULE", "xim", 1);
+    SDL_unsetenv_unsafe("XMODIFIERS");
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11", SDL_HINT_OVERRIDE);
+
+    if (!SDL_X11_LoadSymbols()) {
+        SKIP("the X11 libraries are missing");
+    }
+    peer = X11_XOpenDisplay(NULL);
+    if (!peer) {
+        SKIP("there is no X server");
+    }
+    root = DefaultRootWindow(peer);
+
+    /* A window manager would do its own things with the windows, and a user may be confused by them */
+    if (X11_XGetWindowProperty(peer, root, PeerAtom("_NET_SUPPORTING_WM_CHECK"), 0, 1, False, XA_WINDOW,
+                               &type, &format, &count, &bytes_left, &data) == Success) {
+        X11_XFree(data);
+        if (format == 32) {
+            SKIP("the X server is in use by a desktop, run the test on one of its own");
+        }
+    }
+}
+
+static void QuitPeer(void)
+{
+    SDL_Quit();
+    X11_XCloseDisplay(peer);
+    SDL_X11_UnloadSymbols();
+}
+
+static SDL_Window *window;
+static Window xwindow;
+
+/* Shows a window and handles the events that come with it */
+static void CreateWindow(int w, int h, SDL_WindowFlags flags)
+{
+    window = SDL_CreateWindow("x11window", w, h, flags);
+    REQUIRE(window != NULL);
+    xwindow = window->internal->xwindow;
+    SDL_SyncWindow(window);
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+#ifndef NO_SHARED_MEMORY
+static Bool NoShmQueryExtension(Display *display)
+{
+    return False;
+}
+#endif
+
+/* How many pixels of the window have this color, and are inside or outside of the rectangle */
+static void CountPixels(Uint32 pixel, const SDL_Rect *rect, int *inside, int *outside)
+{
+    const unsigned long mask = window->internal->visual->red_mask | window->internal->visual->green_mask | window->internal->visual->blue_mask;
+    XImage *image = X11_XGetImage(peer, xwindow, 0, 0, window->w, window->h, AllPlanes, ZPixmap);
+    int x, y;
+
+    REQUIRE(image != NULL);
+    *inside = *outside = 0;
+    for (y = 0; y < window->h; ++y) {
+        for (x = 0; x < window->w; ++x) {
+            if ((XGetPixel(image, x, y) & mask) == (pixel & mask)) {
+                if (x >= rect->x && x < rect->x + rect->w && y >= rect->y && y < rect->y + rect->h) {
+                    ++*inside;
+                } else {
+                    ++*outside;
+                }
+            }
+        }
+    }
+    XDestroyImage(image);
+}
+
+#define FB_W 32
+#define FB_H 24
+
+/* SDL_UpdateWindowSurfaceRects() must copy the part of each rectangle that is in the window */
+static void CheckFramebufferRects(void)
+{
+    static const struct
+    {
+        SDL_Rect rect;
+        SDL_Rect visible;
+    } updates[] = {
+        { { 0, 0, FB_W, FB_H }, { 0, 0, FB_W, FB_H } },
+        { { 4, 3, 10, 12 }, { 4, 3, 10, 12 } },
+        { { FB_W - 5, FB_H - 4, 20, 20 }, { FB_W - 5, FB_H - 4, 5, 4 } },
+        { { -5, -4, 20, 20 }, { 0, 0, 15, 16 } },
+        { { -5, 0, FB_W + 10, FB_H }, { 0, 0, FB_W, FB_H } },
+        { { 0, -5, FB_W, FB_H + 10 }, { 0, 0, FB_W, FB_H } },
+        { { -20, -20, 21, 21 }, { 0, 0, 1, 1 } },
+        { { -20, 0, 20, FB_H }, { 0, 0, 0, 0 } },
+        { { 0, -20, FB_W, 20 }, { 0, 0, 0, 0 } },
+        { { FB_W, 0, 10, 10 }, { 0, 0, 0, 0 } },
+        { { 0, FB_H, 10, 10 }, { 0, 0, 0, 0 } },
+        { { FB_W + 5, FB_H + 5, 10, 10 }, { 0, 0, 0, 0 } },
+        { { 0, 0, SDL_MAX_SINT32, SDL_MAX_SINT32 }, { 0, 0, FB_W, FB_H } },
+        { { 10, 11, SDL_MAX_SINT32, SDL_MAX_SINT32 }, { 10, 11, FB_W - 10, FB_H - 11 } },
+        { { SDL_MIN_SINT32, 0, SDL_MAX_SINT32, FB_H }, { 0, 0, 0, 0 } },
+        { { 5, 5, 0, 10 }, { 0, 0, 0, 0 } },
+        { { 5, 5, 10, -10 }, { 0, 0, 0, 0 } }
+    };
+    SDL_Surface *surface = SDL_GetWindowSurface(window);
+    Uint32 before, after;
+    int i;
+
+    REQUIRE(surface != NULL);
+    REQUIRE(window->internal->ximage != NULL);
+    before = SDL_MapSurfaceRGB(surface, 255, 0, 0);
+    after = SDL_MapSurfaceRGB(surface, 0, 0, 255);
+
+    for (i = 0; i < SDL_arraysize(updates); ++i) {
+        const SDL_Rect *visible = &updates[i].visible;
+        const int failures = regression_failures;
+        int inside, outside;
+
+        SDL_FillSurfaceRect(surface, NULL, before);
+        CHECK(SDL_UpdateWindowSurface(window));
+        SDL_FillSurfaceRect(surface, NULL, after);
+        CHECK(SDL_UpdateWindowSurfaceRects(window, &updates[i].rect, 1));
+
+        CountPixels(after, visible, &inside, &outside);
+        CHECK_INT(inside, visible->w * visible->h);
+        CHECK_INT(outside, 0);
+        CountPixels(before, visible, &inside, &outside);
+        CHECK_INT(inside, 0);
+        CHECK_INT(outside, FB_W * FB_H - visible->w * visible->h);
+        if (regression_failures != failures) {
+            printf("  with {%d, %d, %d, %d}\n", updates[i].rect.x, updates[i].rect.y, updates[i].rect.w, updates[i].rect.h);
+        }
+    }
+}
+
+static void framebuffer_rects(void)
+{
+    StartPeer();
+    SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
+#ifndef NO_SHARED_MEMORY
+    X11_XShmQueryExtension = NoShmQueryExtension;
+#endif
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(FB_W, FB_H, 0);
+
+    CheckFramebufferRects();
+
+    QuitPeer();
+}
+
+static void framebuffer_rects_shm(void)
+{
+#ifdef NO_SHARED_MEMORY
+    SKIP("SDL was built without shared memory");
+#else
+    StartPeer();
+    SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(FB_W, FB_H, 0);
+
+    REQUIRE(SDL_GetWindowSurface(window) != NULL);
+    if (!window->internal->use_mitshm) {
+        SKIP("the X server has no shared memory");
+    }
+    CheckFramebufferRects();
+
+    QuitPeer();
+#endif
+}
+
+static const RegressionCase cases[] = {
+    { "framebuffer_rects", framebuffer_rects },
+    { "framebuffer_rects_shm", framebuffer_rects_shm },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

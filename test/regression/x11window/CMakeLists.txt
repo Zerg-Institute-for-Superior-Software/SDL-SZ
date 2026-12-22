@@ -1,0 +1,14 @@
+if(NOT SDL_X11 OR NOT HAVE_X11)
+    return()
+endif()
+
+add_sdl_regression_test(x11window
+    SOURCES regress_x11window.c
+    CASES
+        framebuffer_rects
+        framebuffer_rects_shm
+)
+
+# The cases change the input focus and the settings of the X server, so they can't run at the same time
+get_property(x11window_tests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${x11window_tests} PROPERTIES RESOURCE_LOCK x11_server)

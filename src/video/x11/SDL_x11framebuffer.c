@@ -143,13 +143,33 @@ bool X11_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window, SDL
     return true;
 }
 
+// SDL_GetRectIntersection() doesn't accept very large rectangles, but an application may use them for the whole window.
+static bool ClipRectToWindow(const SDL_Rect *rect, int window_w, int window_h, SDL_Rect *result)
+{
+    *result = *rect;
+    if (result->w <= 0 || result->h <= 0) {
+        return false;
+    }
+    if (result->x < 0) {
+        result->w += result->x;
+        result->x = 0;
+    }
+    if (result->y < 0) {
+        result->h += result->y;
+        result->y = 0;
+    }
+    result->w = SDL_min(result->w, window_w - result->x);
+    result->h = SDL_min(result->h, window_h - result->y);
+    return result->w > 0 && result->h > 0;
+}
+
 bool X11_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window, const SDL_Rect *rects,
                                 int numrects)
 {
     SDL_WindowData *data = window->internal;
     Display *display = data->videodata->display;
     int i;
-    int x, y, w, h;
+    SDL_Rect r;
     int window_w, window_h;
 
     SDL_GetWindowSizeInPixels(window, &window_w, &window_h);
@@ -157,63 +177,23 @@ bool X11_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window, con
 #ifndef NO_SHARED_MEMORY
     if (data->use_mitshm) {
         for (i = 0; i < numrects; ++i) {
-            x = rects[i].x;
-            y = rects[i].y;
-            w = rects[i].w;
-            h = rects[i].h;
-
-            if (w <= 0 || h <= 0 || (x + w) <= 0 || (y + h) <= 0) {
-                // Clipped?
+            if (!ClipRectToWindow(&rects[i], window_w, window_h, &r)) {
                 continue;
-            }
-            if (x < 0) {
-                x += w;
-                w += rects[i].x;
-            }
-            if (y < 0) {
-                y += h;
-                h += rects[i].y;
-            }
-            if (x + w > window_w) {
-                w = window_w - x;
-            }
-            if (y + h > window_h) {
-                h = window_h - y;
             }
 
             X11_XShmPutImage(display, data->xwindow, data->gc, data->ximage,
-                             x, y, x, y, w, h, False);
+                             r.x, r.y, r.x, r.y, r.w, r.h, False);
         }
     } else
 #endif // !NO_SHARED_MEMORY
     {
         for (i = 0; i < numrects; ++i) {
-            x = rects[i].x;
-            y = rects[i].y;
-            w = rects[i].w;
-            h = rects[i].h;
-
-            if (w <= 0 || h <= 0 || (x + w) <= 0 || (y + h) <= 0) {
-                // Clipped?
+            if (!ClipRectToWindow(&rects[i], window_w, window_h, &r)) {
                 continue;
-            }
-            if (x < 0) {
-                x += w;
-                w += rects[i].x;
-            }
-            if (y < 0) {
-                y += h;
-                h += rects[i].y;
-            }
-            if (x + w > window_w) {
-                w = window_w - x;
-            }
-            if (y + h > window_h) {
-                h = window_h - y;
             }
 
             X11_XPutImage(display, data->xwindow, data->gc, data->ximage,
-                          x, y, x, y, w, h);
+                          r.x, r.y, r.x, r.y, r.w, r.h);
         }
     }
 
