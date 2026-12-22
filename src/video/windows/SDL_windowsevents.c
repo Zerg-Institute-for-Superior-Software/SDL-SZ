@@ -2274,10 +2274,13 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (ShouldClearWindowOnEraseBackground(data)) {
             RECT client_rect;
             HBRUSH brush;
+            HDC hdc;
             data->videodata->cleared = true;
             GetClientRect(hwnd, &client_rect);
             brush = CreateSolidBrush(0);
-            FillRect(GetDC(hwnd), &client_rect, brush);
+            hdc = GetDC(hwnd);
+            FillRect(hdc, &client_rect, brush);
+            ReleaseDC(hwnd, hdc);
             DeleteObject(brush);
         }
         return 1;

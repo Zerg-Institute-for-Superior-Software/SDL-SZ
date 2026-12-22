@@ -3,5 +3,6 @@ if(WIN32)
         SOURCES regress_win_events.c
         CASES
             maximum_size
+            erase_background_gdi_objects
     )
 endif()

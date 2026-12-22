@@ -16,6 +16,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#define SDL_MAIN_NOIMPL
+#include <SDL3/SDL_main.h>
+#undef main
+
 #include "regression.h"
 
 static HWND CreateHiddenWindow(SDL_WindowFlags flags, SDL_Window **window)
@@ -82,8 +86,42 @@ static void maximum_size(void)
     SDL_Quit();
 }
 
+static void erase_background_gdi_objects(void)
+{
+    SDL_Window *window;
+    HWND hwnd;
+    HDC hdc;
+    DWORD before, after;
+    int i;
+
+    SDL_SetHintWithPriority(SDL_HINT_WINDOWS_ERASE_BACKGROUND_MODE, "always", SDL_HINT_OVERRIDE);
+
+    /* The default class has CS_OWNDC, where the window always has the same DC */
+    REQUIRE(SDL_RegisterApp("regress_win_events", CS_HREDRAW | CS_VREDRAW, NULL));
+    hwnd = CreateHiddenWindow(0, &window);
+    REQUIRE((GetClassLongPtr(hwnd, GCL_STYLE) & (CS_OWNDC | CS_CLASSDC)) == 0);
+
+    hdc = GetDC(hwnd);
+    REQUIRE(hdc != NULL);
+    CHECK_INT(SendMessage(hwnd, WM_ERASEBKGND, (WPARAM)hdc, 0), 1);
+    before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    REQUIRE(before > 0);
+    for (i = 0; i < 200; ++i) {
+        SendMessage(hwnd, WM_ERASEBKGND, (WPARAM)hdc, 0);
+    }
+    after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    printf("GDI objects: %lu, %lu after erasing the background 200 more times\n", before, after);
+    CHECK(after < before + 10);
+
+    ReleaseDC(hwnd, hdc);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    SDL_UnregisterApp();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
+    { "erase_background_gdi_objects", erase_background_gdi_objects },
     { NULL, NULL }
 };
 
