@@ -9,14 +9,19 @@ endif()
 
 foreach(header
     psp2/apputil.h
+    psp2/kernel/error.h
+    psp2/kernel/threadmgr.h
     psp2/rtc.h
     psp2/system_param.h
+    psp2/types.h
 )
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vitasdk/${header}" CONTENT "#include \"fakevita.h\"\n")
 endforeach()
 
 foreach(header
+    pspkerror.h
     psprtc.h
+    pspthreadman.h
     psptypes.h
     psputility_sysparam.h
 )
@@ -36,6 +41,24 @@ function(add_psp_regression_test NAME)
         ${ARGN}
     )
 endfunction()
+
+add_vita_regression_test(semaphore
+    SOURCES
+        regress_vita_semaphore.c
+        "${SDL3_SOURCE_DIR}/src/thread/vita/SDL_syssem.c"
+    DEFINITIONS SDL_THREAD_VITA=1
+    CASES
+        long_timeouts
+)
+
+add_psp_regression_test(semaphore
+    SOURCES
+        regress_vita_semaphore.c
+        "${SDL3_SOURCE_DIR}/src/thread/psp/SDL_syssem.c"
+    DEFINITIONS SDL_THREAD_PSP=1
+    CASES
+        long_timeouts
+)
 
 add_vita_regression_test(time
     SOURCES

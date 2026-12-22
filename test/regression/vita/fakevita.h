@@ -16,6 +16,9 @@
 
 #include <stdint.h>
 
+typedef int SceUID;
+typedef unsigned int SceUInt;
+
 /* The system settings */
 
 typedef struct
@@ -76,5 +79,32 @@ extern unsigned int sceRtcGetTickResolution(void);
 extern int sceRtcGetCurrentTick(SceRtcTick *tick);
 extern int sceRtcSetTick(SceDateTime *time, const SceRtcTick *tick);
 extern int sceRtcConvertUtcToLocalTime(const SceRtcTick *utc, SceRtcTick *local_time);
+
+/* Semaphores */
+
+typedef enum
+{
+    SCE_KERNEL_ERROR_SEMA_ZERO = 0x80028083,
+    SCE_KERNEL_ERROR_WAIT_TIMEOUT = 0x80028005,
+    SCE_KERNEL_ERROR_WAIT_DELETE = 0x80028007
+} SceKernelErrorCode;
+
+typedef struct
+{
+    int unused;
+} SceKernelSemaOptParam;
+
+typedef struct
+{
+    unsigned int size;
+    int currentCount;
+} SceKernelSemaInfo;
+
+extern SceUID sceKernelCreateSema(const char *name, SceUInt attributes, int initial_count, int max_count, SceKernelSemaOptParam *options);
+extern int sceKernelDeleteSema(SceUID id);
+extern int sceKernelSignalSema(SceUID id, int signal);
+extern int sceKernelPollSema(SceUID id, int signal);
+extern int sceKernelWaitSema(SceUID id, int signal, SceUInt *timeout); /* The timeout is in microseconds */
+extern int sceKernelGetSemaInfo(SceUID id, SceKernelSemaInfo *info);
 
 #endif /* fakevita_h_ */

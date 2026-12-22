@@ -18,6 +18,8 @@
 
 typedef uint32_t u32;
 typedef uint64_t u64;
+typedef int SceUID;
+typedef unsigned int SceUInt;
 
 /* The system settings */
 
@@ -50,5 +52,31 @@ extern u32 sceRtcGetTickResolution(void);
 extern int sceRtcGetCurrentTick(u64 *tick);
 extern int sceRtcSetTick(ScePspDateTime *time, const u64 *tick);
 extern int sceRtcConvertUtcToLocalTime(const u64 *utc, u64 *local_time);
+
+/* Semaphores */
+
+typedef enum
+{
+    SCE_KERNEL_ERROR_SEMA_ZERO = 0x800201AD,
+    SCE_KERNEL_ERROR_WAIT_TIMEOUT = 0x800201A8,
+    SCE_KERNEL_ERROR_WAIT_DELETE = 0x800201B5
+} PspKernelErrorCodes;
+
+typedef struct
+{
+    int unused;
+} SceKernelSemaOptParam;
+
+typedef struct
+{
+    int currentCount;
+} SceKernelSemaInfo;
+
+extern SceUID sceKernelCreateSema(const char *name, SceUInt attributes, int initial_count, int max_count, SceKernelSemaOptParam *options);
+extern int sceKernelDeleteSema(SceUID id);
+extern int sceKernelSignalSema(SceUID id, int signal);
+extern int sceKernelPollSema(SceUID id, int signal);
+extern int sceKernelWaitSema(SceUID id, int signal, SceUInt *timeout); /* The timeout is in microseconds */
+extern int sceKernelReferSemaStatus(SceUID id, SceKernelSemaInfo *info);
 
 #endif /* fakepsp_h_ */
