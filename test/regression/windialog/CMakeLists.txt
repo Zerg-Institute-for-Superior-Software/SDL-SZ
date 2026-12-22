@@ -7,5 +7,6 @@ if(WIN32)
             old_file_location
             old_file_out_of_memory
             old_folder_location
+            old_folder_result
     )
 endif()

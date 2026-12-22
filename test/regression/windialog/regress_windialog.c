@@ -181,6 +181,8 @@ static LRESULT CALLBACK FolderDialogProc(HWND hwnd, UINT message, WPARAM wparam,
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+static LPITEMIDLIST selected_folder; /* NULL if the user cancels the dialog */
+
 static LPITEMIDLIST WINAPI FakeSHBrowseForFolderW(BROWSEINFOW *info)
 {
     HWND hwnd = CreateWindowExW(0, L"STATIC", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
@@ -189,7 +191,8 @@ static LPITEMIDLIST WINAPI FakeSHBrowseForFolderW(BROWSEINFOW *info)
     SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)FolderDialogProc);
     info->lpfn(hwnd, BFFM_INITIALIZED, 0, info->lParam);
     DestroyWindow(hwnd);
-    return NULL; /* cancelled */
+    SDL_wcslcpy(info->pszDisplayName, L"Display name", MAX_PATH);
+    return selected_folder;
 }
 
 static void check_old_folder_location(const char *location, const WCHAR *expected)
@@ -274,6 +277,53 @@ static void filters_out_of_memory(void)
     REQUIRE(list != NULL);
     CHECK(SDL_wcscmp(list, L"Text files") == 0);
     SDL_free(list);
+}
+
+/* Remembers the files, or that there was an error */
+static void SDLCALL result_callback(void *userdata, const char * const *files, int filter)
+{
+    char *results = (char *)userdata;
+
+    (void)filter;
+    if (!files) {
+        SDL_strlcat(results, "error", 4096);
+    }
+    for (; files && *files; ++files) {
+        SDL_strlcat(results, *files, 4096);
+        SDL_strlcat(results, "|", 4096);
+    }
+}
+
+static void check_old_folder_result(const char *expected)
+{
+    char results[4096] = "";
+    winFArgs args;
+
+    SDL_zero(args);
+    args.callback = result_callback;
+    args.userdata = results;
+
+    REQUIRE(selected_folder != NULL);
+    windows_ShowFolderDialog(&args);
+    selected_folder = NULL;
+    CHECK(SDL_strcmp(results, expected) == 0);
+    if (SDL_strcmp(results, expected) != 0) {
+        printf("results are '%s', expected '%s'\n", results, expected);
+    }
+}
+
+static void old_folder_result(void)
+{
+    use_old_dialogs = true;
+
+    REQUIRE(SUCCEEDED(CoInitialize(NULL)));
+    selected_folder = ILCreateFromPathW(L"C:\\");
+    check_old_folder_result("C:\\|");
+
+    /* The dialog also shows folders that aren't in the file system, like "This PC" */
+    REQUIRE(SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_DRIVES, &selected_folder)));
+    check_old_folder_result("error");
+    CoUninitialize();
 }
 
 /* Stands in for GetOpenFileNameW() and GetSaveFileNameW() */
@@ -387,6 +437,7 @@ static const RegressionCase cases[] = {
     { "old_file_location", old_file_location },
     { "old_file_out_of_memory", old_file_out_of_memory },
     { "old_folder_location", old_folder_location },
+    { "old_folder_result", old_folder_result },
     { NULL, NULL }
 };
 

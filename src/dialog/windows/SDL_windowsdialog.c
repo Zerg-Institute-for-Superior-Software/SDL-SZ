@@ -1144,10 +1144,14 @@ void windows_ShowFolderDialog(void *ptr)
     SDL_free(title_w);
 
     if (lpItem != NULL) {
-        SHGetPathFromIDListW(lpItem, buffer);
-        char *chosen_file = WIN_StringToUTF8W(buffer);
+        char *chosen_file = NULL;
+        if (SHGetPathFromIDListW(lpItem, buffer)) {
+            chosen_file = WIN_StringToUTF8W(buffer);
+        } else {
+            SDL_SetError("The selected folder isn't part of the file system");
+        }
         const char *files[2] = { chosen_file, NULL };
-        callback(userdata, (const char * const *) files, -1);
+        callback(userdata, chosen_file ? (const char * const *) files : NULL, -1);
         SDL_free(chosen_file);
     } else {
         const char *files[1] = { NULL };
