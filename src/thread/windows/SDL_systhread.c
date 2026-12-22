@@ -116,23 +116,29 @@ typedef HRESULT (WINAPI *pfnGetThreadDescription)(HANDLE, PWSTR *);
 
 static pfnSetThreadDescription pSetThreadDescription = NULL;
 static pfnGetThreadDescription pGetThreadDescription = NULL;
-static HMODULE kernel32 = NULL;
+static SDL_AtomicInt checked_thread_name_APIs;
 
 static void CheckThreadNameAPIs(void)
 {
-    if (!kernel32) {
-        kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
+    // Several threads may do this at the same time, so only the final results are stored, and the flag is set after that.
+    if (!SDL_GetAtomicInt(&checked_thread_name_APIs)) {
+        pfnSetThreadDescription set_description = NULL;
+        pfnGetThreadDescription get_description = NULL;
+        HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
         if (kernel32) {
-            pSetThreadDescription = (pfnSetThreadDescription)GetProcAddress(kernel32, "SetThreadDescription");
-            pGetThreadDescription = (pfnGetThreadDescription)GetProcAddress(kernel32, "GetThreadDescription");
+            set_description = (pfnSetThreadDescription)GetProcAddress(kernel32, "SetThreadDescription");
+            get_description = (pfnGetThreadDescription)GetProcAddress(kernel32, "GetThreadDescription");
         }
-        if (!kernel32 || !pSetThreadDescription) {
+        if (!set_description) {
             HMODULE kernelBase = GetModuleHandle(TEXT("KernelBase.dll"));
             if (kernelBase) {
-                pSetThreadDescription = (pfnSetThreadDescription)GetProcAddress(kernelBase, "SetThreadDescription");
-                pGetThreadDescription = (pfnGetThreadDescription)GetProcAddress(kernelBase, "GetThreadDescription");
+                set_description = (pfnSetThreadDescription)GetProcAddress(kernelBase, "SetThreadDescription");
+                get_description = (pfnGetThreadDescription)GetProcAddress(kernelBase, "GetThreadDescription");
             }
         }
+        pSetThreadDescription = set_description;
+        pGetThreadDescription = get_description;
+        SDL_SetAtomicInt(&checked_thread_name_APIs, 1);
     }
 }
 

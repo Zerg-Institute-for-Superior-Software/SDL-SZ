@@ -30,4 +30,10 @@ if(WIN32)
             condition_timeout
             null_before_first_semaphore
     )
+
+    add_sdl_regression_test(thread/windows_names
+        SOURCES regress_thread_windows_names.c
+        CASES
+            two_new_threads
+    )
 endif()
