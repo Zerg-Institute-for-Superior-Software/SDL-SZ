@@ -568,6 +568,24 @@ static void zenity_ignored_filter_count(void)
     CHECK_INT(result.num_files, num_arguments);
 }
 
+/* "*" stands for all files, also for those without a dot in the name */
+static void zenity_all_files(void)
+{
+    static const SDL_DialogFileFilter filters[] = {
+        { "Images", "png;jpg" },
+        { "All files", "*" },
+        { "Archives", "7z" }
+    };
+
+    start_zenity();
+
+    show_zenity(filters, SDL_arraysize(filters));
+    REQUIRE(result.num_files > 3);
+    CHECK(SDL_strcmp(result.files[result.num_files - 3], "--file-filter=Images | *.[pP][nN][gG] *.[jJ][pP][gG]") == 0);
+    CHECK(SDL_strcmp(result.files[result.num_files - 2], "--file-filter=All files | *") == 0);
+    CHECK(SDL_strcmp(result.files[result.num_files - 1], "--file-filter=Archives | *.7[zZ]") == 0);
+}
+
 static const RegressionCase cases[] = {
     { "portal_uris", portal_uris },
     { "portal_response_without_uris", portal_response_without_uris },
@@ -575,6 +593,7 @@ static const RegressionCase cases[] = {
     { "portal_match_rules", portal_match_rules },
     { "portal_save_name", portal_save_name },
     { "zenity_ignored_filter_count", zenity_ignored_filter_count },
+    { "zenity_all_files", zenity_all_files },
     { NULL, NULL }
 };
 

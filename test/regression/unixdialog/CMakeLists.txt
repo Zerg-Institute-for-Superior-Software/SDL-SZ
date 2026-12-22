@@ -21,4 +21,5 @@ add_sdl_regression_test(unixdialog
         portal_match_rules
         portal_save_name
         zenity_ignored_filter_count
+        zenity_all_files
 )

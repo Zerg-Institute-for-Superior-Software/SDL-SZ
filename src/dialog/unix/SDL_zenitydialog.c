@@ -227,10 +227,12 @@ static zenityArgs *create_zenity_args(SDL_FileDialogType type, SDL_DialogFileCal
     if (filters) {
         args->filters_slice = (char **)&argv[argc];
         for (int i = 0; i < args->nfilters; i++) {
+            // "*" matches all files, "*.*" only those with a dot in the name.
+            const char *ext_prefix = (SDL_strcmp(filters[i].pattern, "*") == 0) ? "" : "*.";
             char *filter_str = convert_filter(filters[i],
                                               zenity_clean_name,
                                               "--file-filter=", " | ", "",
-                                              "*.", " *.", "", true);
+                                              ext_prefix, " *.", "", true);
 
             if (!filter_str) {
                 while (i--) {
