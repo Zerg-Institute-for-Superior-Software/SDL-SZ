@@ -952,6 +952,7 @@ static bool X11Toolkit_ShouldFlipUI(void)
     }; 
     int current_locales_sz;
     int i;
+    bool result = false;
 
     current_locales = SDL_GetPreferredLocales(&current_locales_sz);
     if (current_locales_sz <= 0) {
@@ -960,12 +961,14 @@ static bool X11Toolkit_ShouldFlipUI(void)
     for (i = 0; i < SDL_arraysize(rtl_locales); ++i) {
         if (SDL_startswith(current_locales[0]->language, rtl_locales[i].language)) {
             if (!rtl_locales[i].country || SDL_startswith(current_locales[0]->country, rtl_locales[i].country)) {
-                return true;
+                result = true;
+                break;
             }
         }
     }
-    
-    return false;
+
+    SDL_free(current_locales);
+    return result;
 }
 
 static void X11Toolkit_RestoreLocale(SDL_ToolkitWindowX11 *data)

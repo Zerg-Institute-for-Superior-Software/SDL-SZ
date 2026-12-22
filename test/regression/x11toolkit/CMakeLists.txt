@@ -20,4 +20,5 @@ add_sdl_regression_test(x11toolkit
         closed_without_button
         locale_after_failure
         persian_is_right_to_left
+        frees_preferred_locales
 )

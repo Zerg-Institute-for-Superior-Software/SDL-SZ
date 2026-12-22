@@ -1014,6 +1014,23 @@ static void persian_is_right_to_left(void)
     CHECK(!IsRightToLeft("fa_TJ"));
 }
 
+static void frees_preferred_locales(void)
+{
+    int blocks;
+
+    UseCountingAllocator();
+    CHECK(!IsRightToLeft("en_US"));
+    blocks = SDL_GetAtomicInt(&live_blocks);
+
+    CHECK(!X11Toolkit_ShouldFlipUI());
+    CHECK_INT(SDL_GetAtomicInt(&live_blocks), blocks);
+
+    CHECK(IsRightToLeft("ar_EG"));
+    blocks = SDL_GetAtomicInt(&live_blocks);
+    CHECK(X11Toolkit_ShouldFlipUI());
+    CHECK_INT(SDL_GetAtomicInt(&live_blocks), blocks);
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -1030,6 +1047,7 @@ static const RegressionCase cases[] = {
     { "closed_without_button", closed_without_button },
     { "locale_after_failure", locale_after_failure },
     { "persian_is_right_to_left", persian_is_right_to_left },
+    { "frees_preferred_locales", frees_preferred_locales },
     { NULL, NULL }
 };
 
