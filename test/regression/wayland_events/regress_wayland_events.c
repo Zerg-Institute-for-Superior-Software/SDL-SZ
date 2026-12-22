@@ -317,6 +317,27 @@ static void destroy_window_during_gesture(void)
     stop_video();
 }
 
+/* Older compositors don't have the hold gesture, and end the connection if a client asks for it. */
+static void gestures_without_hold(void)
+{
+    SDL_Window *window;
+
+    AddGlobal(&zwp_pointer_gestures_v1_interface, 2);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240);
+    LockCompositor();
+    CHECK_INT(CountObjects("zwp_pointer_gesture_hold_v1"), 0);
+    pointer_enter(FindObject("wl_pointer", 0), get_surface(window), 10.0, 10.0);
+    SendEvent(FindObject("zwp_pointer_gesture_pinch_v1", 0), "begin", NextSerial(), CompositorTime(), get_surface(window), 2u);
+    SendEvent(FindObject("zwp_pointer_gesture_pinch_v1", 0), "end", NextSerial(), CompositorTime(), 0);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_PINCH_BEGIN), 1);
+    CHECK_INT(take_events(SDL_EVENT_PINCH_END), 1);
+    stop_video();
+}
+
 static int set_cursor_requests;
 
 static void count_set_cursor(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
@@ -1336,6 +1357,7 @@ static void key_repeat_due_before_wait(void)
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
+    { "gestures_without_hold", gestures_without_hold },
     { "destroy_window_before_frame", destroy_window_before_frame },
     { "remove_seat_with_data_device", remove_seat_with_data_device },
     { "remove_seat_with_text_input", remove_seat_with_text_input },
