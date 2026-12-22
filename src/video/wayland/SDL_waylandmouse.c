@@ -71,8 +71,16 @@ typedef struct
 
 typedef struct
 {
+    Uint32 *frame_durations_ms;
+    Uint32 total_duration_ms;
+    int num_frames;
+} Wayland_CursorAnimation;
+
+typedef struct
+{
     int size;
     struct wl_list node;
+    Wayland_CursorAnimation animation; // The number of frames in a theme can depend on the size.
     struct wl_buffer *buffers[];
 } Wayland_CachedSystemCursor;
 
@@ -84,10 +92,7 @@ typedef struct
 
 struct SDL_CursorData
 {
-    // Cursor animation data.
-    Uint32 *frame_durations_ms;
-    Uint32 total_duration_ms;
-    int num_frames;
+    Wayland_CursorAnimation animation; // Only for custom cursors.
     bool is_system_cursor;
 
     union
@@ -325,6 +330,17 @@ static struct wl_buffer *GetCursorStateFrame(Wayland_CursorState *state, int fra
     return NULL;
 }
 
+static const Wayland_CursorAnimation *GetCursorStateAnimation(Wayland_CursorState *state)
+{
+    if (state->current_cursor->is_system_cursor) {
+        // There is no handle if the compositor draws the cursor.
+        Wayland_CachedSystemCursor *c = state->system_cursor_handle;
+        return c ? &c->animation : NULL;
+    }
+
+    return &state->current_cursor->animation;
+}
+
 static void cursor_frame_done(void *data, struct wl_callback *cb, uint32_t time);
 static const struct wl_callback_listener cursor_frame_listener = {
     cursor_frame_done
@@ -337,8 +353,8 @@ static void cursor_frame_done(void *data, struct wl_callback *cb, uint32_t time)
         return;
     }
 
-    Uint32 *frames = state->current_cursor->frame_durations_ms;
-    SDL_CursorData *c = state->current_cursor;
+    const Wayland_CursorAnimation *c = GetCursorStateAnimation(state);
+    const Uint32 *frames = c->frame_durations_ms;
 
     const Uint64 now = SDL_GetTicks();
     const Uint32 elapsed = (now - state->last_frame_callback_time_ms) % c->total_duration_ms;
@@ -459,11 +475,16 @@ static Wayland_CachedSystemCursor *CacheSystemCursor(SDL_CursorData *cdata, stru
     }
 
     if (!cache) {
-        cache = SDL_calloc(1, sizeof(Wayland_CachedSystemCursor) + (sizeof(struct wl_buffer *) * cdata->num_frames));
+        const int num_frames = cursor->image_count;
+        cache = SDL_calloc(1, sizeof(Wayland_CachedSystemCursor) + ((sizeof(struct wl_buffer *) + sizeof(Uint32)) * num_frames));
 
         cache->size = size;
-        for (int i = 0; i < cdata->num_frames; ++i) {
+        cache->animation.frame_durations_ms = (Uint32 *)&cache->buffers[num_frames];
+        cache->animation.num_frames = num_frames;
+        for (int i = 0; i < num_frames; ++i) {
             cache->buffers[i] = WAYLAND_wl_cursor_image_get_buffer(cursor->images[i]);
+            cache->animation.frame_durations_ms[i] = cursor->images[i]->delay;
+            cache->animation.total_duration_ms += cursor->images[i]->delay;
         }
 
         WAYLAND_wl_list_insert(&cdata->cursor_data.system.cursor_buffer_cache, &cache->node);
@@ -538,19 +559,8 @@ static bool GetSystemCursor(SDL_CursorData *cdata, Wayland_CursorState *state, i
     }
 
     // ... Set the cursor data, finally.
-    cdata->num_frames = cursor->image_count;
-    Wayland_CachedSystemCursor *c = CacheSystemCursor(cdata, cursor, theme_size);
+    Wayland_CachedSystemCursor *c = CacheSystemCursor(cdata, cursor, scaled_size);
     state->system_cursor_handle = c;
-
-    if (cursor->image_count > 1 && !cdata->frame_durations_ms) {
-        cdata->total_duration_ms = 0;
-        cdata->frame_durations_ms = SDL_calloc(cursor->image_count, sizeof(Uint32));
-
-        for (int i = 0; i < cursor->image_count; ++i) {
-            cdata->frame_durations_ms[i] = cursor->images[i]->delay;
-            cdata->total_duration_ms += cursor->images[i]->delay;
-        }
-    }
 
     *dst_size = SDL_lround(cursor->images[0]->width / state->scale);
     *hot_x = SDL_lround(cursor->images[0]->hotspot_x / state->scale);
@@ -608,8 +618,8 @@ static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int
         goto failed;
     }
 
-    data->frame_durations_ms = SDL_calloc(frame_count, sizeof(Uint32));
-    if (!data->frame_durations_ms) {
+    data->animation.frame_durations_ms = SDL_calloc(frame_count, sizeof(Uint32));
+    if (!data->animation.frame_durations_ms) {
         goto failed;
     }
 
@@ -624,15 +634,15 @@ static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int
     data->cursor_data.custom.hot_x = hot_x;
     data->cursor_data.custom.hot_y = hot_y;
     data->cursor_data.custom.images_per_frame = max_images;
-    data->num_frames = frame_count;
+    data->animation.num_frames = frame_count;
 
     for (int i = 0; i < frame_count; ++i) {
-        data->frame_durations_ms[i] = frames[i].duration;
-        if (data->total_duration_ms < SDL_MAX_UINT32) {
-            if (data->frame_durations_ms[i] > 0) {
-                data->total_duration_ms += data->frame_durations_ms[i];
+        data->animation.frame_durations_ms[i] = frames[i].duration;
+        if (data->animation.total_duration_ms < SDL_MAX_UINT32) {
+            if (data->animation.frame_durations_ms[i] > 0) {
+                data->animation.total_duration_ms += data->animation.frame_durations_ms[i];
             } else {
-                data->total_duration_ms = SDL_MAX_UINT32;
+                data->animation.total_duration_ms = SDL_MAX_UINT32;
             }
         }
 
@@ -663,7 +673,7 @@ static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int
 failed:
     Wayland_ReleaseSHMPool(shm_pool);
     if (data) {
-        SDL_free(data->frame_durations_ms);
+        SDL_free(data->animation.frame_durations_ms);
         for (int i = 0; i < data->cursor_data.custom.images_per_frame * frame_count; ++i) {
             if (data->cursor_data.custom.images[i].buffer) {
                 wl_buffer_destroy(data->cursor_data.custom.images[i].buffer);
@@ -761,14 +771,14 @@ static void FreeCursorData(SDL_CursorData *d)
             SDL_free(c);
         }
     } else {
-        for (int i = 0; i < d->num_frames * d->cursor_data.custom.images_per_frame; ++i) {
+        for (int i = 0; i < d->animation.num_frames * d->cursor_data.custom.images_per_frame; ++i) {
             if (d->cursor_data.custom.images[i].buffer) {
                 wl_buffer_destroy(d->cursor_data.custom.images[i].buffer);
             }
         }
     }
 
-    SDL_free(d->frame_durations_ms);
+    SDL_free(d->animation.frame_durations_ms);
 }
 
 static void Wayland_FreeCursor(SDL_Cursor *cursor)
@@ -931,7 +941,8 @@ static void SetCursorState(Wayland_CursorState *state, const Wayland_PointerObje
     if (cursor) {
         if (cursor_data == state->current_cursor && state->current_frame >= 0) {
             // Restart the animation sequence if the cursor didn't change.
-            if (cursor_data->num_frames > 1) {
+            const Wayland_CursorAnimation *animation = GetCursorStateAnimation(state);
+            if (animation && animation->num_frames > 1) {
                 ResetCursorStateAnimation(state, true);
             }
 
@@ -964,6 +975,7 @@ static void SetCursorState(Wayland_CursorState *state, const Wayland_PointerObje
                 const enum wp_cursor_shape_device_v1_shape shape = GetSystemCursorShape(cursor_data->cursor_data.system.id);
                 wp_cursor_shape_device_v1_set_shape(state->cursor_shape, serial, shape);
                 state->current_cursor = cursor_data;
+                state->system_cursor_handle = NULL;
                 state->current_frame = 0;
 
                 return;
@@ -1038,7 +1050,7 @@ static void SetCursorState(Wayland_CursorState *state, const Wayland_PointerObje
         }
 
         // If more than one frame is available, create a frame callback to run the animation.
-        if (cursor_data->num_frames > 1) {
+        if (GetCursorStateAnimation(state)->num_frames > 1) {
             ResetCursorStateAnimation(state, false);
             SetCursorStateFrameCallback(state, state);
         }

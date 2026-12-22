@@ -20,4 +20,6 @@ add_sdl_regression_test(wayland_data_mouse
         drop_without_file_portal
         selection_out_of_memory
         set_selection_out_of_memory
+        system_cursor_after_scale_change
+        animated_cursor_after_scale_change
 )

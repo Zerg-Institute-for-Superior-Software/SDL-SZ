@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 #include "video/SDL_sysvideo.h"
 
+#include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -25,6 +26,8 @@
 /* Optional protocols, compiled into SDL */
 extern const struct wl_interface wl_data_device_manager_interface;
 extern const struct wl_interface wl_data_offer_interface;
+extern const struct wl_interface wp_fractional_scale_manager_v1_interface;
+extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface zwp_primary_selection_device_manager_v1_interface;
 extern const struct wl_interface zwp_primary_selection_offer_v1_interface;
 
@@ -426,12 +429,256 @@ static void set_selection_out_of_memory(void)
     stop_video();
 }
 
+/* An image of a cursor theme. Images with the same size are the frames of an animation. */
+typedef struct ThemeImage
+{
+    Uint32 size;
+    Uint32 delay;
+    Uint32 id; /* The color of its pixels */
+} ThemeImage;
+
+static char created_paths[16][256];
+static int num_created_paths;
+
+static void remove_created_paths(void)
+{
+    while (num_created_paths > 0) {
+        remove(created_paths[--num_created_paths]);
+    }
+}
+
+static void create_directory(const char *path)
+{
+    REQUIRE(mkdir(path, 0700) == 0);
+    REQUIRE(num_created_paths < (int)SDL_arraysize(created_paths));
+    SDL_strlcpy(created_paths[num_created_paths++], path, sizeof(created_paths[0]));
+}
+
+static void write_values(FILE *file, const Uint32 *values, int count)
+{
+    int i;
+
+    for (i = 0; i < count; ++i) {
+        const Uint32 value = SDL_Swap32LE(values[i]);
+        REQUIRE(fwrite(&value, sizeof(value), 1, file) == 1);
+    }
+}
+
+/* Creates a theme that only has the default cursor, in the format of libXcursor. It's removed at the end of the test. */
+static void create_theme(const char *name, const ThemeImage *images, int count)
+{
+    static char directory[32]; /* Relative to the working directory, whose path can be long */
+    const Uint32 header[] = { 0x72756358, 16, 0x10000, count };
+    Uint32 position = 16 + 12 * count;
+    char path[256];
+    FILE *file;
+    int i;
+    Uint32 j;
+
+    if (!directory[0]) {
+        snprintf(directory, sizeof(directory), "themes-%d", (int)getpid());
+        atexit(remove_created_paths);
+        create_directory(directory);
+        setenv("XCURSOR_PATH", directory, 1);
+    }
+    snprintf(path, sizeof(path), "%s/%s", directory, name);
+    create_directory(path);
+    snprintf(path, sizeof(path), "%s/%s/cursors", directory, name);
+    create_directory(path);
+    snprintf(path, sizeof(path), "%s/%s/cursors/default", directory, name);
+    file = fopen(path, "wb");
+    REQUIRE(file != NULL && num_created_paths < (int)SDL_arraysize(created_paths));
+    SDL_strlcpy(created_paths[num_created_paths++], path, sizeof(created_paths[0]));
+
+    write_values(file, header, SDL_arraysize(header));
+    for (i = 0; i < count; ++i) {
+        const Uint32 entry[] = { 0xfffd0002, images[i].size, position };
+        write_values(file, entry, SDL_arraysize(entry));
+        position += 4 * (9 + images[i].size * images[i].size);
+    }
+    for (i = 0; i < count; ++i) {
+        const Uint32 size = images[i].size;
+        const Uint32 chunk[] = { 36, 0xfffd0002, size, 1, size, size, 0, 0, images[i].delay };
+        write_values(file, chunk, SDL_arraysize(chunk));
+        for (j = 0; j < size * size; ++j) {
+            write_values(file, &images[i].id, 1);
+        }
+    }
+    REQUIRE(fclose(file) == 0);
+}
+
+/* What the compositor shows as the cursor */
+typedef struct CursorContent
+{
+    Uint32 id;     /* The color of the first pixel */
+    int width;     /* In pixels */
+    int dst_width; /* In logical units, or 0 if it's the same */
+} CursorContent;
+
+static struct
+{
+    struct wl_resource *surface;
+    struct wl_resource *attached_surface;
+    Uint32 viewport;
+    CursorContent pending, shown;
+    Uint32 shown_ids; /* One bit for each image that was shown */
+} cursor;
+
+/* Use this when the windows are complete, because it takes all surfaces and viewports for those of a cursor. */
+static void watch_cursor(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(request, "set_cursor") == 0) {
+        cursor.surface = (struct wl_resource *)args[1].o;
+    } else if (strcmp(request, "get_viewport") == 0) {
+        cursor.viewport = args[0].n;
+    } else if (strcmp(interface, "wp_viewport") == 0 && wl_resource_get_id(resource) == cursor.viewport) {
+        if (strcmp(request, "set_destination") == 0) {
+            cursor.pending.dst_width = args[0].i;
+        } else if (strcmp(request, "destroy") == 0) {
+            cursor.pending.dst_width = 0;
+        }
+    } else if (strcmp(interface, "wl_surface") == 0 && strcmp(request, "attach") == 0) {
+        struct wl_shm_buffer *buffer = args[0].o ? wl_shm_buffer_get((struct wl_resource *)args[0].o) : NULL;
+
+        cursor.attached_surface = resource;
+        cursor.pending.width = 0;
+        cursor.pending.id = 0;
+        if (buffer) {
+            wl_shm_buffer_begin_access(buffer);
+            cursor.pending.width = wl_shm_buffer_get_width(buffer);
+            cursor.pending.id = *(const Uint32 *)wl_shm_buffer_get_data(buffer) & 0xFFFFFF;
+            wl_shm_buffer_end_access(buffer);
+        }
+    } else if (strcmp(interface, "wl_surface") == 0 && strcmp(request, "commit") == 0) {
+        if (resource == cursor.surface && resource == cursor.attached_surface) {
+            cursor.shown = cursor.pending;
+            cursor.shown_ids |= 1u << (cursor.shown.id & 31);
+        }
+    }
+}
+
+static void check_cursor(Uint32 id, int width, int logical_width)
+{
+    LockCompositor();
+    CHECK_INT(cursor.shown.id, id);
+    CHECK_INT(cursor.shown.width, width);
+    CHECK_INT(cursor.shown.dst_width ? cursor.shown.dst_width : cursor.shown.width, logical_width);
+    UnlockCompositor();
+}
+
+/* Waits until all of these images have been shown, and no others. */
+static void check_animation(Uint32 expected)
+{
+    const Uint64 end = SDL_GetTicks() + 5000;
+    Uint32 shown;
+
+    do {
+        settle();
+        LockCompositor();
+        shown = cursor.shown_ids;
+        UnlockCompositor();
+    } while ((shown & expected) != expected && SDL_GetTicks() < end);
+    CHECK_INT(shown, expected);
+}
+
+/* The pointer enters the window. If it's there already, it leaves the window before. */
+static void enter_window(SDL_Window *window)
+{
+    struct wl_resource *pointer;
+
+    LockCompositor();
+    pointer = FindObject("wl_pointer", 0);
+    if (SDL_GetMouseFocus() == window) {
+        SendEvent(pointer, "leave", NextSerial(), get_surface(window));
+        SendEvent(pointer, "frame");
+    }
+    cursor.shown_ids = 0;
+    SendEvent(pointer, "enter", NextSerial(), get_surface(window), 10.0, 10.0);
+    SendEvent(pointer, "frame");
+    UnlockCompositor();
+    settle();
+    CHECK(SDL_GetMouseFocus() == window);
+}
+
+static SDL_Window *start_cursor_test(const char *theme)
+{
+    SDL_Window *window;
+
+    if (theme) {
+        setenv("XCURSOR_THEME", theme, 1);
+    }
+    AddGlobal(&wp_fractional_scale_manager_v1_interface, 1);
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240, 0);
+    LockCompositor();
+    SetRequestHook(watch_cursor);
+    UnlockCompositor();
+    return window;
+}
+
+/* The user moves the window to a display with another scale, or changes the scale of the display. */
+static void set_window_scale(int scale)
+{
+    LockCompositor();
+    SendEvent(FindObject("wp_fractional_scale_v1", 0), "preferred_scale", scale * 120u);
+    UnlockCompositor();
+    settle();
+}
+
+static void system_cursor_after_scale_change(void)
+{
+    static const ThemeImage images[] = { { 24, 0, 1 }, { 48, 0, 2 } };
+    SDL_Window *window;
+    int i;
+
+    create_theme("static", images, SDL_arraysize(images));
+    window = start_cursor_test("static");
+    for (i = 0; i < 2; ++i) {
+        set_window_scale(2);
+        enter_window(window);
+        check_cursor(2, 48, 24);
+
+        set_window_scale(1);
+        enter_window(window);
+        check_cursor(1, 24, 24);
+    }
+    stop_video();
+}
+
+/* The theme has more frames in the larger size, as if they were drawn for a smoother animation. */
+static void animated_cursor_after_scale_change(void)
+{
+    static const ThemeImage images[] = {
+        { 24, 30, 1 }, { 24, 30, 2 },
+        { 48, 10, 3 }, { 48, 10, 4 }, { 48, 10, 5 }, { 48, 10, 6 }, { 48, 10, 7 }, { 48, 10, 8 }
+    };
+    SDL_Window *window;
+    int i;
+
+    create_theme("animated", images, SDL_arraysize(images));
+    window = start_cursor_test("animated");
+    for (i = 0; i < 2; ++i) {
+        set_window_scale(1);
+        enter_window(window);
+        check_animation(0x006);
+
+        set_window_scale(2);
+        enter_window(window);
+        check_animation(0x1F8);
+    }
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
     { "drop_without_file_portal", drop_without_file_portal },
     { "selection_out_of_memory", selection_out_of_memory },
     { "set_selection_out_of_memory", set_selection_out_of_memory },
+    { "system_cursor_after_scale_change", system_cursor_after_scale_change },
+    { "animated_cursor_after_scale_change", animated_cursor_after_scale_change },
     { NULL, NULL }
 };
 
