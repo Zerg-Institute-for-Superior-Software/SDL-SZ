@@ -74,7 +74,8 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
     int dstbpp = dst_fmt->bytes_per_pixel;
     SlowBlitPixelAccess src_access;
     SlowBlitPixelAccess dst_access;
-    Uint32 rgbmask = src_fmt->Rmask | src_fmt->Gmask | src_fmt->Bmask;
+    // The color key of a surface with a palette is an index
+    Uint32 rgbmask = SDL_ISPIXELFORMAT_INDEXED(src_fmt->format) ? 0xFFFFFFFF : (src_fmt->Rmask | src_fmt->Gmask | src_fmt->Bmask);
     Uint32 ckey = info->colorkey & rgbmask;
     Uint32 last_pixel = 0;
     Uint8 last_index = 0;

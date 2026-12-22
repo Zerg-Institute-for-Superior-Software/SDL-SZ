@@ -5680,6 +5680,79 @@ static int SDLCALL surface_testBlitColorkeyToPalette(void *arg)
 }
 
 /**
+ * Tests that INDEX8 surfaces with a color key only leave out the pixels with that index, for scaled blits and all kinds of modulation and blending
+ */
+static int SDLCALL surface_testBlitIndex8Colorkey(void *arg)
+{
+    static const struct {
+        const char *name;
+        SDL_BlendMode blend;
+        Uint8 color_mod;
+        Uint8 alpha_mod;
+        Uint32 red;
+        Uint32 blue;
+        Uint32 magenta;
+    } modes[] = {
+        { "copy", SDL_BLENDMODE_NONE, 255, 255, 0xFFFF0000, 0xFF0000FF, 0xFFFF00FF },
+        { "color mod", SDL_BLENDMODE_NONE, 128, 255, 0xFF800000, 0xFF000080, 0xFF800080 },
+        { "alpha mod", SDL_BLENDMODE_NONE, 255, 128, 0x80FF0000, 0x800000FF, 0x80FF00FF },
+        { "blend", SDL_BLENDMODE_BLEND, 255, 255, 0xFFFF0000, 0xFF0000FF, 0xFFFF00FF },
+        { "blend premultiplied", SDL_BLENDMODE_BLEND_PREMULTIPLIED, 255, 255, 0xFFFF0000, 0xFF0000FF, 0xFFFF00FF },
+        { "add", SDL_BLENDMODE_ADD, 255, 255, 0xFFFF4060, 0xFF2040FF, 0xFFFF40FF },
+        { "add premultiplied", SDL_BLENDMODE_ADD_PREMULTIPLIED, 255, 255, 0xFFFF4060, 0xFF2040FF, 0xFFFF40FF },
+        { "mod", SDL_BLENDMODE_MOD, 255, 255, 0xFF200000, 0xFF000060, 0xFF200060 },
+        { "mul", SDL_BLENDMODE_MUL, 255, 255, 0xFF200000, 0xFF000060, 0xFF200060 }
+    };
+    static const Uint32 background = 0xFF204060;
+    static const Uint8 indices[] = { 3, 5, 0, 3 }; /* red, blue, magenta, red */
+    SDL_Surface *src = SDL_CreateSurface(4, 1, SDL_PIXELFORMAT_INDEX8);
+    SDL_Surface *dst = SDL_CreateSurface(8, 2, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Palette *palette = SDL_CreatePalette(SDL_arraysize(small_palette_colors));
+    int i, scale, key, x, y;
+
+    SDLTest_AssertCheck(src != NULL && dst != NULL && palette != NULL, "Verify that the surfaces and the palette were created");
+    if (src == NULL || dst == NULL || palette == NULL) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, small_palette_colors, 0, SDL_arraysize(small_palette_colors)));
+    CHECK_FUNC(SDL_SetSurfacePalette, (src, palette));
+    SDL_memcpy(src->pixels, indices, sizeof(indices));
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        for (scale = 1; scale <= 2; ++scale) {
+            for (key = -1; key <= 5; key += 3) { /* no key, then index 2 which isn't used, then index 5 */
+                const SDL_Rect dstrect = { 0, 0, 4 * scale, scale };
+                const Uint32 expected[] = {
+                    modes[i].red,
+                    key == 5 ? background : modes[i].blue,
+                    modes[i].magenta,
+                    modes[i].red
+                };
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, modes[i].blend));
+                CHECK_FUNC(SDL_SetSurfaceColorMod, (src, modes[i].color_mod, modes[i].color_mod, modes[i].color_mod));
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, modes[i].alpha_mod));
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (src, key >= 0, key >= 0 ? key : 0));
+                CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+                CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, &dstrect, SDL_SCALEMODE_NEAREST));
+                for (y = 0; y < dstrect.h; ++y) {
+                    const Uint32 *row = (const Uint32 *)((const Uint8 *)dst->pixels + y * dst->pitch);
+                    for (x = 0; x < dstrect.w; ++x) {
+                        SDLTest_AssertCheck(row[x] == expected[x / scale], "%s, scale %d, color key %d, pixel %d,%d, expected: 0x%08" SDL_PRIx32 ", got: 0x%08" SDL_PRIx32,
+                                            modes[i].name, scale, key, x, y, expected[x / scale], row[x]);
+                    }
+                }
+            }
+        }
+    }
+
+    SDL_DestroyPalette(palette);
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that blending to a surface with a palette gives the nearest colors of that palette
  */
 static int SDLCALL surface_testBlitBlendToPalette(void *arg)
@@ -9972,6 +10045,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitColorkeyToPalette = {
     surface_testBlitColorkeyToPalette, "surface_testBlitColorkeyToPalette", "Tests blitting with a color key to a surface with a palette.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitIndex8Colorkey = {
+    surface_testBlitIndex8Colorkey, "surface_testBlitIndex8Colorkey", "Tests blitting INDEX8 surfaces with a color key.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitBlendToPalette = {
     surface_testBlitBlendToPalette, "surface_testBlitBlendToPalette", "Tests blending to a surface with a palette.", TEST_ENABLED
 };
@@ -10257,6 +10334,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendMod,
     &surfaceTestBlitBlendMul,
     &surfaceTestBlitColorkeyToPalette,
+    &surfaceTestBlitIndex8Colorkey,
     &surfaceTestBlitBlendToPalette,
     &surfaceTestBlitBlendColorkeyToPalette,
     &surfaceTestBlitBitmap,
