@@ -1222,8 +1222,10 @@ static void SW_DestroyRenderer(SDL_Renderer *renderer)
 
 static void SW_SelectBestFormats(SDL_Renderer *renderer, SDL_PixelFormat format)
 {
-    // Prefer the format used by the framebuffer by default.
-    SDL_AddSupportedTextureFormat(renderer, format);
+    // Prefer the format used by the framebuffer by default, unless a texture needs a palette for it.
+    if (!SDL_ISPIXELFORMAT_INDEXED(format)) {
+        SDL_AddSupportedTextureFormat(renderer, format);
+    }
 
     switch (format) {
     case SDL_PIXELFORMAT_XRGB4444:

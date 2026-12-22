@@ -4673,6 +4673,61 @@ static int SDLCALL render_testSoftwareReplacedWindowSurface(void *arg)
 }
 
 /**
+ * Tests that images in any format can be drawn on a target with a palette
+ */
+static int SDLCALL render_testSoftwareIndexedTarget(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_INDEX8
+    };
+    const SDL_Color colors[] = { { 0, 0, 0, 255 }, { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 } };
+    const SDL_FRect dst = { 0.0f, 0.0f, 8.0f, 8.0f };
+    int i;
+    SDL_Surface *surface = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_INDEX8);
+    SDL_Palette *palette = SDL_CreateSurfacePalette(surface);
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)))
+    software = SDL_CreateSoftwareRenderer(surface);
+    SDLTest_AssertCheck(software != NULL, "Validate result from SDL_CreateSoftwareRenderer, got: %s", software ? "a renderer" : SDL_GetError());
+    if (!software) {
+        SDL_DestroySurface(surface);
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *image = SDL_CreateSurface(4, 4, formats[i]);
+
+        if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+            CHECK_FUNC(SDL_SetSurfacePalette, (image, palette))
+        }
+        CHECK_FUNC(SDL_FillSurfaceRect, (image, NULL, SDL_MapSurfaceRGB(image, 0, 255, 0)))
+        texture = SDL_CreateTextureFromSurface(software, image);
+        SDLTest_AssertCheck(texture != NULL, "Validate result from SDL_CreateTextureFromSurface with %s", SDL_GetPixelFormatName(formats[i]));
+
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &dst))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        checkPixel(surface, 4, 4, 0, 255, 0, 255, 0, SDL_GetPixelFormatName(formats[i]));
+
+        SDL_DestroyTexture(texture);
+        SDL_DestroySurface(image);
+    }
+
+    /* The default is documented as the best RGBA format for the renderer */
+    texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_UNKNOWN, SDL_TEXTUREACCESS_STATIC, 4, 4);
+    SDLTest_AssertCheck(texture && !SDL_ISPIXELFORMAT_INDEXED(texture->format), "Validate the default texture format, expected: not indexed, got: %s",
+                        texture ? SDL_GetPixelFormatName(texture->format) : SDL_GetError());
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that a texture stays the render target if the software renderer gets another surface or window
  */
 static int SDLCALL render_testSoftwareSetOutputWithTarget(void *arg)
@@ -6321,6 +6376,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareReplacedWindowSurface =
     render_testSoftwareReplacedWindowSurface, "render_testSoftwareReplacedWindowSurface", "Tests software renderers after the window surface was replaced or destroyed", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareIndexedTarget = {
+    render_testSoftwareIndexedTarget, "render_testSoftwareIndexedTarget", "Tests drawing images on a target with a palette", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftwareSetOutputWithTarget = {
     render_testSoftwareSetOutputWithTarget, "render_testSoftwareSetOutputWithTarget", "Tests setting the output of the software renderer with a render target", TEST_ENABLED
 };
@@ -6441,6 +6500,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareResizeWithTarget,
     &renderTestSoftwareLostWindowSurface,
     &renderTestSoftwareReplacedWindowSurface,
+    &renderTestSoftwareIndexedTarget,
     &renderTestSoftwareSetOutputWithTarget,
     &renderTestRotatedBlendModeNone,
     &renderTestRotatedBlendModeNoneEdges,
