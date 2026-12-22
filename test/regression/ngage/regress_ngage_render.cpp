@@ -26,8 +26,11 @@ CRenderer *gRenderer;
 
 static SDL_Renderer *renderer;
 
+#define MAX_WIDTH  320
+#define MAX_HEIGHT 240
+
 /* What the screen or the render target should look like */
-static Uint16 expected[NGAGE_SCREEN_HEIGHT][NGAGE_SCREEN_WIDTH];
+static Uint16 expected[MAX_HEIGHT][MAX_WIDTH];
 
 static void create_renderer(void)
 {
@@ -277,11 +280,116 @@ static void color_mod(void)
     SDL_Quit();
 }
 
+/* Fills everything that can be drawn to */
+static void fill(void)
+{
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, SDL_ALPHA_OPAQUE));
+    CHECK(SDL_RenderFillRect(renderer, NULL));
+}
+
+/* The clip rectangle is relative to the viewport. Nothing outside of both can be drawn, but SDL_RenderClear() ignores them. */
+static void check_clip_rect(int w, int h)
+{
+    static const struct
+    {
+        const char *name;
+        SDL_Rect viewport;
+        SDL_Rect clip;
+        SDL_Rect visible;
+    } tests[] = {
+        { "clip in the viewport", { 20, 30, 100, 80 }, { 10, 15, 30, 20 }, { 30, 45, 30, 20 } },
+        { "clip larger than the viewport", { 20, 30, 100, 80 }, { -5, -5, 200, 200 }, { 20, 30, 100, 80 } },
+        { "clip partly in the viewport", { 20, 30, 100, 80 }, { 80, 70, 50, 50 }, { 100, 100, 20, 10 } },
+        { "clip outside of the viewport", { 20, 30, 100, 80 }, { 110, 10, 20, 20 }, { 0, 0, 0, 0 } },
+    };
+    const SDL_FRect large = { -10.0f, -10.0f, 400.0f, 400.0f };
+    int i;
+
+    printf("target of %dx%d, no viewport\n", w, h);
+    clear();
+    fill();
+    expect_rect(0, 0, w, h, WHITE);
+    check_pixels();
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        const SDL_Rect *viewport = &tests[i].viewport;
+        const SDL_Rect *visible = &tests[i].visible;
+
+        printf("viewport\n");
+        clear();
+        CHECK(SDL_SetRenderViewport(renderer, viewport));
+        CHECK(SDL_RenderFillRect(renderer, &large));
+        expect_rect(viewport->x, viewport->y, viewport->w, viewport->h, WHITE);
+        check_pixels();
+
+        printf("%s\n", tests[i].name);
+        clear();
+        CHECK(SDL_SetRenderClipRect(renderer, &tests[i].clip));
+        CHECK(SDL_RenderFillRect(renderer, &large));
+        expect_rect(visible->x, visible->y, visible->w, visible->h, WHITE);
+        check_pixels();
+
+        printf("clear\n");
+        CHECK(SDL_RenderClear(renderer));
+        expect_rect(0, 0, w, h, WHITE);
+        check_pixels();
+
+        printf("clear between two rectangles\n");
+        CHECK(SDL_RenderFillRect(renderer, &large));
+        clear();
+        CHECK(SDL_RenderFillRect(renderer, &large));
+        expect_rect(visible->x, visible->y, visible->w, visible->h, WHITE);
+        check_pixels();
+
+        printf("another viewport\n");
+        clear();
+        CHECK(SDL_RenderFillRect(renderer, &large));
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        CHECK(SDL_SetRenderClipRect(renderer, &tests[0].clip));
+        clear();
+        CHECK(SDL_RenderFillRect(renderer, &large));
+        expect_rect(tests[0].clip.x, tests[0].clip.y, tests[0].clip.w, tests[0].clip.h, WHITE);
+        check_pixels();
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+    }
+}
+
+static void clip_rect(void)
+{
+    static const SDL_Point sizes[] = { { 150, 140 }, { MAX_WIDTH, MAX_HEIGHT } };
+    static const SDL_Rect top = { 0, 0, NGAGE_SCREEN_WIDTH, 100 };
+    int i;
+
+    create_renderer();
+    check_clip_rect(NGAGE_SCREEN_WIDTH, NGAGE_SCREEN_HEIGHT);
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB4444, SDL_TEXTUREACCESS_TARGET, sizes[i].x, sizes[i].y);
+
+        REQUIRE(texture != NULL);
+        REQUIRE(SDL_SetRenderTarget(renderer, texture));
+        check_clip_rect(sizes[i].x, sizes[i].y);
+        CHECK(SDL_SetRenderTarget(renderer, NULL));
+    }
+
+    printf("frame rate display outside of the viewport\n");
+    CHECK(SDL_SetHint(SDL_HINT_RENDER_NGAGE_SHOW_FPS, "1"));
+    clear();
+    CHECK(SDL_SetRenderViewport(renderer, &top));
+    CHECK(SDL_RenderFillRect(renderer, NULL));
+    CHECK(SDL_RenderPresent(renderer));
+    expect_rect(top.x, top.y, top.w, top.h, WHITE);
+    expect_rect(3, 191, 45, 14, 0x00FF); /* a black box with a cyan border */
+    expect_rect(4, 192, 43, 12, 0);
+    check_pixels();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "fill_rects_in_viewport", fill_rects_in_viewport },
     { "read_pixels", read_pixels },
     { "connected_lines", connected_lines },
     { "color_mod", color_mod },
+    { "clip_rect", clip_rect },
     { NULL, NULL }
 };
 

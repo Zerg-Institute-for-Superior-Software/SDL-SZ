@@ -43,6 +43,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             read_pixels
             connected_lines
             color_mod
+            clip_rect
     )
     target_compile_options(regress_ngage_render PRIVATE -Wno-unused-private-field)
 endif()

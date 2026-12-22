@@ -156,11 +156,14 @@ struct CFbsBitGc : public CGraphicsContext
     void Plot(const TPoint &aPoint) { FakePlot(aPoint.iX, aPoint.iY, iPenColor.Color4K()); }
     void DrawRect(const TRect &aRect)
     {
-        if (iPenStyle != ENullPen) {
-            FakeHang("drawing the outline of a rectangle isn't implemented");
-        }
         if (iBrushStyle == ESolidBrush) {
             FakeFill(aRect, iBrushColor);
+        }
+        if (iPenStyle == ESolidPen) {
+            FakeFill(TRect(aRect.iTl.iX, aRect.iTl.iY, aRect.iBr.iX, aRect.iTl.iY + 1), iPenColor);
+            FakeFill(TRect(aRect.iTl.iX, aRect.iBr.iY - 1, aRect.iBr.iX, aRect.iBr.iY), iPenColor);
+            FakeFill(TRect(aRect.iTl.iX, aRect.iTl.iY, aRect.iTl.iX + 1, aRect.iBr.iY), iPenColor);
+            FakeFill(TRect(aRect.iBr.iX - 1, aRect.iTl.iY, aRect.iBr.iX, aRect.iBr.iY), iPenColor);
         }
     }
     /* The last pixel of a line isn't drawn */
