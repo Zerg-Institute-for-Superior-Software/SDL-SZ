@@ -3251,6 +3251,39 @@ static void failed_device(void)
     CHECK(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
 }
 
+/* The driver looks at the adapter that the device will use */
+static void low_power_adapter(void)
+{
+    static const WGPUPowerPreference weak_adapters[] = { WGPUPowerPreference_LowPower, WGPUPowerPreference_HighPerformance };
+    int i, low_power;
+
+    for (i = 0; i < SDL_arraysize(weak_adapters); ++i) {
+        for (low_power = 0; low_power < 2; ++low_power) {
+            const bool expected = (weak_adapters[i] == WGPUPowerPreference_LowPower) != (low_power != 0);
+            SDL_PropertiesID props = SDL_CreateProperties();
+            bool supported;
+
+            SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, true);
+            SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, low_power != 0);
+            FakeWebGPU_RemoveFeature(WGPUFeatureName_ClipDistances);
+            fake.weak_adapter = weak_adapters[i];
+
+            supported = WebGPUDriver.PrepareDriver(NULL, props);
+            printf("%s, the adapter for %s has no clip distances\n", low_power ? "low power" : "high performance", i == 0 ? "low power" : "high performance");
+            CHECK_INT(supported, expected);
+            if (supported && expected) {
+                SDL_GPUDevice *device = WebGPUDriver.CreateDevice(false, low_power != 0, props);
+                REQUIRE(device != NULL);
+                SDL_DestroyGPUDevice(device);
+            }
+            CHECK_INT(FakeWebGPU_CountObjects(), 0);
+            CHECK_INT(fake.num_errors, 0);
+            FakeWebGPU_Quit();
+            SDL_DestroyProperties(props);
+        }
+    }
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3317,6 +3350,7 @@ static const RegressionCase cases[] = {
     { "depth_bias_lines", depth_bias_lines },
     { "strip_indices", strip_indices },
     { "failed_device", failed_device },
+    { "low_power_adapter", low_power_adapter },
     { NULL, NULL }
 };
 

@@ -6474,6 +6474,7 @@ static bool WEBGPU_PrepareDriver(SDL_VideoDevice *this, SDL_PropertiesID props)
 
     bool clipDistances = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
     bool debugMode = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+    bool preferLowPower = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, false);
 
     bool success = true;
 
@@ -6493,7 +6494,7 @@ static bool WEBGPU_PrepareDriver(SDL_VideoDevice *this, SDL_PropertiesID props)
         goto fail;
     }
 
-    WEBGPU_INTERNAL_RequestAdapter(instance, &adapter, false);
+    WEBGPU_INTERNAL_RequestAdapter(instance, &adapter, preferLowPower);
     if (!adapter) {
         goto fail;
     }

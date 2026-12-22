@@ -66,4 +66,5 @@ add_sdl_regression_test(gpu_webgpu
         depth_bias_lines
         strip_indices
         failed_device
+        low_power_adapter
 )

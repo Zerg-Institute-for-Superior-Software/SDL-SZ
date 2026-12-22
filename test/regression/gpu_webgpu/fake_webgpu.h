@@ -155,6 +155,7 @@ struct WGPUInstanceImpl
 struct WGPUAdapterImpl
 {
     FakeObject object;
+    WGPUPowerPreference power_preference;
 };
 
 struct WGPUDeviceImpl
@@ -328,6 +329,7 @@ static struct
     /* Set these to change the behavior of the implementation */
     WGPUFeatureName missing_features[FAKE_MAX_FEATURES]; /* what the adapter doesn't have */
     size_t num_missing_features;
+    WGPUPowerPreference weak_adapter; /* if this is set, then only the adapter for this preference misses them */
     const char *failing_function; /* "wgpuCreateInstance", "wgpuInstanceRequestAdapter" or "wgpuAdapterRequestDevice" */
     bool fail_finish;   /* command encoders can't be finished */
     int hold_queue;     /* the queue finishes its work after this many waits, or never if this is negative */
@@ -939,11 +941,11 @@ WGPUFuture wgpuInstanceRequestAdapter(WGPUInstance instance, const WGPURequestAd
 {
     FakeFuture future;
 
-    (void)options;
     FakeUse(instance, FAKE_INSTANCE);
     memset(&future, 0, sizeof(future));
     if (!FakeFails("wgpuInstanceRequestAdapter")) {
         future.adapter = (WGPUAdapter)FakeCreate(FAKE_ADAPTER, sizeof(struct WGPUAdapterImpl));
+        future.adapter->power_preference = options->powerPreference;
     }
     future.request_adapter = callback;
     return FakeAddFuture(&future);
@@ -954,6 +956,9 @@ WGPUBool wgpuAdapterHasFeature(WGPUAdapter adapter, WGPUFeatureName feature)
     size_t i;
 
     FakeUse(adapter, FAKE_ADAPTER);
+    if (fake.weak_adapter != WGPUPowerPreference_Undefined && fake.weak_adapter != adapter->power_preference) {
+        return true;
+    }
     for (i = 0; i < fake.num_missing_features; ++i) {
         if (fake.missing_features[i] == feature) {
             return false;
