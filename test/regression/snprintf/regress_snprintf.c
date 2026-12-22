@@ -328,6 +328,20 @@ static void short_and_char_integers(void)
     CHECK_FORMAT("narrow", "%hs", "narrow");
 }
 
+static void pointer_width(void)
+{
+    CHECK_FORMAT("[    0xbeef]", "[%10p]", (void *)(uintptr_t)0xbeef);
+    CHECK_FORMAT("[0xbeef    ]", "[%-10p]", (void *)(uintptr_t)0xbeef);
+    CHECK_FORMAT("[0xbeef]", "[%6p]", (void *)(uintptr_t)0xbeef);
+    CHECK_FORMAT("[0xbeef]", "[%1p]", (void *)(uintptr_t)0xbeef);
+    CHECK_FORMAT("[0xbeef]", "[%p]", (void *)(uintptr_t)0xbeef);
+
+    /* C doesn't define these, but they are common. The result is the same as with glibc. */
+    CHECK_FORMAT("[0x0000beef]", "[%010p]", (void *)(uintptr_t)0xbeef);
+    CHECK_FORMAT("[0x00beef]", "[%.6p]", (void *)(uintptr_t)0xbeef);
+    CHECK_FORMAT("[  0x00beef]", "[%010.6p]", (void *)(uintptr_t)0xbeef);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -341,6 +355,7 @@ static const RegressionCase cases[] = {
     { "float_zero_padding_sign", float_zero_padding_sign },
     { "float_round_to_integer", float_round_to_integer },
     { "short_and_char_integers", short_and_char_integers },
+    { "pointer_width", pointer_width },
     { NULL, NULL }
 };
 

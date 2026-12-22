@@ -13,4 +13,5 @@ add_sdl_regression_test(snprintf
         float_zero_padding_sign
         float_round_to_integer
         short_and_char_integers
+        pointer_width
 )

@@ -2277,16 +2277,19 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
 
 static size_t SDL_PrintPointer(char *text, size_t maxlen, SDL_FormatInfo *info, const void *value)
 {
-    char num[130];
-    size_t length;
+    char num[130] = "0x";
 
     if (!value) {
         return SDL_PrintString(text, maxlen, info, NULL);
     }
 
-    SDL_ulltoa((unsigned long long)(uintptr_t)value, num, 16);
-    length = SDL_PrintString(text, maxlen, info, "0x");
-    return length + SDL_PrintString(TEXT_AND_LEN_ARGS, info, num);
+    SDL_ulltoa((unsigned long long)(uintptr_t)value, &num[2], 16);
+
+    // Zeroes must be placed after the prefix, which counts for the width.
+    info->width -= 2;
+    SDL_IntPrecisionAdjust(&num[2], sizeof(num) - 2, info);
+    info->width += 2;
+    return SDL_PrintString(text, maxlen, info, num);
 }
 
 // NOLINTNEXTLINE(readability-non-const-parameter)
@@ -2443,6 +2446,9 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     break;
                 case 'p':
                     info.force_case = SDL_CASE_LOWER;
+                    if (info.precision >= 0) {
+                        info.pad_zeroes = false;
+                    }
                     length += SDL_PrintPointer(TEXT_AND_LEN_ARGS, &info, va_arg(ap, void *));
                     done = true;
                     break;
