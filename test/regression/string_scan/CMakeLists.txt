@@ -12,4 +12,5 @@ add_sdl_regression_test(string_scan
         width_includes_prefix
         float_and_pointer_width
         white_space_in_format
+        unknown_conversion
 )

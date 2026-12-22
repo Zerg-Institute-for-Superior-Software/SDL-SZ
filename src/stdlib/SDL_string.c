@@ -1681,7 +1681,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         inttype = DO_LONGLONG;
                     }
                     break;
+                case 'j':
+                    inttype = DO_LONGLONG;
+                    break;
                 case 'z':
+                case 't':
                     inttype = DO_SIZE_T;
                     break;
                 case 'i':
@@ -1833,7 +1837,14 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 }
                     done = true;
                     break;
+                case 'a':
+                case 'A':
+                case 'e':
+                case 'E':
                 case 'f':
+                case 'F':
+                case 'g':
+                case 'G':
                 {
                     double value = 0.0;
                     advance = SDL_ScanFloat(text, count, &value);
@@ -1947,13 +1958,15 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                             *valuep = '\0';
                             ++result;
                         }
+                    } else {
+                        return result; // the format ends inside of the set
                     }
                 }
                     done = true;
                     break;
                 default:
-                    done = true;
-                    break;
+                    // The type of the argument isn't known, so there is no way to go on.
+                    return result;
                 }
                 ++fmt;
             }

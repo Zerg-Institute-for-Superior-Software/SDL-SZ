@@ -579,6 +579,56 @@ static void white_space_in_format(void)
     }
 }
 
+static void unknown_conversion(void)
+{
+    static const char *float_formats[] = { "%a,%d", "%A,%d", "%e,%d", "%E,%d", "%f,%d", "%F,%d", "%g,%d", "%G,%d" };
+    static const char *unsupported_formats[] = { "%Lf,%d", "%lc,%d", "%y,%d", "%,%d" };
+    static const char incomplete_formats[][8] = { "%\0%d", "%5\0%d", "%l\0%d", "%*\0%d", "%[1\0%d" };
+    double number = -7.0;
+    long long large = -7;
+    ptrdiff_t difference = -7;
+    int second = -1;
+    size_t i;
+
+    /* All of them accept the same numbers */
+    for (i = 0; i < SDL_arraysize(float_formats); ++i) {
+        float value = -7.0f;
+
+        second = -1;
+        CHECK_INT(scan("1.5,2", float_formats[i], &value, &second), 2);
+        CHECK_FLOAT(float_formats[i], value, 1.5);
+        CHECK_INT(second, 2);
+    }
+    CHECK_INT(scan("2.5,3", "%lg,%d", &number, &second), 2);
+    CHECK_FLOAT("%lg", number, 2.5);
+    CHECK_INT(second, 3);
+
+    CHECK_INT(scan("-5000000000,4", "%jd,%d", &large, &second), 2);
+    CHECK_INT(large, -5000000000LL);
+    CHECK_INT(second, 4);
+    CHECK_INT(scan("-5,5", "%td,%d", &difference, &second), 2);
+    CHECK_INT(difference, -5);
+    CHECK_INT(second, 5);
+
+    /* The scan ends at a conversion that isn't supported. Its argument doesn't go to the next one. */
+    for (i = 0; i < SDL_arraysize(unsupported_formats); ++i) {
+        char first[32];
+
+        memset(first, '~', sizeof(first));
+        second = -1;
+        CHECK_INT(scan("1,2", unsupported_formats[i], first, &second), 0);
+        CHECK_CHARS(first, "");
+        CHECK_INT(second, -1);
+    }
+
+    /* Nothing is read after the end of the format */
+    for (i = 0; i < SDL_arraysize(incomplete_formats); ++i) {
+        second = -1;
+        CHECK_INT(scan("12", incomplete_formats[i], &second), 0);
+        CHECK_INT(second, -1);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -591,6 +641,7 @@ static const RegressionCase cases[] = {
     { "width_includes_prefix", width_includes_prefix },
     { "float_and_pointer_width", float_and_pointer_width },
     { "white_space_in_format", white_space_in_format },
+    { "unknown_conversion", unknown_conversion },
     { NULL, NULL }
 };
 
