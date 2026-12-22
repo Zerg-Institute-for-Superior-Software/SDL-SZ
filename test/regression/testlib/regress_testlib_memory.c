@@ -112,6 +112,33 @@ static int CountBlocks(size_t size)
     return CountInReport(text);
 }
 
+/* This only works in a process that hasn't called SDLTest_TrackAllocations() yet */
+static void realloc_of_earlier_block(void)
+{
+    char *earlier, *resized;
+
+    earlier = (char *)SDL_malloc(FIRST_SIZE);
+    resized = (char *)SDL_malloc(FIRST_SIZE);
+    REQUIRE(earlier != NULL && resized != NULL);
+    memset(resized, 'x', FIRST_SIZE);
+
+    SDLTest_TrackAllocations();
+    CHECK_INT(CountBlocks(FIRST_SIZE), 0);
+
+    SDL_free(earlier);
+    CHECK_INT(failed_assertions, 0);
+
+    resized = (char *)SDL_realloc(resized, SECOND_SIZE);
+    REQUIRE(resized != NULL);
+    CHECK_INT(failed_assertions, 0);
+    CHECK(resized[0] == 'x' && resized[FIRST_SIZE - 1] == 'x');
+    CHECK_INT(CountBlocks(SECOND_SIZE), 1);
+
+    SDL_free(resized);
+    CHECK_INT(CountBlocks(SECOND_SIZE), 0);
+    CHECK_INT(failed_assertions, 0);
+}
+
 static void realloc_fails(void)
 {
     static void *others[10000];
@@ -200,6 +227,7 @@ static void realloc_address_reused_by_thread(void)
 }
 
 static const RegressionCase cases[] = {
+    { "realloc_of_earlier_block", realloc_of_earlier_block },
     { "realloc_fails", realloc_fails },
     { "realloc_address_reused_by_thread", realloc_address_reused_by_thread },
     { NULL, NULL }

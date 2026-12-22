@@ -9,6 +9,7 @@ add_sdl_regression_test(testlib/memory
     SOURCES regress_testlib_memory.c
     DEFINITIONS SDL_ASSERT_LEVEL=2
     CASES
+        realloc_of_earlier_block
         realloc_fails
         realloc_address_reused_by_thread
 )

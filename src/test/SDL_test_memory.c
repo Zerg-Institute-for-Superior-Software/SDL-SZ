@@ -280,7 +280,9 @@ static void * SDLCALL SDLTest_TrackedRealloc(void *ptr, size_t size)
     SDL_tracked_allocation *old_entry = NULL;
     if (ptr) {
          old_size = SDL_GetTrackedAllocationSize(ptr);
-         SDL_assert(old_size != SIZE_MAX);
+         if (s_previous_allocations == 0) {
+             SDL_assert(old_size != SIZE_MAX);
+         }
          /* Another thread can get this address as soon as the block is moved */
          old_entry = SDL_DetachAllocation(ptr);
     }
