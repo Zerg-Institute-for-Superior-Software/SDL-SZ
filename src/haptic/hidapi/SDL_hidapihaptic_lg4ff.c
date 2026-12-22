@@ -504,38 +504,43 @@ static Sint32 lg4ff_calculate_ramp(struct lg4ff_effect_state *state)
 static Sint32 lg4ff_calculate_periodic(struct lg4ff_effect_state *state)
 {
     SDL_HapticPeriodic *periodic = (SDL_HapticPeriodic *)&state->effect;
-    Sint32 magnitude = periodic->magnitude;
-    Sint32 magnitude_sign = magnitude < 0 ? -1 : 1;
+    Sint32 magnitude = abs32(periodic->magnitude);
+    Sint32 phase = (Sint32)state->phase;
     Sint32 level = periodic->offset;
     Sint32 d;
     Sint64 t;
 
+    // A negative magnitude is equivalent to 180 degrees extra phase shift
+    if (periodic->magnitude < 0) {
+        phase = (phase + 180) % 360;
+    }
+
     if (state->time_playing < periodic->attack_length) {
-        d = magnitude - magnitude_sign * periodic->attack_level;
-        magnitude = (Sint32) (magnitude_sign * periodic->attack_level + d * (Sint64)state->time_playing / periodic->attack_length);
+        d = magnitude - periodic->attack_level;
+        magnitude = (Sint32) (periodic->attack_level + d * (Sint64)state->time_playing / periodic->attack_length);
     } else if (get_effect_replay_length(&state->effect) && periodic->fade_length) {
         t = (Sint64)state->time_playing - periodic->length + periodic->fade_length;
         if (t > 0) {
-            d = magnitude - magnitude_sign * periodic->fade_level;
+            d = magnitude - periodic->fade_level;
             magnitude = (Sint32) (magnitude - d * t / periodic->fade_length);
         }
     }
 
     switch (periodic->type) {
         case SDL_HAPTIC_SINE:
-            level += (Sint32)(sin_deg(state->phase) * magnitude);
+            level += (Sint32)(sin_deg(phase) * magnitude);
             break;
         case SDL_HAPTIC_SQUARE:
-            level += (state->phase < 180 ? 1 : -1) * magnitude;
+            level += (phase < 180 ? 1 : -1) * magnitude;
             break;
         case SDL_HAPTIC_TRIANGLE:
-            level += (Sint32) (abs64((Sint64)state->phase * magnitude * 2 / 360 - magnitude) * 2 - magnitude);
+            level += (Sint32) (abs64((Sint64)phase * magnitude * 2 / 360 - magnitude) * 2 - magnitude);
             break;
         case SDL_HAPTIC_SAWTOOTHUP:
-            level += state->phase * magnitude * 2 / 360 - magnitude;
+            level += phase * magnitude * 2 / 360 - magnitude;
             break;
         case SDL_HAPTIC_SAWTOOTHDOWN:
-            level += magnitude - state->phase * magnitude * 2 / 360;
+            level += magnitude - phase * magnitude * 2 / 360;
             break;
         default:
             SDL_assert(0);

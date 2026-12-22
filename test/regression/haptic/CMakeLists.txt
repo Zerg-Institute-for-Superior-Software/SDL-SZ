@@ -16,5 +16,6 @@ if(SDL_HIDAPI_JOYSTICK)
             ramp
             ramp_envelope
             phase_shift
+            negative_magnitude
     )
 endif()

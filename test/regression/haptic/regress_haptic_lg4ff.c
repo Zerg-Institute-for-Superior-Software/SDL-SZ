@@ -580,6 +580,30 @@ static void phase_shift(void)
     CloseWheel();
 }
 
+static void negative_magnitude(void)
+{
+    int wave[8], negative_wave[8];
+    int i, j;
+
+    OpenWheel();
+
+    /* It's equivalent to a shift of the wave by half of its period */
+    for (i = 0; i < SDL_arraysize(waves); ++i) {
+        GetWave(waves[i], 0x4000, 0, wave);
+        GetWave(waves[i], -0x4000, 0, negative_wave);
+        for (j = 0; j < 8; ++j) {
+            CHECK(wave[j] >= 0x40 && wave[j] <= 0xc0);
+            CHECK_INT(negative_wave[j], wave[(j + 4) % 8]);
+        }
+        GetWave(waves[i], -0x4000, 18000, negative_wave);
+        for (j = 0; j < 8; ++j) {
+            CHECK_INT(negative_wave[j], wave[j]);
+        }
+    }
+
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -589,6 +613,7 @@ static const RegressionCase cases[] = {
     { "ramp", ramp },
     { "ramp_envelope", ramp_envelope },
     { "phase_shift", phase_shift },
+    { "negative_magnitude", negative_magnitude },
     { NULL, NULL }
 };
 
