@@ -129,14 +129,29 @@ static void AddTouch(Wayland_Seat *seat, SDL_TouchID id, wl_fixed_t fx, wl_fixed
     WAYLAND_wl_list_insert(&seat->touch.points, &tp->link);
 }
 
+static float NormalizeTouchCoordinate(wl_fixed_t position, int size)
+{
+    double coordinate = wl_fixed_to_double(position);
+
+    if (size <= 1) {
+        return 0.5f;
+    }
+
+    // The range is 0 to size - 1. Touches in the last row or column can have a fraction above that.
+    if (coordinate > size - 1 && coordinate < size) {
+        coordinate = size - 1;
+    }
+    return (float)(coordinate / (size - 1));
+}
+
 static void CancelTouch(Wayland_Seat *seat, SDL_WaylandTouchPoint *tp)
 {
     if (tp->surface) {
         SDL_WindowData *window_data = Wayland_GetWindowDataForOwnedSurface(tp->surface);
 
         if (window_data) {
-            const float x = (float)(wl_fixed_to_double(tp->fx) / window_data->current.logical_width);
-            const float y = (float)(wl_fixed_to_double(tp->fy) / window_data->current.logical_height);
+            const float x = NormalizeTouchCoordinate(tp->fx, window_data->current.logical_width);
+            const float y = NormalizeTouchCoordinate(tp->fy, window_data->current.logical_height);
 
             SDL_SendTouch(0, (SDL_TouchID)(uintptr_t)seat->touch.wl_touch,
                           (SDL_FingerID)(tp->id + 1), window_data->sdlwindow, SDL_EVENT_FINGER_CANCELED, x, y, 0.0f);
@@ -1506,18 +1521,8 @@ static void touch_handler_down(void *data, struct wl_touch *touch, uint32_t seri
     window_data = Wayland_GetWindowDataForOwnedSurface(surface);
 
     if (window_data && window_data->surface == surface) {
-        float x, y;
-
-        if (window_data->current.logical_width <= 1) {
-            x = 0.5f;
-        } else {
-            x = (float)wl_fixed_to_double(fx) / (window_data->current.logical_width - 1);
-        }
-        if (window_data->current.logical_height <= 1) {
-            y = 0.5f;
-        } else {
-            y = (float)wl_fixed_to_double(fy) / (window_data->current.logical_height - 1);
-        }
+        const float x = NormalizeTouchCoordinate(fx, window_data->current.logical_width);
+        const float y = NormalizeTouchCoordinate(fy, window_data->current.logical_height);
 
         ++window_data->active_touch_count;
         SDL_SetMouseFocus(window_data->sdlwindow);
@@ -1539,8 +1544,8 @@ static void touch_handler_up(void *data, struct wl_touch *touch, uint32_t serial
         SDL_WindowData *window_data = Wayland_GetWindowDataForOwnedSurface(surface);
 
         if (window_data && window_data->surface == surface) {
-            const float x = (float)wl_fixed_to_double(fx) / window_data->current.logical_width;
-            const float y = (float)wl_fixed_to_double(fy) / window_data->current.logical_height;
+            const float x = NormalizeTouchCoordinate(fx, window_data->current.logical_width);
+            const float y = NormalizeTouchCoordinate(fy, window_data->current.logical_height);
 
             SDL_SendTouch(GetTouchTimestamp(seat, timestamp), (SDL_TouchID)(uintptr_t)touch,
                           (SDL_FingerID)(id + 1), window_data->sdlwindow, SDL_EVENT_FINGER_UP, x, y, 0.0f);
@@ -1569,8 +1574,8 @@ static void touch_handler_motion(void *data, struct wl_touch *touch, uint32_t ti
         SDL_WindowData *window_data = Wayland_GetWindowDataForOwnedSurface(surface);
 
         if (window_data && window_data->surface == surface) {
-            const float x = (float)wl_fixed_to_double(fx) / window_data->current.logical_width;
-            const float y = (float)wl_fixed_to_double(fy) / window_data->current.logical_height;
+            const float x = NormalizeTouchCoordinate(fx, window_data->current.logical_width);
+            const float y = NormalizeTouchCoordinate(fy, window_data->current.logical_height);
 
             SDL_SendTouchMotion(GetTouchTimestamp(seat, timestamp), (SDL_TouchID)(uintptr_t)touch,
                                 (SDL_FingerID)(id + 1), window_data->sdlwindow, x, y, 1.0f);

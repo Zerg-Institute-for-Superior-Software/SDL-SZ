@@ -1196,6 +1196,91 @@ static void mouse_rect_with_one_row_or_column(void)
     stop_video();
 }
 
+static bool take_finger_event(Uint32 type, SDL_TouchFingerEvent *finger)
+{
+    SDL_Event event;
+
+    SDL_zerop(finger);
+    if (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) != 1) {
+        return false;
+    }
+    *finger = event.tfinger;
+    return true;
+}
+
+static void touch_motion(double x, double y)
+{
+    LockCompositor();
+    SendEvent(FindObject("wl_touch", 0), "motion", CompositorTime(), 0, x, y);
+    SendEvent(FindObject("wl_touch", 0), "frame");
+    UnlockCompositor();
+    settle();
+}
+
+static void touch_down(SDL_Window *window, double x, double y)
+{
+    LockCompositor();
+    SendEvent(FindObject("wl_touch", 0), "down", NextSerial(), CompositorTime(), get_surface(window), 0, x, y);
+    SendEvent(FindObject("wl_touch", 0), "frame");
+    UnlockCompositor();
+    settle();
+}
+
+static void touch_up(void)
+{
+    LockCompositor();
+    SendEvent(FindObject("wl_touch", 0), "up", NextSerial(), CompositorTime(), 0);
+    SendEvent(FindObject("wl_touch", 0), "frame");
+    UnlockCompositor();
+    settle();
+}
+
+/* The same position has the same normalized coordinates in all events, and they are in the range of 0 to 1. */
+static void touch_coordinates(void)
+{
+    SDL_TouchFingerEvent down, finger;
+    SDL_Window *window;
+
+    AddSeat("seat0", SEAT_TOUCH, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    /* A finger that rests in the middle, and then moves to the first and the last pixel */
+    touch_down(window, 160.5, 120.25);
+    CHECK(take_finger_event(SDL_EVENT_FINGER_DOWN, &down));
+    CHECK(down.x > 0.5f && down.x < 0.51f);
+    CHECK(down.y > 0.5f && down.y < 0.51f);
+    touch_motion(160.5, 120.25);
+    CHECK(!take_finger_event(SDL_EVENT_FINGER_MOTION, &finger));
+    touch_motion(0.0, 0.0);
+    CHECK(take_finger_event(SDL_EVENT_FINGER_MOTION, &finger));
+    CHECK(finger.x == 0.0f && finger.y == 0.0f);
+    CHECK(finger.dx == -down.x && finger.dy == -down.y);
+    touch_motion(319.0, 239.0);
+    CHECK(take_finger_event(SDL_EVENT_FINGER_MOTION, &finger));
+    CHECK(finger.x == 1.0f && finger.y == 1.0f);
+
+    /* It can leave the window, which isn't hidden from the application. */
+    touch_motion(-32.0, 480.0);
+    CHECK(take_finger_event(SDL_EVENT_FINGER_MOTION, &finger));
+    CHECK(finger.x < -0.09f && finger.y > 1.9f);
+    touch_up();
+    CHECK(take_finger_event(SDL_EVENT_FINGER_UP, &finger));
+
+    /* A finger in the bottom right corner */
+    touch_down(window, 319.75, 239.75);
+    CHECK(take_finger_event(SDL_EVENT_FINGER_DOWN, &down));
+    CHECK(down.x > 0.99f && down.x <= 1.0f);
+    CHECK(down.y > 0.99f && down.y <= 1.0f);
+    touch_motion(319.75, 239.75);
+    CHECK(!take_finger_event(SDL_EVENT_FINGER_MOTION, &finger));
+    touch_up();
+    CHECK(take_finger_event(SDL_EVENT_FINGER_UP, &finger));
+    CHECK(finger.x == down.x && finger.y == down.y);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -1215,6 +1300,7 @@ static const RegressionCase cases[] = {
     { "mouse_rect_in_high_dpi_window", mouse_rect_in_high_dpi_window },
     { "mouse_rect_in_fractional_window", mouse_rect_in_fractional_window },
     { "mouse_rect_with_one_row_or_column", mouse_rect_with_one_row_or_column },
+    { "touch_coordinates", touch_coordinates },
     { NULL, NULL }
 };
 
