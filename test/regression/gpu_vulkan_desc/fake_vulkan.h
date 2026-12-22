@@ -69,6 +69,7 @@ static struct
     int num_draws;
     int num_dispatches;
     int libraries_loaded;
+    FakeObject *framebuffer;   /* of the last render pass */
     FakeObject *pipeline;      /* bound to the command buffer */
     FakeObject *bound_sets[4]; /* bound to the command buffer */
 } fake;
@@ -453,8 +454,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkResetCommandBuffer(VkCommandBuffer 
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBeginRenderPass(VkCommandBuffer command_buffer, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
 {
     const FakeObject *render_pass = FakeFind(VK_OBJECT_TYPE_RENDER_PASS, FAKE_HANDLE(info->renderPass));
-    const FakeObject *framebuffer = FakeFind(VK_OBJECT_TYPE_FRAMEBUFFER, FAKE_HANDLE(info->framebuffer));
-    if (render_pass && framebuffer && render_pass->num_attachments != framebuffer->num_attachments) {
+    fake.framebuffer = FakeFind(VK_OBJECT_TYPE_FRAMEBUFFER, FAKE_HANDLE(info->framebuffer));
+    if (render_pass && fake.framebuffer && render_pass->num_attachments != fake.framebuffer->num_attachments) {
         FakeError("the framebuffer doesn't have the attachments of the render pass");
     }
 }
@@ -644,6 +645,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceProperties(VkPhysicalD
     properties->apiVersion = VK_API_VERSION_1_0;
     properties->deviceType = fake.device_type;
     properties->limits.minUniformBufferOffsetAlignment = 256;
+    properties->limits.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     SDL_snprintf(properties->deviceName, sizeof(properties->deviceName), "Fake GPU %d", (int)((const VkDeviceSize *)device - fake.device_memory));
 }
 

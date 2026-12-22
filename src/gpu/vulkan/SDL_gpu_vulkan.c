@@ -7465,7 +7465,7 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
         key.colorTargetDescriptions[i].loadOp = colorTargetInfos[i].load_op;
         key.colorTargetDescriptions[i].storeOp = colorTargetInfos[i].store_op;
 
-        if (colorTargetInfos[i].resolve_texture != NULL) {
+        if (colorTargetInfos[i].store_op == SDL_GPU_STOREOP_RESOLVE || colorTargetInfos[i].store_op == SDL_GPU_STOREOP_RESOLVE_AND_STORE) {
             key.resolveTargetFormats[key.numResolveTargets] = SDLToVK_TextureFormat[((VulkanTextureContainer *)colorTargetInfos[i].resolve_texture)->header.info.format];
             key.numResolveTargets += 1;
         }
@@ -7567,15 +7567,16 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
             container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? colorTargetInfos[i].layer_or_depth_plane : 0;
         key.colorAttachmentViews[i] = subresource->renderTargetViews[rtvIndex];
 
-        if (colorTargetInfos[i].resolve_texture != NULL) {
+        if (colorTargetInfos[i].store_op == SDL_GPU_STOREOP_RESOLVE || colorTargetInfos[i].store_op == SDL_GPU_STOREOP_RESOLVE_AND_STORE) {
             VulkanTextureContainer *resolveTextureContainer = (VulkanTextureContainer *)colorTargetInfos[i].resolve_texture;
             VulkanTextureSubresource *resolveSubresource = VULKAN_INTERNAL_FetchTextureSubresource(
                 resolveTextureContainer,
                 colorTargetInfos[i].resolve_layer,
                 colorTargetInfos[i].resolve_mip_level);
 
-            key.resolveAttachmentViews[key.numResolveAttachments] = resolveSubresource->renderTargetViews[0];
-            key.numResolveAttachments += 1;
+            // Same index as the color target, the view is null for a target that isn't resolved
+            key.resolveAttachmentViews[i] = resolveSubresource->renderTargetViews[0];
+            key.numResolveAttachments = i + 1;
         }
     }
 

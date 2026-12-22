@@ -386,10 +386,149 @@ static void draw_with_all_bindings(void)
     SDL_Quit();
 }
 
+static SDL_GPUTexture *CreateMultisampledTexture(SDL_GPUDevice *device)
+{
+    SDL_GPUTextureCreateInfo info;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_4;
+    return SDL_CreateGPUTexture(device, &info);
+}
+
+/* Checks which images the last render pass had as its attachments */
+static void CheckAttachments(const FakeObject *const *images, Uint32 num_images)
+{
+    Uint32 i;
+
+    REQUIRE(fake.framebuffer != NULL);
+    CHECK_INT(fake.framebuffer->num_attachments, num_images);
+    for (i = 0; i < num_images && i < fake.framebuffer->num_attachments; ++i) {
+        const FakeObject *view = FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(fake.framebuffer->attachments[i]));
+        CHECK(view && FAKE_HANDLE(view->image) == FAKE_HANDLE(images[i]));
+    }
+}
+
+static void RenderToTargets(SDL_GPUDevice *device, const SDL_GPUColorTargetInfo *targets, Uint32 num_targets)
+{
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *render_pass;
+
+    REQUIRE(command_buffer != NULL);
+    fake.framebuffer = NULL;
+    render_pass = SDL_BeginGPURenderPass(command_buffer, targets, num_targets, NULL);
+    REQUIRE(render_pass != NULL);
+    SDL_EndGPURenderPass(render_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+}
+
+/* The resolve texture is documented to be ignored if the store op doesn't resolve */
+static void unused_resolve_texture(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture, *resolve_texture, *sampled_texture;
+    const FakeObject *images[2];
+    SDL_GPUColorTargetInfo target;
+
+    texture = CreateMultisampledTexture(device);
+    images[0] = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    resolve_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    images[1] = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    sampled_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    REQUIRE(texture != NULL && resolve_texture != NULL && sampled_texture != NULL);
+
+    SDL_zero(target);
+    target.texture = texture;
+    target.resolve_texture = resolve_texture;
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    RenderToTargets(device, &target, 1);
+    CheckAttachments(images, 1);
+
+    target.load_op = SDL_GPU_LOADOP_LOAD;
+    target.store_op = SDL_GPU_STOREOP_RESOLVE;
+    RenderToTargets(device, &target, 1);
+    CheckAttachments(images, 2);
+
+    target.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+    RenderToTargets(device, &target, 1);
+    CheckAttachments(images, 2);
+
+    /* This one could not be resolved to */
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    target.resolve_texture = sampled_texture;
+    RenderToTargets(device, &target, 1);
+    CheckAttachments(images, 1);
+
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTexture(device, resolve_texture);
+    SDL_ReleaseGPUTexture(device, sampled_texture);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+/* Two render passes with the same textures, of which the second one resolves the other color target */
+static void resolve_another_color_target(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *textures[2], *resolve_texture;
+    const FakeObject *images[3];
+    const FakeObject *first, *second, *resolved;
+    SDL_GPUColorTargetInfo targets[2];
+
+    textures[0] = CreateMultisampledTexture(device);
+    first = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    textures[1] = CreateMultisampledTexture(device);
+    second = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    resolve_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    resolved = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    REQUIRE(textures[0] != NULL && textures[1] != NULL && resolve_texture != NULL);
+
+    SDL_zeroa(targets);
+    targets[0].texture = textures[0];
+    targets[0].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[0].store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+    targets[0].resolve_texture = resolve_texture;
+    targets[1].texture = textures[1];
+    targets[1].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[1].store_op = SDL_GPU_STOREOP_STORE;
+    RenderToTargets(device, targets, 2);
+    images[0] = first;
+    images[1] = resolved;
+    images[2] = second;
+    CheckAttachments(images, 3);
+
+    targets[0].store_op = SDL_GPU_STOREOP_STORE;
+    targets[0].resolve_texture = NULL;
+    targets[1].store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+    targets[1].resolve_texture = resolve_texture;
+    RenderToTargets(device, targets, 2);
+    images[0] = first;
+    images[1] = second;
+    images[2] = resolved;
+    CheckAttachments(images, 3);
+
+    SDL_ReleaseGPUTexture(device, textures[0]);
+    SDL_ReleaseGPUTexture(device, textures[1]);
+    SDL_ReleaseGPUTexture(device, resolve_texture);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
     { "draw_with_all_bindings", draw_with_all_bindings },
+    { "unused_resolve_texture", unused_resolve_texture },
+    { "resolve_another_color_target", resolve_another_color_target },
     { NULL, NULL }
 };
 
