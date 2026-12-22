@@ -1606,7 +1606,10 @@ static void ReleaseResources(SDL_GPUDevice *device, UsedResources *resources)
     SDL_ReleaseGPUBuffer(device, resources->buffer);
     SDL_ReleaseGPUTexture(device, resources->texture);
     SDL_ReleaseGPUTexture(device, resources->target);
+}
 
+static void DestroyReleasedResources(SDL_GPUDevice *device)
+{
     /* once to drop the references of finished command buffers, and once to destroy the resources */
     WEBGPU_INTERNAL_HandlePendingDestroys((WebGPURenderer *)device->driverData);
     WEBGPU_INTERNAL_HandlePendingDestroys((WebGPURenderer *)device->driverData);
@@ -1621,10 +1624,12 @@ static void cancelled_command_buffer(void)
 
     CHECK(SDL_SubmitGPUCommandBuffer(UseResources(device, &resources)));
     ReleaseResources(device, &resources);
+    DestroyReleasedResources(device);
     REQUIRE(CountResources() == num_resources);
 
     CHECK(SDL_CancelGPUCommandBuffer(UseResources(device, &resources)));
     ReleaseResources(device, &resources);
+    DestroyReleasedResources(device);
     REQUIRE(CountResources() == num_resources);
 
     DestroyDevice(device);
@@ -1641,8 +1646,131 @@ static void failed_submission(void)
     CHECK(!SDL_SubmitGPUCommandBuffer(cmd));
     fake.fail_finish = false;
     ReleaseResources(device, &resources);
+    DestroyReleasedResources(device);
     REQUIRE(CountResources() == num_resources);
 
+    DestroyDevice(device);
+}
+
+/* Apps without a window never acquire a swapchain texture */
+static void reclaim_after_idle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const int num_resources = CountResources();
+    UsedResources resources;
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        fake.hold_queue = 3;
+        CHECK(SDL_SubmitGPUCommandBuffer(UseResources(device, &resources)));
+        ReleaseResources(device, &resources);
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(CountResources(), num_resources);
+        CHECK_INT(((WebGPURenderer *)device->driverData)->submittedCommandBufferCount, 0);
+    }
+    DestroyDevice(device);
+}
+
+static void reclaim_after_fence(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const int num_resources = CountResources();
+    UsedResources resources;
+    SDL_GPUFence *fence;
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        fake.hold_queue = 3;
+        fence = SDL_SubmitGPUCommandBufferAndAcquireFence(UseResources(device, &resources));
+        REQUIRE(fence != NULL);
+        ReleaseResources(device, &resources);
+        CHECK(SDL_WaitForGPUFences(device, true, &fence, 1));
+        CHECK_INT(CountResources(), num_resources);
+        SDL_ReleaseGPUFence(device, fence);
+    }
+    DestroyDevice(device);
+}
+
+/* The app never waits, but the GPU is done with the work before the next submission */
+static void reclaim_after_submission(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const int num_resources = CountResources();
+    UsedResources resources;
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        CHECK(SDL_SubmitGPUCommandBuffer(UseResources(device, &resources)));
+        ReleaseResources(device, &resources);
+        CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+        CHECK_INT(CountResources(), num_resources);
+    }
+    DestroyDevice(device);
+}
+
+/* What unfinished work uses is destroyed later, and nothing waits for that work without need */
+static void unfinished_work(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const int num_resources = CountResources();
+    SDL_GPUFence *finished_fence, *unfinished_fence;
+    UsedResources resources;
+
+    finished_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_AcquireGPUCommandBuffer(device));
+    REQUIRE(finished_fence != NULL);
+    CHECK(SDL_QueryGPUFence(device, finished_fence));
+
+    fake.hold_queue = -1;
+    unfinished_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(UseResources(device, &resources));
+    REQUIRE(unfinished_fence != NULL);
+    SDL_ReleaseGPUFence(device, unfinished_fence);
+    ReleaseResources(device, &resources);
+    CHECK(SDL_WaitForGPUFences(device, true, &finished_fence, 1));
+    CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    CHECK(CountResources() > num_resources);
+
+    fake.hold_queue = 0;
+    SDL_ReleaseGPUFence(device, finished_fence);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(CountResources(), num_resources);
+    DestroyDevice(device);
+}
+
+/* A sampler can be released while the command buffer that uses it is still being recorded */
+static void released_sampler(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUTextureSamplerBinding binding;
+    SDL_GPUShaderCreateInfo2 bindings;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass;
+
+    SDL_zero(sampler_info);
+    binding.texture = texture;
+    binding.sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(binding.sampler != NULL);
+    SDL_zero(bindings);
+    bindings.num_samplers = 1;
+    pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings);
+
+    pass = BeginRenderPass(cmd, target);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+    SDL_ReleaseGPUSampler(device, binding.sampler);
+    SDL_ReleaseGPUTexture(device, texture);
+    CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    CHECK(SDL_WaitForGPUIdle(device));
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(GetFragmentBindings(0)->num_entries, 2);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, target);
     DestroyDevice(device);
 }
 
@@ -1678,6 +1806,11 @@ static const RegressionCase cases[] = {
     { "vertex_storage_write", vertex_storage_write },
     { "clip_distances", clip_distances },
     { "missing_clip_distances", missing_clip_distances },
+    { "reclaim_after_idle", reclaim_after_idle },
+    { "reclaim_after_fence", reclaim_after_fence },
+    { "reclaim_after_submission", reclaim_after_submission },
+    { "unfinished_work", unfinished_work },
+    { "released_sampler", released_sampler },
     { NULL, NULL }
 };
 

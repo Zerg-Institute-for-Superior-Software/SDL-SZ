@@ -779,7 +779,6 @@ typedef enum WebGPUQueuedDestroyType
     WEBGPU_QUEUED_DESTROY_BUFFER_CONTAINER,
     WEBGPU_QUEUED_DESTROY_BUFFER,
     WEBGPU_QUEUED_DESTROY_FENCE,
-    WEBGPU_QUEUED_DESTROY_SUBMITTED_COMMAND_BUFFER,
     WEBGPU_QUEUED_DESTROY_BIND_GROUP,
 } WebGPUQueuedDestroyType;
 
@@ -990,6 +989,8 @@ typedef struct WebGPUSampler
     // This sampler always defaults to NEAREST, and does not support anisotropy.
     WGPUSampler fallbackSampler;
     Uint64 identifier;
+
+    SDL_AtomicInt referenceCount;
 } WebGPUSampler;
 
 typedef struct WebGPUFence
@@ -1080,7 +1081,6 @@ typedef struct WebGPUQueuedDestroy
         WebGPUBuffer *buffer;
 
         WebGPUFence *fence;
-        WebGPUSubmittedCommandBuffer *submittedCommandBuffer;
         WebGPUBindGroup *bindGroup;
     } resource;
 
@@ -1169,6 +1169,10 @@ struct WebGPUSubmittedCommandBuffer
     WebGPUTexture **usedTextures;
     Uint32 usedTextureCount;
     Uint32 usedTextureCapacity;
+
+    WebGPUSampler **usedSamplers;
+    Uint32 usedSamplerCount;
+    Uint32 usedSamplerCapacity;
 };
 
 typedef struct WebGPUCommandBuffer
@@ -1538,8 +1542,10 @@ static bool WEBGPU_INTERNAL_MatchHashedBindGroupKey(void *unused, const void *a,
 
 static inline void WEBGPU_INTERNAL_RegisterQueuedDestroy(WebGPURenderer *renderer, WebGPUQueuedDestroy *destroy)
 {
+    SDL_LockMutex(renderer->submittingCommandBufferLock);
     WEBGPU_INTERNAL_InsertElementIntoArray(renderer->queuedDestroys, renderer->queuedDestroyCapacity,
                                            renderer->queuedDestroyCount, WebGPUQueuedDestroy *, destroy);
+    SDL_UnlockMutex(renderer->submittingCommandBufferLock);
 }
 
 static void WEBGPU_INTERNAL_TrackBuffer(WebGPUCommandBuffer *commandBuffer, WebGPUBuffer *buffer)
@@ -1550,6 +1556,11 @@ static void WEBGPU_INTERNAL_TrackBuffer(WebGPUCommandBuffer *commandBuffer, WebG
 static void WEBGPU_INTERNAL_TrackTexture(WebGPUCommandBuffer *commandBuffer, WebGPUTexture *texture)
 {
     TRACK_RESOURCE(texture, WebGPUTexture *, usedTextures, usedTextureCount, usedTextureCapacity, texture->referenceCount);
+}
+
+static void WEBGPU_INTERNAL_TrackSampler(WebGPUCommandBuffer *commandBuffer, WebGPUSampler *sampler)
+{
+    TRACK_RESOURCE(sampler, WebGPUSampler *, usedSamplers, usedSamplerCount, usedSamplerCapacity, sampler->referenceCount);
 }
 
 static void WEBGPU_INTERNAL_QueueTextureContainerForRelease(WebGPURenderer *renderer, WebGPUTextureContainer *container)
@@ -1604,20 +1615,6 @@ static void WEBGPU_INTERNAL_QueueFenceForRelease(WebGPURenderer *renderer, WebGP
     destroy = SDL_calloc(1, sizeof(*destroy));
     destroy->type = WEBGPU_QUEUED_DESTROY_FENCE;
     destroy->resource.fence = fence;
-
-    WEBGPU_INTERNAL_RegisterQueuedDestroy(renderer, destroy);
-}
-
-static void WEBGPU_INTERNAL_QueueSubmittedCommandBufferForRelease(WebGPURenderer *renderer, WebGPUSubmittedCommandBuffer *commandBuffer)
-{
-    WebGPUQueuedDestroy *destroy = NULL;
-    if (commandBuffer == NULL) {
-        return;
-    }
-
-    destroy = SDL_calloc(1, sizeof(*destroy));
-    destroy->type = WEBGPU_QUEUED_DESTROY_SUBMITTED_COMMAND_BUFFER;
-    destroy->resource.submittedCommandBuffer = commandBuffer;
 
     WEBGPU_INTERNAL_RegisterQueuedDestroy(renderer, destroy);
 }
@@ -1921,6 +1918,11 @@ static void WEBGPU_INTERNAL_UntrackResources(WebGPUSubmittedCommandBuffer *comma
         (void)SDL_AtomicDecRef(&commandBuffer->usedTextures[i]->referenceCount);
     }
 
+    for (int i = 0; i < commandBuffer->usedSamplerCount; i++) {
+        (void)SDL_AtomicDecRef(&commandBuffer->usedSamplers[i]->referenceCount);
+    }
+
+    SDL_free(commandBuffer->usedSamplers);
     SDL_free(commandBuffer->usedTextures);
     SDL_free(commandBuffer->usedBuffers);
 }
@@ -2000,9 +2002,15 @@ static bool WEBGPU_INTERNAL_WaitForFences(WebGPURenderer *renderer, bool waitAll
     return true;
 }
 
+static void WEBGPU_INTERNAL_HandlePendingDestroys(WebGPURenderer *renderer);
+
 static bool WEBGPU_WaitForFences(SDL_GPURenderer *device, bool waitAll, SDL_GPUFence *const *fences, Uint32 num_fences)
 {
-    return WEBGPU_INTERNAL_WaitForFences((WebGPURenderer *)device, waitAll, (WebGPUFence *const *)fences, num_fences);
+    bool result = WEBGPU_INTERNAL_WaitForFences((WebGPURenderer *)device, waitAll, (WebGPUFence *const *)fences, num_fences);
+
+    WEBGPU_INTERNAL_HandlePendingDestroys((WebGPURenderer *)device);
+
+    return result;
 }
 
 static bool WEBGPU_Wait(SDL_GPURenderer *driverData)
@@ -2013,6 +2021,8 @@ static bool WEBGPU_Wait(SDL_GPURenderer *driverData)
 
     Uint32 fenceCapacity = 0;
     Uint32 fenceCount = 0;
+
+    SDL_LockMutex(renderer->submittingCommandBufferLock);
 
     for (int i = 0; i < renderer->submittedCommandBufferCount; i++) {
         WEBGPU_INTERNAL_InsertElementIntoArray(fences, fenceCapacity, fenceCount, WebGPUFence *, renderer->submittedCommandBuffers[i]->fence);
@@ -2025,6 +2035,10 @@ static bool WEBGPU_Wait(SDL_GPURenderer *driverData)
     if (fences) {
         SDL_free(fences);
     }
+
+    WEBGPU_INTERNAL_HandlePendingDestroys(renderer);
+
+    SDL_UnlockMutex(renderer->submittingCommandBufferLock);
 
     // I can't really think of a scenario in which this'd fail?
     return true;
@@ -2544,12 +2558,14 @@ static void WEBGPU_INTERNAL_CheckSubmittedCommandBuffers(WebGPURenderer *rendere
             // Still not done, let's shove it into notCompleted.
             WEBGPU_INTERNAL_InsertElementIntoArray(notCompleted, notCompletedCapacity, notCompletedCount, WebGPUSubmittedCommandBuffer *, current);
         } else {
-            WEBGPU_INTERNAL_QueueSubmittedCommandBufferForRelease(renderer, current);
+            WEBGPU_INTERNAL_UntrackResources(current);
+            SDL_free(current->fence);
+            SDL_free(current);
         }
     }
 
-    // By now, all of the entries within submittedCommandBuffers should either have been queued for
-    // release, or moved to notCompleted. We'll free submittedCommandBuffers and replace it with notCompleted.
+    // By now, all of the entries within submittedCommandBuffers should either have been
+    // released, or moved to notCompleted. We'll free submittedCommandBuffers and replace it with notCompleted.
     SDL_free(renderer->submittedCommandBuffers);
     renderer->submittedCommandBufferCapacity = notCompletedCapacity;
     renderer->submittedCommandBufferCount = notCompletedCount;
@@ -2568,8 +2584,10 @@ static void WEBGPU_INTERNAL_HandlePendingDestroys(WebGPURenderer *renderer)
     Uint32 newQueuedDestroysCapacity = 0;
     Uint32 newQueuedDestroysCount = 0;
 
+    SDL_LockMutex(renderer->submittingCommandBufferLock);
+
     // This needs to be run before the destruction loop since this function
-    // is what queues the submitted command buffers for freeing.
+    // is what drops the references of the finished command buffers.
     WEBGPU_INTERNAL_CheckSubmittedCommandBuffers(renderer);
     WEBGPU_INTERNAL_TrimBindGroupCache(renderer);
 
@@ -2618,8 +2636,11 @@ static void WEBGPU_INTERNAL_HandlePendingDestroys(WebGPURenderer *renderer)
                 }
                 break;
             case WEBGPU_QUEUED_DESTROY_SAMPLER:
-                WEBGPU_INTERNAL_ReleaseSampler(renderer, current->resource.sampler);
-                wasReleased = true;
+                currentRefCount = SDL_GetAtomicInt(&current->resource.sampler->referenceCount);
+                if (currentRefCount == 0 || forciblyDestroy) {
+                    WEBGPU_INTERNAL_ReleaseSampler(renderer, current->resource.sampler);
+                    wasReleased = true;
+                }
                 break;
             case WEBGPU_QUEUED_DESTROY_BUFFER_CONTAINER:
                 // Like with texture containers, the buffer container doesn't have any direct references.
@@ -2644,20 +2665,10 @@ static void WEBGPU_INTERNAL_HandlePendingDestroys(WebGPURenderer *renderer)
                 }
                 break;
             case WEBGPU_QUEUED_DESTROY_FENCE:
-                if (!WEBGPU_INTERNAL_QueryFence(renderer, current->resource.fence)) {
-                    WEBGPU_INTERNAL_WaitForFences(renderer, true, &current->resource.fence, 1);
+                if (WEBGPU_INTERNAL_QueryFence(renderer, current->resource.fence)) {
+                    SDL_free(current->resource.fence);
+                    wasReleased = true;
                 }
-
-                SDL_free(current->resource.fence);
-                wasReleased = true;
-
-                break;
-            case WEBGPU_QUEUED_DESTROY_SUBMITTED_COMMAND_BUFFER:
-                WEBGPU_INTERNAL_UntrackResources(current->resource.submittedCommandBuffer);
-                SDL_free(current->resource.submittedCommandBuffer->fence);
-                SDL_free(current->resource.submittedCommandBuffer);
-
-                wasReleased = true;
                 break;
             case WEBGPU_QUEUED_DESTROY_BIND_GROUP:
                 // FIXME: Bind groups don't have any reference counts, so there might be some issues with in-flight usages?
@@ -2682,6 +2693,8 @@ static void WEBGPU_INTERNAL_HandlePendingDestroys(WebGPURenderer *renderer)
         renderer->queuedDestroyCount = newQueuedDestroysCount;
         renderer->queuedDestroys = newQueuedDestroys;
     }
+
+    SDL_UnlockMutex(renderer->submittingCommandBufferLock);
 }
 
 static WebGPUBindGroupCacheKey WEBGPU_INTERNAL_GenerateKeyForCurrentBinds(WebGPUCommandBuffer *cmdBuf, WebGPUBindGroupType desiredGroup)
@@ -4569,7 +4582,7 @@ static bool WEBGPU_INTERNAL_MapBuffer(WebGPURenderer *renderer, WebGPUBufferCont
                                                                      .userdata2 = NULL,
                                                                  }));
 
-    WEBGPU_WaitForFences((SDL_GPURenderer *)renderer, true, (SDL_GPUFence **)&bufferMapFence, 1);
+    WEBGPU_INTERNAL_WaitForFences(renderer, true, &bufferMapFence, 1);
 
     SDL_free(bufferMapFence);
     return true;
@@ -5113,6 +5126,7 @@ static void WEBGPU_BindVertexSamplers(SDL_GPUCommandBuffer *renderPass, Uint32 f
         cmdBuf->vertexStageBinds.boundSamplers[i + firstSlot] = (WebGPUSampler *)textureSamplerBindings[i].sampler;
         cmdBuf->vertexStageBinds.boundTextures[i + firstSlot] = ((WebGPUTextureContainer *)textureSamplerBindings[i].texture)->activeTexture->fullTextureView;
 
+        WEBGPU_INTERNAL_TrackSampler(cmdBuf, (WebGPUSampler *)textureSamplerBindings[i].sampler);
         WEBGPU_INTERNAL_TrackTexture(cmdBuf, ((WebGPUTextureContainer *)textureSamplerBindings[i].texture)->activeTexture);
     }
     cmdBuf->vertexStageBinds.samplerStorageBindGroupOutdated = true;
@@ -5151,6 +5165,7 @@ static void WEBGPU_BindFragmentSamplers(SDL_GPUCommandBuffer *renderPass, Uint32
         cmdBuf->fragmentStageBinds.boundSamplers[i + firstSlot] = (WebGPUSampler *)textureSamplerBindings[i].sampler;
         cmdBuf->fragmentStageBinds.boundTextures[i + firstSlot] = ((WebGPUTextureContainer *)textureSamplerBindings[i].texture)->activeTexture->fullTextureView;
 
+        WEBGPU_INTERNAL_TrackSampler(cmdBuf, (WebGPUSampler *)textureSamplerBindings[i].sampler);
         WEBGPU_INTERNAL_TrackTexture(cmdBuf, ((WebGPUTextureContainer *)textureSamplerBindings[i].texture)->activeTexture);
     }
     cmdBuf->fragmentStageBinds.samplerStorageBindGroupOutdated = true;
@@ -5188,6 +5203,7 @@ static void WEBGPU_BindComputeSamplers(SDL_GPUCommandBuffer *commandBuffer, Uint
         cmdBuf->computeStageBinds.boundSamplers[i + firstSlot] = (WebGPUSampler *)textureSamplerBindings[i].sampler;
         cmdBuf->computeStageBinds.boundTextures[i + firstSlot] = ((WebGPUTextureContainer *)textureSamplerBindings[i].texture)->activeTexture->fullTextureView;
 
+        WEBGPU_INTERNAL_TrackSampler(cmdBuf, (WebGPUSampler *)textureSamplerBindings[i].sampler);
         WEBGPU_INTERNAL_TrackTexture(cmdBuf, ((WebGPUTextureContainer *)textureSamplerBindings[i].texture)->activeTexture);
     }
     cmdBuf->computeStageBinds.samplerStorageBindGroupOutdated = true;
@@ -5746,6 +5762,8 @@ static bool WEBGPU_Submit(SDL_GPUCommandBuffer *commandBuffer)
     // Don't. The docs tell you not to.
 
     WEBGPU_INTERNAL_FreeCommandBuffer(wrapper);
+
+    WEBGPU_INTERNAL_HandlePendingDestroys(renderer);
 
     SDL_UnlockMutex(renderer->submittingCommandBufferLock);
 
