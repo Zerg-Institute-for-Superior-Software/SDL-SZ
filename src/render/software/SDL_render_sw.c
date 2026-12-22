@@ -1444,9 +1444,8 @@ bool SW_CreateRendererForSurface(SDL_Renderer *renderer, SDL_Surface *surface, S
 
     renderer->name = SW_RenderDriver.name;
 
-    if (surface) {
-        SW_SelectBestFormats(renderer, surface->format);
-    }
+    // Textures can be created before there is a surface
+    SW_SelectBestFormats(renderer, surface ? surface->format : SDL_PIXELFORMAT_XRGB8888);
 
     return true;
 }

@@ -7177,6 +7177,67 @@ static int SDLCALL render_testSoftwareSetOutputViewport(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that textures can be created with a software renderer that doesn't have a surface or window yet
+ *
+ * \sa SDL_CreateSoftwareRenderer
+ */
+static int SDLCALL render_testSoftwareWithoutOutput(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_UNKNOWN, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_IYUV };
+    const SDL_FRect left = { 0.0f, 0.0f, 8.0f, 8.0f };
+    const SDL_FRect right = { 8.0f, 0.0f, 8.0f, 8.0f };
+    SDL_Renderer *software = SDL_CreateSoftwareRenderer(NULL);
+    SDL_Surface *surface = SDL_CreateSurface(16, 8, RENDER_COMPARE_FORMAT);
+    SDL_Surface *image = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_RGB24);
+    SDL_Texture *texture, *target;
+    const SDL_PixelFormat *supported;
+    int i;
+
+    SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer(NULL) result: %s", software ? "success" : SDL_GetError());
+    SDLTest_AssertCheck(surface != NULL && image != NULL, "Verify SDL_CreateSurface() result");
+    if (!software || !surface || !image) {
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(image);
+        return TEST_ABORTED;
+    }
+
+    supported = (const SDL_PixelFormat *)SDL_GetPointerProperty(SDL_GetRendererProperties(software), SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER, NULL);
+    SDLTest_AssertCheck(supported && supported[0] != SDL_PIXELFORMAT_UNKNOWN, "Verify that the renderer has texture formats");
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        texture = SDL_CreateTexture(software, formats[i], SDL_TEXTUREACCESS_STREAMING, 8, 8);
+        SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture(%s) result: %s", SDL_GetPixelFormatName(formats[i]), texture ? "success" : SDL_GetError());
+        SDL_DestroyTexture(texture);
+    }
+
+    /* Textures can be drawn to, and all of them can be used once there is a surface */
+    CHECK_FUNC(SDL_FillSurfaceRect, (image, NULL, SDL_MapSurfaceRGB(image, 255, 0, 0)))
+    texture = SDL_CreateTextureFromSurface(software, image);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureFromSurface() result: %s", texture ? "success" : SDL_GetError());
+    target = SDL_CreateTexture(software, RENDER_COMPARE_FORMAT, SDL_TEXTUREACCESS_TARGET, 8, 8);
+    SDLTest_AssertCheck(target != NULL, "Verify SDL_CreateTexture() result: %s", target ? "success" : SDL_GetError());
+    CHECK_FUNC(SDL_SetRenderTarget, (software, target))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    checkReadPixels(software, 8, 8, 0x00FF00, "a render target");
+    CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+
+    CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, surface))
+    CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &left))
+    CHECK_FUNC(SDL_RenderTexture, (software, target, NULL, &right))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    checkBlendedPixel(surface, 4, 4, 255, 0, 0, "the texture from a surface");
+    checkBlendedPixel(surface, 12, 4, 0, 255, 0, "the texture that was a render target");
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+    SDL_DestroySurface(image);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7480,6 +7541,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareSetOutputViewport = {
     render_testSoftwareSetOutputViewport, "render_testSoftwareSetOutputViewport", "Tests the viewport of a software renderer that gets another surface", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareWithoutOutput = {
+    render_testSoftwareWithoutOutput, "render_testSoftwareWithoutOutput", "Tests creating textures with a software renderer that has no surface", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7569,6 +7634,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestTargetViewportAfterResize,
     &renderTestSoftwareSetOutputLogicalSize,
     &renderTestSoftwareSetOutputViewport,
+    &renderTestSoftwareWithoutOutput,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
