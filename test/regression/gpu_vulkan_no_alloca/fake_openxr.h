@@ -26,6 +26,7 @@
 static struct
 {
     /* Set these to change the behavior of the runtime */
+    const char *missing_function; /* one that the library doesn't have */
     int64_t swapchain_formats[4];
     Uint32 num_swapchain_formats;
 
@@ -191,8 +192,13 @@ static void FakeUnloadObject(SDL_SharedObject *object)
 
 static SDL_FunctionPointer FakeLoadFunction(SDL_SharedObject *object, const char *name)
 {
-    PFN_xrVoidFunction function;
-    fake_xrGetInstanceProcAddr(XR_NULL_HANDLE, name, &function);
+    PFN_xrVoidFunction function = NULL;
+    if (!fake_xr.missing_function || SDL_strcmp(fake_xr.missing_function, name) != 0) {
+        fake_xrGetInstanceProcAddr(XR_NULL_HANDLE, name, &function);
+    }
+    if (!function) {
+        SDL_SetError("Failed loading %s", name);
+    }
     return (SDL_FunctionPointer)function;
 }
 

@@ -75,6 +75,10 @@ static void *OPENXR_GetSym(const char *fnname, bool *failed)
     }
 #endif
 
+    if (!fn) {
+        *failed = true;
+    }
+
     return fn;
 }
 #endif
