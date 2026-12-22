@@ -512,9 +512,23 @@ static SDL_LogicalAudioDevice *ObtainLogicalAudioDevice(SDL_AudioDeviceID devid,
 }
 
 
+// Take a reference to a device from device_hash_physical. This fails if the last reference is gone already, as another thread will destroy the device then.
+//  You have to hold the subsystem_rwlock since you found the device, because it can't be destroyed while it is in the hash.
+static bool RefFoundPhysicalAudioDevice(SDL_AudioDevice *device)
+{
+    int refcount;
+    do {
+        refcount = SDL_GetAtomicInt(&device->refcount);
+        if (refcount == 0) {
+            return false;
+        }
+    } while (!SDL_CompareAndSwapAtomicInt(&device->refcount, refcount, refcount + 1));
+    return true;
+}
+
 /* this finds the physical device associated with `devid` and locks it for use.
    Note that a logical device instance id will return its associated physical device! */
-static SDL_AudioDevice *ObtainPhysicalAudioDevice(SDL_AudioDeviceID devid)  // !!! FIXME: SDL_ACQUIRE
+static SDL_AudioDevice *ObtainPhysicalAudioDevice(SDL_AudioDeviceID devid) SDL_NO_THREAD_SAFETY_ANALYSIS  // !!! FIXME: SDL_ACQUIRE
 {
     SDL_AudioDevice *device = NULL;
 
@@ -526,12 +540,15 @@ static SDL_AudioDevice *ObtainPhysicalAudioDevice(SDL_AudioDeviceID devid)  // !
         SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
         SDL_FindInHashTable(current_audio.device_hash_physical, (const void *) (uintptr_t) devid, (const void **) &device);
         SDL_assert(!device || (device->instance_id == devid));
+        if (device && !RefFoundPhysicalAudioDevice(device)) {
+            device = NULL;
+        }
         SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 
         if (!device) {
             SDL_SetError("Invalid audio device instance ID");
         } else {
-            ObtainPhysicalAudioDeviceObj(device);
+            SDL_LockMutex(device->lock);
         }
     }
 

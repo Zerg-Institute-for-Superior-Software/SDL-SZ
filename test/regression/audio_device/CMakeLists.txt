@@ -10,4 +10,5 @@ add_sdl_regression_test(audio_device
         open_post_open_fails
         open_without_memory_for_id
         use_during_close
+        unplug_during_lookup
 )

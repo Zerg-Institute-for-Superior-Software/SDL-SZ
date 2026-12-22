@@ -42,8 +42,35 @@ static bool InsertIntoHashTableWithHook(SDL_HashTable *table, const void *key, c
     return SDL_InsertIntoHashTable(table, key, value, replace);
 }
 
+static void (*before_write_lock)(void);  /* called whenever something is about to change the list of devices */
+
+static void SDL_NO_THREAD_SAFETY_ANALYSIS LockRWLockForWritingWithHook(SDL_RWLock *rwlock)
+{
+    if (before_write_lock) {
+        before_write_lock();
+    }
+    SDL_LockRWLockForWriting(rwlock);
+}
+
+static void (*after_next_rwlock_unlock)(void);  /* called once when something is done with the list of devices */
+
+static void SDL_NO_THREAD_SAFETY_ANALYSIS UnlockRWLockWithHook(SDL_RWLock *rwlock)
+{
+    void (*callback)(void) = after_next_rwlock_unlock;
+
+    SDL_UnlockRWLock(rwlock);
+    if (callback) {
+        after_next_rwlock_unlock = NULL;
+        callback();
+    }
+}
+
 #undef SDL_LockMutex
 #define SDL_LockMutex LockMutexWithHook
+#undef SDL_LockRWLockForWriting
+#define SDL_LockRWLockForWriting LockRWLockForWritingWithHook
+#undef SDL_UnlockRWLock
+#define SDL_UnlockRWLock UnlockRWLockWithHook
 #define SDL_InsertIntoHashTable InsertIntoHashTableWithHook
 
 #include "../../../src/audio/SDL_audio.c"
@@ -63,6 +90,7 @@ static struct
 {
     int num_open;  /* the number of open devices */
     int num_started;  /* how many devices were opened completely, since the start of the test */
+    int num_destroyed;  /* how many devices SDL doesn't know anymore, since the start of the test */
     bool post_open_fails;
 } hardware;
 
@@ -99,6 +127,11 @@ static void FAKE_CloseDevice(SDL_AudioDevice *device)
     }
 }
 
+static void FAKE_FreeDeviceHandle(SDL_AudioDevice *device)
+{
+    hardware.num_destroyed++;
+}
+
 static Uint8 *FAKE_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
 {
     return device->hidden->buffer;
@@ -125,6 +158,7 @@ static bool FAKE_Init(SDL_AudioDriverImpl *impl)
     impl->OpenDevice = FAKE_OpenDevice;
     impl->PostOpenDevice = FAKE_PostOpenDevice;
     impl->CloseDevice = FAKE_CloseDevice;
+    impl->FreeDeviceHandle = FAKE_FreeDeviceHandle;
     impl->GetDeviceBuf = FAKE_GetDeviceBuf;
     impl->RecordDevice = FAKE_RecordDevice;
     impl->ProvidesOwnCallbackThread = true;  /* the tests call the thread functions */
@@ -649,6 +683,59 @@ static void use_during_close(void)
     }
 }
 
+static SDL_AudioDeviceID headphones_id;
+
+static void UnplugHeadphones(void)
+{
+    SDL_AudioDeviceDisconnected(headphones);
+    CHECK_INT(hardware.num_destroyed, 0);  /* the thread that has just found the device still uses it */
+}
+
+static bool looked_up_headphones;
+
+/* Looks the headphones up when nothing uses them anymore, but they are still in the list. */
+static void LookUpUnusedHeadphones(void)
+{
+    if (!looked_up_headphones && SDL_GetAtomicInt(&headphones->refcount) == 0) {
+        SDL_AudioSpec spec;
+
+        looked_up_headphones = true;
+        SDL_ClearError();
+        CHECK(!SDL_GetAudioDeviceFormat(headphones_id, &spec, NULL));
+        CHECK(SDL_strcmp(SDL_GetError(), "Invalid audio device instance ID") == 0);
+        CHECK_INT(hardware.num_destroyed, 0);
+    }
+}
+
+/* Hardware is unplugged while another thread looks it up. The hooks do what the other thread would do at that point. */
+static void unplug_during_lookup(void)
+{
+    SDL_AudioSpec spec;
+
+    StartAudio();
+    headphones_id = headphones->instance_id;
+    CHECK(SDL_GetAudioDeviceFormat(headphones_id, &spec, NULL));
+    SDL_zero(spec);
+    after_next_rwlock_unlock = UnplugHeadphones;
+    CHECK(SDL_GetAudioDeviceFormat(headphones_id, &spec, NULL));
+    CHECK(after_next_rwlock_unlock == NULL);
+    CHECK_INT(spec.freq, DEFAULT_AUDIO_PLAYBACK_FREQUENCY);
+    CHECK_INT(hardware.num_destroyed, 1);
+    CHECK(!SDL_GetAudioDeviceFormat(headphones_id, &spec, NULL));
+    SDL_Quit();
+
+    hardware.num_destroyed = 0;
+    StartAudio();
+    headphones_id = headphones->instance_id;
+    before_write_lock = LookUpUnusedHeadphones;
+    SDL_AudioDeviceDisconnected(headphones);
+    before_write_lock = NULL;
+    CHECK(looked_up_headphones);
+    CHECK_INT(hardware.num_destroyed, 1);
+    CHECK(!SDL_GetAudioDeviceFormat(headphones_id, &spec, NULL));
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -658,6 +745,7 @@ static const RegressionCase cases[] = {
     { "open_post_open_fails", open_post_open_fails },
     { "open_without_memory_for_id", open_without_memory_for_id },
     { "use_during_close", use_during_close },
+    { "unplug_during_lookup", unplug_during_lookup },
     { NULL, NULL }
 };
 
