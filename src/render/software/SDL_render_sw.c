@@ -1044,6 +1044,7 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
 static SDL_Surface *SW_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 {
     SDL_Surface *surface = SW_ActivateRenderer(renderer);
+    SDL_Surface *output;
     void *pixels;
 
     if (!SDL_SurfaceValid(surface)) {
@@ -1064,7 +1065,11 @@ static SDL_Surface *SW_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *
                       rect->y * surface->pitch +
                       rect->x * surface->fmt->bytes_per_pixel);
 
-    return SDL_DuplicatePixels(rect->w, rect->h, surface->format, SDL_COLORSPACE_SRGB, pixels, surface->pitch);
+    output = SDL_DuplicatePixels(rect->w, rect->h, surface->format, SDL_COLORSPACE_SRGB, pixels, surface->pitch);
+    if (output) {
+        SDL_SetSurfacePalette(output, surface->palette);
+    }
+    return output;
 }
 
 static bool SW_RenderPresent(SDL_Renderer *renderer)

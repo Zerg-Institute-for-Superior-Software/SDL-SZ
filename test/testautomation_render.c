@@ -5164,6 +5164,78 @@ static int SDLCALL render_testRotatedViewportOffset(void *arg)
 }
 
 /**
+ * Tests that SDL_RenderReadPixels() returns the colors of an output with a palette
+ */
+static int SDLCALL render_testReadPixelsPalette(void *arg)
+{
+    static const SDL_Color colors[] = {
+        { 0, 0, 0, 255 },
+        { 255, 0, 0, 255 },
+        { 0, 255, 0, 255 },
+        { 0, 0, 255, 255 }
+    };
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_XRGB8888 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        const SDL_FRect half = { 0.0f, 0.0f, 8.0f, 16.0f };
+        const SDL_Rect part = { 6, 2, 8, 4 };
+        SDL_Surface *surface = SDL_CreateSurface(16, 16, formats[i]);
+        SDL_Renderer *software;
+        SDL_Surface *copy;
+        SDL_Surface *converted;
+
+        SDLTest_AssertCheck(surface != NULL, "Verify SDL_CreateSurface() result");
+        if (!surface) {
+            return TEST_ABORTED;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            SDL_Palette *palette = SDL_CreateSurfacePalette(surface);
+            SDLTest_AssertCheck(palette != NULL, "Verify SDL_CreateSurfacePalette() result");
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)))
+        }
+        software = SDL_CreateSoftwareRenderer(surface);
+        SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result");
+        if (!software) {
+            SDL_DestroySurface(surface);
+            return TEST_ABORTED;
+        }
+
+        /* The left half is red, and the right half is blue */
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderFillRect, (software, &half))
+        copy = SDL_RenderReadPixels(software, &part);
+        SDLTest_AssertCheck(copy != NULL, "Verify SDL_RenderReadPixels() result");
+
+        /* The copy doesn't need the output any more */
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+        if (!copy) {
+            return TEST_ABORTED;
+        }
+
+        SDLTest_AssertCheck(copy->w == 8 && copy->h == 4, "Validate the size of the copy, expected: 8x4, got: %dx%d", copy->w, copy->h);
+        SDLTest_AssertCheck(copy->format == formats[i], "Validate the format of the copy, expected: %s, got: %s", name, SDL_GetPixelFormatName(copy->format));
+        checkPixel(copy, 1, 1, 255, 0, 0, 255, 0, name);
+        checkPixel(copy, 2, 1, 0, 0, 255, 255, 0, name);
+
+        converted = SDL_ConvertSurface(copy, RENDER_COMPARE_FORMAT);
+        SDLTest_AssertCheck(converted != NULL, "Verify SDL_ConvertSurface() result for %s", name);
+        if (converted) {
+            checkPixel(converted, 1, 1, 255, 0, 0, 255, 0, name);
+            checkPixel(converted, 2, 1, 0, 0, 255, 255, 0, name);
+        }
+        SDL_DestroySurface(converted);
+        SDL_DestroySurface(copy);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -5432,6 +5504,10 @@ static const SDLTest_TestCaseReference renderTestRotatedViewportOffset = {
     render_testRotatedViewportOffset, "render_testRotatedViewportOffset", "Tests the position of rotated and flipped textures with a scale and a viewport", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestReadPixelsPalette = {
+    render_testReadPixelsPalette, "render_testReadPixelsPalette", "Tests SDL_RenderReadPixels with a palette", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5491,6 +5567,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUVWrappingNegative,
     &renderTestBlendSinglePixelLines,
     &renderTestRotatedViewportOffset,
+    &renderTestReadPixelsPalette,
     &renderTestSoftware,
     NULL
 };
