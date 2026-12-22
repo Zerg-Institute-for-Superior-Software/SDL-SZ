@@ -1,0 +1,35 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* A Wii Remote without Motion Plus, with the protocol of https://wiibrew.org/wiki/Wiimote */
+#ifndef fakewii_h_
+#define fakewii_h_
+
+#include "fakehid.h"
+
+typedef struct FakeWii
+{
+    FakeHidDevice hid;
+    bool classic_controller;
+    SDL_AtomicInt report; /* The data report that the remote sends all the time, or 0 if SDL hasn't asked for one */
+} FakeWii;
+
+/* Plugs in a new remote */
+extern void FakeWii_Plug(FakeWii *remote);
+
+/* Plugs a Classic Controller into the remote or removes it */
+extern void FakeWii_SetClassicController(FakeWii *remote, bool classic_controller);
+
+/* Sends one data report without any input, if SDL has asked for data reports */
+extern void FakeWii_SendReport(FakeWii *remote);
+
+#endif /* fakewii_h_ */

@@ -4,7 +4,7 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT SDL_JOYSTICK OR NOT SDL_HIDAPI_
 endif()
 
 add_sdl_regression_test(hid_nintendo
-    SOURCES regress_hid_nintendo.c driver_switch.c fakehid.c fakeswitch.c fakeswitch2.c
+    SOURCES regress_hid_nintendo.c driver_switch.c driver_wii.c fakehid.c fakeswitch.c fakeswitch2.c fakewii.c
     CASES
         reconnect_open_joystick
         reconnect_before_opening
@@ -17,4 +17,5 @@ add_sdl_regression_test(hid_nintendo
         switch_home_led_hint
         switch_unplug_while_opening
         switch2_player_led_hint
+        wii_change_extension
 )

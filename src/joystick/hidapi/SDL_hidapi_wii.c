@@ -1581,6 +1581,10 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
         }
     }
 
+    if (ctx->m_bDisconnected) {
+        device->lost = true;
+    }
+
     if (size < 0 || ctx->m_bDisconnected) {
         // Read error, device is disconnected
         HIDAPI_JoystickDisconnected(device, device->joysticks[0]);

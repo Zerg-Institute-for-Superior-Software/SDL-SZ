@@ -18,6 +18,7 @@
 #include "driverclock.h"
 #include "fakeswitch.h"
 #include "fakeswitch2.h"
+#include "fakewii.h"
 #include "regression.h"
 
 /* Memory functions that keep freed blocks and fill them with a pattern, so that writing to them can be noticed */
@@ -620,6 +621,45 @@ static void NoLibUSB(void)
 #define SWITCH2_CASE(name) { #name, NoLibUSB }
 #endif /* HAVE_LIBUSB */
 
+/* ---------------------------------------------------------------------------
+ * Wii Remote
+ * ------------------------------------------------------------------------- */
+
+static void InitWithWiiRemote(FakeWii *remote)
+{
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "1");
+    FakeWii_Plug(remote);
+    InitJoysticks();
+}
+
+static void wii_change_extension(void)
+{
+    static const char * const names[] = {
+        "Nintendo Wii Remote",
+        "Nintendo Wii Remote with Classic Controller"
+    };
+    static FakeWii remote;
+    SDL_Gamepad *gamepad;
+    SDL_JoystickID instance_id;
+    int i;
+
+    InitWithWiiRemote(&remote);
+
+    /* Each time the joystick is replaced by one with the features of the new extension */
+    for (i = 0; i < 4; ++i) {
+        const bool classic_controller = (i % 2) != 0;
+
+        instance_id = WaitForJoystick(remote.hid.path);
+        REQUIRE(instance_id != 0);
+        CHECK(SDL_strcmp(SDL_GetJoystickNameForID(instance_id), names[classic_controller]) == 0);
+        gamepad = OpenGamepad(&remote.hid);
+
+        FakeWii_SetClassicController(&remote, !classic_controller);
+        CHECK(WaitForDisconnect(gamepad));
+        SDL_CloseGamepad(gamepad);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "reconnect_open_joystick", reconnect_open_joystick },
     { "reconnect_before_opening", reconnect_before_opening },
@@ -632,6 +672,7 @@ static const RegressionCase cases[] = {
     { "switch_home_led_hint", switch_home_led_hint },
     { "switch_unplug_while_opening", switch_unplug_while_opening },
     SWITCH2_CASE(switch2_player_led_hint),
+    { "wii_change_extension", wii_change_extension },
     { NULL, NULL }
 };
 
