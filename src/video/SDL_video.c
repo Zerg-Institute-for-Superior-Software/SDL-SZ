@@ -2026,6 +2026,7 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
         for (i = 0; i < _this->num_displays; ++i) {
             SDL_VideoDisplay *other = _this->displays[i];
             if (other != display && other->fullscreen_window == window) {
+                other->fullscreen_active = false;
                 SDL_SetDisplayModeForDisplay(other, NULL);
                 other->fullscreen_window = NULL;
             }

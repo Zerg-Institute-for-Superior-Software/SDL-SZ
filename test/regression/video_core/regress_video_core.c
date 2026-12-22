@@ -1,0 +1,212 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Tests for the part of the video subsystem that all drivers share. The dummy driver has one display and
+   can't switch modes, so these tests give it two monitors and the functions of a driver that can. */
+
+#include "SDL_internal.h"
+#include "events/SDL_events_c.h"
+#include "video/SDL_sysvideo.h"
+
+#include "regression.h"
+
+#define DESKTOP_W 1024
+#define DESKTOP_H 768
+
+/* The monitors are side by side and never move */
+typedef struct Monitor
+{
+    SDL_DisplayID id;
+    int x;
+    int w, h; /* The size of the mode that the monitor is in */
+} Monitor;
+
+static Monitor monitors[2];
+
+/* Whether the native window is fullscreen */
+static bool native_fullscreen;
+
+static Monitor *FindMonitor(SDL_VideoDisplay *display)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(monitors); ++i) {
+        if (monitors[i].id == display->id) {
+            return &monitors[i];
+        }
+    }
+    return NULL;
+}
+
+static bool TEST_GetDisplayBounds(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_Rect *rect)
+{
+    const Monitor *monitor = FindMonitor(display);
+
+    if (!monitor) {
+        return false;
+    }
+    rect->x = monitor->x;
+    rect->y = 0;
+    rect->w = monitor->w;
+    rect->h = monitor->h;
+    return true;
+}
+
+static bool TEST_GetDisplayModes(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
+{
+    static const SDL_Point sizes[] = { { DESKTOP_W, DESKTOP_H }, { 800, 600 }, { 640, 480 } };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        SDL_DisplayMode mode;
+
+        SDL_zero(mode);
+        mode.format = SDL_PIXELFORMAT_XRGB8888;
+        mode.w = sizes[i].x;
+        mode.h = sizes[i].y;
+        SDL_AddFullscreenDisplayMode(display, &mode);
+    }
+    return true;
+}
+
+static bool TEST_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_DisplayMode *mode)
+{
+    Monitor *monitor = FindMonitor(display);
+
+    REQUIRE(monitor != NULL);
+    monitor->w = mode->w;
+    monitor->h = mode->h;
+    return true;
+}
+
+/* Takes effect at once, like on Windows */
+static SDL_FullscreenResult TEST_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window *window, SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
+{
+    SDL_Rect rect = window->windowed;
+
+    if (fullscreen) {
+        REQUIRE(TEST_GetDisplayBounds(_this, display, &rect));
+    }
+    native_fullscreen = (fullscreen != SDL_FULLSCREEN_OP_LEAVE);
+    SDL_SendWindowEvent(window, fullscreen ? SDL_EVENT_WINDOW_ENTER_FULLSCREEN : SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, 0, 0);
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MOVED, rect.x, rect.y);
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, rect.w, rect.h);
+    return SDL_FULLSCREEN_SUCCEEDED;
+}
+
+static void StartVideo(void)
+{
+    SDL_VideoDevice *device;
+    SDL_DisplayMode mode;
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        SKIP("the dummy video driver is not available");
+    }
+
+    device = SDL_GetVideoDevice();
+    device->GetDisplayBounds = TEST_GetDisplayBounds;
+    device->GetDisplayModes = TEST_GetDisplayModes;
+    device->SetDisplayMode = TEST_SetDisplayMode;
+    device->SetWindowFullscreen = TEST_SetWindowFullscreen;
+    device->device_caps |= VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS;
+
+    mode = *SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    REQUIRE(mode.w == DESKTOP_W && mode.h == DESKTOP_H);
+    monitors[0].id = SDL_GetPrimaryDisplay();
+    monitors[1].id = SDL_AddBasicVideoDisplay(&mode);
+    REQUIRE(monitors[1].id != 0);
+    monitors[1].x = DESKTOP_W;
+    monitors[0].w = monitors[1].w = DESKTOP_W;
+    monitors[0].h = monitors[1].h = DESKTOP_H;
+}
+
+/* Creates a window on the first monitor. */
+static SDL_Window *CreateTestWindow(void)
+{
+    SDL_Window *window = SDL_CreateWindow("test", 200, 100, 0);
+
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_SetWindowPosition(window, 50, 60));
+    REQUIRE(SDL_GetDisplayForWindow(window) == monitors[0].id);
+    return window;
+}
+
+static bool SetFullscreenMode(SDL_Window *window, int monitor, int w, int h)
+{
+    SDL_DisplayMode mode;
+
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(monitors[monitor].id, w, h, 0.0f, false, &mode));
+    REQUIRE(mode.w == w && mode.h == h);
+    return SDL_SetWindowFullscreenMode(window, &mode);
+}
+
+static bool IsFullscreen(SDL_Window *window)
+{
+    return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
+/* The desktop gets another size, or a driver reports the current size after any change. */
+static void ReportDesktopSize(int monitor, int w, int h)
+{
+    SDL_DisplayMode mode;
+
+    SDL_zero(mode);
+    mode.format = SDL_PIXELFORMAT_XRGB8888;
+    mode.w = w;
+    mode.h = h;
+    monitors[monitor].w = w;
+    monitors[monitor].h = h;
+    SDL_SetDesktopDisplayMode(SDL_GetVideoDisplay(monitors[monitor].id), &mode);
+}
+
+static int GetDesktopWidth(int monitor)
+{
+    return SDL_GetDesktopDisplayMode(monitors[monitor].id)->w;
+}
+
+/* The app selects a mode of the other monitor while the window is fullscreen, and then the user changes the first desktop. */
+static void desktop_change_after_switching_display(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 0, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, 640);
+
+    REQUIRE(SetFullscreenMode(window, 1, 640, 480));
+    REQUIRE(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    CHECK_INT(monitors[1].w, 640);
+
+    ReportDesktopSize(0, 800, 600);
+    CHECK_INT(GetDesktopWidth(0), 800);
+
+    /* The fullscreen mode of the second monitor is not its desktop mode */
+    ReportDesktopSize(1, 640, 480);
+    CHECK_INT(GetDesktopWidth(1), DESKTOP_W);
+
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "desktop_change_after_switching_display", desktop_change_after_switching_display },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

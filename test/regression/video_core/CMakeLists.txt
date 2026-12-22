@@ -1,0 +1,5 @@
+add_sdl_regression_test(video_core
+    SOURCES regress_video_core.c
+    CASES
+        desktop_change_after_switching_display
+)
