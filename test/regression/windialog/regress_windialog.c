@@ -26,9 +26,12 @@ static LPITEMIDLIST WINAPI FakeSHBrowseForFolderW(BROWSEINFOW *info);
 #define SHBrowseForFolderW FakeSHBrowseForFolderW
 static FARPROC WINAPI FakeGetProcAddress(HMODULE module, LPCSTR name);
 #define GetProcAddress FakeGetProcAddress
+static void WINAPI FakeCoTaskMemFree(LPVOID mem);
+#define CoTaskMemFree FakeCoTaskMemFree
 #include "../../../src/dialog/windows/SDL_windowsdialog.c"
 #undef CoCreateInstance
 #undef GetProcAddress
+#undef CoTaskMemFree
 
 #include "regression.h"
 
@@ -182,6 +185,13 @@ static LRESULT CALLBACK FolderDialogProc(HWND hwnd, UINT message, WPARAM wparam,
 }
 
 static LPITEMIDLIST selected_folder; /* NULL if the user cancels the dialog */
+static void *freed_folder;
+
+static void WINAPI FakeCoTaskMemFree(LPVOID mem)
+{
+    freed_folder = mem;
+    CoTaskMemFree(mem);
+}
 
 static LPITEMIDLIST WINAPI FakeSHBrowseForFolderW(BROWSEINFOW *info)
 {
@@ -304,7 +314,9 @@ static void check_old_folder_result(const char *expected)
     args.userdata = results;
 
     REQUIRE(selected_folder != NULL);
+    freed_folder = NULL;
     windows_ShowFolderDialog(&args);
+    CHECK(freed_folder == selected_folder);
     selected_folder = NULL;
     CHECK(SDL_strcmp(results, expected) == 0);
     if (SDL_strcmp(results, expected) != 0) {
