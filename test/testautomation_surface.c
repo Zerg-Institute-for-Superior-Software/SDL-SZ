@@ -9108,6 +9108,52 @@ static int SDLCALL surface_testConvertUnusedPalette(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a conversion fails if the palette has too many colors for the new format
+ */
+static int SDLCALL surface_testConvertLargePalette(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_INDEX1MSB, SDL_PIXELFORMAT_INDEX2MSB, SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_INDEX8 };
+    SDL_Surface *surface, *dst;
+    SDL_Palette *palette;
+    int i, extra;
+
+    /* There are no pixels, because most of these formats can't be the destination of a blit */
+    surface = SDL_CreateSurfaceFrom(4, 4, SDL_PIXELFORMAT_XRGB8888, NULL, 0);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom() without pixels");
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (extra = 0; extra < 2; ++extra) {
+            const int ncolors = (1 << SDL_BITSPERPIXEL(formats[i])) + extra;
+
+            palette = SDL_CreatePalette(ncolors);
+            SDLTest_AssertCheck(palette != NULL, "SDL_CreatePalette(%d)", ncolors);
+            if (!palette) {
+                continue;
+            }
+            SDL_memset(palette->colors, 0x40, ncolors * sizeof(*palette->colors));
+
+            SDL_ClearError();
+            dst = SDL_ConvertSurfaceAndColorspace(surface, formats[i], palette, SDL_COLORSPACE_SRGB, 0);
+            if (extra) {
+                SDLTest_AssertCheck(dst == NULL && *SDL_GetError(), "Convert to %s with %d colors, expected: failure with an error, got: %s, '%s'",
+                                    SDL_GetPixelFormatName(formats[i]), ncolors, dst ? "success" : "failure", SDL_GetError());
+            } else {
+                SDLTest_AssertCheck(dst != NULL && SDL_GetSurfacePalette(dst) == palette, "Convert to %s with %d colors, expected: a surface with this palette, got: %s",
+                                    SDL_GetPixelFormatName(formats[i]), ncolors, dst ? (SDL_GetSurfacePalette(dst) ? "a palette" : "no palette") : SDL_GetError());
+            }
+            SDL_DestroySurface(dst);
+            SDL_DestroyPalette(palette);
+        }
+    }
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9649,6 +9695,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertUnusedPalette = {
     surface_testConvertUnusedPalette, "surface_testConvertUnusedPalette", "Test conversions with a palette for a format that has none.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertLargePalette = {
+    surface_testConvertLargePalette, "surface_testConvertLargePalette", "Test conversions with a palette that is too large.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9767,6 +9817,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEPixelAccess,
     &surfaceTestConvertColorkeyNULLPixels,
     &surfaceTestConvertUnusedPalette,
+    &surfaceTestConvertLargePalette,
     &surfaceTest16BitTo32Bit,
     NULL
 };

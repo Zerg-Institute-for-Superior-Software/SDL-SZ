@@ -2122,8 +2122,8 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     if (!convert) {
         goto error;
     }
-    if (SDL_ISPIXELFORMAT_INDEXED(format)) {
-        SDL_SetSurfacePalette(convert, palette);
+    if (SDL_ISPIXELFORMAT_INDEXED(format) && !SDL_SetSurfacePalette(convert, palette)) {
+        goto error;
     }
 
     if (colorspace == SDL_COLORSPACE_UNKNOWN) {
