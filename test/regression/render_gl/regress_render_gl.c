@@ -768,6 +768,47 @@ static void draw_with_two_renderers(void)
     RunWithDrivers(ALL_GL, CheckDrawingWithTwoRenderers);
 }
 
+static int swap_interval;
+static SDL_Window *swap_interval_window;
+static bool (*RealSetSwapInterval)(SDL_VideoDevice *_this, int interval);
+
+static bool RecordSetSwapInterval(SDL_VideoDevice *_this, int interval)
+{
+    swap_interval = interval;
+    swap_interval_window = SDL_GL_GetCurrentWindow();
+    return RealSetSwapInterval(_this, interval);
+}
+
+static void CheckVSyncOfTwoRenderers(void)
+{
+    SDL_VideoDevice *device = SDL_GetVideoDevice();
+    SDL_Renderer *a, *b;
+
+    REQUIRE(device->GL_SetSwapInterval != NULL);
+    CreateTwoRenderers(&a, &b);
+    RealSetSwapInterval = device->GL_SetSwapInterval;
+    device->GL_SetSwapInterval = RecordSetSwapInterval;
+
+    MakeCurrent(b, 0x000000);
+    CHECK(SDL_SetRenderVSync(a, 1));
+    CHECK_INT(swap_interval, 1);
+    CHECK(swap_interval_window == SDL_GetRenderWindow(a));
+
+    CHECK(SDL_SetRenderVSync(b, 0));
+    CHECK_INT(swap_interval, 0);
+    CHECK(swap_interval_window == SDL_GetRenderWindow(b));
+
+    device->GL_SetSwapInterval = RealSetSwapInterval;
+    DestroyRenderer(a);
+    DestroyRenderer(b);
+}
+
+/* The swap interval belongs to the current window */
+static void vsync_of_two_renderers(void)
+{
+    RunWithDrivers(ALL_GL, CheckVSyncOfTwoRenderers);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -777,6 +818,7 @@ int main(int argc, char *argv[])
         { "read_pixels_outside_output", read_pixels_outside_output },
         { "palettes_of_two_renderers", palettes_of_two_renderers },
         { "draw_with_two_renderers", draw_with_two_renderers },
+        { "vsync_of_two_renderers", vsync_of_two_renderers },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

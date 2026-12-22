@@ -17,4 +17,5 @@ add_sdl_regression_test(render_gl
         read_pixels_outside_output
         palettes_of_two_renderers
         draw_with_two_renderers
+        vsync_of_two_renderers
 )

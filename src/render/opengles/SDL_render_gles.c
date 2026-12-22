@@ -1009,6 +1009,10 @@ static bool GLES_SetVSync(SDL_Renderer *renderer, const int vsync)
 {
     int interval = 0;
 
+    if (!GLES_ActivateRenderer(renderer)) {
+        return false;
+    }
+
     if (!SDL_GL_SetSwapInterval(vsync)) {
         return false;
     }
