@@ -7,6 +7,7 @@ add_sdl_regression_test(render_vulkan
         out_of_memory_constants
         out_of_memory_read_pixels
         update_planar_texture
+        lock_part_of_yuv_texture
         render_target_without_swapchain
         semaphores_after_device_lost
         renderer_memory

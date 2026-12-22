@@ -689,15 +689,28 @@ static bool GPU_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     return retval;
 }
 
+static void *GPU_GetLockedPixels(SDL_Texture *texture)
+{
+    GPU_TextureData *data = (GPU_TextureData *)texture->internal;
+
+    if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        return data->pixels;
+    }
+    return (Uint8 *)data->pixels + data->locked_rect.y * data->pitch +
+           data->locked_rect.x * SDL_BYTESPERPIXEL(texture->format);
+}
+
 static bool GPU_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                             const SDL_Rect *rect, void **pixels, int *pitch)
 {
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
 
     data->locked_rect = *rect;
-    *pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
+        data->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
+    }
+    *pixels = GPU_GetLockedPixels(texture);
     *pitch = data->pitch;
     return true;
 }
@@ -705,14 +718,8 @@ static bool GPU_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 static void GPU_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
-    const SDL_Rect *rect;
-    void *pixels;
 
-    rect = &data->locked_rect;
-    pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
-    GPU_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
+    GPU_UpdateTexture(renderer, texture, &data->locked_rect, GPU_GetLockedPixels(texture), data->pitch);
 }
 
 static bool GPU_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)

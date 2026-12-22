@@ -17,7 +17,6 @@
 
 #include "../../testautomation_memory.h"
 #include "fake_render_vulkan.h"
-#include "render/SDL_sysrender.h"
 
 static SDL_Renderer *CreateRenderer(void)
 {
@@ -162,12 +161,6 @@ static void out_of_memory_read_pixels(void)
     DestroyRenderer(renderer);
 }
 
-/* Gives each byte of the three planes a value that depends on its place */
-static Uint8 GetPlaneByte(int plane, int byte, int y)
-{
-    return (Uint8)(plane * 80 + y * 13 + byte * 3 + 1);
-}
-
 /* Fills an area of a planar YUV texture, and checks what the driver copies to the images. With a pitch of 0, this
  * locks the texture.
  */
@@ -252,28 +245,6 @@ static void CheckPlanarUpload(SDL_Renderer *renderer, SDL_Texture *texture, int 
     }
 }
 
-static SDL_Texture *CreatePlanarTexture(SDL_Renderer *renderer, SDL_PixelFormat format, int w, int h)
-{
-    const bool is_float = (format == SDL_PIXELFORMAT_I0FL || format == SDL_PIXELFORMAT_I4FL);
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_Texture *texture;
-
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, is_float ? SDL_COLORSPACE_BT2020_FULL : SDL_COLORSPACE_BT709_LIMITED);
-    texture = SDL_CreateTextureWithProperties(renderer, props);
-    SDL_DestroyProperties(props);
-    if (!texture) {
-        printf("SDL_CreateTextureWithProperties: %s\n", SDL_GetError());
-    }
-    REQUIRE(texture != NULL);
-    /* Otherwise SDL would convert the planes itself */
-    REQUIRE(texture->native == NULL && texture->internal != NULL);
-    return texture;
-}
-
 /* All planes of a YUV texture must reach their images */
 static void update_planar_texture(void)
 {
@@ -298,6 +269,13 @@ static void update_planar_texture(void)
         SDL_DestroyTexture(texture);
     }
 
+    DestroyRenderer(renderer);
+}
+
+static void lock_part_of_yuv_texture(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    CheckLockedPartsOfYUVTextures(renderer);
     DestroyRenderer(renderer);
 }
 
@@ -650,6 +628,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_constants", out_of_memory_constants },
     { "out_of_memory_read_pixels", out_of_memory_read_pixels },
     { "update_planar_texture", update_planar_texture },
+    { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
     { "render_target_without_swapchain", render_target_without_swapchain },
     { "semaphores_after_device_lost", semaphores_after_device_lost },
     { "renderer_memory", renderer_memory },

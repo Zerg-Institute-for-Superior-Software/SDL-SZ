@@ -19,6 +19,7 @@
 #define fake_render_vulkan_h_
 
 #include "../gpu_vulkan_swapchain/fake_swapchain.h"
+#include "render/SDL_sysrender.h"
 
 typedef struct FakeDraw
 {
@@ -527,6 +528,162 @@ static void DrawLargeGeometry(SDL_Renderer *renderer, float x, float y)
         vertices[i].color.a = 1.0f;
     }
     CHECK(SDL_RenderGeometry(renderer, NULL, vertices, SDL_arraysize(vertices), NULL, 0));
+}
+
+/* YUV textures */
+
+/* Gives each byte of the three planes a value that depends on its place */
+static Uint8 GetPlaneByte(int plane, int byte, int y)
+{
+    return (Uint8)(plane * 80 + y * 13 + byte * 3 + 1);
+}
+
+static SDL_Texture *CreatePlanarTexture(SDL_Renderer *renderer, SDL_PixelFormat format, int w, int h)
+{
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Colorspace colorspace = SDL_COLORSPACE_BT709_LIMITED;
+    SDL_Texture *texture;
+
+    if (format == SDL_PIXELFORMAT_I0FL || format == SDL_PIXELFORMAT_I4FL) {
+        colorspace = SDL_COLORSPACE_BT2020_FULL;
+    } else if (format == SDL_PIXELFORMAT_P010) {
+        colorspace = SDL_COLORSPACE_BT2020_LIMITED;
+    }
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, colorspace);
+    texture = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    if (!texture) {
+        printf("SDL_CreateTextureWithProperties: %s\n", SDL_GetError());
+    }
+    REQUIRE(texture != NULL);
+    /* Otherwise SDL would convert the planes itself */
+    REQUIRE(texture->native == NULL && texture->internal != NULL);
+    return texture;
+}
+
+typedef struct FakePlane
+{
+    int row_size;
+    int num_rows;
+    int pitch;
+} FakePlane;
+
+/* The planes in the order that they have in memory, returns the number of them */
+static int GetPlanes(SDL_PixelFormat format, int w, int h, int pitch, FakePlane planes[3])
+{
+    const int bpp = SDL_BYTESPERPIXEL(format);
+
+    planes[0].row_size = w * bpp;
+    planes[0].num_rows = h;
+    planes[0].pitch = pitch;
+    planes[1] = planes[0];
+    if (format != SDL_PIXELFORMAT_I444 && format != SDL_PIXELFORMAT_I4FL) {
+        planes[1].row_size = ((w + 1) / 2) * bpp;
+        planes[1].num_rows = (h + 1) / 2;
+        planes[1].pitch = ((pitch / bpp + 1) / 2) * bpp;
+    }
+    if (format == SDL_PIXELFORMAT_NV12 || format == SDL_PIXELFORMAT_NV21 || format == SDL_PIXELFORMAT_P010) {
+        planes[1].row_size *= 2;
+        planes[1].pitch *= 2;
+        return 2;
+    }
+    planes[2] = planes[1];
+    return 3;
+}
+
+/* Locks a part of a YUV texture and fills it, then checks what the driver copies to the images. The renderers use the
+ * same buffer each time, which starts at buffer and has the given size.
+ */
+static void CheckLockedPart(SDL_Texture *texture, const SDL_Rect *rect, const Uint8 *buffer, int buffer_size)
+{
+    FakePlane planes[3];
+    void *pixels = NULL;
+    Uint8 *row;
+    int num_planes, size = 0, pitch = 0;
+    int i, j, k, x, y;
+
+    REQUIRE(SDL_LockTexture(texture, rect, &pixels, &pitch));
+    num_planes = GetPlanes(texture->format, rect->w, rect->h, pitch, planes);
+    for (i = 0; i < num_planes; ++i) {
+        size += (planes[i].num_rows - 1) * planes[i].pitch + ((i < num_planes - 1) ? planes[i].pitch : planes[i].row_size);
+    }
+    if (size > (int)(buffer + buffer_size - (const Uint8 *)pixels)) {
+        printf("%s: %d,%d %dx%d ends behind the buffer\n", SDL_GetPixelFormatName(texture->format), rect->x, rect->y, rect->w, rect->h);
+    }
+    REQUIRE((const Uint8 *)pixels >= buffer && size <= (int)(buffer + buffer_size - (const Uint8 *)pixels));
+
+    row = (Uint8 *)pixels;
+    for (i = 0; i < num_planes; ++i) {
+        for (y = 0; y < planes[i].num_rows; ++y) {
+            for (x = 0; x < planes[i].row_size; ++x) {
+                row[x] = GetPlaneByte(i, x, y);
+            }
+            row += planes[i].pitch;
+        }
+    }
+    fake_render.num_uploads = 0;
+    SDL_UnlockTexture(texture);
+
+    CHECK_INT(fake_render.num_uploads, num_planes);
+    for (i = 0; i < num_planes; ++i) {
+        const int divisor = (planes[i].num_rows == rect->h) ? 1 : 2;
+        int num_found = 0;
+        for (j = 0; j < num_planes; ++j) {
+            const FakeUpload *upload = &fake_render.uploads[j];
+            const int size_of_plane = planes[i].row_size * planes[i].num_rows;
+            for (k = 0; k < size_of_plane; ++k) {
+                if (upload->pixels[k] != GetPlaneByte(i, k % planes[i].row_size, k / planes[i].row_size)) {
+                    break;
+                }
+            }
+            if (k == size_of_plane &&
+                upload->offset.x == rect->x / divisor && upload->offset.y == rect->y / divisor &&
+                (int)upload->extent.width == (rect->w + divisor - 1) / divisor && (int)upload->extent.height == planes[i].num_rows) {
+                ++num_found;
+            }
+        }
+        if (num_found != 1) {
+            printf("%s: %d,%d %dx%d, plane %d\n", SDL_GetPixelFormatName(texture->format), rect->x, rect->y, rect->w, rect->h, i);
+        }
+        CHECK_INT(num_found, 1);
+    }
+}
+
+/* All planes of a locked part of a YUV texture must fit into its buffer, and must reach their images */
+static void CheckLockedPartsOfYUVTextures(SDL_Renderer *renderer)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_I444, SDL_PIXELFORMAT_NV12,
+        SDL_PIXELFORMAT_NV21, SDL_PIXELFORMAT_P010, SDL_PIXELFORMAT_I0FL, SDL_PIXELFORMAT_I4FL
+    };
+    static const SDL_Rect rects[] = {
+        { 0, 0, 64, 32 }, { 32, 0, 32, 32 }, { 0, 16, 64, 16 }, { 62, 30, 2, 2 }, { 10, 6, 31, 17 }, { 0, 0, 64, 32 }
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Texture *texture = CreatePlanarTexture(renderer, formats[i], 64, 32);
+        FakePlane planes[3];
+        void *buffer = NULL;
+        int num_planes, size = 0, pitch = 0;
+
+        REQUIRE(SDL_LockTexture(texture, NULL, &buffer, &pitch));
+        num_planes = GetPlanes(formats[i], 64, 32, pitch, planes);
+        for (j = 0; j < num_planes; ++j) {
+            size += planes[j].num_rows * planes[j].pitch;
+        }
+        SDL_memset(buffer, 0, size);
+        SDL_UnlockTexture(texture);
+
+        for (j = 0; j < SDL_arraysize(rects); ++j) {
+            CheckLockedPart(texture, &rects[j], (const Uint8 *)buffer, size);
+        }
+        SDL_DestroyTexture(texture);
+    }
 }
 
 #endif /* fake_render_vulkan_h_ */

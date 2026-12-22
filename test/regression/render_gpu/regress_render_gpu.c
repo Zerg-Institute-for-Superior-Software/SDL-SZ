@@ -223,24 +223,11 @@ static void planar_texture_properties(void)
     int i;
 
     for (i = 0; i < SDL_arraysize(formats); ++i) {
-        const bool is_float = (formats[i] == SDL_PIXELFORMAT_I0FL || formats[i] == SDL_PIXELFORMAT_I4FL);
-        const SDL_PropertiesID create_props = SDL_CreateProperties();
-        SDL_Texture *texture;
-        SDL_PropertiesID props;
-        void *y, *u, *v;
-
-        SDL_SetNumberProperty(create_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, formats[i]);
-        SDL_SetNumberProperty(create_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
-        SDL_SetNumberProperty(create_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 8);
-        SDL_SetNumberProperty(create_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, is_float ? SDL_COLORSPACE_BT2020_FULL : SDL_COLORSPACE_BT709_LIMITED);
-        texture = SDL_CreateTextureWithProperties(renderer, create_props);
-        SDL_DestroyProperties(create_props);
-        REQUIRE(texture != NULL);
-
-        props = SDL_GetTextureProperties(texture);
-        y = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL);
-        u = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_U_POINTER, NULL);
-        v = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_V_POINTER, NULL);
+        SDL_Texture *texture = CreatePlanarTexture(renderer, formats[i], 16, 8);
+        const SDL_PropertiesID props = SDL_GetTextureProperties(texture);
+        const void *y = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL);
+        const void *u = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_U_POINTER, NULL);
+        const void *v = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_V_POINTER, NULL);
         if (!y || !u || !v || u == y || v == y || u == v) {
             printf("%s: Y %p, U %p, V %p\n", SDL_GetPixelFormatName(formats[i]), y, u, v);
         }
@@ -249,6 +236,13 @@ static void planar_texture_properties(void)
         SDL_DestroyTexture(texture);
     }
 
+    DestroyRenderer(renderer);
+}
+
+static void lock_part_of_yuv_texture(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    CheckLockedPartsOfYUVTextures(renderer);
     DestroyRenderer(renderer);
 }
 
@@ -345,6 +339,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
     { "planar_texture_properties", planar_texture_properties },
+    { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
     { "clip_rect_in_viewport", clip_rect_in_viewport },
     { NULL, NULL }
 };
