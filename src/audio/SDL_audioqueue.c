@@ -213,25 +213,21 @@ void SDL_FlushAudioQueue(SDL_AudioQueue *queue)
 void SDL_PopAudioQueueHead(SDL_AudioQueue *queue)
 {
     SDL_AudioTrack *track = queue->head;
+    SDL_AudioTrack *last = track;
 
-    for (;;) {
-        bool flushed = track->flushed;
-
-        SDL_AudioTrack *next = track->next;
-        DestroyAudioTrack(queue, track);
-        track = next;
-
-        if (flushed) {
-            break;
-        }
+    while (!last->flushed) {
+        last = last->next;
     }
 
-    queue->head = track;
+    queue->head = last->next;
     queue->history_length = 0;
 
-    if (!track) {
+    if (!queue->head) {
         queue->tail = NULL;
     }
+
+    last->next = NULL;
+    DestroyAudioTracks(queue, track);
 }
 
 SDL_AudioTrack *SDL_CreateAudioTrack(

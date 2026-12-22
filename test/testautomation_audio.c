@@ -2345,6 +2345,139 @@ static int SDLCALL audio_clearFromCompleteCallback(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A buffer that is filled with new data and queued again whenever it was played */
+typedef struct
+{
+    SDL_AudioStream *stream;
+    Sint16 samples[256];
+    int puts;
+    int completed;
+} audio_StreamingBuffer;
+
+static void SDLCALL audio_refillAndPutBuffer(void *userdata, const void *buf, int len)
+{
+    audio_StreamingBuffer *buffer = (audio_StreamingBuffer *)userdata;
+
+    if (buf) {
+        ++buffer->completed;
+    }
+    if (buffer->puts < 4) {
+        int i;
+        ++buffer->puts;
+        for (i = 0; i < SDL_arraysize(buffer->samples); ++i) {
+            buffer->samples[i] = (Sint16)(buffer->puts * 1000);
+        }
+        SDL_PutAudioStreamDataNoCopy(buffer->stream, buffer->samples, sizeof(buffer->samples), audio_refillAndPutBuffer, buffer);
+        SDL_FlushAudioStream(buffer->stream);
+    }
+}
+
+/**
+ * Check that a completion callback can put the next sound into an empty stream
+ *
+ * \sa SDL_PutAudioStreamDataNoCopy
+ * \sa SDL_FlushAudioStream
+ */
+static int SDLCALL audio_putFromCompleteCallback(void *arg)
+{
+    static const int freqs[] = { 8000, 16000 };
+    const SDL_AudioSpec src_spec = { SDL_AUDIO_S16, 1, 8000 };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(freqs); ++i) {
+        const SDL_AudioSpec dst_spec = { SDL_AUDIO_S16, 1, freqs[i] };
+        const int num_frames = 256 * (freqs[i] / src_spec.freq);
+        const int len = num_frames * SDL_AUDIO_FRAMESIZE(dst_spec);
+        Sint16 output[512];
+        audio_StreamingBuffer buffer;
+        int result;
+
+        SDL_zero(buffer);
+        buffer.stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+        SDLTest_AssertCheck(buffer.stream != NULL, "Create a stream from %d Hz to %d Hz", src_spec.freq, dst_spec.freq);
+        if (!buffer.stream) {
+            return TEST_ABORTED;
+        }
+
+        audio_refillAndPutBuffer(&buffer, NULL, 0);
+        for (j = 1; j <= 4; ++j) {
+            SDL_zeroa(output);
+            result = SDL_GetAudioStreamData(buffer.stream, output, len);
+            SDLTest_AssertCheck(result == len, "Read #%d should return %d bytes, got %d", j, len, result);
+            SDLTest_AssertCheck(SDL_abs(output[num_frames / 2] - j * 1000) <= 2, "Read #%d should return sample %d, got %d", j, j * 1000, output[num_frames / 2]);
+        }
+        result = SDL_GetAudioStreamData(buffer.stream, output, len);
+        SDLTest_AssertCheck(result == 0, "The stream should be empty after that, got %d bytes", result);
+
+        SDL_DestroyAudioStream(buffer.stream);
+        SDLTest_AssertCheck(buffer.completed == 4, "The callback should be called for each of the 4 puts, got %d calls", buffer.completed);
+    }
+
+    return TEST_COMPLETED;
+}
+
+typedef struct
+{
+    SDL_AudioStream *stream;
+    int completed;
+    int queued[2];
+    int available[2];
+} audio_StreamQueries;
+
+static void SDLCALL audio_queryStream(void *userdata, const void *buf, int len)
+{
+    audio_StreamQueries *queries = (audio_StreamQueries *)userdata;
+
+    if (queries->completed < SDL_arraysize(queries->queued)) {
+        queries->queued[queries->completed] = SDL_GetAudioStreamQueued(queries->stream);
+        queries->available[queries->completed] = SDL_GetAudioStreamAvailable(queries->stream);
+    }
+    ++queries->completed;
+}
+
+/**
+ * Check that a completion callback can ask for the amount of data in the stream when the end of a sound was dropped
+ *
+ * \sa SDL_PutAudioStreamDataNoCopy
+ * \sa SDL_GetAudioStreamQueued
+ * \sa SDL_GetAudioStreamAvailable
+ */
+static int SDLCALL audio_queryFromCompleteCallback(void *arg)
+{
+    const SDL_AudioSpec src_spec = { SDL_AUDIO_S16, 1, 48000 };
+    const SDL_AudioSpec dst_spec = { SDL_AUDIO_S16, 1, 8000 };
+    static const Sint16 input[600];
+    Sint16 output[200];
+    audio_StreamQueries queries;
+    int i, result;
+
+    SDL_zero(queries);
+    queries.stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+    SDLTest_AssertCheck(queries.stream != NULL, "SDL_CreateAudioStream() should succeed");
+    if (!queries.stream) {
+        return TEST_ABORTED;
+    }
+
+    /* The last of the 17 output frames is made of input frame 96, so some frames of both buffers are never read. */
+    SDL_PutAudioStreamDataNoCopy(queries.stream, input, 100 * sizeof(*input), audio_queryStream, &queries);
+    SDL_PutAudioStreamDataNoCopy(queries.stream, input, 2 * sizeof(*input), audio_queryStream, &queries);
+    SDL_FlushAudioStream(queries.stream);
+    SDL_PutAudioStreamData(queries.stream, input, 600 * sizeof(*input));
+    SDL_FlushAudioStream(queries.stream);
+
+    result = SDL_GetAudioStreamData(queries.stream, output, sizeof(output));
+    SDLTest_AssertCheck(result == (17 + 100) * (int)sizeof(*output), "SDL_GetAudioStreamData() should return %d bytes, got %d", (17 + 100) * (int)sizeof(*output), result);
+    SDLTest_AssertCheck(queries.completed == 2, "The callback should be called for both buffers, got %d calls", queries.completed);
+    for (i = 0; i < SDL_arraysize(queries.queued); ++i) {
+        SDLTest_AssertCheck(queries.queued[i] == 600 * (int)sizeof(*input), "Callback #%d should see the %d queued bytes of the next sound, got %d", i, 600 * (int)sizeof(*input), queries.queued[i]);
+        SDLTest_AssertCheck(queries.available[i] == 100 * (int)sizeof(*output), "Callback #%d should see the %d available bytes of the next sound, got %d", i, 100 * (int)sizeof(*output), queries.available[i]);
+    }
+
+    SDL_DestroyAudioStream(queries.stream);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2470,6 +2603,14 @@ static const SDLTest_TestCaseReference audioTestClearFromCompleteCallback = {
     audio_clearFromCompleteCallback, "audio_clearFromCompleteCallback", "Clear a stream from the callback of a completed buffer.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestPutFromCompleteCallback = {
+    audio_putFromCompleteCallback, "audio_putFromCompleteCallback", "Put the next sound into a stream from the callback of a completed buffer.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference audioTestQueryFromCompleteCallback = {
+    audio_queryFromCompleteCallback, "audio_queryFromCompleteCallback", "Query the stream from the callback of a completed buffer.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2483,6 +2624,8 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestBoundStreamChannelMap, &audioTestClosedDeviceFormat,
     &audioTestInputChannelMapQueuedTracks,
     &audioTestClearFromCompleteCallback,
+    &audioTestPutFromCompleteCallback,
+    &audioTestQueryFromCompleteCallback,
     NULL
 };
 
