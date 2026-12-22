@@ -1299,6 +1299,13 @@ SDL_GPUShader *SDL_CreateGPUShader(
     SDL_GPUDevice *device,
     const SDL_GPUShaderCreateInfo *createinfo)
 {
+    CHECK_DEVICE_MAGIC(device, NULL);
+
+    CHECK_PARAM(createinfo == NULL) {
+        SDL_InvalidParamError("createinfo");
+        return NULL;
+    }
+
     return SDL_CreateGPUShader2(
         device,
         &(SDL_GPUShaderCreateInfo2){

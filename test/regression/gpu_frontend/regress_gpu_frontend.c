@@ -45,6 +45,8 @@ static struct
     int nearest_sampler;
     int vertex_shader;
     int blit_shaders[SDL_GPU_TEXTURETYPE_CUBE_ARRAY + 1]; /* one for each type of source texture */
+    int created_shader;
+    SDL_GPUShaderCreateInfo2 shader_info; /* of the last created shader */
 
     FakePipeline pipelines[16];
     SDL_AtomicInt num_pipelines;
@@ -57,6 +59,12 @@ static struct
 static bool Fake_SupportsTextureFormat(SDL_GPURenderer *renderer, SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage)
 {
     return true;
+}
+
+static SDL_GPUShader *Fake_CreateShader(SDL_GPURenderer *renderer, const SDL_GPUShaderCreateInfo2 *info)
+{
+    driver.shader_info = *info;
+    return (SDL_GPUShader *)&driver.created_shader;
 }
 
 static SDL_GPUGraphicsPipeline *Fake_CreateGraphicsPipeline(SDL_GPURenderer *renderer, const SDL_GPUGraphicsPipelineCreateInfo *info)
@@ -181,6 +189,7 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     ASSIGN_DRIVER_FUNC(BindGraphicsPipeline, Fake)
     ASSIGN_DRIVER_FUNC(Blit, Fake)
     ASSIGN_DRIVER_FUNC(CreateGraphicsPipeline, Fake)
+    ASSIGN_DRIVER_FUNC(CreateShader, Fake)
     ASSIGN_DRIVER_FUNC(CreateTexture, Fake)
     ASSIGN_DRIVER_FUNC(DestroyDevice, Fake)
     ASSIGN_DRIVER_FUNC(DrawPrimitives, Fake)
@@ -443,9 +452,56 @@ static void blit_from_layers_and_slices(void)
     SDL_Quit();
 }
 
+static void shader_without_createinfo(void)
+{
+    static const Uint8 code[] = { 1, 2, 3 };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUShaderCreateInfo info;
+
+    SDL_ClearError();
+    CHECK(SDL_CreateGPUShader(device, NULL) == NULL);
+    CHECK(SDL_strstr(SDL_GetError(), "createinfo") != NULL);
+    CHECK(SDL_CreateGPUShader(NULL, NULL) == NULL);
+    CHECK(driver.shader_info.code == NULL);
+
+    SDL_zero(info);
+    info.code = code;
+    info.code_size = sizeof(code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_PRIVATE;
+    info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    info.num_samplers = 1;
+    info.num_storage_textures = 2;
+    info.num_storage_buffers = 3;
+    info.num_uniform_buffers = 4;
+    info.props = SDL_CreateProperties();
+    SDL_SetStringProperty(info.props, SDL_PROP_GPU_SHADER_CREATE_NAME_STRING, "name");
+    CHECK(SDL_CreateGPUShader(NULL, &info) == NULL);
+    CHECK(driver.shader_info.code == NULL);
+    CHECK(SDL_CreateGPUShader(device, &info) == (SDL_GPUShader *)&driver.created_shader);
+    CHECK(driver.shader_info.code == code);
+    CHECK_INT(driver.shader_info.code_size, sizeof(code));
+    CHECK(driver.shader_info.entrypoint == info.entrypoint);
+    CHECK_INT(driver.shader_info.format, SDL_GPU_SHADERFORMAT_PRIVATE);
+    CHECK_INT(driver.shader_info.stage, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    CHECK_INT(driver.shader_info.num_samplers, 1);
+    CHECK_INT(driver.shader_info.num_readonly_storage_textures, 2);
+    CHECK_INT(driver.shader_info.num_readonly_storage_buffers, 3);
+    CHECK_INT(driver.shader_info.num_readwrite_storage_textures, 0);
+    CHECK_INT(driver.shader_info.num_readwrite_storage_buffers, 0);
+    CHECK_INT(driver.shader_info.num_uniform_buffers, 4);
+    CHECK(driver.shader_info.debug_name && SDL_strcmp(driver.shader_info.debug_name, "name") == 0);
+    CHECK(driver.shader_info.props == info.props);
+
+    SDL_DestroyProperties(info.props);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_from_layers_and_slices", blit_from_layers_and_slices },
+    { "shader_without_createinfo", shader_without_createinfo },
     { NULL, NULL }
 };
 
