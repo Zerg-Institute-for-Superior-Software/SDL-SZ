@@ -1202,13 +1202,13 @@ static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, v
             case SDL_PIXELFORMAT_BGRX32:
                 switch (renderer->target->format) {
                 case SDL_PIXELFORMAT_RGBA32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
+                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 case SDL_PIXELFORMAT_BGRA32:
                     sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR;
                     break;
                 case SDL_PIXELFORMAT_RGBX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
+                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 default:
                     break;
@@ -1223,7 +1223,7 @@ static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, v
                     sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 case SDL_PIXELFORMAT_BGRX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
+                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 default:
                     break;
@@ -1246,6 +1246,8 @@ static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, v
             default:
                 return SDL_SetError("Unsupported texture format");
             }
+        } else if (texture->format == SDL_PIXELFORMAT_BGRX32 || texture->format == SDL_PIXELFORMAT_RGBX32) {
+            sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR; // Texture formats match, but the unused byte is not an alpha value
         } else {
             sourceType = GLES2_IMAGESOURCE_TEXTURE_ABGR; // Texture formats match, use the non color mapping shader (even if the formats are not ABGR)
         }

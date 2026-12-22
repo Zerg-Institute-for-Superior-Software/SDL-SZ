@@ -1141,6 +1141,62 @@ static void new_texture_in_old_memory(void)
     REQUIRE(SDL_SetMemoryFunctions(malloc_func, reused_calloc, reused_realloc, reused_free));
 }
 
+static void CheckOpaqueFormats(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGBX32, SDL_PIXELFORMAT_BGRX32 };
+    static const SDL_PixelFormat target_formats[] = { SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_RGBX32, SDL_PIXELFORMAT_BGRX32 };
+    static const SDL_BlendMode blend_modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    static const SDL_ScaleMode scale_modes[] = { SDL_SCALEMODE_LINEAR, SDL_SCALEMODE_PIXELART };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j, k, l;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Texture *texture = SDL_CreateTexture(renderer, formats[i], SDL_TEXTUREACCESS_STATIC, 16, 16);
+        Uint8 pixels[16 * 16 * 4];
+
+        /* The last byte isn't used by the format */
+        REQUIRE(texture != NULL);
+        for (j = 0; j < sizeof(pixels); j += 4) {
+            pixels[j + 0] = (formats[i] == SDL_PIXELFORMAT_RGBX32) ? 0xc0 : 0x40;
+            pixels[j + 1] = 0x80;
+            pixels[j + 2] = (formats[i] == SDL_PIXELFORMAT_RGBX32) ? 0x40 : 0xc0;
+            pixels[j + 3] = 0;
+        }
+        REQUIRE(SDL_UpdateTexture(texture, NULL, pixels, 16 * 4));
+
+        for (j = 0; j < SDL_arraysize(target_formats); ++j) {
+            SDL_Texture *target = SDL_CreateTexture(renderer, target_formats[j], SDL_TEXTUREACCESS_TARGET, 16, 16);
+
+            REQUIRE(target != NULL);
+            REQUIRE(SDL_SetTextureBlendMode(target, SDL_BLENDMODE_BLEND));
+            for (k = 0; k < SDL_arraysize(blend_modes); ++k) {
+                for (l = 0; l < SDL_arraysize(scale_modes); ++l) {
+                    REQUIRE(SDL_SetTextureBlendMode(texture, blend_modes[k]));
+                    REQUIRE(SDL_SetTextureScaleMode(texture, scale_modes[l]));
+                    REQUIRE(SDL_SetRenderTarget(renderer, target));
+                    Clear(renderer, 0x000000);
+                    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+                    REQUIRE(SDL_SetRenderTarget(renderer, NULL));
+                    Clear(renderer, 0x000000);
+                    REQUIRE(SDL_RenderTexture(renderer, target, NULL, NULL));
+                    if (!CHECK_PIXEL(renderer, 5, 5, 0xc08040)) {
+                        printf("    for %s on %s, blend mode %d\n", SDL_GetPixelFormatName(formats[i]), SDL_GetPixelFormatName(target_formats[j]), (int)blend_modes[k]);
+                    }
+                }
+            }
+            SDL_DestroyTexture(target);
+        }
+        SDL_DestroyTexture(texture);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The unused byte of a texture without alpha was used as alpha with some formats of the render target */
+static void texture_without_alpha_on_target(void)
+{
+    RunWithDrivers(SOFTWARE | ALL_GL, CheckOpaqueFormats);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1155,6 +1211,7 @@ int main(int argc, char *argv[])
         { "wrap_existing_texture", wrap_existing_texture },
         { "same_clip_rect_on_target", same_clip_rect_on_target },
         { "new_texture_in_old_memory", new_texture_in_old_memory },
+        { "texture_without_alpha_on_target", texture_without_alpha_on_target },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
