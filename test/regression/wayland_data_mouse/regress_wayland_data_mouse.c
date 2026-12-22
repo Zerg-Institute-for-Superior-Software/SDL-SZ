@@ -13,6 +13,7 @@
 /* Drag and drop, the clipboard and cursors of the Wayland backend, driven by a compositor in this process */
 
 #include "SDL_internal.h"
+#include "video/SDL_sysvideo.h"
 
 #include <unistd.h>
 #include <wayland-client.h>
@@ -389,11 +390,48 @@ static void selection_out_of_memory(void)
     stop_video();
 }
 
+/* The application sets the primary selection when there isn't enough memory. */
+static void set_selection_out_of_memory(void)
+{
+    SDL_VideoDevice *device;
+    int failures = 0;
+    bool failed, result;
+    char *text;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddGlobal(&zwp_primary_selection_device_manager_v1_interface, 1);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+
+    /* This is what SDL_SetPrimarySelectionText() calls */
+    device = SDL_GetVideoDevice();
+    for (;;) {
+        SDL_ClearError();
+        FailAllocation(failures);
+        result = device->SetPrimarySelectionText(device, "text");
+        failed = RestoreAllocations();
+        if (!failed) {
+            break;
+        }
+        CHECK(!result);
+        CHECK(SDL_GetError()[0] != '\0');
+        ++failures;
+    }
+    CHECK(result);
+    CHECK(failures >= 2); /* At least the copy of the text and the source can't be allocated */
+
+    text = SDL_GetPrimarySelectionText();
+    CHECK(text && SDL_strcmp(text, "text") == 0);
+    SDL_free(text);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
     { "drop_without_file_portal", drop_without_file_portal },
     { "selection_out_of_memory", selection_out_of_memory },
+    { "set_selection_out_of_memory", set_selection_out_of_memory },
     { NULL, NULL }
 };
 

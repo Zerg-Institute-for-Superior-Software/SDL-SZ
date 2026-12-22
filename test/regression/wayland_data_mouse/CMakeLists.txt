@@ -19,4 +19,5 @@ add_sdl_regression_test(wayland_data_mouse
         destroy_window_during_drag
         drop_without_file_portal
         selection_out_of_memory
+        set_selection_out_of_memory
 )
