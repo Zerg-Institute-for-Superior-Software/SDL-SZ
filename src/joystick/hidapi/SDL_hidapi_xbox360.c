@@ -106,6 +106,7 @@ static void FetchXInputCapabilities(SDL_HIDAPI_Device *device)
         const struct libusb_interface_descriptor *intf_desc;
         libusb_ctx->get_active_config_descriptor(dev, &conf_desc);
         if (conf_desc == NULL || conf_desc->bNumInterfaces < device->interface_number) {
+            libusb_ctx->free_config_descriptor(conf_desc);
             SDL_QuitLibUSB();
             return;
         }
@@ -149,6 +150,7 @@ static void FetchXInputCapabilities(SDL_HIDAPI_Device *device)
             SDL_Log("   wRightMotorSpeed: %02x", ctx->capabilities.vibration.wRightMotorSpeed);
 #endif
         }
+        libusb_ctx->free_config_descriptor(conf_desc);
         SDL_QuitLibUSB();
     }
 }

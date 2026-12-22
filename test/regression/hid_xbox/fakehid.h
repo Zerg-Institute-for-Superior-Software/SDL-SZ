@@ -38,4 +38,11 @@ extern void FakeHid_SetFiller(Uint8 filler);
 /* Takes the oldest packet that SDL has written */
 extern bool FakeHid_NextWrite(FakeHidWrite *write);
 
+#ifdef HAVE_LIBUSB
+/* The device also has a libusb handle. Its interface 0 describes the guitar of an Xbox 360. */
+
+/* The number of configuration descriptors that haven't been freed */
+extern int FakeLibUSB_CountConfigDescriptors(void);
+#endif
+
 #endif /* fakehid_h_ */

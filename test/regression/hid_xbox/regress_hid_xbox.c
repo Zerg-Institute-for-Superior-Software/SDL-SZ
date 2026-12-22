@@ -946,6 +946,26 @@ static void bigbutton_unopened_controller(void)
     CHECK(down);
 }
 
+static void xbox360_config_descriptor(void)
+{
+#ifdef HAVE_LIBUSB
+    int i;
+
+    FakeHid_Plug(0x045e, 0x028e, 0xff, 93, 1);
+    InitJoysticks();
+
+    for (i = 0; i < 3; ++i) {
+        SDL_Joystick *joystick = SDL_OpenJoystick(FindJoystick());
+        REQUIRE(joystick != NULL);
+        CHECK_INT(SDL_GetJoystickType(joystick), SDL_JOYSTICK_TYPE_GUITAR);
+        SDL_CloseJoystick(joystick);
+        CHECK_INT(FakeLibUSB_CountConfigDescriptors(), 0);
+    }
+#else
+    SKIP("SDL was built without libusb");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
@@ -969,6 +989,7 @@ static const RegressionCase cases[] = {
     { "gip_metadata_without_hello", gip_metadata_without_hello },
     { "gip_no_hello_after_reset", gip_no_hello_after_reset },
     { "gip_accessory_without_metadata", gip_accessory_without_metadata },
+    { "xbox360_config_descriptor", xbox360_config_descriptor },
     { NULL, NULL }
 };
 

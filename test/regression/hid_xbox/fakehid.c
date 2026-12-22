@@ -12,6 +12,7 @@
 #include "SDL_internal.h"
 
 #include "hidapi/SDL_hidapi_c.h"
+#include "misc/SDL_libusb.h"
 
 #include "fakehid.h"
 
@@ -81,6 +82,74 @@ bool FakeHid_NextWrite(FakeHidWrite *write)
     SDL_UnlockSpinlock(&fake.write_lock);
     return result;
 }
+
+#ifdef HAVE_LIBUSB
+/* libusb only hands out pointers to these, so they can be anything */
+static int fake_libusb_device;
+static int fake_libusb_handle;
+
+static int num_config_descriptors;
+
+int FakeLibUSB_CountConfigDescriptors(void)
+{
+    return num_config_descriptors;
+}
+
+static libusb_device *LIBUSB_CALL FakeLibUSB_get_device(libusb_device_handle *handle)
+{
+    return (libusb_device *)&fake_libusb_device;
+}
+
+static int LIBUSB_CALL FakeLibUSB_get_active_config_descriptor(libusb_device *device, struct libusb_config_descriptor **config)
+{
+    static const Uint8 extra[17] = { 17, 0x21, 0, 1, 6 };
+    static struct libusb_interface_descriptor altsetting;
+    static struct libusb_interface interface;
+
+    altsetting.extra = extra;
+    altsetting.extra_length = sizeof(extra);
+    interface.altsetting = &altsetting;
+    interface.num_altsetting = 1;
+
+    *config = (struct libusb_config_descriptor *)SDL_calloc(1, sizeof(**config));
+    if (!*config) {
+        return LIBUSB_ERROR_NO_MEM;
+    }
+    (*config)->bNumInterfaces = 1;
+    (*config)->interface = &interface;
+    ++num_config_descriptors;
+    return 0;
+}
+
+static void LIBUSB_CALL FakeLibUSB_free_config_descriptor(struct libusb_config_descriptor *config)
+{
+    if (config) {
+        SDL_free(config);
+        --num_config_descriptors;
+    }
+}
+
+static int LIBUSB_CALL FakeLibUSB_control_transfer(libusb_device_handle *handle, uint8_t request_type, uint8_t request, uint16_t value, uint16_t index, unsigned char *data, uint16_t length, unsigned int timeout)
+{
+    return LIBUSB_ERROR_PIPE;
+}
+
+bool SDL_InitLibUSB(SDL_LibUSBContext **ctx)
+{
+    static SDL_LibUSBContext libusb;
+
+    libusb.get_device = FakeLibUSB_get_device;
+    libusb.get_active_config_descriptor = FakeLibUSB_get_active_config_descriptor;
+    libusb.free_config_descriptor = FakeLibUSB_free_config_descriptor;
+    libusb.control_transfer = FakeLibUSB_control_transfer;
+    *ctx = &libusb;
+    return true;
+}
+
+void SDL_QuitLibUSB(void)
+{
+}
+#endif /* HAVE_LIBUSB */
 
 static int Unsupported(void)
 {
@@ -169,6 +238,9 @@ SDL_PropertiesID SDL_hid_get_properties(SDL_hid_device *device)
 {
     if (!device->props) {
         device->props = SDL_CreateProperties();
+#ifdef HAVE_LIBUSB
+        SDL_SetPointerProperty(device->props, SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER, &fake_libusb_handle);
+#endif
     }
     return device->props;
 }
