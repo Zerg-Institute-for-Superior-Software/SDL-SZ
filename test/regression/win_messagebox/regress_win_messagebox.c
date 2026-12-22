@@ -16,6 +16,9 @@
 #include "core/windows/SDL_windows.h"
 
 static FARPROC WINAPI FakeGetProcAddress(HMODULE module, LPCSTR name);
+static INT_PTR WINAPI FakeDialogBoxIndirectParam(HINSTANCE instance, LPCDLGTEMPLATE dialog, HWND parent, DLGPROC proc, LPARAM param);
+#undef DialogBoxIndirectParam
+#define DialogBoxIndirectParam FakeDialogBoxIndirectParam
 #define GetProcAddress FakeGetProcAddress
 #include "video/windows/SDL_windowsmessagebox.c"
 #undef GetProcAddress
@@ -127,8 +130,10 @@ static void SetThreadAwareness(DPI_AWARENESS awareness)
 
 #define NUM_BUTTONS 3
 
-/* Acts as if the user clicked on the second button */
+/* Both act as if the user clicked on the second button */
+static bool have_task_dialog = true;
 static int num_dialogs;
+static int num_old_dialogs;
 static DPI_AWARENESS dialog_awareness;
 static wchar_t dialog_buttons[NUM_BUTTONS][2048];
 
@@ -151,10 +156,21 @@ static HRESULT WINAPI FakeTaskDialogIndirect(const TASKDIALOGCONFIG *config, int
     return S_OK;
 }
 
+static INT_PTR WINAPI FakeDialogBoxIndirectParam(HINSTANCE instance, LPCDLGTEMPLATE dialog, HWND parent, DLGPROC proc, LPARAM param)
+{
+    (void)instance;
+    (void)dialog;
+    (void)parent;
+    (void)proc;
+    (void)param;
+    ++num_old_dialogs;
+    return IDBUTTONINDEX0 + 1;
+}
+
 static FARPROC WINAPI FakeGetProcAddress(HMODULE module, LPCSTR name)
 {
     if (strcmp(name, "TaskDialogIndirect") == 0) {
-        return (FARPROC)(void *)FakeTaskDialogIndirect;
+        return have_task_dialog ? (FARPROC)(void *)FakeTaskDialogIndirect : NULL;
     }
     return GetProcAddress(module, name);
 }
@@ -277,9 +293,37 @@ static void dpi_awareness_restored(void)
     }
 }
 
+static void old_dialog_gdi_objects(void)
+{
+    SDL_MessageBoxData data;
+    DWORD before, after;
+    int i, button;
+
+    /* Like in an application without a manifest for version 6 of the common controls */
+    have_task_dialog = false;
+    InitMessageBox(&data, SDL_MESSAGEBOX_ERROR);
+
+    /* The first one can create things that are kept */
+    CHECK(WIN_ShowMessageBox(&data, &button));
+    CHECK_INT(button, 11);
+    CHECK_INT(num_old_dialogs, 1);
+    CHECK_INT(num_dialogs, 0);
+
+    before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    REQUIRE(before > 0);
+    for (i = 0; i < 50; ++i) {
+        CHECK(WIN_ShowMessageBox(&data, &button));
+    }
+    CHECK_INT(num_old_dialogs, 51);
+    after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    printf("GDI objects: %lu, %lu after 50 more dialogs\n", before, after);
+    CHECK(after < before + 10);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory", out_of_memory },
     { "dpi_awareness_restored", dpi_awareness_restored },
+    { "old_dialog_gdi_objects", old_dialog_gdi_objects },
     { NULL, NULL }
 };
 

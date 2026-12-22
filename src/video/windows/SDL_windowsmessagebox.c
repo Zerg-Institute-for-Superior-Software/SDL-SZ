@@ -701,6 +701,7 @@ static bool WIN_ShowOldMessageBox(const SDL_MessageBoxData *messageboxdata, int 
     WIN_DialogData *dialog;
     int i, x, y;
     HFONT DialogFont;
+    HGDIOBJ OldFont;
     SIZE Size;
     RECT TextSize;
     wchar_t *wmessage;
@@ -782,7 +783,7 @@ static bool WIN_ShowOldMessageBox(const SDL_MessageBoxData *messageboxdata, int 
     }
 
     // Select the font in to our DC
-    SelectObject(FontDC, DialogFont);
+    OldFont = SelectObject(FontDC, DialogFont);
 
     {
         // Get the metrics to try and figure our DLU conversion.
@@ -812,7 +813,9 @@ static bool WIN_ShowOldMessageBox(const SDL_MessageBoxData *messageboxdata, int 
     TextSize.top += TextMargin;
     TextSize.bottom += TextMargin + 2;
 
-    // Done with the DC, and the string
+    // Done with the DC, the font, and the string
+    SelectObject(FontDC, OldFont);
+    DeleteObject(DialogFont);
     DeleteDC(FontDC);
     SDL_free(wmessage);
 
