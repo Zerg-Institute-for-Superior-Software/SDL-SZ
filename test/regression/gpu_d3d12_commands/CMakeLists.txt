@@ -15,4 +15,5 @@ add_sdl_regression_test(gpu_d3d12_commands
         too_many_occlusion_queries
         repeated_occlusion_queries
         occlusion_query_without_buffer
+        vertex_buffers_with_empty_slots
 )

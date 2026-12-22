@@ -127,7 +127,7 @@ static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage sta
 }
 
 /* The pipeline draws triangles to an R8G8B8A8_UNORM texture. */
-static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, const char *vertex_source, const char *fragment_source)
+static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, const char *vertex_source, const char *fragment_source, const SDL_GPUVertexInputState *vertex_input)
 {
     SDL_GPUColorTargetDescription target;
     SDL_GPUGraphicsPipelineCreateInfo info;
@@ -139,6 +139,9 @@ static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, co
     SDL_zero(info);
     info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source);
     info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source);
+    if (vertex_input) {
+        info.vertex_input_state = *vertex_input;
+    }
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     info.target_info.color_target_descriptions = &target;
     info.target_info.num_color_targets = 1;
@@ -656,7 +659,7 @@ static void SetUpQueryTest(QueryTest *test)
     int i;
 
     test->device = CreateDevice();
-    test->pipeline = CreateGraphicsPipeline(test->device, vertex_source, fragment_source);
+    test->pipeline = CreateGraphicsPipeline(test->device, vertex_source, fragment_source, NULL);
     test->target = CreateTexture(test->device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
     test->buffer = CreateBuffer(test->device, SDL_GPU_BUFFERUSAGE_QUERY, sizeof(test->results));
     for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
@@ -780,6 +783,90 @@ static void occlusion_query_without_buffer(void)
     CleanUpQueryTest(&test);
 }
 
+static void vertex_buffers_with_empty_slots(void)
+{
+    static const char vertex_source[] =
+        "struct Vertex { float2 position : TEXCOORD0; float4 color : TEXCOORD1; };\n"
+        "struct Output { float4 color : COLOR; float4 position : SV_Position; };\n"
+        "Output main(Vertex vertex)\n"
+        "{\n"
+        "    Output result;\n"
+        "    result.color = vertex.color;\n"
+        "    result.position = float4(vertex.position, 0.0, 1.0);\n"
+        "    return result;\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main(float4 color : COLOR) : SV_Target0\n"
+        "{\n"
+        "    return color;\n"
+        "}\n";
+    static const float positions[3][2] = { { -1.0f, 1.0f }, { 3.0f, 1.0f }, { -1.0f, -3.0f } };
+    static const Uint8 colors[3][4] = { { 10, 20, 30, 40 }, { 10, 20, 30, 40 }, { 10, 20, 30, 40 } };
+    static const Uint32 slots[][2] = { { 0, 1 }, { 1, 2 }, { 0, 2 }, { 3, 7 } };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 1, 1);
+    SDL_GPUBufferBinding bindings[2];
+    int i;
+
+    SDL_zeroa(bindings);
+    bindings[0].buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, sizeof(positions));
+    UploadToBuffer(device, bindings[0].buffer, positions, sizeof(positions));
+    bindings[1].buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, sizeof(colors));
+    UploadToBuffer(device, bindings[1].buffer, colors, sizeof(colors));
+
+    for (i = 0; i < SDL_arraysize(slots); ++i) {
+        SDL_GPUVertexBufferDescription buffers[8];
+        SDL_GPUVertexAttribute attributes[2];
+        SDL_GPUVertexInputState vertex_input;
+        SDL_GPUGraphicsPipeline *pipeline;
+        SDL_GPUColorTargetInfo target_info;
+        SDL_GPUCommandBuffer *commands;
+        SDL_GPURenderPass *pass;
+        Uint8 color[4];
+
+        SDL_zeroa(buffers);
+        buffers[0].slot = slots[i][0];
+        buffers[0].pitch = sizeof(positions[0]);
+        buffers[1].slot = slots[i][1];
+        buffers[1].pitch = sizeof(colors[0]);
+        SDL_zeroa(attributes);
+        attributes[0].location = 0;
+        attributes[0].buffer_slot = slots[i][0];
+        attributes[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+        attributes[1].location = 1;
+        attributes[1].buffer_slot = slots[i][1];
+        attributes[1].format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM;
+        SDL_zero(vertex_input);
+        vertex_input.vertex_buffer_descriptions = buffers;
+        vertex_input.num_vertex_buffers = 2;
+        vertex_input.vertex_attributes = attributes;
+        vertex_input.num_vertex_attributes = 2;
+        pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, &vertex_input);
+
+        SDL_zero(target_info);
+        target_info.texture = target;
+        target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+        target_info.store_op = SDL_GPU_STOREOP_STORE;
+        commands = AcquireCommandBuffer(device);
+        pass = SDL_BeginGPURenderPass(commands, &target_info, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+        SDL_BindGPUVertexBuffers(pass, slots[i][0], &bindings[0], 1);
+        SDL_BindGPUVertexBuffers(pass, slots[i][1], &bindings[1], 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+        ReadTexture(device, target, 0, 1, color, sizeof(color));
+        CHECK(SDL_memcmp(color, colors[0], sizeof(color)) == 0);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    }
+
+    SDL_ReleaseGPUBuffer(device, bindings[0].buffer);
+    SDL_ReleaseGPUBuffer(device, bindings[1].buffer);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -791,6 +878,7 @@ static const RegressionCase cases[] = {
     { "too_many_occlusion_queries", too_many_occlusion_queries },
     { "repeated_occlusion_queries", repeated_occlusion_queries },
     { "occlusion_query_without_buffer", occlusion_query_without_buffer },
+    { "vertex_buffers_with_empty_slots", vertex_buffers_with_empty_slots },
     { NULL, NULL }
 };
 

@@ -5457,6 +5457,12 @@ static void D3D12_INTERNAL_BindGraphicsResources(
 
     if (commandBuffer->needVertexBufferBind) {
         for (Uint32 i = 0; i < commandBuffer->vertexBufferCount; i += 1) {
+            // The client can leave out slots that the pipeline doesn't use
+            if (commandBuffer->vertexBuffers[i] == NULL) {
+                SDL_zero(vertexBufferViews[i]);
+                continue;
+            }
+
             vertexBufferViews[i].BufferLocation = commandBuffer->vertexBuffers[i]->virtualAddress + commandBuffer->vertexBufferOffsets[i];
             vertexBufferViews[i].SizeInBytes = commandBuffer->vertexBuffers[i]->size - commandBuffer->vertexBufferOffsets[i];
             vertexBufferViews[i].StrideInBytes = graphicsPipeline->vertexStrides[i];
