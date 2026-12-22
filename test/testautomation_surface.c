@@ -2876,6 +2876,57 @@ static int SDLCALL surface_testConvertYUVClampWide(void *arg)
 }
 
 /**
+ * Tests that converting an empty block of YUV pixels to RGB doesn't write anything
+ */
+static int SDLCALL surface_testConvertYUVEmpty(void *arg)
+{
+    const struct {
+        SDL_PixelFormat format;
+        int w, h;
+    } tests[] = {
+        /* Images with a width of 32 are converted by the SIMD code */
+        { SDL_PIXELFORMAT_IYUV, 16, 0 },
+        { SDL_PIXELFORMAT_IYUV, 32, 0 },
+        { SDL_PIXELFORMAT_IYUV, 0, 2 },
+        { SDL_PIXELFORMAT_IYUV, 0, 0 },
+        { SDL_PIXELFORMAT_NV12, 0, 2 },
+        { SDL_PIXELFORMAT_NV12, 16, 0 },
+        { SDL_PIXELFORMAT_NV12, 32, 0 },
+        { SDL_PIXELFORMAT_YUY2, 0, 2 },
+        { SDL_PIXELFORMAT_YUY2, 16, 0 },
+        { SDL_PIXELFORMAT_YUY2, 32, 0 },
+        { SDL_PIXELFORMAT_I444, 0, 2 },
+        { SDL_PIXELFORMAT_I444, 32, 0 },
+    };
+    /* The second format is converted with a temporary image */
+    const SDL_PixelFormat dst_formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB4444 };
+    static Uint8 src[64 * 6];
+    static Uint8 dst[128 * 2];
+    int i, j;
+    size_t k;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        for (j = 0; j < SDL_arraysize(dst_formats); ++j) {
+            int changed = 0;
+            bool converted;
+
+            SDL_memset(src, 0x80, sizeof(src));
+            SDL_memset(dst, 0x5A, sizeof(dst));
+            converted = SDL_ConvertPixels(tests[i].w, tests[i].h, tests[i].format, src, 64, dst_formats[j], dst, 128);
+            for (k = 0; k < sizeof(dst); ++k) {
+                if (dst[k] != 0x5A) {
+                    ++changed;
+                }
+            }
+            SDLTest_AssertCheck(converted && changed == 0, "Convert %dx%d pixels from %s to %s, expected: true and 0 changed bytes, got: %s and %d changed bytes",
+                                tests[i].w, tests[i].h, SDL_GetPixelFormatName(tests[i].format), SDL_GetPixelFormatName(dst_formats[j]), converted ? "true" : "false", changed);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -6596,6 +6647,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertYUVClampWide = {
     surface_testConvertYUVClampWide, "surface_testConvertYUVClampWide", "Tests converting wide YUV images with colors outside of the RGB range.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertYUVEmpty = {
+    surface_testConvertYUVEmpty, "surface_testConvertYUVEmpty", "Tests converting blocks of YUV pixels without a width or height.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -6807,6 +6862,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestCreateYUVHuge,
     &surfaceTestConvertYUVClamp,
     &surfaceTestConvertYUVClampWide,
+    &surfaceTestConvertYUVEmpty,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,

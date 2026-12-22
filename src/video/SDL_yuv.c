@@ -769,6 +769,11 @@ bool SDL_ConvertPixels_YUV_to_RGB(int width, int height,
         return false;
     }
 
+    // The conversion functions need at least one pixel
+    if (width <= 0 || height <= 0) {
+        return true;
+    }
+
     if (src_format == SDL_PIXELFORMAT_P010) {
         tmp_format = SDL_PIXELFORMAT_XBGR2101010;
     } else if (src_format == SDL_PIXELFORMAT_I0FL || src_format == SDL_PIXELFORMAT_I4FL) {
