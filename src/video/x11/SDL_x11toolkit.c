@@ -1411,6 +1411,10 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
                 XRROutputInfo *out_info;
 
                 out_info = X11_XRRGetOutputInfo(display, screen_res, default_out);
+                if (!out_info) {
+                    goto FIRSTOUTPUTXRANDR;
+                }
+
                 if (out_info->connection != RR_Connected) {
                     X11_XRRFreeOutputInfo(out_info);
                     goto FIRSTOUTPUTXRANDR;

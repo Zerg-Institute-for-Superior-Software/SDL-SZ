@@ -1348,7 +1348,7 @@ static void CheckBoxOnMonitor(void)
     CHECK_INT(box_rect.y, monitor.y + (monitor.h - box_rect.h) / 3);
 }
 
-static void centered_on_primary_monitor(void)
+static void NeedMonitor(void)
 {
     NeedXServer();
     if (!SDL_X11_HAVE_XRANDR) {
@@ -1357,6 +1357,11 @@ static void centered_on_primary_monitor(void)
     real_XRRGetCrtcInfo = X11_XRRGetCrtcInfo;
     X11_XRRGetCrtcInfo = MovedCrtcInfo;
     X11_XRRGetOutputPrimary = FirstOutputIsPrimary;
+}
+
+static void centered_on_primary_monitor(void)
+{
+    NeedMonitor();
 
     have_primary_output = true;
     CheckBoxOnMonitor();
@@ -1375,7 +1380,21 @@ static void centered_on_primary_monitor(void)
     CheckBoxOnMonitor();
 }
 
+/* Xlib can fail to get the information about the primary output, like it can for any other output. */
+static void no_primary_monitor_info(void)
+{
+    NeedMonitor();
+    have_primary_output = true;
+    X11_XRRGetOutputInfo = NoOutputInfo;
+    CheckBoxOnMonitor();
+}
+
 #else
+
+static void no_primary_monitor_info(void)
+{
+    SKIP("SDL was built without XRandR");
+}
 
 static void centered_on_primary_monitor(void)
 {
@@ -1466,6 +1485,7 @@ static const RegressionCase cases[] = {
     { "frees_preferred_locales", frees_preferred_locales },
     { "centered_on_parent", centered_on_parent },
     { "centered_on_primary_monitor", centered_on_primary_monitor },
+    { "no_primary_monitor_info", no_primary_monitor_info },
     { "repaint_without_shared_pixmaps", repaint_without_shared_pixmaps },
     { NULL, NULL }
 };
