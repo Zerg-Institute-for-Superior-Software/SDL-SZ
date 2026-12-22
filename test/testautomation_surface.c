@@ -3087,6 +3087,59 @@ static int SDLCALL surface_testConvertPackedYUVOddWidth(void *arg)
 }
 
 /**
+ * Tests that unsupported conversions between YUV formats with 8 and 16 bits fail
+ */
+static int SDLCALL surface_testConvertYUVUnsupported(void *arg)
+{
+    const struct {
+        SDL_PixelFormat format;
+        bool supported; /* Can be converted from and to the packed formats */
+    } planar_formats[] = {
+        { SDL_PIXELFORMAT_IYUV, true },
+        { SDL_PIXELFORMAT_YV12, true },
+        { SDL_PIXELFORMAT_NV12, true },
+        { SDL_PIXELFORMAT_NV21, true },
+        { SDL_PIXELFORMAT_P010, false },
+        { SDL_PIXELFORMAT_I0FL, false },
+        { SDL_PIXELFORMAT_I4FL, false },
+    };
+    const SDL_PixelFormat packed_formats[] = { SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU };
+    /* The colorspace of a conversion between YUV formats has to be the same */
+    const SDL_Colorspace colorspace = SDL_COLORSPACE_BT2020_FULL;
+    Uint8 src[128];
+    Uint8 dst[128];
+    int i, j, k;
+    size_t n;
+
+    SDL_memset(src, 0x80, sizeof(src));
+    for (i = 0; i < SDL_arraysize(planar_formats); ++i) {
+        for (j = 0; j < SDL_arraysize(packed_formats); ++j) {
+            for (k = 0; k < 2; ++k) {
+                const SDL_PixelFormat src_format = (k == 0) ? planar_formats[i].format : packed_formats[j];
+                const SDL_PixelFormat dst_format = (k == 0) ? packed_formats[j] : planar_formats[i].format;
+                int changed = 0;
+                bool converted;
+
+                SDL_memset(dst, 0x5A, sizeof(dst));
+                SDL_ClearError();
+                converted = SDL_ConvertPixelsAndColorspace(4, 4, src_format, colorspace, 0, src, 8, dst_format, colorspace, 0, dst, 8);
+                SDLTest_AssertCheck(converted == planar_formats[i].supported, "Convert from %s to %s, expected: %s, got: %s, %s",
+                                    SDL_GetPixelFormatName(src_format), SDL_GetPixelFormatName(dst_format), planar_formats[i].supported ? "true" : "false", converted ? "true" : "false", SDL_GetError());
+                for (n = 0; n < sizeof(dst); ++n) {
+                    changed += (dst[n] != 0x5A);
+                }
+                SDLTest_AssertCheck((changed > 0) == planar_formats[i].supported, "Changed bytes, expected: %s0, got: %d", planar_formats[i].supported ? "more than " : "", changed);
+                if (!planar_formats[i].supported) {
+                    SDLTest_AssertCheck(*SDL_GetError() != '\0', "There should be an error message");
+                }
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -6819,6 +6872,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertPackedYUVOddWidth = {
     surface_testConvertPackedYUVOddWidth, "surface_testConvertPackedYUVOddWidth", "Tests converting packed YUV pixels with an odd width to planar formats.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertYUVUnsupported = {
+    surface_testConvertYUVUnsupported, "surface_testConvertYUVUnsupported", "Tests converting between YUV formats with 8 and 16 bits.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -7033,6 +7090,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertYUVEmpty,
     &surfaceTestConvertYUVOddPitch,
     &surfaceTestConvertPackedYUVOddWidth,
+    &surfaceTestConvertYUVUnsupported,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
