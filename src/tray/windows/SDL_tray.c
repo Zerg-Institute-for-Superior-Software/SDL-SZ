@@ -743,7 +743,7 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
     } else {
         UINT mf = MF_STRING | MF_BYPOSITION;
         if (flags & SDL_TRAYENTRY_SUBMENU) {
-            mf = MF_POPUP;
+            mf |= MF_POPUP;
         }
 
         if (flags & SDL_TRAYENTRY_DISABLED) {

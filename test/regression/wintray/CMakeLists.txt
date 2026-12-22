@@ -3,5 +3,6 @@ if(WIN32)
         SOURCES regress_wintray.c
         CASES
             entry_enabled
+            submenu_position
     )
 endif()

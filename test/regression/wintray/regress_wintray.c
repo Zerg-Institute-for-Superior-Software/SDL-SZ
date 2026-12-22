@@ -83,8 +83,77 @@ static void entry_enabled(void)
     destroy_tray(tray);
 }
 
+/* Compares the labels in the menu that Windows shows, and in the list from SDL */
+static void check_order(SDL_TrayMenu *menu, const char *expected)
+{
+    char shown[256] = "";
+    char listed[256] = "";
+    const SDL_TrayEntry **entries;
+    int count = 0;
+    int i;
+
+    for (i = 0; i < GetMenuItemCount(menu->hMenu); ++i) {
+        char label[32] = "";
+        GetMenuStringA(menu->hMenu, (UINT)i, label, sizeof(label), MF_BYPOSITION);
+        SDL_strlcat(shown, label, sizeof(shown));
+        SDL_strlcat(shown, " ", sizeof(shown));
+    }
+
+    entries = SDL_GetTrayEntries(menu, &count);
+    for (i = 0; i < count; ++i) {
+        SDL_strlcat(listed, SDL_GetTrayEntryLabel((SDL_TrayEntry *)entries[i]), sizeof(listed));
+        SDL_strlcat(listed, " ", sizeof(listed));
+    }
+
+    CHECK(SDL_strcmp(shown, expected) == 0);
+    CHECK(SDL_strcmp(listed, expected) == 0);
+    if (SDL_strcmp(shown, expected) != 0 || SDL_strcmp(listed, expected) != 0) {
+        printf("expected '%s', Windows shows '%s', SDL lists '%s'\n", expected, shown, listed);
+    }
+}
+
+static void submenu_position(void)
+{
+    static const struct
+    {
+        int pos;
+        const char *order;
+    } tests[] = {
+        { 0, "New A B C " },
+        { 1, "A New B C " },
+        { 2, "A B New C " },
+        { 3, "A B C New " },
+        { -1, "A B C New " }
+    };
+    static const SDL_TrayEntryFlags types[] = { SDL_TRAYENTRY_BUTTON, SDL_TRAYENTRY_SUBMENU, SDL_TRAYENTRY_SUBMENU | SDL_TRAYENTRY_DISABLED };
+    SDL_Tray *tray = create_tray();
+    int i, j;
+
+    for (j = 0; j < (int)SDL_arraysize(types); ++j) {
+        for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+            SDL_TrayEntry *parent = SDL_InsertTrayEntryAt(SDL_GetTrayMenu(tray), -1, "Parent", SDL_TRAYENTRY_SUBMENU);
+            SDL_TrayMenu *menu = SDL_CreateTraySubmenu(parent);
+            SDL_TrayEntry *entry;
+
+            REQUIRE(menu != NULL);
+            SDL_InsertTrayEntryAt(menu, -1, "A", SDL_TRAYENTRY_BUTTON);
+            SDL_InsertTrayEntryAt(menu, -1, "B", SDL_TRAYENTRY_BUTTON);
+            SDL_InsertTrayEntryAt(menu, -1, "C", SDL_TRAYENTRY_BUTTON);
+            entry = SDL_InsertTrayEntryAt(menu, tests[i].pos, "New", types[j]);
+            REQUIRE(entry != NULL);
+            check_order(menu, tests[i].order);
+            CHECK_INT(SDL_GetTrayEntryEnabled(entry), !(types[j] & SDL_TRAYENTRY_DISABLED));
+
+            SDL_RemoveTrayEntry(entry);
+            check_order(menu, "A B C ");
+        }
+    }
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
+    { "submenu_position", submenu_position },
     { NULL, NULL }
 };
 
