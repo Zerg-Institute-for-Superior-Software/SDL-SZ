@@ -425,6 +425,42 @@ static void flip_of_destroyed_window(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void vt_switch_with_plain_window(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *plain, *window;
+        SDL_GLContext context;
+
+        /* If nothing is drawn with GBM, the card stays free, for example for a Vulkan driver. */
+        Init((SwapMethod)method);
+        plain = CreateWindow(0);
+        FakeKMS_LeaveVT();
+        FakeKMS_EnterVT();
+        CHECK_INT(fakekms.num_gbm_surfaces, 0);
+        CHECK(!FakeKMS_IsMaster());
+
+        /* An OpenGL window next to it gets its surface back. */
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CHECK(ShowFrame(window, 0));
+        FakeKMS_LeaveVT();
+        CHECK_INT(fakekms.num_gbm_surfaces, 0);
+        FakeKMS_EnterVT();
+        CHECK_INT(fakekms.num_gbm_surfaces, 1);
+        CHECK(FakeKMS_IsMaster());
+        CHECK(ShowFrame(window, 0));
+        CHECK(ShowFrame(window, 0));
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        SDL_DestroyWindow(plain);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -432,6 +468,7 @@ int main(int argc, char *argv[])
         { "large_cursor", large_cursor },
         { "windows_on_two_displays", windows_on_two_displays },
         { "flip_of_destroyed_window", flip_of_destroyed_window },
+        { "vt_switch_with_plain_window", vt_switch_with_plain_window },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

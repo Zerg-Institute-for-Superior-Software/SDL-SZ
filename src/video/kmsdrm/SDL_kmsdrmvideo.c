@@ -1951,15 +1951,21 @@ bool KMSDRM_UpdateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
 }
 
 #ifdef SDL_INPUT_LINUXEV
+/* Without GBM we don't show anything and we aren't DRM master,
+   so there's nothing to do when the VT is switched. */
 static void KMSDRM_ReleaseVT(void *userdata)
 {
     SDL_VideoDevice *_this = (SDL_VideoDevice *)userdata;
     SDL_VideoData *viddata = _this->internal;
     int i;
 
+    if (!viddata->gbm_init) {
+        return;
+    }
+
     for (i = 0; i < viddata->num_windows; i++) {
         SDL_Window *window = viddata->windows[i];
-        if (!(window->flags & SDL_WINDOW_VULKAN)) {
+        if (window->internal->uses_gbm) {
             KMSDRM_DestroySurfaces(_this, window);
         }
     }
@@ -1972,10 +1978,14 @@ static void KMSDRM_AcquireVT(void *userdata)
     SDL_VideoData *viddata = _this->internal;
     int i;
 
+    if (!viddata->gbm_init) {
+        return;
+    }
+
     KMSDRM_drmSetMaster(viddata->drm_fd);
     for (i = 0; i < viddata->num_windows; i++) {
         SDL_Window *window = viddata->windows[i];
-        if (!(window->flags & SDL_WINDOW_VULKAN)) {
+        if (window->internal->uses_gbm) {
             KMSDRM_CreateSurfaces(_this, window);
         }
     }

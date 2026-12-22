@@ -12,6 +12,7 @@ add_sdl_regression_test(kmsdrm
         large_cursor
         windows_on_two_displays
         flip_of_destroyed_window
+        vt_switch_with_plain_window
 )
 
 # Don't show warnings about the headers of the libraries.
