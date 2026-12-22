@@ -8366,6 +8366,128 @@ static int SDLCALL surface_testRotateProperty(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Returns the value of a pixel with 1 to 4 bytes
+ */
+static Uint32 GetPixelValue(SDL_Surface *surface, int x, int y)
+{
+    const int bpp = SDL_BYTESPERPIXEL(surface->format);
+    const Uint8 *pixel = (const Uint8 *)surface->pixels + y * surface->pitch + x * bpp;
+    Uint32 value = 0;
+
+    SDL_memcpy((Uint8 *)&value + ((SDL_BYTEORDER == SDL_BIG_ENDIAN) ? 4 - bpp : 0), pixel, bpp);
+    return value;
+}
+
+/**
+ * Tests that a colorkey still works after a rotation, and that the background has its color
+ */
+static int SDLCALL surface_testRotateColorkey(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_BGRX8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_BGR24,
+        SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XRGB4444, SDL_PIXELFORMAT_ARGB4444,
+        SDL_PIXELFORMAT_RGBA5551, SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_ARGB2101010, SDL_PIXELFORMAT_RGB332,
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_INDEX8 /* These two have always worked */
+    };
+    const float angles[] = { 0.0f, 90.0f, 180.0f, 270.0f, 45.0f, -30.0f };
+    const SDL_Color colors[] = { { 0xff, 0x00, 0xff, 0xff }, { 0x00, 0xff, 0x00, 0xff } };
+    const SDL_Rect hole = { 4, 2, 8, 6 }; /* This is in the center */
+    const Uint32 background = 0xffff00;
+    SDL_Surface *surface, *rotated, *dst;
+    SDL_Palette *palette;
+    Uint32 key, color, rotated_key;
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        surface = SDL_CreateSurface(16, 10, formats[i]);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(%s)", name);
+        if (!surface) {
+            continue;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            palette = SDL_CreateSurfacePalette(surface);
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+        }
+        key = SDL_MapSurfaceRGB(surface, colors[0].r, colors[0].g, colors[0].b);
+        color = SDL_MapSurfaceRGB(surface, colors[1].r, colors[1].g, colors[1].b);
+        CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, color));
+        CHECK_FUNC(SDL_FillSurfaceRect, (surface, &hole, key));
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, key));
+        CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, SDL_BLENDMODE_NONE));
+        /* Blits between different colorspaces don't support a colorkey, and 10-bit formats have another one by default */
+        CHECK_FUNC(SDL_SetSurfaceColorspace, (surface, SDL_COLORSPACE_SRGB));
+
+        for (j = 0; j < SDL_arraysize(angles); ++j) {
+            const bool right_angle = (SDL_fmodf(angles[j], 90.0f) == 0.0f);
+            /* 32-bit formats with alpha are smoothed, all others have just the two original colors */
+            const bool smooth = (formats[i] == SDL_PIXELFORMAT_ARGB8888 && !right_angle);
+            int num_key = 0, num_color = 0, wrong = 0;
+
+            rotated = SDL_RotateSurface(surface, angles[j]);
+            SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface(%s, %g)", name, angles[j]);
+            if (!rotated) {
+                continue;
+            }
+            rotated_key = 0;
+            CHECK_FUNC(SDL_GetSurfaceColorKey, (rotated, &rotated_key));
+            SDLTest_AssertCheck(rotated->format == formats[i] && rotated_key == key, "Format and colorkey, expected: %s 0x%" SDL_PRIx32 ", got: %s 0x%" SDL_PRIx32,
+                                name, key, SDL_GetPixelFormatName(rotated->format), rotated_key);
+            SDLTest_AssertCheck(SDL_GetSurfacePalette(rotated) == SDL_GetSurfacePalette(surface), "The palette has to stay the same");
+
+            for (y = 0; y < rotated->h; ++y) {
+                for (x = 0; x < rotated->w; ++x) {
+                    const Uint32 value = GetPixelValue(rotated, x, y);
+                    if (value == key) {
+                        ++num_key;
+                    } else if (value == color) {
+                        ++num_color;
+                    }
+                }
+            }
+            if (right_angle) {
+                SDLTest_AssertCheck(num_key == hole.w * hole.h && num_color == 16 * 10 - hole.w * hole.h,
+                                    "Pixels with the colorkey and the other color, expected: %d and %d, got: %d and %d",
+                                    hole.w * hole.h, 16 * 10 - hole.w * hole.h, num_key, num_color);
+            } else {
+                SDLTest_AssertCheck(GetPixelValue(rotated, 0, 0) == key && GetPixelValue(rotated, rotated->w - 1, rotated->h - 1) == key,
+                                    "Background, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32 " and 0x%" SDL_PRIx32, key,
+                                    GetPixelValue(rotated, 0, 0), GetPixelValue(rotated, rotated->w - 1, rotated->h - 1));
+                SDLTest_AssertCheck(GetPixelValue(rotated, rotated->w / 2, rotated->h / 2) == key, "Center, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32,
+                                    key, GetPixelValue(rotated, rotated->w / 2, rotated->h / 2));
+                SDLTest_AssertCheck(num_color > 0, "Pixels with the other color, expected: > 0, got: %d", num_color);
+                if (!smooth) {
+                    SDLTest_AssertCheck(num_key + num_color == rotated->w * rotated->h, "Pixels with one of the two colors, expected: %d, got: %d",
+                                        rotated->w * rotated->h, num_key + num_color);
+                }
+            }
+
+            /* Nothing is drawn where the colorkey is */
+            dst = SDL_CreateSurface(rotated->w, rotated->h, SDL_PIXELFORMAT_XRGB8888);
+            SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+            if (dst) {
+                CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+                CHECK_FUNC(SDL_BlitSurface, (rotated, NULL, dst, NULL));
+                for (y = 0; y < dst->h; ++y) {
+                    for (x = 0; x < dst->w; ++x) {
+                        if ((GetPixelValue(rotated, x, y) == key) != ((GetPixelValue(dst, x, y) & 0xffffff) == background)) {
+                            ++wrong;
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0, "Blit %s rotated by %g degrees, wrong pixels, expected: 0, got: %d", name, angles[j], wrong);
+                SDL_DestroySurface(dst);
+            }
+            SDL_DestroySurface(rotated);
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -8875,6 +8997,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateProperty = {
     surface_testRotateProperty, "surface_testRotateProperty", "Test the rotation property of rotated surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateColorkey = {
+    surface_testRotateColorkey, "surface_testRotateColorkey", "Test rotating surfaces with a colorkey.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -8985,6 +9111,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestScaleHugeSize,
     &surfaceTestRotateNULLPixels,
     &surfaceTestRotateProperty,
+    &surfaceTestRotateColorkey,
     &surfaceTest16BitTo32Bit,
     NULL
 };

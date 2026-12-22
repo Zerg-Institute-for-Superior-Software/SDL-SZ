@@ -2378,6 +2378,67 @@ SDL_Surface *SDL_ConvertSurfaceAndColorspace(SDL_Surface *surface, SDL_PixelForm
     return SDL_ConvertSurfaceRectAndColorspace(surface, NULL, format, palette, colorspace, props);
 }
 
+// Rotates the pixel values, so that the ones with the colorkey stay the same and no other pixel gets this value
+static SDL_Surface *SDL_RotateSurfaceWithColorKey(SDL_Surface *surface, float angle, const SDL_Rect *rect_dest, double cangle, double sangle, const SDL_FPoint *center)
+{
+    const int bpp = SDL_BYTESPERPIXEL(surface->format);
+    const int offset = (SDL_BYTEORDER == SDL_BIG_ENDIAN) ? (int)sizeof(Uint32) - bpp : 0;
+    SDL_Surface *values;
+    SDL_Surface *rotated_values;
+    SDL_Surface *rotated;
+
+    // Put the values into pixels with 32 bits, they aren't used as colors
+    values = SDL_CreateSurfaceZeroed(surface->w, surface->h, SDL_PIXELFORMAT_ARGB8888);
+    if (!values) {
+        return NULL;
+    }
+    if (!SDL_LockSurface(surface)) {
+        SDL_DestroySurface(values);
+        return NULL;
+    }
+    for (int y = 0; y < surface->h; ++y) {
+        const Uint8 *src = (const Uint8 *)surface->pixels + (size_t)y * surface->pitch;
+        Uint8 *dst = (Uint8 *)values->pixels + (size_t)y * values->pitch + offset;
+        for (int x = 0; x < surface->w; ++x) {
+            SDL_memcpy(dst, src, bpp);
+            src += bpp;
+            dst += sizeof(Uint32);
+        }
+    }
+    SDL_UnlockSurface(surface);
+
+    SDL_SetSurfaceColorKey(values, true, surface->map.info.colorkey);
+    rotated_values = SDLgfx_rotateSurface(values, angle, 0, 0, 0, rect_dest, cangle, sangle, center);
+    SDL_DestroySurface(values);
+    if (!rotated_values) {
+        return NULL;
+    }
+
+    rotated = SDL_CreateSurfaceUninitialized(rotated_values->w, rotated_values->h, surface->format);
+    if (rotated) {
+        SDL_BlendMode blend_mode = SDL_BLENDMODE_NONE;
+
+        for (int y = 0; y < rotated->h; ++y) {
+            const Uint8 *src = (const Uint8 *)rotated_values->pixels + (size_t)y * rotated_values->pitch + offset;
+            Uint8 *dst = (Uint8 *)rotated->pixels + (size_t)y * rotated->pitch;
+            for (int x = 0; x < rotated->w; ++x) {
+                SDL_memcpy(dst, src, bpp);
+                src += sizeof(Uint32);
+                dst += bpp;
+            }
+        }
+
+        SDL_GetSurfaceBlendMode(surface, &blend_mode);
+        SDL_SetSurfaceBlendMode(rotated, blend_mode);
+        SDL_SetSurfacePalette(rotated, surface->palette);
+        SDL_SetSurfaceColorspace(rotated, surface->colorspace);
+        SDL_SetSurfaceColorKey(rotated, true, surface->map.info.colorkey);
+        SDL_CopyColorPropertiesToSurface(surface->props, rotated);
+    }
+    SDL_DestroySurface(rotated_values);
+    return rotated;
+}
+
 SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
 {
     SDL_Surface *rotated = NULL;
@@ -2407,6 +2468,9 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
                (surface->format == SDL_PIXELFORMAT_INDEX8 && SDL_SurfaceHasColorKey(surface))) {
         // This function requires a 32-bit surface or 8-bit surface with a colorkey
         rotated = SDLgfx_rotateSurface(surface, angle, 1, 0, 0, &rect_dest, cangle, sangle, &center);
+    } else if (SDL_SurfaceHasColorKey(surface) && !SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
+               SDL_BYTESPERPIXEL(surface->format) >= 1 && SDL_BYTESPERPIXEL(surface->format) <= 4) {
+        rotated = SDL_RotateSurfaceWithColorKey(surface, angle, &rect_dest, cangle, sangle, &center);
     } else {
         SDL_Surface *convert = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
         if (convert) {
