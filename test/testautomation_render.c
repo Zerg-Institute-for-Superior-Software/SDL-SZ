@@ -5031,6 +5031,94 @@ static int SDLCALL render_testRotatedBlendModeMul(void *arg)
 }
 
 /**
+ * Tests that the render scale is applied to the whole position of flipped and rotated textures, not only to the integer part
+ */
+static int SDLCALL render_testRotatedScaledPosition(void *arg)
+{
+    static const struct
+    {
+        float scale_x, scale_y;
+        float x, y;             /* added to the position */
+        int shift_x, shift_y;   /* the resulting pixels */
+    } positions[] = {
+        { 2.0f, 2.0f, 0.5f, 0.5f, 1, 1 },
+        { 4.0f, 4.0f, 0.75f, 0.25f, 3, 1 },
+        { 4.0f, 2.0f, 0.25f, 1.5f, 1, 3 },
+        { 1.0f, 1.0f, 0.5f, 0.5f, 0, 0 }
+    };
+    static const struct
+    {
+        double angle;
+        SDL_FlipMode flip;
+    } copies[] = {
+        { 0.0, SDL_FLIP_HORIZONTAL }, { 90.0, SDL_FLIP_NONE }, { 180.0, SDL_FLIP_NONE }, { 45.0, SDL_FLIP_NONE }, { -30.0, SDL_FLIP_VERTICAL }
+    };
+    static const SDL_BlendMode blend_modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    int i, j, k, m, x, y;
+    SDL_Surface *surface;
+    SDL_Surface *expected = NULL;
+    SDL_Texture *texture;
+    SDL_Renderer *software = createFormatRenderer(SDL_PIXELFORMAT_XRGB8888, 96, 96, &surface);
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = createPixelTexture(software, SDL_PIXELFORMAT_ARGB8888, 200, 100, 50, 255);
+
+    for (i = 0; i < SDL_arraysize(positions); ++i) {
+        for (j = 0; j < SDL_arraysize(copies); ++j) {
+            for (k = 0; k < SDL_arraysize(blend_modes); ++k) {
+                int num_drawn = 0, num_wrong = 0;
+
+                CHECK_FUNC(SDL_SetTextureBlendMode, (texture, blend_modes[k]))
+                for (m = 0; m < 2; ++m) {
+                    const SDL_FRect dst = { 6.0f + m * positions[i].x, 8.0f + m * positions[i].y, 8.0f, 6.0f };
+
+                    CHECK_FUNC(SDL_SetRenderScale, (software, 1.0f, 1.0f))
+                    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+                    CHECK_FUNC(SDL_RenderClear, (software))
+                    CHECK_FUNC(SDL_SetRenderScale, (software, positions[i].scale_x, positions[i].scale_y))
+                    CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &dst, copies[j].angle, NULL, copies[j].flip))
+                    CHECK_FUNC(SDL_FlushRenderer, (software))
+                    if (m == 0) {
+                        expected = SDL_DuplicateSurface(surface);
+                        SDLTest_AssertCheck(expected != NULL, "Validate result from SDL_DuplicateSurface()");
+                        if (!expected) {
+                            return TEST_ABORTED;
+                        }
+                    }
+                }
+
+                for (y = positions[i].shift_y; y < surface->h; ++y) {
+                    for (x = positions[i].shift_x; x < surface->w; ++x) {
+                        Uint8 r = 0, g = 0, b = 0, expected_r = 0, expected_g = 0, expected_b = 0;
+                        CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &r, &g, &b, NULL))
+                        CHECK_FUNC(SDL_ReadSurfacePixel, (expected, x - positions[i].shift_x, y - positions[i].shift_y, &expected_r, &expected_g, &expected_b, NULL))
+                        if (expected_r) {
+                            ++num_drawn;
+                        }
+                        if (r != expected_r || g != expected_g || b != expected_b) {
+                            ++num_wrong;
+                        }
+                    }
+                }
+                SDL_DestroySurface(expected);
+                expected = NULL;
+                SDLTest_AssertCheck(num_drawn > 0 && num_wrong == 0, "Validate that a position of +%g,+%g with a render scale of %gx%g moves the texture by %d,%d pixels, rotated by %g degrees, flip %d, blend mode %d, expected: 0 different pixels, got: %d of %d",
+                                    positions[i].x, positions[i].y, positions[i].scale_x, positions[i].scale_y, positions[i].shift_x, positions[i].shift_y,
+                                    copies[j].angle, copies[j].flip, (int)blend_modes[k], num_wrong, num_drawn);
+            }
+        }
+    }
+
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Draw something with all blend modes on 16-bit formats, and check the color and alpha of the pixel at 16,16
  */
 static int checkBlendingOn16BitFormats(bool (SDLCALL *draw)(SDL_Renderer *target), const char *what)
@@ -6003,6 +6091,10 @@ static const SDLTest_TestCaseReference renderTestRotatedBlendModeMul = {
     render_testRotatedBlendModeMul, "render_testRotatedBlendModeMul", "Tests rotated and flipped textures with SDL_BLENDMODE_MUL", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestRotatedScaledPosition = {
+    render_testRotatedScaledPosition, "render_testRotatedScaledPosition", "Tests the position of flipped and rotated textures with a render scale", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestBlend16BitFormats = {
     render_testBlend16BitFormats, "render_testBlend16BitFormats", "Tests rectangles and points with blend modes on 16-bit formats", TEST_ENABLED
 };
@@ -6096,6 +6188,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestRotatedBlendModeNoneEdges,
     &renderTestRotatedBlendModeNoneScaled,
     &renderTestRotatedBlendModeMul,
+    &renderTestRotatedScaledPosition,
     &renderTestBlend16BitFormats,
     &renderTestBlendLines16BitFormats,
     &renderTestBlendTrianglesLowAlphaFormats,

@@ -352,6 +352,7 @@ typedef struct CopyExData
 {
     SDL_Rect srcrect;
     SDL_Rect dstrect;
+    SDL_FPoint fraction; // The part of the position that's lost in dstrect, it can be whole pixels once it's scaled
     double angle;
     SDL_FPoint center;
     SDL_FlipMode flip;
@@ -379,6 +380,8 @@ static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_T
     verts->dstrect.y = (int)dstrect->y;
     verts->dstrect.w = (int)dstrect->w;
     verts->dstrect.h = (int)dstrect->h;
+    verts->fraction.x = (scale_x != 1.0f) ? (dstrect->x - verts->dstrect.x) : 0.0f;
+    verts->fraction.y = (scale_y != 1.0f) ? (dstrect->y - verts->dstrect.y) : 0.0f;
     verts->angle = angle;
     SDL_copyp(&verts->center, center);
     verts->flip = flip;
@@ -389,14 +392,14 @@ static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_T
 }
 
 static bool Blit_to_Screen(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *surface, const SDL_Rect *dstrect,
-                          const SDL_Point *offset, float scale_x, float scale_y, SDL_ScaleMode scaleMode)
+                          const SDL_FPoint *fraction, const SDL_Point *offset, float scale_x, float scale_y, SDL_ScaleMode scaleMode)
 {
     bool result;
     SDL_Rect r = *dstrect;
     // Renderer scaling, if needed
     if (scale_x != 1.0f || scale_y != 1.0f) {
-        r.x = (int)((float)dstrect->x * scale_x) + offset->x;
-        r.y = (int)((float)dstrect->y * scale_y) + offset->y;
+        r.x = (int)(((float)dstrect->x + fraction->x) * scale_x) + offset->x;
+        r.y = (int)(((float)dstrect->y + fraction->y) * scale_y) + offset->y;
         r.w = (int)((float)dstrect->w * scale_x);
         r.h = (int)((float)dstrect->h * scale_y);
         result = SDL_BlitSurfaceScaled(src, srcrect, surface, &r, scaleMode);
@@ -410,7 +413,7 @@ static bool Blit_to_Screen(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *sur
 
 // The offset is in pixels of the surface, everything else is not scaled yet
 static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Texture *texture,
-                            const SDL_Rect *srcrect, const SDL_Rect *final_rect, const SDL_Point *offset,
+                            const SDL_Rect *srcrect, const SDL_Rect *final_rect, const SDL_FPoint *fraction, const SDL_Point *offset,
                             const double angle, const SDL_FPoint *center, const SDL_FlipMode flip, float scale_x, float scale_y, const SDL_ScaleMode scaleMode)
 {
     SDL_Surface *src = (SDL_Surface *)texture->internal;
@@ -569,7 +572,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                     SDL_SetSurfaceColorMod(src_rotated, rMod, gMod, bMod);
                 }
                 // Renderer scaling, if needed
-                result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
+                result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, fraction, offset, scale_x, scale_y, scaleMode);
             } else {
                 /* The NONE blend mode requires three steps to get the pixels onto the destination surface.
                  * First, the area where the rotated pixels will be blitted to get set to zero.
@@ -585,7 +588,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                     SDL_SetSurfaceBlendMode(mask_rotated, SDL_BLENDMODE_NONE);
                 }
                 // Renderer scaling, if needed. With the NONE blend mode the mixed pixels would be copied.
-                result = Blit_to_Screen(mask_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, has_alpha ? SDL_SCALEMODE_NEAREST : scaleMode);
+                result = Blit_to_Screen(mask_rotated, NULL, surface, &tmp_rect, fraction, offset, scale_x, scale_y, has_alpha ? SDL_SCALEMODE_NEAREST : scaleMode);
                 if (result && has_alpha) {
                     /* The next step copies the alpha value. This is done with the BLEND blend mode and
                      * by modulating the source colors with 0. Since the destination is all zeros, this
@@ -593,7 +596,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                      */
                     SDL_SetSurfaceColorMod(src_rotated, 0, 0, 0);
                     // Renderer scaling, if needed
-                    result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
+                    result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, fraction, offset, scale_x, scale_y, scaleMode);
                 }
                 if (result) {
                     /* The last step gets the color values in place. The ADD blend mode simply adds them to
@@ -609,7 +612,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                     } else {
                         SDL_SetSurfaceBlendMode(src_rotated_rgb, SDL_BLENDMODE_ADD);
                         // Renderer scaling, if needed
-                        result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
+                        result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, fraction, offset, scale_x, scale_y, scaleMode);
                         SDL_DestroySurface(src_rotated_rgb);
                     }
                 }
@@ -1024,7 +1027,7 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
             }
 
             SW_RenderCopyEx(renderer, surface, cmd->data.draw.texture, &copydata->srcrect,
-                            &copydata->dstrect, &offset, copydata->angle, &copydata->center, copydata->flip,
+                            &copydata->dstrect, &copydata->fraction, &offset, copydata->angle, &copydata->center, copydata->flip,
                             copydata->scale_x, copydata->scale_y, cmd->data.draw.texture_scale_mode);
             break;
         }
