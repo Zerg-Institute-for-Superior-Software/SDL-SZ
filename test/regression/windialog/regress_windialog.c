@@ -24,8 +24,11 @@ static HRESULT WINAPI FakeCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWOR
 static LPITEMIDLIST WINAPI FakeSHBrowseForFolderW(BROWSEINFOW *info);
 #undef SHBrowseForFolderW
 #define SHBrowseForFolderW FakeSHBrowseForFolderW
+static FARPROC WINAPI FakeGetProcAddress(HMODULE module, LPCSTR name);
+#define GetProcAddress FakeGetProcAddress
 #include "../../../src/dialog/windows/SDL_windowsdialog.c"
 #undef CoCreateInstance
+#undef GetProcAddress
 
 #include "regression.h"
 
@@ -273,9 +276,70 @@ static void filters_out_of_memory(void)
     SDL_free(list);
 }
 
+/* Stands in for GetOpenFileNameW() and GetSaveFileNameW() */
+static BOOL WINAPI FakeGetAnyFileNameW(LPOPENFILENAMEW dialog)
+{
+    SDL_wcslcpy(dialog_folder, dialog->lpstrInitialDir ? dialog->lpstrInitialDir : L"", SDL_arraysize(dialog_folder));
+    SDL_wcslcpy(dialog_file, dialog->lpstrFile, SDL_arraysize(dialog_file));
+    return FALSE;
+}
+
+static DWORD WINAPI FakeCommDlgExtendedError(void)
+{
+    return 0; /* cancelled */
+}
+
+static FARPROC WINAPI FakeGetProcAddress(HMODULE module, LPCSTR name)
+{
+    if (SDL_strcmp(name, "GetOpenFileNameW") == 0 || SDL_strcmp(name, "GetSaveFileNameW") == 0) {
+        return (FARPROC)FakeGetAnyFileNameW;
+    } else if (SDL_strcmp(name, "CommDlgExtendedError") == 0) {
+        return (FARPROC)FakeCommDlgExtendedError;
+    }
+    return GetProcAddress(module, name);
+}
+
+static void check_old_file_location(const char *location, const WCHAR *expected_folder, const WCHAR *expected_file)
+{
+    int calls = 0;
+    winArgs args;
+
+    SDL_zero(args);
+    args.callback = dialog_callback;
+    args.userdata = &calls;
+    args.default_file = (char *)location;
+
+    dialog_folder[0] = L'\0';
+    dialog_file[0] = L'\0';
+    windows_ShowFileDialog(&args);
+    CHECK_INT(calls, 1);
+    CHECK(SDL_wcscmp(dialog_folder, expected_folder) == 0);
+    CHECK(SDL_wcscmp(dialog_file, expected_file) == 0);
+}
+
+static void old_file_location(void)
+{
+    /* The memory in front of the empty string can't be read */
+    char *pages = (char *)VirtualAlloc(NULL, 0x20000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    char *empty = pages + 0x10000;
+    DWORD protection;
+
+    REQUIRE(pages != NULL);
+    REQUIRE(VirtualProtect(pages, 0x10000, PAGE_NOACCESS, &protection));
+
+    use_old_dialogs = true;
+    check_old_file_location("C:\\folder\\", L"C:\\folder\\", L"");
+    check_old_file_location("C:/folder/file.txt", L"", L"C:\\folder\\file.txt");
+    check_old_file_location(NULL, L"", L"");
+    check_old_file_location(empty, L"", L"");
+
+    VirtualFree(pages, 0, MEM_RELEASE);
+}
+
 static const RegressionCase cases[] = {
     { "filters_out_of_memory", filters_out_of_memory },
     { "forward_slashes", forward_slashes },
+    { "old_file_location", old_file_location },
     { "old_folder_location", old_folder_location },
     { NULL, NULL }
 };

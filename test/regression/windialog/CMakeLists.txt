@@ -4,6 +4,7 @@ if(WIN32)
         CASES
             filters_out_of_memory
             forward_slashes
+            old_file_location
             old_folder_location
     )
 endif()

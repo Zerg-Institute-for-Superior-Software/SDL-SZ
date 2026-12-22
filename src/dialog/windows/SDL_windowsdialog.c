@@ -837,7 +837,7 @@ void windows_ShowFileDialog(void *ptr)
     // Necessary for the return code below
     SDL_memset(filebuffer, 0, SELECTLIST_SIZE * sizeof(wchar_t));
 
-    if (default_file) {
+    if (default_file && *default_file) {
         /* On Windows 10, 11 and possibly others, lpstrFile can be initialized
            with a path and the dialog will start at that location, but *only if
            the path contains a filename*. If it ends with a folder (directory
