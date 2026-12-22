@@ -755,7 +755,7 @@ static bool AppendXmlAction(SDL_IOStream *dst, const char *label, const char *ac
         }
 
         buf_len = ret + 1;
-        buf = SDL_realloc(buf, ret);
+        buf = SDL_malloc(buf_len);
         if (!buf) {
             return false;
         }
@@ -807,7 +807,7 @@ static bool AppendXmlImage(SDL_IOStream *dst, const WCHAR *image_path)
         }
 
         buf_len = len + 1;
-        buf = SDL_realloc(buf, len * sizeof(WCHAR));
+        buf = SDL_malloc(buf_len * sizeof(WCHAR));
         if (!buf) {
             return false;
         }
