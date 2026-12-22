@@ -44,6 +44,7 @@ add_vita_regression_test(time
     DEFINITIONS SDL_TIME_VITA=1
     CASES
         to_date_time
+        locale_preferences
 )
 
 add_psp_regression_test(time

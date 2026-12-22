@@ -140,18 +140,32 @@ int sceRtcConvertUtcToLocalTime(const SceRtcTick *utc, SceRtcTick *local_time)
     return 0;
 }
 
+static bool app_util_ready;
+static int date_setting;
+static int time_setting;
+
 int sceAppUtilInit(SceAppUtilInitParam *init_param, SceAppUtilBootParam *boot_param)
 {
+    app_util_ready = true;
     return 0;
 }
 
 int sceAppUtilShutdown(void)
 {
+    app_util_ready = false;
     return 0;
 }
 
 int sceAppUtilSystemParamGetInt(SceSystemParamId id, int *value)
 {
+    if (app_util_ready && id == SCE_SYSTEM_PARAM_ID_DATE_FORMAT) {
+        *value = date_setting;
+        return 0;
+    }
+    if (app_util_ready && id == SCE_SYSTEM_PARAM_ID_TIME_FORMAT) {
+        *value = time_setting;
+        return 0;
+    }
     return -1;
 }
 
@@ -207,8 +221,53 @@ static void to_date_time(void)
     check_date_time(&dt, &local_now);
 }
 
+#ifdef SDL_TIME_VITA
+static void locale_preferences(void)
+{
+    static const struct
+    {
+        int setting;
+        SDL_DateFormat expected;
+    } date_formats[] = {
+        { SCE_SYSTEM_PARAM_DATE_FORMAT_YYYYMMDD, SDL_DATE_FORMAT_YYYYMMDD },
+        { SCE_SYSTEM_PARAM_DATE_FORMAT_DDMMYYYY, SDL_DATE_FORMAT_DDMMYYYY },
+        { SCE_SYSTEM_PARAM_DATE_FORMAT_MMDDYYYY, SDL_DATE_FORMAT_MMDDYYYY },
+    };
+    static const struct
+    {
+        int setting;
+        SDL_TimeFormat expected;
+    } time_formats[] = {
+        { SCE_SYSTEM_PARAM_TIME_FORMAT_12HR, SDL_TIME_FORMAT_12HR },
+        { SCE_SYSTEM_PARAM_TIME_FORMAT_24HR, SDL_TIME_FORMAT_24HR },
+    };
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(date_formats); ++i) {
+        for (j = 0; j < (int)SDL_arraysize(time_formats); ++j) {
+            SDL_DateFormat date_format = (SDL_DateFormat)-1;
+            SDL_TimeFormat time_format = (SDL_TimeFormat)-1;
+
+            printf("date format %d, time format %d\n", date_formats[i].setting, time_formats[j].setting);
+            date_setting = date_formats[i].setting;
+            time_setting = time_formats[j].setting;
+            CHECK(SDL_GetDateTimeLocalePreferences(&date_format, &time_format));
+            CHECK_INT(date_format, date_formats[i].expected);
+            CHECK_INT(time_format, time_formats[j].expected);
+
+            time_format = (SDL_TimeFormat)-1;
+            CHECK(SDL_GetDateTimeLocalePreferences(NULL, &time_format));
+            CHECK_INT(time_format, time_formats[j].expected);
+        }
+    }
+}
+#endif
+
 static const RegressionCase cases[] = {
     { "to_date_time", to_date_time },
+#ifdef SDL_TIME_VITA
+    { "locale_preferences", locale_preferences },
+#endif
     { NULL, NULL }
 };
 
