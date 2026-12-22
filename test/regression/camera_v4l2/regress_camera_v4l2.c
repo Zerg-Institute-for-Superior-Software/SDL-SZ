@@ -491,9 +491,106 @@ static void capture_large_descriptor(void)
     CheckCapture();
 }
 
+/* The same picture with three planes, where the lines of U and V have half the padding too */
+static void SetupYUV420(FakeCamera *camera, int w, int h, int bytesperline)
+{
+    const int luma_size = bytesperline * h;
+    int x, y;
+
+    SetupYUYV(camera, w, h, bytesperline);
+    camera->format = V4L2_PIX_FMT_YUV420;
+    camera->sizeimage = luma_size + 2 * ((bytesperline + 1) / 2) * ((h + 1) / 2);
+    camera->image_size = camera->sizeimage;
+    SDL_free(camera->image);
+    camera->image = (Uint8 *)SDL_malloc(camera->image_size);
+    REQUIRE(camera->image != NULL);
+    SDL_memset(camera->image, 0x55, luma_size);
+    SDL_memset(camera->image + luma_size, 128, camera->image_size - luma_size);
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            camera->image[y * bytesperline + x] = (y < h / 2) ? 16 : 235;
+        }
+    }
+}
+
+/* The driver has some padding at the end of each line */
+static void capture_padded(void)
+{
+    SetupYUYV(&cameras[0], 312, 48, 640);
+    CheckCapture();
+    SetupYUV420(&cameras[0], 312, 48, 640);
+    CheckCapture();
+}
+
+/* The same, for a camera that only supports read() */
+static void capture_padded_read(void)
+{
+    SetupYUYV(&cameras[0], 312, 48, 640);
+    cameras[0].capabilities = V4L2_CAP_READWRITE;
+    CheckCapture();
+}
+
+/* The same, for a camera that writes to memory of the application */
+static void capture_padded_userptr(void)
+{
+    SetupYUYV(&cameras[0], 312, 48, 640);
+    cameras[0].memory = V4L2_MEMORY_USERPTR;
+    CheckCapture();
+}
+
+/* Not all old drivers report how large the image is */
+static void capture_read_without_size(void)
+{
+    SetupYUYV(&cameras[0], 312, 48, 640);
+    cameras[0].capabilities = V4L2_CAP_READWRITE;
+    cameras[0].sizeimage = 0;
+    CheckCapture();
+    SetupYUV420(&cameras[0], 312, 48, 640);
+    cameras[0].capabilities = V4L2_CAP_READWRITE;
+    cameras[0].sizeimage = 0;
+    CheckCapture();
+}
+
+/* Nobody knows in advance how large a compressed image will be */
+static void capture_mjpg_read(void)
+{
+    SDL_Camera *device;
+    SDL_Surface *frame;
+    int i;
+
+    SetupYUYV(&cameras[0], 320, 240, 640);
+    cameras[0].capabilities = V4L2_CAP_READWRITE;
+    cameras[0].format = V4L2_PIX_FMT_MJPEG;
+    cameras[0].bytesperline = 0;
+    cameras[0].image_size = 5000;
+    for (i = 0; i < cameras[0].image_size; i++) {
+        cameras[0].image[i] = (Uint8)(i * 7);
+    }
+
+    StartCameras();
+    Plug(&cameras[0]);
+    device = SDL_OpenCamera(GetOnlyCamera(), NULL);
+    REQUIRE(device != NULL);
+    frame = WaitForFrame(&cameras[0], device);
+    REQUIRE(frame != NULL);
+    CHECK_INT(frame->format, SDL_PIXELFORMAT_MJPG);
+    CHECK_INT(frame->pitch, cameras[0].image_size);
+    if (frame->pitch == cameras[0].image_size) {
+        CHECK(SDL_memcmp(frame->pixels, cameras[0].image, cameras[0].image_size) == 0);
+    }
+    SDL_ReleaseCameraFrame(device, frame);
+    SDL_CloseCamera(device);
+    Cleanup();
+}
+
 static const RegressionCase cases[] = {
     { "capture", capture },
     { "capture_large_descriptor", capture_large_descriptor },
+    { "capture_padded", capture_padded },
+    { "capture_padded_read", capture_padded_read },
+    { "capture_padded_userptr", capture_padded_userptr },
+    { "capture_read_without_size", capture_read_without_size },
+    { "capture_mjpg_read", capture_mjpg_read },
     { NULL, NULL }
 };
 

@@ -8,4 +8,9 @@ add_sdl_regression_test(camera_v4l2
     CASES
         capture
         capture_large_descriptor
+        capture_padded
+        capture_padded_read
+        capture_padded_userptr
+        capture_read_without_size
+        capture_mjpg_read
 )

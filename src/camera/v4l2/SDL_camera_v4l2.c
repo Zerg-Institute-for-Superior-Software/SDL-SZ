@@ -717,6 +717,14 @@ static bool V4L2_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
         return false;
     }
 
+    // The driver might want larger buffers, because it adds padding to each line, or compresses the image.
+    size_t padded_size = (size_t)fmt.fmt.pix.bytesperline * spec->height;
+    if (spec->format == SDL_PIXELFORMAT_IYUV) {
+        padded_size += 2 * (((size_t)fmt.fmt.pix.bytesperline + 1) / 2) * ((spec->height + 1) / 2);
+    }
+    size = SDL_max(size, padded_size);  // some old drivers don't set sizeimage.
+    size = SDL_max(size, fmt.fmt.pix.sizeimage);
+
     bool rc = true;
     switch (io) {
         case IO_METHOD_READ:
