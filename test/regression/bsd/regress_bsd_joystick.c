@@ -10,7 +10,10 @@
   freely.
 */
 
-/* The joystick driver of the BSDs, with one fake HID device. It takes the place of the Linux driver. */
+/* The joystick driver of the BSDs, with one fake HID device. It takes the place of the Linux driver.
+ *
+ * With TEST_OPENBSD, this tests the code for OpenBSD, which also supports D-pads that are not hat switches.
+ */
 
 #include "SDL_internal.h"
 
@@ -25,6 +28,12 @@
 
 #include "../../../src/joystick/SDL_joystick_c.h"
 #include "../../../src/joystick/SDL_sysjoystick.h"
+
+#ifdef TEST_OPENBSD
+#define DEVICE_PATH "/dev/ujoy/0"
+#else
+#define DEVICE_PATH "/dev/uhid0"
+#endif
 
 #define MAX_ITEMS 8
 
@@ -92,7 +101,7 @@ void hid_init(const char *file)
 
 static int FakeOpen(const char *path)
 {
-    if (SDL_strcmp(path, "/dev/uhid0") != 0) {
+    if (SDL_strcmp(path, DEVICE_PATH) != 0) {
         errno = ENOENT;
         return -1;
     }
@@ -101,7 +110,7 @@ static int FakeOpen(const char *path)
 
 static int FakeStat(const char *path, struct stat *sb)
 {
-    if (SDL_strcmp(path, "/dev/uhid0") != 0) {
+    if (SDL_strcmp(path, DEVICE_PATH) != 0) {
         errno = ENOENT;
         return -1;
     }
@@ -114,6 +123,10 @@ static int FakeStat(const char *path, struct stat *sb)
 #define open(path, flags) FakeOpen(path)
 #define stat(path, sb)    FakeStat(path, sb)
 
+#ifdef TEST_OPENBSD
+#define SDL_PLATFORM_OPENBSD 1
+#define OpenBSD              202510 /* From <sys/param.h> */
+#endif
 #define SDL_JOYSTICK_USBHID    1
 #define SDL_BSD_JoystickDriver SDL_LINUX_JoystickDriver
 
@@ -276,10 +289,55 @@ static void hat_switch(void)
     }
 }
 
+#ifdef TEST_OPENBSD
+/* Every direction has its own item, and all of them together are one hat */
+static void dpad(void)
+{
+    SDL_Joystick *joystick;
+    int i;
+
+    add_item(HUP_GENERIC_DESKTOP, HUG_X, 0, 255);
+    add_item(HUP_GENERIC_DESKTOP, HUG_DPAD_UP, 0, 1);
+    add_item(HUP_GENERIC_DESKTOP, HUG_DPAD_DOWN, 0, 1);
+    add_item(HUP_GENERIC_DESKTOP, HUG_DPAD_RIGHT, 0, 1);
+    add_item(HUP_GENERIC_DESKTOP, HUG_DPAD_LEFT, 0, 1);
+    add_item(HUP_GENERIC_DESKTOP, HUG_Y, 0, 255);
+    joystick = open_joystick();
+    CHECK_INT(SDL_GetNumJoystickHats(joystick), 1);
+    SDL_FlushEvent(SDL_EVENT_JOYSTICK_HAT_MOTION);
+    for (i = 1; i < 16; ++i) {
+        const Sint32 report[] = {
+            128, (i & SDL_HAT_UP) != 0, (i & SDL_HAT_DOWN) != 0, (i & SDL_HAT_RIGHT) != 0, (i & SDL_HAT_LEFT) != 0, 128
+        };
+        SDL_Event events[8];
+        int num_events;
+
+        /* The hat moves to its new position at once */
+        send_report(report);
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), i);
+        num_events = SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, SDL_EVENT_JOYSTICK_HAT_MOTION, SDL_EVENT_JOYSTICK_HAT_MOTION);
+        CHECK_INT(num_events, 1);
+        CHECK_INT(events[0].jhat.value, i);
+
+        /* It doesn't move if the next report is the same */
+        send_report(report);
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), i);
+        num_events = SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, SDL_EVENT_JOYSTICK_HAT_MOTION, SDL_EVENT_JOYSTICK_HAT_MOTION);
+        CHECK_INT(num_events, 0);
+    }
+    send_report((const Sint32[]){ 128, 0, 0, 0, 0, 128 });
+    CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+    close_joystick(joystick);
+}
+#endif
+
 static const RegressionCase cases[] = {
     { "axis_without_range", axis_without_range },
     { "axis_ranges", axis_ranges },
     { "hat_switch", hat_switch },
+#ifdef TEST_OPENBSD
+    { "dpad", dpad },
+#endif
     { NULL, NULL }
 };
 

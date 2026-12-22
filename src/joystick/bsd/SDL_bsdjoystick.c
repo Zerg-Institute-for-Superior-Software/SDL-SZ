@@ -583,6 +583,7 @@ static void BSD_JoystickUpdate(SDL_Joystick *joy)
     Sint32 v;
 #ifdef SDL_PLATFORM_OPENBSD
     Sint32 dpad[4] = { 0, 0, 0, 0 };
+    bool has_dpad = false;
 #endif
     Uint64 timestamp = SDL_GetTicksNS();
 
@@ -671,23 +672,23 @@ static void BSD_JoystickUpdate(SDL_Joystick *joy)
                     switch (usage) {
                     case HUG_DPAD_UP:
                         dpad[0] = (Sint32)hid_get_data(REP_BUF_DATA(rep), &hitem);
+                        has_dpad = true;
                         break;
                     case HUG_DPAD_DOWN:
                         dpad[1] = (Sint32)hid_get_data(REP_BUF_DATA(rep), &hitem);
+                        has_dpad = true;
                         break;
                     case HUG_DPAD_RIGHT:
                         dpad[2] = (Sint32)hid_get_data(REP_BUF_DATA(rep), &hitem);
+                        has_dpad = true;
                         break;
                     case HUG_DPAD_LEFT:
                         dpad[3] = (Sint32)hid_get_data(REP_BUF_DATA(rep), &hitem);
+                        has_dpad = true;
                         break;
                     //default:
                         // no-op
                     }
-                    SDL_SendJoystickHat(timestamp, joy, 0, (dpad[0] * HAT_UP) |
-                                                           (dpad[1] * HAT_DOWN) |
-                                                           (dpad[2] * HAT_RIGHT) |
-                                                           (dpad[3] * HAT_LEFT) );
 #endif
                     break;
                 }
@@ -705,6 +706,15 @@ static void BSD_JoystickUpdate(SDL_Joystick *joy)
             }
         }
         hid_end_parse(hdata);
+
+#ifdef SDL_PLATFORM_OPENBSD
+        if (has_dpad) {
+            SDL_SendJoystickHat(timestamp, joy, 0, (dpad[0] * HAT_UP) |
+                                                   (dpad[1] * HAT_DOWN) |
+                                                   (dpad[2] * HAT_RIGHT) |
+                                                   (dpad[3] * HAT_LEFT) );
+        }
+#endif
     }
 }
 

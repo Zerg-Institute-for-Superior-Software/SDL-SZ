@@ -24,4 +24,12 @@ if(SDL_JOYSTICK)
             axis_ranges
             hat_switch
     )
+
+    add_bsd_regression_test(openbsd_joystick
+        SOURCES regress_bsd_joystick.c
+        DEFINITIONS ${usbhid_definitions} TEST_OPENBSD
+        CASES
+            hat_switch
+            dpad
+    )
 endif()
