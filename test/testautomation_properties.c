@@ -605,6 +605,87 @@ static int SDLCALL properties_testLocking(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test changing properties while they are enumerated
+ */
+#define MAX_ENUMERATED 32
+
+struct enumerated_properties
+{
+    bool clear;
+    int seen[MAX_ENUMERATED];
+    int seen_other;
+};
+static void SDLCALL enumerate_and_change(void *userdata, SDL_PropertiesID props, const char *name)
+{
+    struct enumerated_properties *data = (struct enumerated_properties *)userdata;
+    char *end = NULL;
+    const long i = SDL_strtol(name, &end, 10);
+
+    if (end == name || *end || i < 0 || i >= MAX_ENUMERATED) {
+        ++data->seen_other;
+        return;
+    }
+    ++data->seen[i];
+    if (data->clear) {
+        SDL_ClearProperty(props, name);
+    } else {
+        char new_name[32];
+        SDL_snprintf(new_name, sizeof(new_name), "seen %s", name);
+        SDL_SetBooleanProperty(props, new_name, true);
+    }
+}
+static int SDLCALL properties_testEnumerateAndChange(void *arg)
+{
+    int i, clear, count;
+
+    for (clear = 0; clear <= 1; ++clear) {
+        for (count = 1; count <= MAX_ENUMERATED; ++count) {
+            struct enumerated_properties data;
+            SDL_PropertiesID props = SDL_CreateProperties();
+            char name[32];
+            int wrong = 0, num, expected;
+            bool result;
+
+            for (i = 0; i < count; ++i) {
+                SDL_snprintf(name, sizeof(name), "%d", i);
+                SDL_SetNumberProperty(props, name, i);
+            }
+            SDL_zero(data);
+            data.clear = (clear != 0);
+            result = SDL_EnumerateProperties(props, enumerate_and_change, &data);
+            SDLTest_AssertPass("Call to SDL_EnumerateProperties() with %d properties, %s", count, clear ? "each one is cleared" : "each one adds another one");
+            SDLTest_AssertCheck(result, "Verify result, got %d, expected 1", result);
+
+            for (i = 0; i < count; ++i) {
+                if (data.seen[i] != 1) {
+                    ++wrong;
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0,
+                "Verify that the callback was called once for each property, got %d wrong ones", wrong);
+
+            num = SDL_GetNumProperties(props);
+            expected = clear ? 0 : 2 * count;
+            SDLTest_AssertCheck(num == expected,
+                "Verify property count, got %d, expected %d", num, expected);
+            if (!clear) {
+                wrong = 0;
+                for (i = 0; i < count; ++i) {
+                    SDL_snprintf(name, sizeof(name), "seen %d", i);
+                    if (!SDL_GetBooleanProperty(props, name, false)) {
+                        ++wrong;
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0, "Verify added properties, %d are missing", wrong);
+            }
+            SDL_DestroyProperties(props);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Properties test cases */
@@ -640,6 +721,10 @@ static const SDLTest_TestCaseReference propertiesTestLocking = {
     properties_testLocking, "properties_testLocking", "Test property locking functionality", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference propertiesTestEnumerateAndChange = {
+    properties_testEnumerateAndChange, "properties_testEnumerateAndChange", "Test changing properties while they are enumerated", TEST_ENABLED
+};
+
 /* Sequence of Properties test cases */
 static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestBasic,
@@ -650,6 +735,7 @@ static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestCleanupDuringDestroy,
     &propertiesTestCleanupWhileReplacing,
     &propertiesTestLocking,
+    &propertiesTestEnumerateAndChange,
     NULL
 };
 

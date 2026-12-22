@@ -224,6 +224,38 @@ SDL_PropertiesID SDL_CreateProperties(void)
     return props;  // All done!
 }
 
+static bool SDLCALL AddPropertyNameSize(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    size_t *size = (size_t *)userdata;
+    *size += SDL_strlen((const char *)key) + 1;
+    return true;  // keep iterating.
+}
+
+static bool SDLCALL CopyPropertyName(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    char **dst = (char **)userdata;
+    const size_t size = SDL_strlen((const char *)key) + 1;
+    SDL_memcpy(*dst, key, size);
+    *dst += size;
+    return true;  // keep iterating.
+}
+
+// Copy the names of all properties, one after the other, into a buffer that the caller has to free.
+// Application callbacks might add or remove properties, which isn't allowed while iterating the hash table,
+//  so loops that call them go through this list instead.
+static char *GetPropertyNames(const SDL_Properties *properties, size_t *size)
+{
+    *size = 0;
+    SDL_IterateHashTable(properties->props, AddPropertyNameSize, size);
+
+    char *names = (char *)SDL_malloc(*size);
+    if (names) {
+        char *dst = names;
+        SDL_IterateHashTable(properties->props, CopyPropertyName, &dst);
+    }
+    return names;
+}
+
 typedef struct CopyOnePropertyData
 {
     SDL_Properties *dst_properties;
@@ -844,23 +876,6 @@ int SDL_GetNumProperties(SDL_PropertiesID props)
 }
 
 
-typedef struct EnumerateOnePropertyData
-{
-    SDL_EnumeratePropertiesCallback callback;
-    void *userdata;
-    SDL_PropertiesID props;
-} EnumerateOnePropertyData;
-
-
-static bool SDLCALL EnumerateOneProperty(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
-{
-    (void) table;
-    (void) value;
-    const EnumerateOnePropertyData *data = (const EnumerateOnePropertyData *) userdata;
-    data->callback(data->userdata, data->props, (const char *)key);
-    return true;  // keep iterating.
-}
-
 bool SDL_EnumerateProperties(SDL_PropertiesID props, SDL_EnumeratePropertiesCallback callback, void *userdata)
 {
     SDL_Properties *properties = NULL;
@@ -877,14 +892,24 @@ bool SDL_EnumerateProperties(SDL_PropertiesID props, SDL_EnumeratePropertiesCall
         return SDL_InvalidParamError("props");
     }
 
+    bool result = false;
     SDL_LockMutex(properties->lock);
     {
-        EnumerateOnePropertyData data = { callback, userdata, props };
-        SDL_IterateHashTable(properties->props, EnumerateOneProperty, &data);
+        size_t size;
+        char *names = GetPropertyNames(properties, &size);
+        if (names) {
+            for (const char *name = names; name < names + size; name += SDL_strlen(name) + 1) {
+                if (SDL_FindInHashTable(properties->props, name, NULL)) {
+                    callback(userdata, props, name);
+                }
+            }
+            SDL_free(names);
+            result = true;
+        }
     }
     SDL_UnlockMutex(properties->lock);
 
-    return true;
+    return result;
 }
 
 static void SDLCALL SDL_DumpPropertiesCallback(void *userdata, SDL_PropertiesID props, const char *name)

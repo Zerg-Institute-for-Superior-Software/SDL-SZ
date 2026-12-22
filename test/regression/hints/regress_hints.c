@@ -103,9 +103,55 @@ static void reset_all_callback_removes_next(void)
     SDL_Quit();
 }
 
+/* Overwrites recently freed blocks, so that using them shows up without a sanitizer. */
+static void OverwriteFreedMemory(void)
+{
+    for (size_t size = 16; size <= 1024; size += 16) {
+        void *mem = SDL_malloc(size);
+        REQUIRE(mem != NULL);
+        SDL_memset(mem, 0, size);
+        SDL_free(mem);
+    }
+}
+
+static void SDLCALL SetDependentHint(void *userdata, const char *name, const char *old_value, const char *new_value)
+{
+    int *calls = (int *)userdata;
+    ++*calls;
+    if (!new_value) {
+        char other[64];
+        SDL_snprintf(other, sizeof(other), "%s_DEPENDENT", name);
+        CHECK(SDL_SetHint(other, "default"));
+        OverwriteFreedMemory();
+    }
+}
+
+static void reset_all_callback_sets_hint(void)
+{
+    int calls[NUM_HINTS];
+
+    SDL_zeroa(calls);
+    for (int i = 0; i < NUM_HINTS; ++i) {
+        REQUIRE(SDL_SetHint(HintName(i), "1"));
+        REQUIRE(SDL_AddHintCallback(HintName(i), SetDependentHint, &calls[i]));
+    }
+    SDL_zeroa(calls);
+
+    SDL_ResetHints();
+    for (int i = 0; i < NUM_HINTS; ++i) {
+        char other[64];
+        SDL_snprintf(other, sizeof(other), "%s_DEPENDENT", HintName(i));
+        CHECK_INT(calls[i], 1);
+        CHECK(SDL_GetHint(HintName(i)) == NULL);
+        CHECK(SameValue(SDL_GetHint(other), "default"));
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "reset_all_updates_value_first", reset_all_updates_value_first },
     { "reset_all_callback_removes_next", reset_all_callback_removes_next },
+    { "reset_all_callback_sets_hint", reset_all_callback_sets_hint },
     { NULL, NULL }
 };
 
