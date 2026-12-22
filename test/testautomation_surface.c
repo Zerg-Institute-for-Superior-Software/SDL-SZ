@@ -8154,6 +8154,64 @@ static int SDLCALL surface_testRLEUnusedBit(void *arg)
 }
 
 /**
+ * Tests that filling surfaces with 4 bits per pixel doesn't change pixels outside of the clipping rectangle
+ */
+static int SDLCALL surface_testFillIndex4ClipRect(void *arg)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_INDEX8 };
+    static const SDL_Rect clip_rects[] = {
+        { 0, 0, 8, 4 },
+        { 2, 1, 4, 2 },
+        { 0, 0, 8, 3 },
+        { 0, 0, 6, 4 },
+        { 2, 0, 6, 4 },
+        { 0, 1, 8, 3 }
+    };
+    const SDL_Rect full = { 0, 0, 8, 4 };
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const bool index8 = (formats[i] == SDL_PIXELFORMAT_INDEX8);
+
+        for (j = 0; j < SDL_arraysize(clip_rects); ++j) {
+            const SDL_Rect *clip = &clip_rects[j];
+            SDL_Surface *surface = SDL_CreateSurface(full.w, full.h, formats[i]);
+            int wrong = 0;
+            bool filled;
+
+            SDLTest_AssertCheck(surface != NULL, "Create a surface with format %s", SDL_GetPixelFormatName(formats[i]));
+            if (surface == NULL) {
+                return TEST_ABORTED;
+            }
+            SDL_memset(surface->pixels, 0x11, (size_t)surface->h * surface->pitch);
+            CHECK_FUNC(SDL_SetSurfaceClipRect, (surface, clip));
+
+            /* Fills of a part aren't supported for all formats */
+            filled = SDL_FillSurfaceRect(surface, &full, index8 ? 0x55 : 0x5);
+            if (index8 || SDL_RectsEqual(clip, &full)) {
+                SDLTest_AssertCheck(filled, "Fill a surface with format %s and clipping rectangle %d,%d %dx%d", SDL_GetPixelFormatName(formats[i]), clip->x, clip->y, clip->w, clip->h);
+            }
+            for (y = 0; y < surface->h; ++y) {
+                const Uint8 *row = (const Uint8 *)surface->pixels + y * surface->pitch;
+                const int step = index8 ? 1 : 2; /* All clipping rectangles have whole bytes */
+                for (x = 0; x < surface->w; x += step) {
+                    const SDL_Point point = { x, y };
+                    const Uint8 expected = (filled && SDL_PointInRect(&point, clip)) ? 0x55 : 0x11;
+                    if (row[x / step] != expected) {
+                        ++wrong;
+                    }
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0, "%s with clipping rectangle %d,%d %dx%d, fill result: %d, expected: 0 bytes with wrong pixels, got: %d",
+                                SDL_GetPixelFormatName(formats[i]), clip->x, clip->y, clip->w, clip->h, filled, wrong);
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -10530,6 +10588,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEUnusedBit = {
     surface_testRLEUnusedBit, "surface_testRLEUnusedBit", "Test blending RLE surfaces that have an unused bit set.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFillIndex4ClipRect = {
+    surface_testFillIndex4ClipRect, "surface_testFillIndex4ClipRect", "Test filling surfaces with 4 bits per pixel and a clipping rectangle.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -10737,6 +10799,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEColorkeyBlend,
     &surfaceTestRLESameSurface,
     &surfaceTestRLEUnusedBit,
+    &surfaceTestFillIndex4ClipRect,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestBlitLargePitch,
