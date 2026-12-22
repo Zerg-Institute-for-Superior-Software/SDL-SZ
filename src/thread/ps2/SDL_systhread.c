@@ -49,9 +49,13 @@ static void FinishThread(SDL_Thread *thread)
 static int childThread(void *arg)
 {
     SDL_Thread *thread = (SDL_Thread *)arg;
-    int res = thread->userfunc(thread->userdata);
-    SignalSema((int)thread->endfunc);
-    return res;
+    const int sema = (int)thread->endfunc;
+
+    SDL_RunThread(thread);
+
+    // The SDL_Thread may be gone now
+    SignalSema(sema);
+    return 0;
 }
 
 bool SDL_SYS_CreateThread(SDL_Thread *thread,
