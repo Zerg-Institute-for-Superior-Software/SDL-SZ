@@ -171,6 +171,10 @@ bool VITA_VideoInit(SDL_VideoDevice *_this)
 #endif
     SDL_zero(mode);
 
+    // 544p
+    mode.w = 960;
+    mode.h = 544;
+
 #ifdef SDL_VIDEO_VITA_PVR
     if (res) {
         // 1088i for PSTV (Or Sharpscale)
@@ -183,13 +187,6 @@ bool VITA_VideoInit(SDL_VideoDevice *_this)
             mode.w = 1280;
             mode.h = 725;
         }
-    }
-    // 544p
-    else {
-#endif
-        mode.w = 960;
-        mode.h = 544;
-#ifdef SDL_VIDEO_VITA_PVR
     }
 #endif
 

@@ -111,6 +111,81 @@ int sceHidMouseRead(SceUInt32 handle, SceHidMouseReport *reports[], int num_repo
     return -1;
 }
 
+#ifdef SDL_VIDEO_VITA_PVR
+
+/* The library to enter text. SDL starts with a text that has one character, and resets the text after every change. */
+
+static SceImeParam ime;
+
+void sceImeParamInit(SceImeParam *param)
+{
+    SDL_zerop(param);
+}
+
+int sceImeOpen(SceImeParam *param)
+{
+    CHECK(!ime.handler);
+    ime = *param;
+    return 0;
+}
+
+int sceImeSetText(const SceWChar16 *text, SceUInt32 length)
+{
+    return 0;
+}
+
+int sceImeSetCaret(const SceImeCaret *caret)
+{
+    return 0;
+}
+
+int sceImeClose(void)
+{
+    SDL_zero(ime);
+    return 0;
+}
+
+/* The user enters a text */
+static void send_text(const SceWChar16 *text, int length)
+{
+    SceImeEventData event;
+
+    REQUIRE(ime.handler != NULL);
+    REQUIRE(1 + length <= (int)ime.maxTextLength);
+    ime.inputTextBuffer[0] = ime.initialText[0];
+    SDL_memcpy(&ime.inputTextBuffer[1], text, length * sizeof(*text));
+    ime.inputTextBuffer[1 + length] = 0;
+
+    SDL_zero(event);
+    event.id = SCE_IME_EVENT_UPDATE_TEXT;
+    event.param.text.caretIndex = 1 + length;
+    ime.handler(ime.arg, &event);
+}
+
+/* OpenGL ES, which these tests don't use */
+
+bool VITA_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
+{
+    return SDL_Unsupported();
+}
+
+SDL_GLContext VITA_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    return NULL;
+}
+
+bool VITA_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+{
+    return SDL_Unsupported();
+}
+
+bool VITA_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    return SDL_Unsupported();
+}
+
+#else
+
 /* The dialog to enter text */
 
 static SceImeDialogParam dialog;
@@ -155,6 +230,8 @@ static void send_text(const SceWChar16 *text, int length)
     dialog.inputTextBuffer[length] = 0;
     dialog_status = SCE_COMMON_DIALOG_STATUS_FINISHED;
 }
+
+#endif /* SDL_VIDEO_VITA_PVR */
 
 static void init_video(void)
 {
@@ -323,10 +400,45 @@ static void held_keys(void)
     SDL_Quit();
 }
 
+#ifdef SDL_VIDEO_VITA_PVR
+static void resolution_hint(void)
+{
+    static const struct
+    {
+        const char *hint;
+        int w, h;
+    } resolutions[] = {
+        { NULL, 960, 544 },
+        { "544", 960, 544 },
+        { "720", 1280, 725 },
+        { "1080", 1920, 1088 },
+        { "", 960, 544 },
+        { "something else", 960, 544 }
+    };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(resolutions); ++i) {
+        const SDL_DisplayMode *mode;
+
+        printf("resolution %s\n", resolutions[i].hint ? resolutions[i].hint : "not set");
+        SDL_SetHint(SDL_HINT_VITA_RESOLUTION, resolutions[i].hint);
+        init_video();
+        mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+        REQUIRE(mode != NULL);
+        CHECK_INT(mode->w, resolutions[i].w);
+        CHECK_INT(mode->h, resolutions[i].h);
+        SDL_Quit();
+    }
+}
+#endif
+
 static const RegressionCase cases[] = {
     { "held_keys", held_keys },
     { "second_window", second_window },
     { "surrogate_pairs", surrogate_pairs },
+#ifdef SDL_VIDEO_VITA_PVR
+    { "resolution_hint", resolution_hint },
+#endif
     { NULL, NULL }
 };
 

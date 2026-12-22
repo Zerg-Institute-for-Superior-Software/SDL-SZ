@@ -15,6 +15,7 @@ foreach(header
     psp2/display.h
     psp2/hid.h
     psp2/ime_dialog.h
+    psp2/libime.h
     psp2/kernel/error.h
     psp2/kernel/processmgr.h
     psp2/kernel/threadmgr.h
@@ -117,14 +118,16 @@ add_psp_regression_test(time
 )
 
 if(SDL_DUMMYVIDEO)
+    set(video_sources
+        regress_vita_video.c
+        "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitakeyboard.c"
+        "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitamessagebox.c"
+        "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitamouse.c"
+        "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitatouch.c"
+        "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitavideo.c"
+    )
     add_vita_regression_test(video
-        SOURCES
-            regress_vita_video.c
-            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitakeyboard.c"
-            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitamessagebox.c"
-            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitamouse.c"
-            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitatouch.c"
-            "${SDL3_SOURCE_DIR}/src/video/vita/SDL_vitavideo.c"
+        SOURCES ${video_sources}
         DEFINITIONS
             SDL_VIDEO_DRIVER_VITA=1
             VITA_bootstrap=DUMMY_bootstrap # Take the place of the dummy driver
@@ -135,4 +138,22 @@ if(SDL_DUMMYVIDEO)
     )
     # The driver has u"" strings, and SDL_egl_c.h repeats typedefs of the EGL headers
     set_target_properties(regress_vita_video PROPERTIES C_STANDARD 11)
+
+    # The driver for PowerVR, which has OpenGL ES
+    if(HAVE_OPENGL_EGL)
+        add_vita_regression_test(video_pvr
+            SOURCES ${video_sources}
+            DEFINITIONS
+                SDL_VIDEO_DRIVER_VITA=1
+                SDL_VIDEO_VITA_PVR=1
+                VITA_bootstrap=DUMMY_bootstrap
+                EGL_NO_PLATFORM_SPECIFIC_TYPES=1 # Not those of X11
+            CASES
+                held_keys
+                second_window
+                surrogate_pairs
+                resolution_hint
+        )
+        set_target_properties(regress_vita_video_pvr PROPERTIES C_STANDARD 11)
+    endif()
 endif()

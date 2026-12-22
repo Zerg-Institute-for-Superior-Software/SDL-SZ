@@ -65,6 +65,8 @@ extern int sceAppUtilInit(SceAppUtilInitParam *init_param, SceAppUtilBootParam *
 extern int sceAppUtilShutdown(void);
 extern int sceAppUtilSystemParamGetInt(SceSystemParamId id, int *value);
 
+#define SCE_SYSMODULE_IME 0x16
+
 extern int sceSysmoduleLoadModule(int id);
 
 /* The clock */
@@ -258,6 +260,83 @@ extern int sceImeDialogInit(const SceImeDialogParam *param);
 extern SceCommonDialogStatus sceImeDialogGetStatus(void);
 extern int sceImeDialogGetResult(SceImeDialogResult *result);
 extern int sceImeDialogTerm(void);
+
+/* The library to enter text without a dialog */
+
+#define SCE_IME_LANGUAGE_ENGLISH   4
+#define SCE_IME_TYPE_NUMBER        2
+#define SCE_IME_TYPE_MAIL          5
+#define SCE_IME_MAX_PREEDIT_LENGTH 30
+#define SCE_IME_MAX_TEXT_LENGTH    2048
+#define SCE_IME_WORK_BUFFER_SIZE   (20 * 1024)
+
+#define SCE_IME_OPTION_MULTILINE              1
+#define SCE_IME_OPTION_NO_AUTO_CAPITALIZATION 2
+#define SCE_IME_OPTION_NO_ASSISTANCE          4
+
+#define SCE_IME_EVENT_UPDATE_TEXT 1
+#define SCE_IME_EVENT_PRESS_CLOSE 4
+#define SCE_IME_EVENT_PRESS_ENTER 5
+
+typedef struct
+{
+    SceUInt32 id;
+    union
+    {
+        struct
+        {
+            SceUInt32 caretIndex;
+        } text;
+    } param;
+} SceImeEventData;
+
+typedef struct
+{
+    SceUInt32 index;
+} SceImeCaret;
+
+typedef struct
+{
+    SceUInt32 supportedLanguages;
+    SceBool languagesForced;
+    SceUInt32 type;
+    SceUInt32 option;
+    void *work;
+    void *arg;
+    void (*handler)(void *arg, const SceImeEventData *event);
+    void *filter;
+    SceWChar16 *initialText;
+    SceUInt32 maxTextLength; /* without the terminator */
+    SceWChar16 *inputTextBuffer;
+} SceImeParam;
+
+extern void sceImeParamInit(SceImeParam *param);
+extern int sceImeOpen(SceImeParam *param);
+extern int sceImeSetText(const SceWChar16 *text, SceUInt32 length);
+extern int sceImeSetCaret(const SceImeCaret *caret);
+extern int sceImeClose(void);
+
+/* The windows of the PowerVR driver */
+
+typedef enum
+{
+    PSP2_DRAWABLE_TYPE_WINDOW = 1
+} Psp2DrawableType;
+
+typedef enum
+{
+    PSP2_WINDOW_960X544 = 1,
+    PSP2_WINDOW_1280X725,
+    PSP2_WINDOW_1920X1088
+} Psp2WindowSize;
+
+typedef struct
+{
+    Psp2DrawableType type;
+    Psp2WindowSize windowSize;
+    SceUInt32 numFlipBuffers;
+    SceUInt32 flipChainThrdAffinity;
+} Psp2NativeWindow;
 
 /* Power saving */
 
