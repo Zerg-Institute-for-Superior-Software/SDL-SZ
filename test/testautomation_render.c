@@ -4571,6 +4571,108 @@ static int SDLCALL render_testSoftwareLostWindowSurface(void *arg)
 }
 
 /**
+ * Tests that a software renderer for a window surface doesn't draw to it anymore after the window has replaced or destroyed it
+ */
+static int SDLCALL render_testSoftwareReplacedWindowSurface(void *arg)
+{
+    static const struct
+    {
+        const char *name;
+        bool resize;       /* The window is resized and gets a new surface, otherwise it is destroyed */
+        bool keep_renderer; /* The renderer gets another surface, otherwise it is destroyed */
+    } tests[] = {
+        { "a new surface for the renderer after the window was resized", true, true },
+        { "destroying the renderer after the window was resized", true, false },
+        { "a new surface for the renderer after the window was destroyed", false, true },
+        { "destroying the renderer after the window was destroyed", false, false }
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *software_window = SDL_CreateWindow("software renderer", 64, 48, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+        SDL_Surface *surface = SDL_GetWindowSurface(software_window);
+        SDL_Surface *others[4];
+        SDL_Renderer *software;
+        int refcount, count, w, h;
+
+        SDLTest_AssertCheck(surface != NULL, "Verify SDL_GetWindowSurface() result: %s", surface ? "success" : SDL_GetError());
+        if (!surface) {
+            SDL_DestroyWindow(software_window);
+            return TEST_ABORTED;
+        }
+
+        /* The window surface can still be used after a renderer for it was destroyed */
+        refcount = surface->refcount;
+        software = SDL_CreateSoftwareRenderer(surface);
+        SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result: %s", software ? "success" : SDL_GetError());
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        SDL_DestroyRenderer(software);
+        SDLTest_AssertCheck(SDL_GetWindowSurface(software_window) == surface && surface->refcount == refcount,
+                            "Validate the reference count of the window surface, expected: %d, got: %d", refcount, surface->refcount);
+        checkPixel(surface, 32, 24, 0, 0, 255, 255, 0, "the window surface");
+
+        /* This is not drawn before the surface goes away */
+        software = SDL_CreateSoftwareRenderer(surface);
+        SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result: %s", software ? "success" : SDL_GetError());
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+
+        if (tests[i].resize) {
+            CHECK_FUNC(SDL_SetWindowSize, (software_window, 100, 80))
+            CHECK_FUNC(SDL_SyncWindow, (software_window))
+            SDL_PumpEvents();
+            surface = SDL_GetWindowSurface(software_window);
+            SDLTest_AssertCheck(surface != NULL, "Verify SDL_GetWindowSurface() result: %s", surface ? "success" : SDL_GetError());
+            CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, SDL_MapSurfaceRGB(surface, 0, 0, 0)))
+        } else {
+            SDL_DestroyWindow(software_window);
+            software_window = NULL;
+            surface = NULL;
+        }
+
+        /* The other surfaces can get the memory of the old window surface */
+        for (j = 0; j < SDL_arraysize(others); ++j) {
+            others[j] = SDL_CreateSurface(64, 48, SDL_PIXELFORMAT_XRGB8888);
+            SDLTest_AssertCheck(others[j] != NULL, "Verify SDL_CreateSurface() result");
+        }
+        if (!surface) {
+            surface = others[0];
+        }
+        w = surface->w;
+        h = surface->h;
+
+        if (tests[i].keep_renderer) {
+            CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, surface))
+        } else {
+            SDL_DestroyRenderer(software);
+            software = NULL;
+        }
+        count = countPixels(surface, 0, 0, w, h, 0x000000);
+        SDLTest_AssertCheck(count == w * h, "Validate the number of black pixels in the new surface with %s, expected: %d, got: %d", tests[i].name, w * h, count);
+
+        if (software) {
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            SDL_DestroyRenderer(software);
+            count = countPixels(surface, 0, 0, w, h, 0x00FF00);
+            SDLTest_AssertCheck(count == w * h, "Validate the number of green pixels in the new surface with %s, expected: %d, got: %d", tests[i].name, w * h, count);
+        }
+
+        for (j = 0; j < SDL_arraysize(others); ++j) {
+            if (others[j] != surface) {
+                count = countPixels(others[j], 0, 0, 64, 48, 0x000000);
+                SDLTest_AssertCheck(count == 64 * 48, "Validate the number of black pixels in surface %d with %s, expected: %d, got: %d", j, tests[i].name, 64 * 48, count);
+            }
+            SDL_DestroySurface(others[j]);
+        }
+        SDL_DestroyWindow(software_window);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that a texture stays the render target if the software renderer gets another surface or window
  */
 static int SDLCALL render_testSoftwareSetOutputWithTarget(void *arg)
@@ -5647,6 +5749,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareLostWindowSurface = {
     render_testSoftwareLostWindowSurface, "render_testSoftwareLostWindowSurface", "Tests the software renderer when there is no memory for the window surface", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareReplacedWindowSurface = {
+    render_testSoftwareReplacedWindowSurface, "render_testSoftwareReplacedWindowSurface", "Tests software renderers after the window surface was replaced or destroyed", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftwareSetOutputWithTarget = {
     render_testSoftwareSetOutputWithTarget, "render_testSoftwareSetOutputWithTarget", "Tests setting the output of the software renderer with a render target", TEST_ENABLED
 };
@@ -5742,6 +5848,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareOutputSize,
     &renderTestSoftwareResizeWithTarget,
     &renderTestSoftwareLostWindowSurface,
+    &renderTestSoftwareReplacedWindowSurface,
     &renderTestSoftwareSetOutputWithTarget,
     &renderTestRotatedBlendModeNone,
     &renderTestBlend16BitFormats,

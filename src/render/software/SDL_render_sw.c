@@ -50,27 +50,42 @@ typedef struct
 {
     SDL_Surface *surface;
     SDL_Surface *window;
-    SDL_Surface *output; // The application's surface, if we're holding a reference to one
+    SDL_Surface *output; // The surface that we're holding a reference to
+    bool output_is_window_surface;
 } SW_RenderData;
+
+static bool SW_IsWindowSurface(SDL_Surface *surface)
+{
+    // Windows set this flag on their surface, and clear it when they replace or destroy the surface
+    return surface && (surface->internal_flags & SDL_INTERNAL_SURFACE_DONTFREE);
+}
+
+static void SW_ReleaseOutputSurface(SDL_Surface *surface)
+{
+    if (SW_IsWindowSurface(surface)) {
+        // SDL_DestroySurface() ignores surfaces that are still used by their window
+        --surface->refcount;
+    } else {
+        SDL_DestroySurface(surface);
+    }
+}
 
 static void SW_SetOutputSurface(SDL_Renderer *renderer, SW_RenderData *data, SDL_Surface *surface)
 {
     SDL_Surface *previous = data->output;
 
-    // Window surfaces belong to the window, which tells us when they go away.
-    // Anything else has to stay alive for as long as we're drawing to it.
-    if (surface && !(surface->internal_flags & SDL_INTERNAL_SURFACE_DONTFREE)) {
+    // The surface has to stay alive for as long as we're drawing to it
+    if (surface) {
         ++surface->refcount;
-        data->output = surface;
-    } else {
-        data->output = NULL;
     }
+    data->output = surface;
+    data->output_is_window_surface = SW_IsWindowSurface(surface);
     data->window = surface;
     if (!renderer->target) {
         data->surface = surface;
     }
 
-    SDL_DestroySurface(previous);
+    SW_ReleaseOutputSurface(previous);
 }
 
 static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
@@ -86,6 +101,10 @@ static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
     if (window) {
         // The old window surface is gone even if there isn't a new one
         data->window = SDL_GetWindowSurface(window);
+    } else if (data->output_is_window_surface && !SW_IsWindowSurface(data->output)) {
+        // The pixels are gone, only our reference keeps the surface itself alive
+        SDL_SetError("Window surface is invalid, please call SDL_GetWindowSurface() to get a new surface");
+        return NULL;
     }
     data->surface = data->window;
     return data->surface;
@@ -1107,7 +1126,7 @@ static void SW_DestroyRenderer(SDL_Renderer *renderer)
         SDL_DestroyWindowSurface(window);
     }
     if (data) {
-        SDL_DestroySurface(data->output);
+        SW_ReleaseOutputSurface(data->output);
         SDL_free(data);
     }
 }
