@@ -13,7 +13,27 @@
 /* Tests how audio devices are opened, closed and replaced, on a fake backend.
  * SDL_AUDIO_DRIVER_PRIVATE makes SDL_audio.c use PRIVATEAUDIO_bootstrap, which
  * is defined here. There are no audio threads, the tests do their work.
+ *
+ * Many of these bugs need two threads that do something in a certain order. To
+ * get that order every time, SDL_audio.c is built with hooks in some functions.
  */
+#include "SDL_internal.h"
+#include <SDL3/SDL.h>
+
+static SDL_Mutex *watched_mutex;
+static SDL_Semaphore *watched_mutex_wanted;  /* gets a signal when another thread is about to lock that mutex */
+
+static void SDL_NO_THREAD_SAFETY_ANALYSIS LockMutexWithHook(SDL_Mutex *mutex)
+{
+    if (mutex && mutex == watched_mutex && !SDL_IsMainThread()) {
+        SDL_SignalSemaphore(watched_mutex_wanted);
+    }
+    SDL_LockMutex(mutex);
+}
+
+#undef SDL_LockMutex
+#define SDL_LockMutex LockMutexWithHook
+
 #include "../../../src/audio/SDL_audio.c"
 
 #include "regression.h"
@@ -140,6 +160,23 @@ static void FinishHelper(Helper *helper)
     SDL_DestroySemaphore(helper->done);
 }
 
+/* Lets a thread run until it waits for the lock of the device, which the main thread must have. */
+static void StartHelperAndWait(Helper *helper, void (*run)(void), SDL_AudioDevice *device)
+{
+    watched_mutex_wanted = SDL_CreateSemaphore(0);
+    REQUIRE(watched_mutex_wanted != NULL);
+    watched_mutex = device->lock;
+    StartHelper(helper, run);
+    REQUIRE(SDL_WaitSemaphoreTimeout(watched_mutex_wanted, TIMEOUT_MS));
+}
+
+static void FinishWaitingHelper(Helper *helper)
+{
+    FinishHelper(helper);
+    watched_mutex = NULL;
+    SDL_DestroySemaphore(watched_mutex_wanted);
+}
+
 static SDL_AudioDevice *device_to_lock;
 static bool device_was_free;
 
@@ -189,8 +226,8 @@ static void default_change_post_open_fails(void)
     CheckHardware(id, speakers);
     CHECK(headphones->hidden == NULL);
     CHECK_INT(hardware.num_open, 1);
-    CHECK(IsDeviceFree(speakers));
-    CHECK(IsDeviceFree(headphones));
+    REQUIRE(IsDeviceFree(speakers));
+    REQUIRE(IsDeviceFree(headphones));
 
     /* it works the next time */
     hardware.post_open_fails = false;
@@ -200,20 +237,177 @@ static void default_change_post_open_fails(void)
     CheckHardware(id, headphones);
     CHECK(speakers->hidden == NULL);
     CHECK_INT(hardware.num_open, 1);
-    CHECK(IsDeviceFree(speakers));
-    CHECK(IsDeviceFree(headphones));
+    REQUIRE(IsDeviceFree(speakers));
+    REQUIRE(IsDeviceFree(headphones));
 
     SDL_CloseAudioDevice(id);
     CHECK_INT(hardware.num_open, 0);
     SDL_Quit();
 }
 
+static SDL_AudioDeviceID playback_id;
+static SDL_AudioStream *effect;
+
+static SDL_AudioStream *CreateStream(void)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioStream *stream = SDL_CreateAudioStream(&spec, &spec);
+
+    REQUIRE(stream != NULL);
+    return stream;
+}
+
+static void UnbindEffect(void)
+{
+    SDL_UnbindAudioStream(effect);
+}
+
+static void DestroyEffect(void)
+{
+    SDL_DestroyAudioStream(effect);
+    effect = NULL;
+}
+
+/* A stream is unbound or destroyed while another thread closes its device. */
+static void unbind_during_close(void)
+{
+    static void (* const actions[])(void) = { UnbindEffect, DestroyEffect };
+    Helper helper;
+    int refcount;
+    int i;
+
+    StartAudio();
+    refcount = SDL_GetAtomicInt(&speakers->refcount);
+
+    for (i = 0; i < SDL_arraysize(actions); ++i) {
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        effect = CreateStream();
+        REQUIRE(playback_id && SDL_BindAudioStream(playback_id, effect));
+
+        SDL_LockMutex(speakers->lock);
+        StartHelperAndWait(&helper, actions[i], speakers);
+        SDL_CloseAudioDevice(playback_id);
+        SDL_UnlockMutex(speakers->lock);
+        FinishWaitingHelper(&helper);
+
+        if (effect) {
+            CHECK_INT(SDL_GetAudioStreamDevice(effect), 0);
+            DestroyEffect();
+        }
+        REQUIRE(IsDeviceFree(speakers));
+        CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+    }
+
+    /* the stream is on another logical device when the thread gets the lock */
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    effect = CreateStream();
+    REQUIRE(playback_id && SDL_BindAudioStream(playback_id, effect));
+    SDL_LockMutex(speakers->lock);
+    StartHelperAndWait(&helper, UnbindEffect, speakers);
+    SDL_CloseAudioDevice(playback_id);
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    REQUIRE(playback_id && SDL_BindAudioStream(playback_id, effect));
+    SDL_UnlockMutex(speakers->lock);
+    FinishWaitingHelper(&helper);
+    CHECK_INT(SDL_GetAudioStreamDevice(effect), 0);
+    REQUIRE(IsDeviceFree(speakers));
+
+    SDL_CloseAudioDevice(playback_id);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+    DestroyEffect();
+    SDL_Quit();
+}
+
+/* A stream is unbound or destroyed while the default device changes, for example because headphones are plugged in. */
+static void unbind_during_default_change(void)
+{
+    static void (* const actions[])(void) = { UnbindEffect, DestroyEffect };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(actions); ++i) {
+        SDL_AudioStream *music;
+        Helper helper;
+
+        StartAudio();
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        music = CreateStream();
+        effect = CreateStream();
+        REQUIRE(playback_id && SDL_BindAudioStream(playback_id, music) && SDL_BindAudioStream(playback_id, effect));
+
+        SDL_LockMutex(speakers->lock);
+        StartHelperAndWait(&helper, actions[i], speakers);
+        SDL_DefaultAudioDeviceChanged(headphones);
+        SDL_UnlockMutex(speakers->lock);
+        FinishWaitingHelper(&helper);
+
+        CheckHardware(playback_id, headphones);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(headphones));
+        if (effect) {
+            CHECK_INT(SDL_GetAudioStreamDevice(effect), 0);
+            DestroyEffect();
+        }
+        CHECK_INT(SDL_GetAudioStreamDevice(music), playback_id);
+
+        SDL_CloseAudioDevice(playback_id);
+        SDL_DestroyAudioStream(music);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
+    { "unbind_during_close", unbind_during_close },
+    { "unbind_during_default_change", unbind_during_default_change },
     { NULL, NULL }
 };
 
+/* Freed memory is overwritten, so the tests fail without a sanitizer if something still uses it. */
+#define MEMORY_HEADER 32
+
+static void *SDLCALL TestMalloc(size_t size)
+{
+    Uint8 *mem = (Uint8 *)malloc(size + MEMORY_HEADER);
+    if (!mem) {
+        return NULL;
+    }
+    *(size_t *)mem = size;
+    return mem + MEMORY_HEADER;
+}
+
+static void SDLCALL TestFree(void *ptr)
+{
+    if (ptr) {
+        Uint8 *mem = (Uint8 *)ptr - MEMORY_HEADER;
+        memset(ptr, 0xDD, *(size_t *)mem);
+        free(mem);
+    }
+}
+
+static void *SDLCALL TestCalloc(size_t nmemb, size_t size)
+{
+    void *ptr = TestMalloc(nmemb * size);
+    if (ptr) {
+        memset(ptr, 0, nmemb * size);
+    }
+    return ptr;
+}
+
+static void *SDLCALL TestRealloc(void *ptr, size_t size)
+{
+    void *new_ptr = TestMalloc(size);
+    if (ptr && new_ptr) {
+        const size_t old_size = *(size_t *)((Uint8 *)ptr - MEMORY_HEADER);
+        memcpy(new_ptr, ptr, SDL_min(old_size, size));
+        TestFree(ptr);
+    }
+    return new_ptr;
+}
+
 int main(int argc, char *argv[])
 {
+    if (!SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree)) {
+        return 1;
+    }
     return RunRegressionCases(argc, argv, cases);
 }

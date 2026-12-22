@@ -3,4 +3,6 @@ add_sdl_regression_test(audio_device
     DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1
     CASES
         default_change_post_open_fails
+        unbind_during_close
+        unbind_during_default_change
 )
