@@ -5983,6 +5983,160 @@ static int SDLCALL surface_testBlitIndex8Colorkey(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that blits to wide formats and other colorspaces leave out the pixels with the color key
+ */
+static int SDLCALL surface_testBlitColorkeyWideFormat(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_BGR24,
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_RGB332,
+        SDL_PIXELFORMAT_XRGB2101010,
+        SDL_PIXELFORMAT_INDEX8,
+        SDL_PIXELFORMAT_INDEX4LSB,
+        SDL_PIXELFORMAT_INDEX4MSB
+    };
+    static const struct {
+        SDL_PixelFormat format;
+        SDL_Colorspace colorspace;
+    } targets[] = {
+        { SDL_PIXELFORMAT_RGBA64, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_COLORSPACE_SRGB_LINEAR },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB_LINEAR }
+    };
+    static const struct {
+        int scale;
+        bool rle;
+    } modes[] = { { 1, false }, { 1, true }, { 2, false } };
+    static const Uint8 indices[] = { 3, 5, 1, 2, 3 }; /* red, blue, black, white, red */
+    static const Uint8 keys[] = { 3, 1, 0 }; /* magenta isn't used */
+    enum { WIDTH = SDL_arraysize(indices) };
+    SDL_Palette *palette = SDL_CreatePalette(SDL_arraysize(small_palette_colors));
+    SDL_Surface *src, *dst;
+    int i, j, k, m, x, y, blend;
+
+    SDLTest_AssertCheck(palette != NULL, "Verify that the palette was created");
+    if (palette == NULL) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, small_palette_colors, 0, SDL_arraysize(small_palette_colors)));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const bool indexed = SDL_ISPIXELFORMAT_INDEXED(formats[i]);
+        const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(formats[i]);
+
+        src = SDL_CreateSurface(WIDTH, 1, formats[i]);
+        SDLTest_AssertCheck(src != NULL && details != NULL, "Create a surface with format %s", SDL_GetPixelFormatName(formats[i]));
+        if (src == NULL || details == NULL) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_SetSurfaceColorspace, (src, SDL_COLORSPACE_SRGB));
+        if (indexed) {
+            CHECK_FUNC(SDL_SetSurfacePalette, (src, palette));
+        }
+        for (x = 0; x < WIDTH; ++x) {
+            const SDL_Color *color = &small_palette_colors[indices[x]];
+            if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+                ((Uint8 *)src->pixels)[x] = indices[x];
+            } else if (indexed) {
+                const bool high = ((x & 1) == 0) == (formats[i] == SDL_PIXELFORMAT_INDEX4MSB);
+                ((Uint8 *)src->pixels)[x / 2] |= high ? (indices[x] << 4) : indices[x];
+            } else {
+                CHECK_FUNC(SDL_WriteSurfacePixel, (src, x, 0, color->r, color->g, color->b, 255));
+                if (details->bytes_per_pixel == 4 && x == WIDTH - 1) {
+                    /* The alpha value and unused bits don't matter for the color key */
+                    ((Uint32 *)src->pixels)[x] ^= ~(details->Rmask | details->Gmask | details->Bmask);
+                }
+            }
+        }
+
+        for (j = 0; j < SDL_arraysize(targets); ++j) {
+            const int bpp = SDL_BYTESPERPIXEL(targets[j].format);
+            for (blend = 0; blend < 2; ++blend) {
+                if (blend && SDL_ISPIXELFORMAT_ALPHA(formats[i])) {
+                    continue; /* The color key is documented to be ignored */
+                }
+                for (m = 0; m < SDL_arraysize(modes); ++m) {
+                    const int scale = modes[m].scale;
+                    const SDL_Rect dstrect = { 0, 0, WIDTH * scale, scale };
+                    SDL_Surface *without_key;
+                    Uint8 background[16];
+
+                    if (scale > 1 && SDL_BITSPERPIXEL(formats[i]) < 8) {
+                        continue; /* These are converted to another format first */
+                    }
+                    dst = SDL_CreateSurface(dstrect.w, dstrect.h, targets[j].format);
+                    without_key = SDL_CreateSurface(dstrect.w, dstrect.h, targets[j].format);
+                    SDLTest_AssertCheck(dst != NULL && without_key != NULL, "Create surfaces with format %s", SDL_GetPixelFormatName(targets[j].format));
+                    if (dst == NULL || without_key == NULL) {
+                        return TEST_ABORTED;
+                    }
+                    CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, targets[j].colorspace));
+                    CHECK_FUNC(SDL_SetSurfaceColorspace, (without_key, targets[j].colorspace));
+                    CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, blend ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE));
+                    CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, blend ? 128 : 255));
+
+                    CHECK_FUNC(SDL_ClearSurface, (without_key, 0.25f, 0.5f, 0.75f, 1.0f));
+                    SDL_memcpy(background, without_key->pixels, bpp);
+                    CHECK_FUNC(SDL_SetSurfaceRLE, (src, false));
+                    CHECK_FUNC(SDL_SetSurfaceColorKey, (src, false, 0));
+                    CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, without_key, &dstrect, SDL_SCALEMODE_NEAREST));
+
+                    CHECK_FUNC(SDL_SetSurfaceRLE, (src, modes[m].rle));
+                    for (k = 0; k < SDL_arraysize(keys); ++k) {
+                        const SDL_Color *color = &small_palette_colors[keys[k]];
+                        int wrong_key_pixels = 0, wrong_other_pixels = 0;
+
+                        CHECK_FUNC(SDL_ClearSurface, (dst, 0.25f, 0.5f, 0.75f, 1.0f));
+                        CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, indexed ? keys[k] : SDL_MapSurfaceRGB(src, color->r, color->g, color->b)));
+                        CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, &dstrect, SDL_SCALEMODE_NEAREST));
+                        for (y = 0; y < dstrect.h; ++y) {
+                            for (x = 0; x < dstrect.w; ++x) {
+                                const Uint8 *actual = (const Uint8 *)dst->pixels + y * dst->pitch + x * bpp;
+                                const Uint8 *drawn = (const Uint8 *)without_key->pixels + y * without_key->pitch + x * bpp;
+                                if (indices[x / scale] == keys[k]) {
+                                    wrong_key_pixels += (SDL_memcmp(actual, background, bpp) != 0);
+                                } else {
+                                    wrong_other_pixels += (SDL_memcmp(actual, drawn, bpp) != 0 || SDL_memcmp(actual, background, bpp) == 0);
+                                }
+                            }
+                        }
+                        SDLTest_AssertCheck(wrong_key_pixels == 0 && wrong_other_pixels == 0,
+                                            "%s to %s, blend %d, scale %d, RLE %d, color key %d,%d,%d, expected: 0 pixels with the key drawn, 0 other pixels wrong, got: %d, %d",
+                                            SDL_GetPixelFormatName(formats[i]), SDL_GetPixelFormatName(targets[j].format), blend, scale, modes[m].rle, color->r, color->g, color->b,
+                                            wrong_key_pixels, wrong_other_pixels);
+                    }
+                    SDL_DestroySurface(dst);
+                    SDL_DestroySurface(without_key);
+                }
+            }
+        }
+        SDL_DestroySurface(src);
+    }
+    SDL_DestroyPalette(palette);
+
+    /* White pixels don't have the color key 0, also if they are too large for a color key */
+    src = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA64);
+    dst = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(src != NULL && dst != NULL, "Verify that the surfaces were created");
+    if (src == NULL || dst == NULL) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_ClearSurface, (src, 1.0f, 1.0f, 1.0f, 1.0f));
+    CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_NONE));
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, 0));
+    CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+    SDLTest_AssertCheck((*(Uint32 *)dst->pixels & 0x00FFFFFF) == 0x00FFFFFF, "White RGBA64 pixel with color key 0, expected: 0xffffff, got: 0x%06" SDL_PRIx32, *(Uint32 *)dst->pixels & 0x00FFFFFF);
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
 /* Allocates more than enough for the size and fills all of it, so reads after the end of small blocks give a known value */
 static void *SDLCALL PaddedGarbageMalloc(size_t size)
 {
@@ -10600,6 +10754,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitIndex8Colorkey = {
     surface_testBlitIndex8Colorkey, "surface_testBlitIndex8Colorkey", "Tests blitting INDEX8 surfaces with a color key.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitColorkeyWideFormat = {
+    surface_testBlitColorkeyWideFormat, "surface_testBlitColorkeyWideFormat", "Tests blitting with a color key to wide formats and other colorspaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitIndexOutsidePalette = {
     surface_testBlitIndexOutsidePalette, "surface_testBlitIndexOutsidePalette", "Tests blitting pixels with an index outside of the palette.", TEST_ENABLED
 };
@@ -10913,6 +11071,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendWideFormat,
     &surfaceTestBlitColorkeyToPalette,
     &surfaceTestBlitIndex8Colorkey,
+    &surfaceTestBlitColorkeyWideFormat,
     &surfaceTestBlitIndexOutsidePalette,
     &surfaceTestBlitMissingPalette,
     &surfaceTestBlitBlendToPalette,

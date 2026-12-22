@@ -852,6 +852,10 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
     float dst_headroom;
     float src_headroom;
     SDL_TonemapContext tonemap;
+    // The color key of a surface with a palette is an index
+    Uint32 rgbmask = SDL_ISPIXELFORMAT_INDEXED(src_fmt->format) ? 0xFFFFFFFF : (src_fmt->Rmask | src_fmt->Gmask | src_fmt->Bmask);
+    Uint32 ckey = info->colorkey & rgbmask;
+    bool has_colorkey;
     Uint32 last_pixel = 0;
     Uint8 last_index = 0;
 
@@ -908,6 +912,9 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
         last_index = SDL_LookupRGBAColor(palette_map, last_pixel, dst_pal);
     }
 
+    // Pixels with more than 32 bits can't match a color key
+    has_colorkey = (flags & SDL_COPY_COLORKEY) && src_access != SlowBlitPixelAccess_Large;
+
     incy = info->dst_h ? ((Uint64)info->src_h << 16) / info->dst_h : 0;
     incx = info->dst_w ? ((Uint64)info->src_w << 16) / info->dst_w : 0;
     posy = incy / 2; // start at the middle of pixel
@@ -922,6 +929,20 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
             srcx = posx >> 16;
             src = (info->src + (srcy * info->src_pitch) + (srcx * srcbpp));
 
+            if (has_colorkey) {
+                Uint32 srcpixel;
+                if (src_access == SlowBlitPixelAccess_Index8) {
+                    srcpixel = *src;
+                } else {
+                    RETRIEVE_RGB_PIXEL(src, srcbpp, srcpixel);
+                }
+                if ((srcpixel & rgbmask) == ckey) {
+                    posx += incx;
+                    dst += dstbpp;
+                    continue;
+                }
+            }
+
             ReadFloatPixel(src, src_access, src_fmt, src_pal, src_colorspace, src_white_point, &srcR, &srcG, &srcB, &srcA);
 
             if (tonemap.op) {
@@ -932,9 +953,6 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
                 SDL_ConvertColorPrimaries(&srcR, &srcG, &srcB, color_primaries_matrix);
             }
 
-            if (flags & SDL_COPY_COLORKEY) {
-                // colorkey isn't supported
-            }
             if (flags & SDL_COPY_BLEND_MASK) {
                 ReadFloatPixel(dst, dst_access, dst_fmt, dst_pal, dst_colorspace, dst_white_point, &dstR, &dstG, &dstB, &dstA);
             } else {
