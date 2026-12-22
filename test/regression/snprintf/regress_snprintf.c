@@ -342,6 +342,51 @@ static void pointer_width(void)
     CHECK_FORMAT("[  0x00beef]", "[%010.6p]", (void *)(uintptr_t)0xbeef);
 }
 
+static void arguments_in_order(void)
+{
+    static const char *float_formats[] = {
+        "%a|%.1f", "%A|%.1f", "%e|%.1f", "%E|%.1f", "%f|%.1f", "%F|%.1f", "%g|%.1f", "%G|%.1f", "%.3e|%.1f", "%12e|%.1f"
+    };
+    size_t i;
+
+    CHECK_FORMAT("-5 6 -7 name", "%jd %ju %td %s", (intmax_t)-5, (uintmax_t)6, (ptrdiff_t)-7, "name");
+    CHECK_FORMAT("0x1f name", "0x%jx %s", (uintmax_t)0x1f, "name");
+    CHECK_FORMAT("2.500000 name", "%Lf %s", 2.5L, "name");
+    CHECK_FORMAT("-2.5 1.5", "%.1Lf %.1f", -2.5L, 1.5);
+
+    /* A space takes the place of a sign */
+    CHECK_FORMAT(" 5 name", "% d %s", 5, "name");
+    CHECK_FORMAT("-5 name", "% d %s", -5, "name");
+    CHECK_FORMAT("[ 5   ]", "[%- 5d]", 5);
+    CHECK_FORMAT("[ 0005]", "[% 05d]", 5);
+    CHECK_FORMAT("[ 005]", "[% .3d]", 5);
+    CHECK_FORMAT("[ 5]", "[% lld]", 5LL);
+    CHECK_FORMAT("+5 +5", "% +d %+ d", 5, 5);
+    CHECK_FORMAT("5 a name", "% u % x % s", 5, 10, "name");
+    CHECK_FORMAT(" 1.500000 -1.5", "% f % g", 1.5, -1.5);
+    CHECK_FORMAT("[ 0001.50]", "[% 08.2f]", 1.5);
+    CHECK_FORMAT(" 10.0", "% .1f", 9.96875);
+    CHECK_FORMAT(" inf", "% f", INFINITY);
+
+    /* Upper case letters */
+    CHECK_FORMAT("1.5 2.5", "%.1F %G", 1.5, 2.5);
+    CHECK_FORMAT("INF -INF NAN", "%F %G %E", INFINITY, -INFINITY, NAN);
+
+    /* The number can have another notation than in C, but the next one must be right */
+    for (i = 0; i < SDL_arraysize(float_formats); ++i) {
+        const int failures = regression_failures;
+        char text[64];
+        const char *next;
+
+        SDL_snprintf(text, sizeof(text), float_formats[i], 1.0, 2.5);
+        next = strchr(text, '|');
+        CHECK(next != NULL && strcmp(next, "|2.5") == 0);
+        if (regression_failures != failures) {
+            printf("... with \"%s\": \"%s\"\n", float_formats[i], text);
+        }
+    }
+}
+
 static SDL_malloc_func original_malloc;
 static int mallocs_before_failure;
 
@@ -400,6 +445,7 @@ static const RegressionCase cases[] = {
     { "float_round_to_integer", float_round_to_integer },
     { "short_and_char_integers", short_and_char_integers },
     { "pointer_width", pointer_width },
+    { "arguments_in_order", arguments_in_order },
     { "swprintf_out_of_memory", swprintf_out_of_memory },
     { NULL, NULL }
 };

@@ -2044,6 +2044,7 @@ typedef struct
 {
     bool left_justify;
     bool force_sign;
+    bool space_sign; // a space in place of the '+' of force_sign.
     bool force_type; // for now: used only by float printer, ignored otherwise.
     bool pad_zeroes;
     SDL_letter_case force_case;
@@ -2134,7 +2135,7 @@ static void SDL_IntPrecisionAdjust(char *num, size_t maxlen, SDL_FormatInfo *inf
     }
 
     have_sign = 0;
-    if (*num == '-' || *num == '+') {
+    if (*num == '-' || *num == '+' || *num == ' ') {
         have_sign = 1;
         ++num;
         --maxlen;
@@ -2166,8 +2167,8 @@ static size_t SDL_PrintLong(char *text, size_t maxlen, SDL_FormatInfo *info, lon
 {
     char num[130], *p = num;
 
-    if (info->force_sign && value >= 0L) {
-        *p++ = '+';
+    if ((info->force_sign || info->space_sign) && value >= 0L) {
+        *p++ = info->force_sign ? '+' : ' ';
     }
 
     SDL_ltoa(value, p, info ? info->radix : 10);
@@ -2188,8 +2189,8 @@ static size_t SDL_PrintLongLong(char *text, size_t maxlen, SDL_FormatInfo *info,
 {
     char num[130], *p = num;
 
-    if (info->force_sign && value >= (Sint64)0) {
-        *p++ = '+';
+    if ((info->force_sign || info->space_sign) && value >= (Sint64)0) {
+        *p++ = info->force_sign ? '+' : ' ';
     }
 
     SDL_lltoa(value, p, info ? info->radix : 10);
@@ -2221,8 +2222,8 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     if (arg < 0.0 || (arg == 0.0 && 1.0 / arg < 0.0)) { // additional check for signed zero
         num[length++] = '-';
         arg = -arg;
-    } else if (info->force_sign) {
-        num[length++] = '+';
+    } else if (info->force_sign || info->space_sign) {
+        num[length++] = info->force_sign ? '+' : ' ';
     }
 
     if (SDL_isinf(arg) || SDL_isnan(arg)) {
@@ -2305,7 +2306,7 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
                     }
                     if (num[i] == '9') {
                         num[i] = '0';
-                        if (i == 0 || num[i - 1] == '-' || num[i - 1] == '+') {
+                        if (i == 0 || num[i - 1] == '-' || num[i - 1] == '+' || num[i - 1] == ' ') {
                             SDL_memmove(&num[i+1], &num[i], length - i);
                             num[i] = '1';
                             ++length;
@@ -2341,7 +2342,7 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     num[length] = '\0';
 
     info->precision = -1;
-    if (info->pad_zeroes && info->width > 0 && (num[0] == '-' || num[0] == '+')) {
+    if (info->pad_zeroes && info->width > 0 && (num[0] == '-' || num[0] == '+' || num[0] == ' ')) {
         // The zeroes must be placed _after_ the sign.
         if (maxlen > 0) {
             *text++ = num[0];
@@ -2391,6 +2392,7 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
         if (*fmt == '%') {
             bool done = false;
             bool check_flag;
+            bool long_double = false;
             SDL_FormatInfo info;
             enum
             {
@@ -2415,6 +2417,9 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     break;
                 case '+':
                     info.force_sign = true;
+                    break;
+                case ' ':
+                    info.space_sign = true;
                     break;
                 case '#':
                     info.force_type = true;
@@ -2492,8 +2497,15 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         inttype = DO_LONGLONG;
                     }
                     break;
+                case 'j':
+                    inttype = DO_LONGLONG;
+                    break;
                 case 'z':
+                case 't':
                     inttype = DO_SIZE_T;
+                    break;
+                case 'L':
+                    long_double = true;
                     break;
                 case 'i':
                 case 'd':
@@ -2523,7 +2535,7 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         break;
                     case DO_SIZE_T:
                         length += SDL_PrintLongLong(TEXT_AND_LEN_ARGS, &info,
-                                                    va_arg(ap, size_t));
+                                                    (ptrdiff_t)va_arg(ap, size_t));
                         break;
                     }
                     done = true;
@@ -2585,12 +2597,21 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     }
                     done = true;
                     break;
+                case 'A':
+                case 'E':
+                case 'F':
+                case 'G':
+                    info.force_case = SDL_CASE_UPPER;
+                    SDL_FALLTHROUGH;
+                case 'a':
+                case 'e':
                 case 'f':
-                    length += SDL_PrintFloat(TEXT_AND_LEN_ARGS, &info, va_arg(ap, double), false);
-                    done = true;
-                    break;
                 case 'g':
-                    length += SDL_PrintFloat(TEXT_AND_LEN_ARGS, &info, va_arg(ap, double), true);
+                {
+                    // FIXME: there is no exponent and no hexadecimal notation, all of them print a decimal number.
+                    const double value = long_double ? (double)va_arg(ap, long double) : va_arg(ap, double);
+                    length += SDL_PrintFloat(TEXT_AND_LEN_ARGS, &info, value, (*fmt == 'g' || *fmt == 'G'));
+                }
                     done = true;
                     break;
                 case 'S':
