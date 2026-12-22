@@ -997,12 +997,23 @@ SDL_VideoDisplay *SDL_GetVideoDisplay(SDL_DisplayID displayID)
     return _this->displays[display_index];
 }
 
+// A window can refer to a display that has been removed
+static bool DisplayExists(SDL_DisplayID displayID)
+{
+    for (int i = 0; i < _this->num_displays; ++i) {
+        if (_this->displays[i]->id == displayID) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static SDL_DisplayID GetDisplayForWindow(SDL_Window *window)
 {
     SDL_DisplayID displayID = 0;
 
     // An explicit fullscreen display overrides all
-    if (window->flags & SDL_WINDOW_FULLSCREEN) {
+    if ((window->flags & SDL_WINDOW_FULLSCREEN) && DisplayExists(window->current_fullscreen_mode.displayID)) {
         displayID = window->current_fullscreen_mode.displayID;
     }
 
@@ -1775,7 +1786,7 @@ SDL_VideoDisplay *SDL_GetVideoDisplayForFullscreenWindow(SDL_Window *window)
     CHECK_WINDOW_MAGIC(window, NULL);
 
     // An explicit fullscreen display overrides all
-    if (window->current_fullscreen_mode.displayID) {
+    if (DisplayExists(window->current_fullscreen_mode.displayID)) {
         displayID = window->current_fullscreen_mode.displayID;
     }
 
@@ -1785,7 +1796,7 @@ SDL_VideoDisplay *SDL_GetVideoDisplayForFullscreenWindow(SDL_Window *window)
      * window position, or an async window manager hasn't yet actually moved the window,
      * the current position won't be updated at the time of the fullscreen call.
      */
-    if (!displayID) {
+    if (!displayID && DisplayExists(window->pending_displayID)) {
         displayID = window->pending_displayID;
     }
     if (!displayID) {

@@ -309,11 +309,107 @@ static void fullscreen_mode_refused_by_driver(void)
     SDL_Quit();
 }
 
+static void RemoveMonitor(int monitor)
+{
+    SDL_DelVideoDisplay(monitors[monitor].id, true);
+    REQUIRE(SDL_GetDisplayName(monitors[monitor].id) == NULL);
+}
+
+/* The app has selected a mode of a monitor that is gone when the window becomes fullscreen. */
+static void fullscreen_with_mode_of_removed_display(void)
+{
+    SDL_Window *window;
+    SDL_Window *hidden;
+
+    StartVideo();
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 1, 640, 480));
+
+    /* A window that shall become fullscreen on that monitor when it's shown */
+    hidden = SDL_CreateWindow("hidden", 200, 100, SDL_WINDOW_HIDDEN | SDL_WINDOW_FULLSCREEN);
+    REQUIRE(hidden != NULL);
+    REQUIRE(SDL_SetWindowPosition(hidden, monitors[1].x, 0));
+
+    RemoveMonitor(1);
+
+    /* No mode means borderless fullscreen */
+    CHECK(SDL_GetWindowFullscreenMode(window) == NULL);
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(IsFullscreen(window));
+    CHECK(native_fullscreen);
+    CHECK(SDL_GetWindowFullscreenMode(window) == NULL);
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(!native_fullscreen);
+
+    CHECK(SDL_ShowWindow(hidden));
+    CHECK(IsFullscreen(hidden));
+    CHECK(native_fullscreen);
+    CHECK_INT(SDL_GetDisplayForWindow(hidden), monitors[0].id);
+
+    SDL_Quit();
+}
+
+/* The monitor of a fullscreen window is unplugged. If it was a mirror of the other one, the window doesn't move. */
+static void remove_display_of_fullscreen_window(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 1, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(SDL_GetDisplayForWindow(window) == monitors[1].id);
+    CHECK_INT(monitors[1].w, 640);
+
+    RemoveMonitor(1);
+    CHECK(IsFullscreen(window));
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+
+    /* The desktop environment moves the window, which gets the same mode on the other monitor */
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MOVED, 0, 0);
+    CHECK(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, 640);
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(!native_fullscreen);
+    CHECK(!IsFullscreen(window));
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+
+    SDL_Quit();
+}
+
+/* As before, but the app leaves fullscreen first. */
+static void leave_fullscreen_on_removed_display(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 1, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(native_fullscreen);
+
+    RemoveMonitor(1);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(!native_fullscreen);
+    CHECK(!IsFullscreen(window));
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
     { "fullscreen_refused_by_driver", fullscreen_refused_by_driver },
     { "fullscreen_mode_refused_by_driver", fullscreen_mode_refused_by_driver },
+    { "fullscreen_with_mode_of_removed_display", fullscreen_with_mode_of_removed_display },
+    { "remove_display_of_fullscreen_window", remove_display_of_fullscreen_window },
+    { "leave_fullscreen_on_removed_display", leave_fullscreen_on_removed_display },
     { NULL, NULL }
 };
 
