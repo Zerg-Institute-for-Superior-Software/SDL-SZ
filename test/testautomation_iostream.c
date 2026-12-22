@@ -1062,6 +1062,77 @@ static int SDLCALL iostrm_testSaveFileInvalidParam(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that seeking in memory stops at the start and at the end, no matter how large the offset is.
+ *
+ * \sa SDL_SeekIO
+ * \sa SDL_IOFromConstMem
+ * \sa SDL_IOFromDynamicMem
+ */
+static int SDLCALL iostrm_testMemSeekLargeOffset(void *arg)
+{
+    static const struct
+    {
+        Sint64 offset;
+        Sint64 expected[3]; /* for SDL_IO_SEEK_SET, SDL_IO_SEEK_CUR from 10, and SDL_IO_SEEK_END */
+    } tests[] = {
+        { 0, { 0, 10, 26 } },
+        { 5, { 5, 15, 26 } },
+        { 16, { 16, 26, 26 } },
+        { 17, { 17, 26, 26 } },
+        { 26, { 26, 26, 26 } },
+        { 27, { 26, 26, 26 } },
+        { -10, { 0, 0, 16 } },
+        { -11, { 0, 0, 15 } },
+        { -26, { 0, 0, 0 } },
+        { -27, { 0, 0, 0 } },
+        { SDL_SINT64_C(0x7FFFFFFF), { 26, 26, 26 } },
+        { SDL_SINT64_C(0xFFFFFFF0), { 26, 26, 26 } },
+        { SDL_SINT64_C(0x100000008), { 26, 26, 26 } },
+        { -SDL_SINT64_C(0x7FFFFFFF), { 0, 0, 0 } },
+        { -SDL_SINT64_C(0xFFFFFFF0), { 0, 0, 0 } },
+        { -SDL_SINT64_C(0x100000008), { 0, 0, 0 } },
+        { SDL_SINT64_C(0x1000000000000000), { 26, 26, 26 } },
+        { -SDL_SINT64_C(0x1000000000000000), { 0, 0, 0 } },
+        { SDL_MAX_SINT64, { 26, 26, 26 } },
+        { SDL_MIN_SINT64 + 1, { 0, 0, 0 } },
+        { SDL_MIN_SINT64, { 0, 0, 0 } }
+    };
+    static const SDL_IOWhence whences[] = { SDL_IO_SEEK_SET, SDL_IO_SEEK_CUR, SDL_IO_SEEK_END };
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int dynamic, i, j;
+
+    for (dynamic = 0; dynamic < 2; dynamic++) {
+        SDL_IOStream *stream = dynamic ? SDL_IOFromDynamicMem() : SDL_IOFromConstMem(IOStreamAlphabetString, size);
+        SDLTest_AssertCheck(stream != NULL, "Verify that opening %s memory does not return NULL", dynamic ? "dynamic" : "constant");
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+        if (dynamic) {
+            SDL_WriteIO(stream, IOStreamAlphabetString, size);
+        }
+
+        for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+            for (j = 0; j < (int)SDL_arraysize(whences); j++) {
+                const Sint64 expected = tests[i].expected[j];
+                Sint64 result;
+                Uint8 value = 0;
+
+                SDL_SeekIO(stream, 10, SDL_IO_SEEK_SET);
+                result = SDL_SeekIO(stream, tests[i].offset, whences[j]);
+                SDLTest_AssertCheck(result == expected, "Verify result from SDL_SeekIO with offset %" SDL_PRIs64 " and whence %d, expected %" SDL_PRIs64 ", got %" SDL_PRIs64, tests[i].offset, (int)whences[j], expected, result);
+                if (result == expected && expected < (Sint64)size) {
+                    SDL_ReadU8(stream, &value);
+                    SDLTest_AssertCheck(value == IOStreamAlphabetString[expected], "Verify data at the new position, expected '%c', got '%c'", IOStreamAlphabetString[expected], value);
+                }
+            }
+        }
+        SDL_CloseIO(stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1125,11 +1196,16 @@ static const SDLTest_TestCaseReference iostrmTestSaveFileInvalidParam = {
     iostrm_testSaveFileInvalidParam, "iostrm_testSaveFileInvalidParam", "Tests saving without a stream or without data", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestMemSeekLargeOffset = {
+    iostrm_testMemSeekLargeOffset, "iostrm_testMemSeekLargeOffset", "Tests seeking far outside of a memory stream", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
+    &iostrmTestMemSeekLargeOffset,
     NULL
 };
 

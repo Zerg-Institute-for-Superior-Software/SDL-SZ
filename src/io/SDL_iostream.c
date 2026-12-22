@@ -913,30 +913,30 @@ static Sint64 SDLCALL mem_size(void *userdata)
 static Sint64 SDLCALL mem_seek(void *userdata, Sint64 offset, SDL_IOWhence whence)
 {
     IOStreamMemData *iodata = (IOStreamMemData *) userdata;
-    Uint8 *newpos;
+    const size_t size = (iodata->stop - iodata->base);
+    size_t pos;
 
     switch (whence) {
     case SDL_IO_SEEK_SET:
-        newpos = iodata->base + offset;
+        pos = 0;
         break;
     case SDL_IO_SEEK_CUR:
-        newpos = iodata->here + offset;
+        pos = (iodata->here - iodata->base);
         break;
     case SDL_IO_SEEK_END:
-        newpos = iodata->stop + offset;
+        pos = size;
         break;
     default:
         SDL_SetError("Unknown value for 'whence'");
         return -1;
     }
-    if (newpos < iodata->base) {
-        newpos = iodata->base;
-    }
-    if (newpos > iodata->stop) {
-        newpos = iodata->stop;
-    }
-    iodata->here = newpos;
-    return (Sint64)(iodata->here - iodata->base);
+
+    // Clamp the offset and not the result, which can be out of range for a pointer or even for Sint64
+    offset = SDL_clamp(offset, -(Sint64)pos, (Sint64)(size - pos));
+    pos = (size_t)((Sint64)pos + offset);
+
+    iodata->here = iodata->base + pos;
+    return (Sint64)pos;
 }
 
 static size_t mem_io(void *userdata, void *dst, const void *src, size_t size)
