@@ -11,6 +11,42 @@
 
 /* Test case functions */
 
+static SDL_AssertState SDLCALL IgnoreAssertion(const SDL_AssertData *data, void *userdata)
+{
+    return SDL_ASSERTION_IGNORE;
+}
+
+/**
+ * Calls to SDLTest_Assert()
+ */
+static int SDLCALL sdltest_assert(void *arg)
+{
+    SDL_AssertionHandler handler;
+    void *userdata;
+    int passedResult;
+    int failedResult;
+
+    /* A failure also triggers an SDL assertion if they are enabled */
+    handler = SDL_GetAssertionHandler(&userdata);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    SDLTest_ResetAssertSummary();
+    SDLTest_Assert(1, "Call to SDLTest_Assert(1)");
+    passedResult = SDLTest_AssertSummaryToTestResult();
+
+    SDLTest_ResetAssertSummary();
+    SDLTest_Assert(0, "Call to SDLTest_Assert(0), this is expected to fail");
+    failedResult = SDLTest_AssertSummaryToTestResult();
+
+    SDLTest_ResetAssertSummary();
+    SDL_SetAssertionHandler(handler, userdata);
+
+    SDLTest_AssertCheck(passedResult == TEST_RESULT_PASSED, "Verify result after SDLTest_Assert(1); expected: %d, got: %d", TEST_RESULT_PASSED, passedResult);
+    SDLTest_AssertCheck(failedResult == TEST_RESULT_FAILED, "Verify result after SDLTest_Assert(0); expected: %d, got: %d", TEST_RESULT_FAILED, failedResult);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Calls to SDLTest_GenerateRunSeed()
  */
@@ -1287,11 +1323,15 @@ static const SDLTest_TestCaseReference sdltestTest15 = {
     sdltest_generateRunSeed, "sdltest_generateRunSeed", "Checks internal harness function SDLTest_GenerateRunSeed", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference sdltestTest16 = {
+    sdltest_assert, "sdltest_assert", "Calls to SDLTest_Assert", TEST_ENABLED
+};
+
 /* Sequence of SDL_test test cases */
 static const SDLTest_TestCaseReference *sdltestTests[] = {
     &sdltestTest1, &sdltestTest2, &sdltestTest3, &sdltestTest4, &sdltestTest5, &sdltestTest6,
     &sdltestTest7, &sdltestTest8, &sdltestTest9, &sdltestTest10, &sdltestTest11, &sdltestTest12,
-    &sdltestTest13, &sdltestTest14, &sdltestTest15, NULL
+    &sdltestTest13, &sdltestTest14, &sdltestTest15, &sdltestTest16, NULL
 };
 
 /* SDL_test test suite (global) */
