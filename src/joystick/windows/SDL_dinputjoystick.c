@@ -1230,6 +1230,7 @@ static void DINPUT_JoystickClose(SDL_Joystick *joystick)
 {
     if (joystick->hwdata->ffeffect_ref) {
         IDirectInputEffect_Unload(joystick->hwdata->ffeffect_ref);
+        IDirectInputEffect_Release(joystick->hwdata->ffeffect_ref);
         joystick->hwdata->ffeffect_ref = NULL;
     }
     if (joystick->hwdata->ffeffect) {

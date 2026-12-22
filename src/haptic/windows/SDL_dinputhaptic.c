@@ -1141,6 +1141,7 @@ void SDL_DINPUT_HapticDestroyEffect(SDL_Haptic *haptic, struct haptic_effect *ef
     if (FAILED(ret)) {
         DI_SetError("Removing effect from the device", ret);
     }
+    IDirectInputEffect_Release(effect->hweffect->ref);
     SDL_SYS_HapticFreeDIEFFECT(&effect->hweffect->effect, effect->effect.type);
 }
 

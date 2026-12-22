@@ -88,8 +88,54 @@ static void open_haptic_next_to_hidapi(void)
     SDL_Quit();
 }
 
+static void InitConstantEffect(SDL_HapticEffect *effect)
+{
+    SDL_zerop(effect);
+    effect->type = SDL_HAPTIC_CONSTANT;
+    effect->constant.direction.type = SDL_HAPTIC_CARTESIAN;
+    effect->constant.direction.dir[0] = 1;
+    effect->constant.level = 0x4000;
+    effect->constant.length = 1000;
+}
+
+static void effects_are_released(void)
+{
+    SDL_Joystick *joystick;
+    SDL_Haptic *haptic;
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID ids[2];
+
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    joystick = OpenWheel();
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL);
+
+    InitConstantEffect(&effect);
+    ids[0] = SDL_CreateHapticEffect(haptic, &effect);
+    ids[1] = SDL_CreateHapticEffect(haptic, &effect);
+    REQUIRE(ids[0] >= 0 && ids[1] >= 0);
+    CHECK_INT(fake_num_effects, 2);
+    SDL_DestroyHapticEffect(haptic, ids[0]);
+    CHECK_INT(fake_num_effects, 1);
+    CHECK(SDL_RunHapticEffect(haptic, ids[1], 1));
+
+    /* This destroys the other one */
+    SDL_CloseHaptic(haptic);
+    CHECK_INT(fake_num_effects, 0);
+
+    CHECK(SDL_RumbleJoystick(joystick, 0x8000, 0x8000, 1000));
+    CHECK_INT(fake_num_effects, 1);
+    CHECK(SDL_RumbleJoystick(joystick, 0, 0, 0));
+    CHECK_INT(fake_num_effects, 1);
+    SDL_CloseJoystick(joystick);
+    CHECK_INT(fake_num_effects, 0);
+    CHECK_INT(fake_num_devices, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "open_haptic_next_to_hidapi", open_haptic_next_to_hidapi },
+    { "effects_are_released", effects_are_released },
     { NULL, NULL }
 };
 

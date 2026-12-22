@@ -8,4 +8,5 @@ add_sdl_regression_test(dinput
     INCLUDES "${SDL_REGRESSION_DIR}/hid_xbox"
     CASES
         open_haptic_next_to_hidapi
+        effects_are_released
 )
