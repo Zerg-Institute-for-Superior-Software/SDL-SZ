@@ -21,6 +21,7 @@
 #define FAKESWITCH_READ_SPI_FLASH       0x10
 #define FAKESWITCH_SET_PLAYER_LIGHTS    0x30
 #define FAKESWITCH_SET_HOME_LIGHT       0x38
+#define FAKESWITCH_ENABLE_VIBRATION     0x48
 
 #define FAKESWITCH_SUBCOMMAND_DATA      38
 
@@ -28,6 +29,8 @@ typedef struct FakeSwitch
 {
     FakeHidDevice hid;
     Uint8 type;
+
+    Uint8 unplug_at_subcommand; /* The controller is unplugged when it gets this. 0 for never */
 
     /* The parameters of the last subcommand that the controller has got, and how often it has got each of them */
     Uint8 subcommand_data[FAKESWITCH_SUBCOMMAND_DATA];

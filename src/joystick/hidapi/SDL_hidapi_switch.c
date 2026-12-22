@@ -1720,8 +1720,8 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
 
         if (!device->is_bluetooth) {
             if (!BTrySetupUSB(ctx)) {
-                SDL_SetError("Couldn't setup USB mode");
-                return false;
+                ctx->joystick = NULL;
+                return SDL_SetError("Couldn't setup USB mode");
             }
         }
 
@@ -1751,8 +1751,12 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
         if (!device->is_bluetooth) {
             // ForceUSB doesn't generate an ACK, so don't wait for a reply
             if (!WriteProprietary(ctx, k_eSwitchProprietaryCommandIDs_ForceUSB, NULL, 0, false)) {
-                SDL_SetError("Couldn't start USB reports");
-                return false;
+                SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,
+                                       SDL_EnhancedReportsChanged, ctx);
+                ctx->joystick = NULL;
+                ctx->m_bEnhancedMode = false;
+                ctx->m_bEnhancedModeAvailable = false;
+                return SDL_SetError("Couldn't start USB reports");
             }
         }
 

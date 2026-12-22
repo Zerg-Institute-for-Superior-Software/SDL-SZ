@@ -20,6 +20,92 @@
 #include "fakeswitch2.h"
 #include "regression.h"
 
+/* Memory functions that keep freed blocks and fill them with a pattern, so that writing to them can be noticed */
+#define FREED_PATTERN 0xDD
+
+typedef union MemoryBlock
+{
+    struct
+    {
+        size_t size;
+        union MemoryBlock *next;
+    } info;
+    char align[32];
+} MemoryBlock;
+
+static MemoryBlock *freed_blocks;
+static SDL_SpinLock freed_blocks_lock;
+
+static void *SDLCALL KeepingMalloc(size_t size)
+{
+    MemoryBlock *block = (MemoryBlock *)malloc(sizeof(*block) + size);
+    if (!block) {
+        return NULL;
+    }
+    block->info.size = size;
+    return block + 1;
+}
+
+static void *SDLCALL KeepingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = KeepingMalloc(nmemb * size);
+    if (mem) {
+        memset(mem, 0, nmemb * size);
+    }
+    return mem;
+}
+
+static void SDLCALL KeepingFree(void *mem)
+{
+    if (mem) {
+        MemoryBlock *block = (MemoryBlock *)mem - 1;
+
+        memset(mem, FREED_PATTERN, block->info.size);
+        SDL_LockSpinlock(&freed_blocks_lock);
+        block->info.next = freed_blocks;
+        freed_blocks = block;
+        SDL_UnlockSpinlock(&freed_blocks_lock);
+    }
+}
+
+static void *SDLCALL KeepingRealloc(void *old, size_t size)
+{
+    void *mem = KeepingMalloc(size);
+    if (mem && old) {
+        memcpy(mem, old, SDL_min(size, ((MemoryBlock *)old - 1)->info.size));
+        KeepingFree(old);
+    }
+    return mem;
+}
+
+/* This has to be the first call of a test, before SDL allocates anything */
+static void KeepFreedMemory(void)
+{
+    REQUIRE(SDL_SetMemoryFunctions(KeepingMalloc, KeepingCalloc, KeepingRealloc, KeepingFree));
+}
+
+/* Returns the number of blocks that were written to after they were freed */
+static int CountCorruptedBlocks(void)
+{
+    MemoryBlock *block;
+    int count = 0;
+
+    SDL_LockSpinlock(&freed_blocks_lock);
+    for (block = freed_blocks; block; block = block->info.next) {
+        const Uint8 *data = (const Uint8 *)(block + 1);
+        size_t i;
+
+        for (i = 0; i < block->info.size; ++i) {
+            if (data[i] != FREED_PATTERN) {
+                ++count;
+                break;
+            }
+        }
+    }
+    SDL_UnlockSpinlock(&freed_blocks_lock);
+    return count;
+}
+
 static Uint64 clock_offset;
 
 Uint64 DriverClock_GetTicks(void)
@@ -32,6 +118,13 @@ static void InitJoysticks(void)
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
     REQUIRE(SDL_InitSubSystem(SDL_INIT_GAMEPAD));
+}
+
+/* Lets SDL look for new and removed devices now, instead of once in a while */
+static void UpdateDevices(void)
+{
+    SDL_RequestJoystickDeviceUpdate(true);
+    SDL_UpdateJoysticks();
 }
 
 /* Returns the joystick of a fake device, or 0 if there is none */
@@ -294,6 +387,40 @@ static void switch_home_led_hint(void)
     CHECK(WaitForValue(&pro.home_light, 15));
 }
 
+static void switch_unplug_while_opening(void)
+{
+    static FakeSwitch pro;
+    SDL_Gamepad *gamepad;
+
+    KeepFreedMemory();
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    pro.unplug_at_subcommand = FAKESWITCH_ENABLE_VIBRATION;
+    InitJoysticks();
+    CHECK(SDL_OpenGamepad(FindJoystick(pro.hid.path)) == NULL);
+    UpdateDevices();
+    CHECK(FindJoystick(pro.hid.path) == 0);
+
+    /* The controller is gone, so nothing in SDL may still want to know about this */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+    CHECK_INT(CountCorruptedBlocks(), 0);
+    SDL_ResetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS);
+    CHECK_INT(CountCorruptedBlocks(), 0);
+
+    /* The next try works */
+    pro.unplug_at_subcommand = 0;
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    UpdateDevices();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO));
+    SDL_CloseGamepad(gamepad);
+    FakeHid_Unplug(&pro.hid);
+    UpdateDevices();
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");
+    CHECK_INT(CountCorruptedBlocks(), 0);
+}
+
 /* ---------------------------------------------------------------------------
  * Nintendo Switch 2
  * ------------------------------------------------------------------------- */
@@ -345,6 +472,7 @@ static const RegressionCase cases[] = {
     { "switch_enable_sensors_while_idle", switch_enable_sensors_while_idle },
     { "switch_enhanced_reports_hint", switch_enhanced_reports_hint },
     { "switch_home_led_hint", switch_home_led_hint },
+    { "switch_unplug_while_opening", switch_unplug_while_opening },
     SWITCH2_CASE(switch2_player_led_hint),
     { NULL, NULL }
 };

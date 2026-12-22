@@ -41,6 +41,10 @@ static void HandleSubcommand(FakeSwitch *controller, Uint8 subcommand, const Uin
 
     SDL_memcpy(controller->subcommand_data, data, sizeof(controller->subcommand_data));
     SDL_AddAtomicInt(&controller->num_subcommands[subcommand], 1);
+    if (subcommand && subcommand == controller->unplug_at_subcommand) {
+        FakeHid_Unplug(&controller->hid);
+        return;
+    }
 
     reply[0] = 0x21;
     reply[13] = 0x90; /* Acknowledged, with data */
