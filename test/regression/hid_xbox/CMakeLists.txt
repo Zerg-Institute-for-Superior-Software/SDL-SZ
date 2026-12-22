@@ -7,4 +7,5 @@ add_sdl_regression_test(hid_xbox
     SOURCES regress_hid_xbox.c fakehid.c
     CASES
         gip_rejected_first_fragment
+        gip_huge_length
 )

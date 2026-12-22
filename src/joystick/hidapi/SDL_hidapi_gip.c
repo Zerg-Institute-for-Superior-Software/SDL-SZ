@@ -2647,10 +2647,10 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
                     attachment->fragment_offset,
                     (Uint16) (attachment->total_length - attachment->fragment_offset));
                 return;
-            } else if (fragment_offset + header.length > attachment->total_length) {
+            } else if (header.length > attachment->total_length - fragment_offset) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
-                    "GIP: Received too long fragment, %" SDL_PRIu64 " exceeds %d",
-                    fragment_offset + header.length, attachment->total_length);
+                    "GIP: Received too long fragment, %" SDL_PRIu64 " bytes at %" SDL_PRIu64 " exceeds %d",
+                    header.length, fragment_offset, attachment->total_length);
                 GIP_FragmentFailed(attachment, &header);
                 return;
             }
@@ -2670,10 +2670,10 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
             attachment->fragment_offset = (Uint16) fragment_offset;
         }
         attachment->fragment_timer = SDL_GetTicks();
-    } else if (header.length + offset > num_bytes) {
+    } else if (header.length > num_bytes - offset) {
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
             "GIP: Received message with erroneous length (claimed %" SDL_PRIu64 ", actual %d), discarding",
-            header.length + offset, num_bytes);
+            header.length, num_bytes - offset);
         return;
     } else {
         num_bytes -= offset;

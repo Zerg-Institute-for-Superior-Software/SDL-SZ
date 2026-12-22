@@ -250,8 +250,30 @@ static void gip_rejected_first_fragment(void)
     CheckGIPSerial(joystick, "0123456789ABCD");
 }
 
+static void gip_huge_length(void)
+{
+    static const Uint8 data[4] = { GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK, 'X', 'X' };
+    static const Uint8 south_down[14] = { 0x10 };
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+    const unsigned int flags = SYSTEM | GIP_FLAG_FRAGMENT;
+
+    /* The end of this fragment wraps around to 3 */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 4, 16, data, 4);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, SDL_MAX_UINT64, 4, data, 1);
+    SDL_UpdateJoysticks();
+    CheckGIPSerial(joystick, "0123456789ABCD");
+
+    /* The same for a message in one packet */
+    SendGIPPacket(GIP_LL_INPUT_REPORT, 0, SDL_MAX_UINT64, 0, south_down, sizeof(south_down));
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SendGIP(GIP_LL_INPUT_REPORT, 0, south_down, sizeof(south_down));
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
+    { "gip_huge_length", gip_huge_length },
     { NULL, NULL }
 };
 
