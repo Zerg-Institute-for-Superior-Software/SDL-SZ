@@ -29,4 +29,5 @@ add_sdl_regression_test(render_gl
         repeat_non_power_of_two
         edges_of_scaled_texture
         same_clip_rect_in_viewports
+        failed_texture_leaks
 )

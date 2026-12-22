@@ -367,6 +367,7 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
         SDL_free(data);
         return GLES_SetError("glGenTextures()", result);
     }
+    texture->internal = data; // GLES_DestroyTexture() cleans up if there is an error after this
 
     data->textype = GL_TEXTURE_2D;
     /* no NPOV textures allowed in OpenGL ES (yet) */
@@ -395,9 +396,6 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
         const GLenum status = renderdata->glCheckFramebufferStatusOES(GL_FRAMEBUFFER_OES);
         renderdata->glBindFramebufferOES(GL_FRAMEBUFFER_OES, renderer->target ? ((GLES_TextureData *)renderer->target->internal)->fbo : renderdata->window_framebuffer);  // rebind previous fbo.
         if (status != GL_FRAMEBUFFER_COMPLETE_OES) {
-            renderdata->glDeleteFramebuffersOES(1, &data->fbo);
-            SDL_free(data->pixels);
-            SDL_free(data);
             return SDL_SetError("Texture framebuffer was incomplete (0x%X)", (unsigned int) status);
         }
     }
@@ -408,14 +406,8 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
 
     result = renderdata->glGetError();
     if (result != GL_NO_ERROR) {
-        if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
-            SDL_free(data->pixels);
-        }
-        SDL_free(data);
         return GLES_SetError("glTexImage2D()", result);
     }
-
-    texture->internal = data;
     return true;
 }
 

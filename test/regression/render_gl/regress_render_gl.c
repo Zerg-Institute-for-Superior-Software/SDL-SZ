@@ -384,6 +384,48 @@ static void failed_texture_creation(void)
     RunWithDrivers(OPENGL | OPENGLES2, CheckFailedTextures);
 }
 
+static void CheckFailedPlanes(void)
+{
+    static const struct
+    {
+        SDL_PixelFormat format;
+        int planes;
+    } formats[] = {
+        { SDL_PIXELFORMAT_RGBA32, 1 },
+        { SDL_PIXELFORMAT_IYUV, 3 },
+        { SDL_PIXELFORMAT_I444, 3 },
+        { SDL_PIXELFORMAT_NV12, 2 }
+    };
+    /* OpenGL ES 1 has only RGBA32 */
+    const int num_formats = (SDL_strcmp(driver, "opengles") == 0) ? 1 : SDL_arraysize(formats);
+    SDL_Renderer *renderer = CreateFailingRenderer();
+    int i, plane;
+
+    framebuffer_is_incomplete = true;
+    CheckFailedTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET);
+    framebuffer_is_incomplete = false;
+
+    for (i = 0; i < num_formats; ++i) {
+        for (plane = 1; plane <= formats[i].planes; ++plane) {
+            const int before = regression_failures;
+
+            texture_images_until_error = plane;
+            CheckFailedTexture(renderer, formats[i].format, SDL_TEXTUREACCESS_STREAMING);
+            CHECK_INT(texture_images_until_error, 0);
+            if (regression_failures != before) {
+                printf("    for plane %d of %s\n", plane, SDL_GetPixelFormatName(formats[i].format));
+            }
+        }
+    }
+    DestroyRenderer(renderer);
+}
+
+/* OpenGL textures that were already created were lost if the creation of an SDL texture failed */
+static void failed_texture_leaks(void)
+{
+    RunWithDrivers(ALL_GL, CheckFailedPlanes);
+}
+
 /* Limited range BT.601 */
 #define YUV_GRAY 126, 128, 128
 #define RGB_GRAY 0x808080
@@ -1475,6 +1517,7 @@ int main(int argc, char *argv[])
         { "repeat_non_power_of_two", repeat_non_power_of_two },
         { "edges_of_scaled_texture", edges_of_scaled_texture },
         { "same_clip_rect_in_viewports", same_clip_rect_in_viewports },
+        { "failed_texture_leaks", failed_texture_leaks },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
