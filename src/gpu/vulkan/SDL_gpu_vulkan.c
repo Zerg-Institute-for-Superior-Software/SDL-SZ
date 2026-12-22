@@ -537,7 +537,6 @@ struct VulkanBuffer
     SDL_AtomicInt referenceCount;
     bool transitioned;
     bool markedForDestroy; // so that defrag doesn't double-free
-    VulkanUniformBuffer *uniformBufferForDefrag;
 };
 
 struct VulkanBufferContainer
@@ -7595,9 +7594,8 @@ static VulkanUniformBuffer *VULKAN_INTERNAL_CreateUniformBuffer(
 
     uniformBuffer->drawOffset = 0;
     uniformBuffer->writeOffset = 0;
-    uniformBuffer->buffer->uniformBufferForDefrag = uniformBuffer;
 
-    VULKAN_INTERNAL_MakeMovable(renderer, uniformBuffer->buffer->usedRegion);
+    // This is never made movable, because a defrag would lose the data that command buffers have pushed
 
     return uniformBuffer;
 }
@@ -12513,7 +12511,7 @@ static bool VULKAN_INTERNAL_DefragmentMemory(
                 currentRegion->vulkanBuffer->usage,
                 currentRegion->vulkanBuffer->type,
                 false,
-                currentRegion->vulkanBuffer->container != NULL ? currentRegion->vulkanBuffer->container->debugName : NULL);
+                currentRegion->vulkanBuffer->container->debugName);
 
             if (newBuffer == NULL) {
                 SDL_UnlockMutex(renderer->allocatorLock);
@@ -12569,17 +12567,9 @@ static bool VULKAN_INTERNAL_DefragmentMemory(
             // re-point original container to new buffer
             newBuffer->container = currentRegion->vulkanBuffer->container;
             newBuffer->containerIndex = currentRegion->vulkanBuffer->containerIndex;
-            if (newBuffer->type == VULKAN_BUFFER_TYPE_UNIFORM) {
-                currentRegion->vulkanBuffer->uniformBufferForDefrag->buffer = newBuffer;
-            } else {
-                newBuffer->container->buffers[newBuffer->containerIndex] = newBuffer;
-                if (newBuffer->container->activeBuffer == currentRegion->vulkanBuffer) {
-                    newBuffer->container->activeBuffer = newBuffer;
-                }
-            }
-
-            if (currentRegion->vulkanBuffer->uniformBufferForDefrag) {
-                newBuffer->uniformBufferForDefrag = currentRegion->vulkanBuffer->uniformBufferForDefrag;
+            newBuffer->container->buffers[newBuffer->containerIndex] = newBuffer;
+            if (newBuffer->container->activeBuffer == currentRegion->vulkanBuffer) {
+                newBuffer->container->activeBuffer = newBuffer;
             }
 
             VULKAN_INTERNAL_MakeMovable(renderer, newBuffer->usedRegion);

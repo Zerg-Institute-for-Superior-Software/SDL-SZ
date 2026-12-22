@@ -19,6 +19,9 @@
 
 #define MEBIBYTE (1024 * 1024)
 
+/* An empty SPIR-V module */
+static const Uint32 spirv_code[] = { 0x07230203, 0x00010000, 0, 1, 0 };
+
 /* A thread that creates a resource stops at one place, until the main thread lets it go on */
 static struct
 {
@@ -86,6 +89,16 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_bu
     FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
 }
 
+/* The offsets of the uniform buffers that are bound */
+static Uint32 dynamic_offsets[4];
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdBindDescriptorSets(VkCommandBuffer command_buffer, VkPipelineBindPoint bind_point, VkPipelineLayout layout, uint32_t first, uint32_t count, const VkDescriptorSet *sets, uint32_t num_offsets, const uint32_t *offsets)
+{
+    REQUIRE(num_offsets <= SDL_arraysize(dynamic_offsets));
+    SDL_memcpy(dynamic_offsets, offsets, num_offsets * sizeof(*offsets));
+    fake_vkCmdBindDescriptorSets(command_buffer, bind_point, layout, first, count, sets, num_offsets, offsets);
+}
+
 static PFN_vkVoidFunction GetFunction(const char *name)
 {
     static const struct
@@ -96,6 +109,7 @@ static PFN_vkVoidFunction GetFunction(const char *name)
 #define TEST_FUNCTION(name) { #name, (PFN_vkVoidFunction)test_##name }
         TEST_FUNCTION(vkBindBufferMemory),
         TEST_FUNCTION(vkBindImageMemory),
+        TEST_FUNCTION(vkCmdBindDescriptorSets),
         TEST_FUNCTION(vkCmdCopyImage),
         TEST_FUNCTION(vkCmdPipelineBarrier),
         TEST_FUNCTION(vkCreateImageView),
@@ -228,6 +242,24 @@ static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureUsageF
     texture = SDL_CreateGPUTexture(device, &info);
     REQUIRE(texture != NULL);
     return texture;
+}
+
+/* Creates a pipeline. Only the numbers of bindings are taken from the description. */
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const SDL_GPUComputePipelineCreateInfo *bindings)
+{
+    SDL_GPUComputePipelineCreateInfo info = *bindings;
+    SDL_GPUComputePipeline *pipeline;
+
+    info.code = (const Uint8 *)spirv_code;
+    info.code_size = sizeof(spirv_code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    info.threadcount_x = 1;
+    info.threadcount_y = 1;
+    info.threadcount_z = 1;
+    pipeline = SDL_CreateGPUComputePipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+    return pipeline;
 }
 
 static SDL_GPUCommandBuffer *AcquireCommandBuffer(SDL_GPUDevice *device)
@@ -470,9 +502,93 @@ static void textures_created_during_defragmentation(void)
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkCmdPipelineBarrier", 0);
 }
 
+/* What a shader reads from a uniform buffer of the last dispatch */
+static Uint32 GetUniformData(Uint32 slot)
+{
+    const FakeObject *set = fake.bound_sets[2];
+    const FakeObject *buffer;
+    VkDeviceSize offset;
+
+    REQUIRE(set != NULL && slot < set->num_bindings);
+    buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(set->buffer_infos[slot].buffer));
+    REQUIRE(buffer != NULL && buffer->bound_memory != NULL && buffer->bound_memory->memory != NULL);
+    offset = set->buffer_infos[slot].offset + dynamic_offsets[slot];
+    REQUIRE(offset + sizeof(Uint32) <= buffer->size);
+    return *(const Uint32 *)((const Uint8 *)buffer->bound_memory->memory + buffer->memory_offset + offset);
+}
+
+/* Data that was pushed to a command buffer stays there, whatever happens until the command buffer is submitted */
+static void uniform_data_during_defragmentation(void)
+{
+    int variant;
+
+    for (variant = 0; variant < 3; ++variant) {
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUComputePipelineCreateInfo bindings;
+        SDL_GPUComputePipeline *pipeline;
+        SDL_GPUCommandBuffer *command_buffer;
+        SDL_GPUComputePass *compute_pass;
+        SDL_GPUTexture *texture = NULL;
+        SmallBuffers small_buffers;
+        const FakeObject *uniform_block, *block;
+        const Uint32 data[] = { 0x11111111, 0x22222222, 0x33333333 };
+        int blocks;
+
+        SDL_zero(bindings);
+        bindings.num_uniform_buffers = 2;
+        pipeline = CreateComputePipeline(device, &bindings);
+        SDL_zero(small_buffers);
+        small_buffers.block = FakeLast(VK_OBJECT_TYPE_DEVICE_MEMORY);
+        REQUIRE(FakeLast(VK_OBJECT_TYPE_BUFFER)->bound_memory == small_buffers.block);
+        LeaveGapsInBlock(device, &small_buffers);
+
+        command_buffer = AcquireCommandBuffer(device);
+        SDL_PushGPUComputeUniformData(command_buffer, 0, &data[0], sizeof(data[0]));
+        SDL_PushGPUComputeUniformData(command_buffer, 1, &data[1], sizeof(data[1]));
+        uniform_block = small_buffers.block;
+        AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+        if (variant == 1) {
+            SubmitEmptyCommandBuffer(device);
+        } else if (variant == 2) {
+            texture = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER); /* this submits a command buffer, too */
+        }
+
+        compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+        SDL_BindGPUComputePipeline(compute_pass, pipeline);
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+        CHECK_INT(fake.num_dispatches, 1);
+        CHECK_INT(GetUniformData(0), data[0]);
+        CHECK_INT(GetUniformData(1), data[1]);
+
+        SDL_PushGPUComputeUniformData(command_buffer, 1, &data[2], sizeof(data[2]));
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+        CHECK_INT(fake.num_dispatches, 2);
+        CHECK_INT(GetUniformData(0), data[0]);
+        CHECK_INT(GetUniformData(1), data[2]);
+        SDL_EndGPUComputePass(compute_pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        CHECK(SDL_WaitForGPUIdle(device));
+
+        /* New buffers still go into the gaps, before another block is added */
+        SubmitEmptyCommandBuffer(device);
+        blocks = CountObjects(VK_OBJECT_TYPE_DEVICE_MEMORY);
+        do {
+            block = AddFiller(device, &small_buffers, MEBIBYTE)->bound_memory;
+        } while (block != uniform_block && CountObjects(VK_OBJECT_TYPE_DEVICE_MEMORY) == blocks);
+        CHECK(block == uniform_block);
+
+        SDL_ReleaseGPUTexture(device, texture);
+        ReleaseSmallBuffers(device, &small_buffers);
+        SDL_ReleaseGPUComputePipeline(device, pipeline);
+        DestroyDevice(device);
+        fake.num_dispatches = 0;
+    }
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
+    { "uniform_data_during_defragmentation", uniform_data_during_defragmentation },
     { NULL, NULL }
 };
 
