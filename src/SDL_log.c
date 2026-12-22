@@ -30,6 +30,7 @@
 
 // Simple log messages in SDL
 
+#include "SDL_hints_c.h"
 #include "SDL_log_c.h"
 
 #ifdef HAVE_STDIO_H
@@ -147,7 +148,12 @@ static void SDLCALL SDL_LoggingChanged(void *userdata, const char *name, const c
 
 void SDL_InitLog(void)
 {
+    // SDL_AddHintCallback() needs this lock. Take it before others have to wait for the initialization,
+    //  because a hint callback in another thread, which is called with the lock held, might log something.
+    const SDL_PropertiesID hints = SDL_LockHints();
+
     if (!SDL_ShouldInit(&SDL_log_init)) {
+        SDL_UnlockProperties(hints);
         return;
     }
 
@@ -158,15 +164,18 @@ void SDL_InitLog(void)
     SDL_AddHintCallback(SDL_HINT_LOGGING, SDL_LoggingChanged, NULL);
 
     SDL_SetInitialized(&SDL_log_init, true);
+
+    SDL_UnlockProperties(hints);
 }
 
 void SDL_QuitLog(void)
 {
+    // This locks the hints, so it also has to happen before others have to wait
+    SDL_RemoveHintCallback(SDL_HINT_LOGGING, SDL_LoggingChanged, NULL);
+
     if (!SDL_ShouldQuit(&SDL_log_init)) {
         return;
     }
-
-    SDL_RemoveHintCallback(SDL_HINT_LOGGING, SDL_LoggingChanged, NULL);
 
     CleanupLogPriorities();
     CleanupLogPrefixes();

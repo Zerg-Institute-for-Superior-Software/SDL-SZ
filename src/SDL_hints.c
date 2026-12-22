@@ -81,6 +81,15 @@ static SDL_PropertiesID GetHintProperties(bool create)
     return props;
 }
 
+SDL_PropertiesID SDL_LockHints(void)
+{
+    const SDL_PropertiesID hints = GetHintProperties(true);
+    if (hints) {
+        SDL_LockProperties(hints);
+    }
+    return hints;
+}
+
 static void SDLCALL CleanupHintProperty(void *userdata, void *value)
 {
     SDL_Hint *hint = (SDL_Hint *) value;

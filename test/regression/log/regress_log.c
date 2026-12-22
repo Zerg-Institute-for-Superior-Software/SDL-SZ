@@ -155,9 +155,100 @@ static void remove_output_function(void)
     SDL_Quit();
 }
 
+static int SDLCALL SetOtherHintThread(void *userdata)
+{
+    ThreadData *data = (ThreadData *)userdata;
+
+    SDL_SetHint("REGRESSION_HINT", "1");
+    SDL_SignalSemaphore(data->finished);
+    return 0;
+}
+
+/* The hints are locked during the callback. It logs after the other thread has started to initialize or quit the log. */
+static void SDLCALL LogInHintCallback(void *userdata, const char *name, const char *oldValue, const char *newValue)
+{
+    ThreadData *data = (ThreadData *)userdata;
+
+    if (newValue) {
+        SDL_SignalSemaphore(data->start);
+        SDL_Delay(200);
+        SDL_Log("message of the hint callback");
+    }
+}
+
+static void first_message_in_two_threads(void)
+{
+    ThreadData log, set;
+    SDL_Thread *log_thread, *set_thread;
+
+    /* The first thread that SDL creates in a process logs something, but it doesn't do that again after SDL_Quit() */
+    REQUIRE(SDL_Init(0));
+    SDL_Quit();
+
+    InitThreadData(&log);
+    InitThreadData(&set);
+    REQUIRE(SDL_SetHint(SDL_HINT_LOGGING, "app=warn"));
+    REQUIRE(SDL_AddHintCallback("REGRESSION_HINT", LogInHintCallback, &log));
+    log_thread = SDL_CreateThread(LogThread, "log", &log);
+    REQUIRE(log_thread != NULL);
+    REQUIRE(SDL_GetAtomicInt(&SDL_log_init.status) == SDL_INIT_STATUS_UNINITIALIZED);
+    set_thread = SDL_CreateThread(SetOtherHintThread, "set", &set);
+    REQUIRE(set_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(set.finished, TIMEOUT_MS));
+    REQUIRE(SDL_WaitSemaphoreTimeout(log.finished, TIMEOUT_MS));
+    SDL_WaitThread(log_thread, NULL);
+    SDL_WaitThread(set_thread, NULL);
+    CHECK_INT(SDL_GetLogPriority(SDL_LOG_CATEGORY_APPLICATION), SDL_LOG_PRIORITY_WARN);
+
+    DestroyThreadData(&log);
+    DestroyThreadData(&set);
+    SDL_Quit();
+}
+
+static int SDLCALL QuitLogThread(void *userdata)
+{
+    ThreadData *data = (ThreadData *)userdata;
+
+    SDL_WaitSemaphore(data->start);
+    SDL_QuitLog();
+    SDL_SignalSemaphore(data->finished);
+    return 0;
+}
+
+static void quit_while_hint_callback_logs(void)
+{
+    ThreadData quit, set;
+    SDL_Thread *quit_thread, *set_thread;
+
+    REQUIRE(SDL_SetHint(SDL_HINT_LOGGING, "app=warn"));
+    CHECK_INT(SDL_GetLogPriority(SDL_LOG_CATEGORY_APPLICATION), SDL_LOG_PRIORITY_WARN);
+
+    InitThreadData(&quit);
+    InitThreadData(&set);
+    REQUIRE(SDL_AddHintCallback("REGRESSION_HINT", LogInHintCallback, &quit));
+    quit_thread = SDL_CreateThread(QuitLogThread, "quit", &quit);
+    REQUIRE(quit_thread != NULL);
+    set_thread = SDL_CreateThread(SetOtherHintThread, "set", &set);
+    REQUIRE(set_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(set.finished, TIMEOUT_MS));
+    REQUIRE(SDL_WaitSemaphoreTimeout(quit.finished, TIMEOUT_MS));
+    SDL_WaitThread(quit_thread, NULL);
+    SDL_WaitThread(set_thread, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&SDL_log_init.status), SDL_INIT_STATUS_UNINITIALIZED);
+
+    /* The log can be used again */
+    CHECK_INT(SDL_GetLogPriority(SDL_LOG_CATEGORY_APPLICATION), SDL_LOG_PRIORITY_WARN);
+
+    DestroyThreadData(&quit);
+    DestroyThreadData(&set);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "reset_while_hint_changes", reset_while_hint_changes },
     { "remove_output_function", remove_output_function },
+    { "first_message_in_two_threads", first_message_in_two_threads },
+    { "quit_while_hint_callback_logs", quit_while_hint_callback_logs },
     { NULL, NULL }
 };
 
