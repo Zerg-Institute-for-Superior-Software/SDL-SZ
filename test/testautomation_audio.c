@@ -2577,6 +2577,152 @@ static int SDLCALL audio_inputChannelMapResample(void *arg)
     return TEST_COMPLETED;
 }
 
+static void SDLCALL audio_countCompletedBuffer(void *userdata, const void *buf, int len)
+{
+    ++*(int *)userdata;
+}
+
+/* Reads everything from two streams and compares it. */
+static void audio_compareStreams(SDL_AudioStream *stream, SDL_AudioStream *reference, const char *what)
+{
+    float output[128];
+    float expected[128];
+    int total = 0;
+    int i;
+
+    for (;;) {
+        const int len = SDL_GetAudioStreamData(stream, output, sizeof(output));
+        const int expected_len = SDL_GetAudioStreamData(reference, expected, sizeof(expected));
+
+        SDLTest_AssertCheck(len == expected_len, "%s: expected %d bytes, got %d", what, expected_len, len);
+        if (len != expected_len || len <= 0) {
+            break;
+        }
+        for (i = 0; i < len / (int)sizeof(*output); ++i) {
+            if (output[i] != expected[i]) {
+                SDLTest_AssertCheck(output[i] == expected[i], "%s: sample %d should be %f, got %f", what, total + i, expected[i], output[i]);
+                return;
+            }
+        }
+        total += i;
+    }
+    SDLTest_AssertCheck(total > 0, "%s: compared %d samples", what, total);
+}
+
+/**
+ * Check that a buffer isn't used anymore after all of it was read from the stream
+ *
+ * \sa SDL_PutAudioStreamDataNoCopy
+ */
+static int SDLCALL audio_readWholeNoCopyBuffer(void *arg)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_F32, 1, 48000 };
+    SDL_AudioStream *stream, *reference;
+    float first[256], second[256];
+    float output[1024];
+    int completed;
+    int i, result;
+
+    stream = SDL_CreateAudioStream(&spec, &spec);
+    SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+    if (!stream) {
+        return TEST_ABORTED;
+    }
+
+    SDLTest_Log("With a callback");
+    for (i = 0; i < SDL_arraysize(second); ++i) {
+        second[i] = 0.25f;
+    }
+    for (i = 0; i < 4; ++i) {
+        const bool flush_before = (i & 1) ? true : false;
+        const bool flush_after = (i & 2) ? true : false;
+        int j;
+
+        for (j = 0; j < SDL_arraysize(first); ++j) {
+            first[j] = 0.5f;
+        }
+        completed = 0;
+        SDL_PutAudioStreamDataNoCopy(stream, first, sizeof(first), audio_countCompletedBuffer, &completed);
+        if (flush_before) {
+            SDL_FlushAudioStream(stream);
+        }
+        result = SDL_GetAudioStreamData(stream, output, sizeof(first) - sizeof(float));
+        SDLTest_AssertCheck(result == sizeof(first) - sizeof(float), "Reading all but one frame should return %d bytes, got %d", (int)(sizeof(first) - sizeof(float)), result);
+        SDLTest_AssertCheck(completed == 0, "The callback should not be called yet, got %d calls", completed);
+        result = SDL_GetAudioStreamData(stream, output, sizeof(float));
+        SDLTest_AssertCheck(result == sizeof(float) && output[0] == 0.5f, "The last frame should be 0.5, got %d bytes and %f", result, output[0]);
+        result = SDL_GetAudioStreamQueued(stream);
+        SDLTest_AssertCheck(result == 0, "The stream should be empty, got %d bytes", result);
+        SDLTest_AssertCheck(completed == 1, "The callback should be called once after the last frame was read, got %d calls", completed);
+        if (flush_after) {
+            SDL_FlushAudioStream(stream);
+        }
+
+        SDL_PutAudioStreamData(stream, second, sizeof(second));
+        for (j = 0; j < SDL_arraysize(first) && first[j] == 0.5f; ++j) {
+        }
+        SDLTest_AssertCheck(j == SDL_arraysize(first), "More data should not change the buffer");
+        SDL_zeroa(output);
+        result = SDL_GetAudioStreamData(stream, output, sizeof(output));
+        SDLTest_AssertCheck(result == sizeof(second), "Reading more data should return %d bytes, got %d", (int)sizeof(second), result);
+        SDLTest_AssertCheck(output[0] == 0.25f && output[SDL_arraysize(second) - 1] == 0.25f, "It should be 0.25, got %f and %f", output[0], output[SDL_arraysize(second) - 1]);
+        SDLTest_AssertCheck(completed == 1, "The callback should not be called again, got %d calls", completed);
+    }
+    SDL_DestroyAudioStream(stream);
+    SDLTest_AssertCheck(completed == 1, "Destroying the stream should not call the callback again, got %d calls", completed);
+
+    /* An app without a callback can only tell from the amount of data that the buffer is free. The resampler looks back at
+       samples that were read before, so compare with a stream that has its own copy of them. */
+    for (i = 0; i < 2; ++i) {
+        const bool resample_first = (i == 1);
+        const char *what = resample_first ? "Resampling both buffers" : "Resampling the second buffer";
+        const int len = (int)sizeof(first) * (resample_first ? 2 : 1);
+        int j;
+
+        stream = SDL_CreateAudioStream(&spec, &spec);
+        reference = SDL_CreateAudioStream(&spec, &spec);
+        SDLTest_AssertCheck(stream != NULL && reference != NULL, "SDL_CreateAudioStream() should succeed");
+
+        for (j = 0; j < SDL_arraysize(first); ++j) {
+            first[j] = SDL_sinf((float)j * 0.1f);
+            second[j] = SDL_cosf((float)j * 0.1f);
+        }
+        SDL_PutAudioStreamDataNoCopy(stream, first, sizeof(first), NULL, NULL);
+        SDL_PutAudioStreamData(reference, first, sizeof(first));
+        if (resample_first) {
+            SDL_SetAudioStreamFrequencyRatio(stream, 0.5f);
+            SDL_SetAudioStreamFrequencyRatio(reference, 0.5f);
+            SDL_PutAudioStreamDataNoCopy(stream, second, sizeof(second), NULL, NULL);
+            SDL_PutAudioStreamData(reference, second, sizeof(second));
+        }
+
+        result = SDL_GetAudioStreamData(stream, output, len);
+        SDLTest_AssertCheck(result == len, "%s: reading the first buffer should return %d bytes, got %d", what, len, result);
+        result = SDL_GetAudioStreamData(reference, output, len);
+        SDLTest_AssertCheck(result == len, "%s: reading the first buffer should return %d bytes, got %d", what, len, result);
+        result = SDL_GetAudioStreamQueued(stream);
+        SDLTest_AssertCheck(result == (resample_first ? (int)sizeof(second) : 0), "%s: nothing of the first buffer should be queued, got %d bytes", what, result);
+
+        for (j = 0; j < SDL_arraysize(first); ++j) {
+            first[j] = 1000.0f;
+        }
+        if (!resample_first) {
+            SDL_SetAudioStreamFrequencyRatio(stream, 0.5f);
+            SDL_SetAudioStreamFrequencyRatio(reference, 0.5f);
+            SDL_PutAudioStreamDataNoCopy(stream, second, sizeof(second), NULL, NULL);
+            SDL_PutAudioStreamData(reference, second, sizeof(second));
+        }
+        SDL_FlushAudioStream(stream);
+        SDL_FlushAudioStream(reference);
+        audio_compareStreams(stream, reference, what);
+
+        SDL_DestroyAudioStream(stream);
+        SDL_DestroyAudioStream(reference);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2714,6 +2860,10 @@ static const SDLTest_TestCaseReference audioTestInputChannelMapResample = {
     audio_inputChannelMapResample, "audio_inputChannelMapResample", "Resample data with an input channel map.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestReadWholeNoCopyBuffer = {
+    audio_readWholeNoCopyBuffer, "audio_readWholeNoCopyBuffer", "Reuse a buffer after all of it was read from the stream.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2730,6 +2880,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestPutFromCompleteCallback,
     &audioTestQueryFromCompleteCallback,
     &audioTestInputChannelMapResample,
+    &audioTestReadWholeNoCopyBuffer,
     NULL
 };
 

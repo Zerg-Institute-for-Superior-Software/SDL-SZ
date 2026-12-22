@@ -38,10 +38,11 @@ struct SDL_AudioTrack
     SDL_AudioSpec spec;
     int *chmap;
     bool flushed;
+    bool drained;  // everything was read, so `data` might be gone.
     SDL_AudioTrack *next;
 
     void *userdata;
-    SDL_ReleaseAudioBufferCallback callback;
+    SDL_ReleaseAudioBufferCallback callback;  // NULL if it was called already.
 
     Uint8 *data;
     size_t head;
@@ -168,9 +169,19 @@ SDL_AudioQueue *SDL_CreateAudioQueue(size_t chunk_size)
     return queue;
 }
 
+static void ReleaseAudioTrackData(SDL_AudioTrack *track)
+{
+    SDL_ReleaseAudioBufferCallback callback = track->callback;
+
+    if (callback) {
+        track->callback = NULL;
+        callback(track->userdata, track->data, (int)track->capacity);
+    }
+}
+
 static void DestroyAudioTrack(SDL_AudioQueue *queue, SDL_AudioTrack *track)
 {
-    track->callback(track->userdata, track->data, (int)track->capacity);
+    ReleaseAudioTrackData(track);
 
     FreeMemoryPoolBlock(&queue->track_pool, track);
 }
@@ -309,7 +320,7 @@ void SDL_AddTrackToAudioQueue(SDL_AudioQueue *queue, SDL_AudioTrack *track)
 
 static size_t WriteToAudioTrack(SDL_AudioTrack *track, const Uint8 *data, size_t len)
 {
-    if (track->flushed || track->tail >= track->capacity) {
+    if (track->flushed || track->drained || track->tail >= track->capacity) {
         return 0;
     }
 
@@ -527,6 +538,28 @@ static const Uint8 *PeekIntoAudioQueueFuture(SDL_AudioQueue *queue, Uint8 *data,
     return data;
 }
 
+// Let go of the data that was read to the end. This calls the app's completion callbacks, which can change the queue.
+static void FinishAudioQueueRead(SDL_AudioQueue *queue, SDL_AudioTrack *finished, bool release_head)
+{
+    SDL_AudioTrack *track = queue->head;
+
+    // If nothing can be added to the head track, save what a resampler might look back at, and don't use its data again.
+    // The track itself has to stay, since it might still get flushed, and the next track is compared with its spec.
+    if (track->head == track->capacity) {
+        UpdateAudioQueueHistory(queue, track->data, track->tail);
+        track->head = 0;
+        track->tail = 0;
+        track->drained = true;
+    }
+
+    DestroyAudioTracks(queue, finished);
+
+    track = queue->head;
+    if (release_head && track && track->drained) {
+        ReleaseAudioTrackData(track);
+    }
+}
+
 const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
                                     Uint8 *dst, SDL_AudioFormat dst_format, int dst_channels, const int *dst_map,
                                     int past_frames, int present_frames, int future_frames,
@@ -555,6 +588,9 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
 
     const bool convert = (src_format != dst_format) || (src_channels != dst_channels) || (gain != 1.0f);
 
+    // If the user didn't ask for the data to be copied, it isn't done with it when this function returns.
+    const bool release_head = (dst != NULL);
+
     if ((convert || src_map || dst_map) && !dst) {
         // The user didn't ask for the data to be copied, but we need to convert it, so store it in the scratch buffer
         dst = scratch;
@@ -571,6 +607,8 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
                          src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
             ptr = dst;
         }
+
+        FinishAudioQueueRead(queue, NULL, release_head);
 
         return ptr;
     }
@@ -605,7 +643,7 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
     }
 
     // Not earlier, because src_map is in the first track, and the callbacks of the tracks can clear the queue.
-    DestroyAudioTracks(queue, finished);
+    FinishAudioQueueRead(queue, finished, release_head);
 
     return ptr;
 }
