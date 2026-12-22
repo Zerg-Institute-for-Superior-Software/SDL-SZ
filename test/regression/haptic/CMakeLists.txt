@@ -36,5 +36,6 @@ if(SDL_HIDAPI_JOYSTICK)
             set_autocenter_with_locked_joysticks
             quit_while_playing
             leftover_effects
+            update_after_start
     )
 endif()

@@ -755,6 +755,60 @@ static void leftover_effects(void)
     CloseWheel();
 }
 
+static void update_after_start(void)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    lg4ff_device *device;
+    int i;
+
+    OpenWheel();
+    device = (lg4ff_device *)((SDL_HIDAPI_HapticDevice *)haptic->hwdata)->ctx;
+
+    /* The wave begins at its peak */
+    InitPeriodic(&effect, SDL_HAPTIC_SINE, 0x4000, 800);
+    effect.periodic.phase = 9000;
+    id = SDL_CreateHapticEffect(haptic, &effect);
+    REQUIRE(id >= 0);
+
+    for (i = 0; i < 2; ++i) {
+        effect_start += 1000000;
+        SDL_SetAtomicU32(&fake_ticks, effect_start);
+
+        /* Without a run of the timer in between */
+        SDL_LockMutex(device->mutex);
+        effect.periodic.magnitude = 0x4000;
+        CHECK(SDL_RunHapticEffect(haptic, id, 1));
+        CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+        SDL_UnlockMutex(device->mutex);
+        CHECK_FORCE_AT(0, 0x4000);
+        CHECK_FORCE_AT(200, 0);
+
+        /* It goes on here if it's updated later */
+        effect.periodic.magnitude = 0x2000;
+        CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+        CHECK_FORCE_AT(400, -0x2000);
+        CHECK_FORCE_AT(500, -0x2000 * 7071 / 10000);
+        CHECK(SDL_StopHapticEffect(haptic, id));
+        WaitForTimer();
+    }
+
+    /* The delay isn't over when it's updated */
+    effect.periodic.magnitude = 0x4000;
+    effect.periodic.delay = 100;
+    CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+    effect_start += 1000000;
+    SDL_SetAtomicU32(&fake_ticks, effect_start);
+    CHECK(SDL_RunHapticEffect(haptic, id, 1));
+    CHECK_FORCE_AT(50, 0);
+    effect.periodic.delay = 0;
+    CHECK(SDL_UpdateHapticEffect(haptic, id, &effect));
+    CHECK_FORCE_AT(50, 0x4000);
+
+    StopEffect(id);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -770,6 +824,7 @@ static const RegressionCase cases[] = {
     { "set_autocenter_with_locked_joysticks", set_autocenter_with_locked_joysticks },
     { "quit_while_playing", quit_while_playing },
     { "leftover_effects", leftover_effects },
+    { "update_after_start", update_after_start },
     { NULL, NULL }
 };
 

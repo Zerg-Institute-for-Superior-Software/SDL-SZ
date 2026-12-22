@@ -399,14 +399,19 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
     __set_bit(FF_EFFECT_ALLSET, &state->flags);
 
     if (test_bit(FF_EFFECT_UPDATING, &state->flags)) {
+        if (effect_is_periodic(effect)) {
+            // A wave that is already playing goes on where it is
+            if (test_bit(FF_EFFECT_PLAYING, &state->flags)) {
+                state->phase_adj = state->phase;
+            } else {
+                state->phase_adj = effect->periodic.phase / 100;
+            }
+        }
         __clear_bit(FF_EFFECT_PLAYING, &state->flags);
         state->play_at = state->updated_at + get_effect_replay_delay(effect);
         state->direction_gain = get_direction_gain(effect_direction);
         if (get_effect_replay_length(effect)) {
             state->stop_at = state->updated_at + get_effect_replay_length(effect);
-        }
-        if (effect_is_periodic(effect)) {
-            state->phase_adj = state->phase;
         }
     }
     __clear_bit(FF_EFFECT_UPDATING, &state->flags);
