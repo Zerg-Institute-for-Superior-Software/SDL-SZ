@@ -70,9 +70,10 @@ static bool X11_XInput2PenIsEraser(SDL_VideoDevice *_this, int deviceid, char *d
             bool result = false;
             char *tooltype_name = NULL;
 
-            if (type_return == XA_ATOM) {
+            if (type_return == XA_ATOM && format_return == 32) {
                 // Atom instead of string?  Un-intern
-                Atom atom = *((Atom *)tooltype_name_info);
+                // Unlike XGetWindowProperty(), XIGetProperty() doesn't return an array of long for this format.
+                const Atom atom = *((const Uint32 *)tooltype_name_info);
                 if (atom != None) {
                     tooltype_name = X11_XGetAtomName(data->display, atom);
                 }

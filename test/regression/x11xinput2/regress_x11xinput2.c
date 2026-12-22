@@ -36,7 +36,10 @@ enum
     ATOM_ABS_PRESSURE,
     ATOM_ABS_TILT_X,
     ATOM_ABS_TILT_Y,
-    ATOM_WACOM_SERIAL_IDS
+    ATOM_WACOM_SERIAL_IDS,
+    ATOM_WACOM_TOOL_TYPE,
+    ATOM_STYLUS,
+    ATOM_ERASER
 };
 
 /* The axes of the pen, with the ranges that the wacom driver uses. The tilt is in degrees. */
@@ -105,10 +108,15 @@ typedef struct
 /* The last two numbers are the tool that is near the tablet, 0 if there is none */
 static Sint32 wacom_serial_ids[] = { 0x357, 0x1234, 0x823, 0x1234, 0x823 };
 
+static Uint32 wacom_tool_type = ATOM_STYLUS;
+
 static Property pen_properties[] = {
-    { ATOM_WACOM_SERIAL_IDS, XA_INTEGER, 32, SDL_arraysize(wacom_serial_ids), wacom_serial_ids }
+    { ATOM_WACOM_SERIAL_IDS, XA_INTEGER, 32, SDL_arraysize(wacom_serial_ids), wacom_serial_ids },
+    { ATOM_WACOM_TOOL_TYPE, XA_ATOM, 32, 1, &wacom_tool_type }
 };
 
+/* Unlike XGetWindowProperty(), this has 32 bits for each item of a property with that format, even if long has 64 bits.
+ * There is a zero byte after the data, and then other data that nobody may use. */
 static Status FakeXIGetProperty(Display *display, int deviceid, Atom property, long offset, long length, Bool delete_property,
                                 Atom type, Atom *type_return, int *format_return, unsigned long *num_items_return,
                                 unsigned long *bytes_after_return, unsigned char **data)
@@ -124,13 +132,16 @@ static Status FakeXIGetProperty(Display *display, int deviceid, Atom property, l
 
             *type_return = p->type;
             *format_return = p->format;
-            *data = SDL_calloc(1, size + 1);
+            *data = SDL_malloc(size + 1 + 16);
             REQUIRE(*data != NULL);
+            SDL_memset(*data, 0xA5, size + 1 + 16);
             if (type != AnyPropertyType && type != p->type) {
+                (*data)[0] = 0;
                 *num_items_return = 0;
                 *bytes_after_return = p->count * p->format / 8;
             } else {
                 SDL_memcpy(*data, p->data, size);
+                (*data)[size] = 0;
                 *num_items_return = size / (p->format / 8);
                 *bytes_after_return = p->count * p->format / 8 - size;
             }
@@ -143,6 +154,19 @@ static Status FakeXIGetProperty(Display *display, int deviceid, Atom property, l
     *bytes_after_return = 0;
     *data = NULL;
     return Success;
+}
+
+/* The real one doesn't look at the upper half of the atom if that has 64 bits, which hides that it's wrong */
+static char *FakeXGetAtomName(Display *display, Atom atom)
+{
+    switch (atom) {
+    case ATOM_STYLUS:
+        return SDL_strdup("STYLUS");
+    case ATOM_ERASER:
+        return SDL_strdup("ERASER");
+    default:
+        return NULL;
+    }
 }
 
 static int FakeXFree(void *data)
@@ -191,12 +215,14 @@ static void StartXInput2(void)
     x11_data.atoms.pen_atom_abs_tilt_x = ATOM_ABS_TILT_X;
     x11_data.atoms.pen_atom_abs_tilt_y = ATOM_ABS_TILT_Y;
     x11_data.atoms.pen_atom_wacom_serial_ids = ATOM_WACOM_SERIAL_IDS;
+    x11_data.atoms.pen_atom_wacom_tool_type = ATOM_WACOM_TOOL_TYPE;
     x11_device.internal = &x11_data;
 
     X11_XIQueryDevice = FakeXIQueryDevice;
     X11_XIFreeDeviceInfo = FakeXIFreeDeviceInfo;
     X11_XSetErrorHandler = FakeXSetErrorHandler;
     X11_XIGetProperty = FakeXIGetProperty;
+    X11_XGetAtomName = FakeXGetAtomName;
     X11_XFree = FakeXFree;
 
     xinput2_initialized = true;
@@ -459,11 +485,31 @@ static void pen_proximity_window(void)
     QuitXInput2();
 }
 
+/* The driver has a property with the type of the tool, the name of the device doesn't need to tell it */
+static void pen_eraser_tool_type(void)
+{
+    StartXInput2();
+
+    CHECK(!AddPen()->is_eraser);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    wacom_tool_type = ATOM_ERASER;
+    CHECK(AddPen()->is_eraser);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    /* Not an atom that has a name */
+    wacom_tool_type = None;
+    CHECK(!AddPen()->is_eraser);
+
+    QuitXInput2();
+}
+
 static const RegressionCase cases[] = {
     { "click_in_forgotten_window", click_in_forgotten_window },
     { "pen_tilt_in_degrees", pen_tilt_in_degrees },
     { "pen_motion_with_missing_axes", pen_motion_with_missing_axes },
     { "pen_proximity_window", pen_proximity_window },
+    { "pen_eraser_tool_type", pen_eraser_tool_type },
     { NULL, NULL }
 };
 
