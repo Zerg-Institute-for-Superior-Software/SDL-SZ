@@ -609,6 +609,9 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
         int n = (width + 7) / 8;                 \
         switch (width & 7) {                     \
         case 0:                                  \
+            if (n == 0) {                        \
+                break;                           \
+            }                                    \
             do {                                 \
                 pixel_copy_increment;            \
                 SDL_FALLTHROUGH;                 \
@@ -642,6 +645,9 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
         int n = (width + 3) / 4;                 \
         switch (width & 3) {                     \
         case 0:                                  \
+            if (n == 0) {                        \
+                break;                           \
+            }                                    \
             do {                                 \
                 pixel_copy_increment;            \
                 SDL_FALLTHROUGH;                 \
@@ -663,6 +669,9 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
         int n = (width + 1) / 2;                 \
         switch (width & 1) {                     \
         case 0:                                  \
+            if (n == 0) {                        \
+                break;                           \
+            }                                    \
             do {                                 \
                 pixel_copy_increment;            \
                 SDL_FALLTHROUGH;                 \

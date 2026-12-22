@@ -1651,6 +1651,54 @@ static bool EndFailingMemory(void)
 }
 
 /**
+ *  Tests that empty surfaces and blocks of pixels can be converted to all kinds of formats.
+ */
+static int SDLCALL surface_testConvertEmpty(void *arg)
+{
+    static const struct {
+        int w, h;
+    } sizes[] = { { 0, 0 }, { 0, 4 }, { 4, 0 } };
+    static const struct {
+        SDL_PixelFormat src;
+        SDL_PixelFormat dst;
+    } formats[] = {
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR8888 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB4444 },
+        { SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB8888 },
+        { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_XRGB1555 }
+    };
+    Uint32 pixels[64], converted_pixels[64];
+    int i, j;
+
+    SDL_zeroa(pixels);
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(sizes); ++j) {
+            const int w = sizes[j].w;
+            const int h = sizes[j].h;
+            SDL_Surface *src, *dst;
+
+            SDL_memset(converted_pixels, 0x55, sizeof(converted_pixels));
+            CHECK_FUNC(SDL_ConvertPixels, (w, h, formats[i].src, pixels, 64, formats[i].dst, converted_pixels, 64));
+            SDLTest_AssertCheck(converted_pixels[0] == 0x55555555, "Convert %dx%d pixels from %s to %s, expected: nothing written, got: 0x%08" SDL_PRIx32, w, h,
+                                SDL_GetPixelFormatName(formats[i].src), SDL_GetPixelFormatName(formats[i].dst), converted_pixels[0]);
+
+            src = SDL_CreateSurfaceFrom(w, h, formats[i].src, pixels, 64);
+            SDLTest_AssertCheck(src != NULL, "Create a surface with size %dx%d", w, h);
+            dst = SDL_ConvertSurface(src, formats[i].dst);
+            SDLTest_AssertCheck(dst != NULL && dst->w == w && dst->h == h, "Convert a surface with size %dx%d from %s to %s, expected: %dx%d, got: %dx%d", w, h,
+                                SDL_GetPixelFormatName(formats[i].src), SDL_GetPixelFormatName(formats[i].dst), w, h, dst ? dst->w : -1, dst ? dst->h : -1);
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests that converting a surface to a format with a palette cleans up correctly if it runs out of memory.
  */
 static int SDLCALL surface_testConvertToPaletteOutOfMemory(void *arg)
@@ -10027,6 +10075,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertKeepsPalette = {
     surface_testConvertKeepsPalette, "surface_testConvertKeepsPalette", "Tests that converting a surface doesn't change its palette.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertEmpty = {
+    surface_testConvertEmpty, "surface_testConvertEmpty", "Test converting empty surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertToPaletteOutOfMemory = {
     surface_testConvertToPaletteOutOfMemory, "surface_testConvertToPaletteOutOfMemory", "Tests converting to a format with a palette without enough memory.", TEST_ENABLED
 };
@@ -10441,6 +10493,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertColorkeyOutsidePalette,
     &surfaceTestConvertColorkeyIndexed,
     &surfaceTestConvertKeepsPalette,
+    &surfaceTestConvertEmpty,
     &surfaceTestConvertToPaletteOutOfMemory,
     &surfaceTestConvertPaletteAllocationFailure,
     &surfaceTestConvertColorProperties,
