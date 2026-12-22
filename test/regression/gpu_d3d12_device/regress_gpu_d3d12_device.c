@@ -236,6 +236,16 @@ static Uint32 ReadBuffer(SDL_GPUDevice *device, SDL_GPUBuffer *buffer)
     return value;
 }
 
+/* Selects a slice of a 3D texture or a layer of another one. */
+static void SetTextureRegionSlice(SDL_GPUTextureRegion *region, Uint32 slice)
+{
+    if (((TextureCommonHeader *)region->texture)->info.type == SDL_GPU_TEXTURETYPE_3D) {
+        region->z = slice;
+    } else {
+        region->layer = slice;
+    }
+}
+
 /* Fills one slice of a mip level with a color that has red in the lowest byte. */
 static void FillTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 level, Uint32 slice, Uint32 size, Uint32 color)
 {
@@ -256,7 +266,7 @@ static void FillTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 l
     SDL_zero(region);
     region.texture = texture;
     region.mip_level = level;
-    region.z = slice;
+    SetTextureRegionSlice(&region, slice);
     region.w = size;
     region.h = size;
     region.d = 1;
@@ -282,7 +292,7 @@ static Uint32 ReadTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32
     SDL_zero(region);
     region.texture = texture;
     region.mip_level = level;
-    region.z = slice;
+    SetTextureRegionSlice(&region, slice);
     region.w = 1;
     region.h = 1;
     region.d = 1;
@@ -705,12 +715,58 @@ static void compute_to_3d_texture_with_mips(void)
     DestroyDevice(device);
 }
 
+/* A slice in a mip level of a 3D texture is the average of two slices in the level before. The layers of an array don't mix. */
+static void generate_mipmaps_for_slices_and_layers(void)
+{
+    static const Uint8 expected[4][8] = {
+        { 0, 32, 64, 96, 128, 160, 192, 224 },
+        { 16, 80, 144, 208 },
+        { 48, 176 },
+        { 112 }
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *volume = CreateTexture(device, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 8, 8, 4);
+    SDL_GPUTexture *array = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 8, 8, 4);
+    SDL_GPUCommandBuffer *commands;
+    Uint32 level;
+    Uint32 slice;
+
+    for (slice = 0; slice < 8; ++slice) {
+        FillTexture(device, volume, 0, slice, 8, expected[0][slice]);
+        FillTexture(device, array, 0, slice, 8, expected[0][slice]);
+    }
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    SDL_GenerateMipmapsForGPUTexture(commands, volume);
+    SDL_GenerateMipmapsForGPUTexture(commands, array);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
+
+    for (level = 0; level < 4; ++level) {
+        for (slice = 0; slice < 8; ++slice) {
+            if (slice < (8u >> level)) {
+                /* The rounding is up to the GPU. */
+                const int red = (int)(ReadTexture(device, volume, level, slice) & 0xFF);
+                if (SDL_abs(red - expected[level][slice]) > 1) {
+                    printf("level %u, slice %u\n", (unsigned int)level, (unsigned int)slice);
+                    CHECK_INT(red, expected[level][slice]);
+                }
+            }
+            CHECK_INT(ReadTexture(device, array, level, slice), expected[0][slice]);
+        }
+    }
+
+    SDL_ReleaseGPUTexture(device, volume);
+    SDL_ReleaseGPUTexture(device, array);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
     { "fence_of_failed_submission", fence_of_failed_submission },
     { "render_to_3d_texture_with_mips", render_to_3d_texture_with_mips },
     { "compute_to_3d_texture_with_mips", compute_to_3d_texture_with_mips },
+    { "generate_mipmaps_for_slices_and_layers", generate_mipmaps_for_slices_and_layers },
     { NULL, NULL }
 };
 

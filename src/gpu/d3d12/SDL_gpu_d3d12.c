@@ -7484,6 +7484,47 @@ static void D3D12_EndCopyPass(
     }
 }
 
+// A slice of a 3D texture's mip level also covers several slices of the level above,
+// so sample between them. SDL_BlitGPUTexture can only read a single slice.
+static void D3D12_INTERNAL_GenerateMipmapSlice(
+    SDL_GPUCommandBuffer *commandBuffer,
+    SDL_GPUTexture *texture,
+    SDL_GPUGraphicsPipeline *blitPipeline,
+    Uint32 levelIndex,
+    Uint32 depthIndex,
+    Uint32 depth)
+{
+    D3D12Renderer *renderer = ((D3D12CommandBuffer *)commandBuffer)->renderer;
+    SDL_GPUColorTargetInfo colorTargetInfo;
+    SDL_GPUTextureSamplerBinding textureSamplerBinding;
+    BlitFragmentUniforms blitFragmentUniforms;
+    SDL_GPURenderPass *renderPass;
+
+    SDL_zero(colorTargetInfo);
+    colorTargetInfo.texture = texture;
+    colorTargetInfo.mip_level = levelIndex;
+    colorTargetInfo.layer_or_depth_plane = depthIndex;
+    colorTargetInfo.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    colorTargetInfo.store_op = SDL_GPU_STOREOP_STORE;
+
+    textureSamplerBinding.texture = texture;
+    textureSamplerBinding.sampler = renderer->blitLinearSampler;
+
+    blitFragmentUniforms.left = 0.0f;
+    blitFragmentUniforms.top = 0.0f;
+    blitFragmentUniforms.width = 1.0f;
+    blitFragmentUniforms.height = 1.0f;
+    blitFragmentUniforms.mip_level = levelIndex - 1;
+    blitFragmentUniforms.layer_or_depth = (depthIndex + 0.5f) / depth;
+
+    renderPass = SDL_BeginGPURenderPass(commandBuffer, &colorTargetInfo, 1, NULL);
+    SDL_BindGPUGraphicsPipeline(renderPass, blitPipeline);
+    SDL_BindGPUFragmentSamplers(renderPass, 0, &textureSamplerBinding, 1);
+    SDL_PushGPUFragmentUniformData(commandBuffer, 0, &blitFragmentUniforms, sizeof(blitFragmentUniforms));
+    SDL_DrawGPUPrimitives(renderPass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(renderPass);
+}
+
 static void D3D12_GenerateMipmaps(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUTexture *texture)
@@ -7514,18 +7555,28 @@ static void D3D12_GenerateMipmaps(
 
     // We have to do this one subresource at a time
     for (Uint32 levelIndex = 1; levelIndex < container->header.info.num_levels; levelIndex += 1) {
-        Uint32 layerCountOrDepth = container->header.info.layer_count_or_depth;
         if (container->header.info.type == SDL_GPU_TEXTURETYPE_3D) {
-            layerCountOrDepth = SDL_max(1u, layerCountOrDepth >> levelIndex);
+            Uint32 depth = SDL_max(1u, container->header.info.layer_count_or_depth >> levelIndex);
+
+            for (Uint32 depthIndex = 0; depthIndex < depth; depthIndex += 1) {
+                D3D12_INTERNAL_GenerateMipmapSlice(
+                    commandBuffer,
+                    texture,
+                    blitPipeline,
+                    levelIndex,
+                    depthIndex,
+                    depth);
+            }
+            continue;
         }
 
-        for (Uint32 layerOrDepthIndex = 0; layerOrDepthIndex < layerCountOrDepth; layerOrDepthIndex += 1) {
+        for (Uint32 layerIndex = 0; layerIndex < container->header.info.layer_count_or_depth; layerIndex += 1) {
             SDL_GPUBlitInfo blitInfo;
             SDL_zero(blitInfo);
 
             blitInfo.source.texture = texture;
             blitInfo.source.mip_level = levelIndex - 1;
-            blitInfo.source.layer_or_depth_plane = layerOrDepthIndex;
+            blitInfo.source.layer_or_depth_plane = layerIndex;
             blitInfo.source.x = 0;
             blitInfo.source.y = 0;
             blitInfo.source.w = SDL_max(container->header.info.width >> (levelIndex - 1), 1);
@@ -7533,7 +7584,7 @@ static void D3D12_GenerateMipmaps(
 
             blitInfo.destination.texture = texture;
             blitInfo.destination.mip_level = levelIndex;
-            blitInfo.destination.layer_or_depth_plane = layerOrDepthIndex;
+            blitInfo.destination.layer_or_depth_plane = layerIndex;
             blitInfo.destination.x = 0;
             blitInfo.destination.y = 0;
             blitInfo.destination.w = SDL_max(container->header.info.width >> levelIndex, 1);
