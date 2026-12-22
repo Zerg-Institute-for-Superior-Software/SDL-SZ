@@ -10639,7 +10639,7 @@ static void VULKAN_Blit(
         (VulkanTextureContainer *)info->destination.texture,
         dstLayer,
         info->destination.mip_level,
-        info->cycle,
+        info->cycle && info->load_op != SDL_GPU_LOADOP_CLEAR, // the clear has already cycled it
         VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION);
 
     VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(

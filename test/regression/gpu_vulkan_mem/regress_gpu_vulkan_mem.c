@@ -1156,6 +1156,59 @@ static void mipmaps(void)
     DestroyDevice(device);
 }
 
+static void BlitTexture(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *source, SDL_GPUTexture *destination, SDL_GPULoadOp load_op, bool cycle)
+{
+    SDL_GPUBlitInfo info;
+
+    SDL_zero(info);
+    info.source.texture = source;
+    info.source.w = 4;
+    info.source.h = 4;
+    info.destination.texture = destination;
+    info.destination.w = 2;
+    info.destination.h = 2;
+    info.load_op = load_op;
+    info.cycle = cycle;
+    SDL_BlitGPUTexture(command_buffer, &info);
+}
+
+/* A blit that cycles its destination uses one new texture, and clears the one that it draws to */
+static void cycled_blit(void)
+{
+    static const SDL_GPULoadOp load_ops[] = { SDL_GPU_LOADOP_LOAD, SDL_GPU_LOADOP_CLEAR, SDL_GPU_LOADOP_DONT_CARE };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *source = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    const FakeObject *source_image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    int i, cycle;
+
+    num_blits = 0;
+    for (i = 0; i < SDL_arraysize(load_ops); ++i) {
+        for (cycle = 0; cycle < 2; ++cycle) {
+            SDL_GPUTexture *destination = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+            const FakeObject *image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+            const int num_images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+            SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+            const int blit = num_blits;
+
+            SDL_EndGPURenderPass(BeginRenderPass(command_buffer, destination));
+            BlitTexture(command_buffer, source, destination, load_ops[i], cycle != 0);
+            CHECK_INT(num_blits, blit + 1);
+            CHECK(blits[blit].source == source_image);
+            CHECK((blits[blit].destination != image) == (cycle != 0));
+            CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), num_images + cycle);
+            if (load_ops[i] == SDL_GPU_LOADOP_CLEAR) {
+                const FakeObject *cleared = FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(fake.framebuffer->attachments[0]));
+                CHECK(cleared && FAKE_HANDLE(cleared->image) == FAKE_HANDLE(blits[blit].destination));
+            }
+
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+            SDL_ReleaseGPUTexture(device, destination);
+        }
+    }
+    SDL_ReleaseGPUTexture(device, source);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1166,6 +1219,7 @@ static const RegressionCase cases[] = {
     { "copy_texture_to_buffer", copy_texture_to_buffer },
     { "copy_buffer_to_texture", copy_buffer_to_texture },
     { "mipmaps", mipmaps },
+    { "cycled_blit", cycled_blit },
     { NULL, NULL }
 };
 
