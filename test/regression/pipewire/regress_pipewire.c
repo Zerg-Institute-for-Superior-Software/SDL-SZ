@@ -398,6 +398,41 @@ static void record_large_buffers(void)
     SDL_Quit();
 }
 
+static void channel_order(void)
+{
+    /* This is the order that is documented in SDL_audio.h. */
+    static const uint32_t order[8][8] = {
+        { SPA_AUDIO_CHANNEL_MONO },
+        { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR },
+        { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_LFE },
+        { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_RL, SPA_AUDIO_CHANNEL_RR },
+        { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RL, SPA_AUDIO_CHANNEL_RR },
+        { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC, SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RL,
+          SPA_AUDIO_CHANNEL_RR },
+        { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC, SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RC,
+          SPA_AUDIO_CHANNEL_SL, SPA_AUDIO_CHANNEL_SR },
+        { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC, SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RL,
+          SPA_AUDIO_CHANNEL_RR, SPA_AUDIO_CHANNEL_SL, SPA_AUDIO_CHANNEL_SR }
+    };
+    int channels, i;
+
+    SetupServer();
+    InitAudio();
+    for (channels = 1; channels <= 8; channels++) {
+        const SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, 48000 };
+        const SDL_AudioDeviceID devid = SDL_OpenAudioDevice(FindDevice(false, "Speakers"), &spec);
+
+        printf("%d channels\n", channels);
+        REQUIRE(devid != 0);
+        CHECK_INT(fakepipewire.stream_format.channels, channels);
+        for (i = 0; i < channels; i++) {
+            CHECK_INT(fakepipewire.stream_format.position[i], order[channels - 1][i]);
+        }
+        SDL_CloseAudioDevice(devid);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
     { "daemon_quits_during_init", daemon_quits_during_init },
@@ -405,6 +440,7 @@ static const RegressionCase cases[] = {
     { "malformed_default_device", malformed_default_device },
     { "removed_device_is_freed_quickly", removed_device_is_freed_quickly },
     { "record_large_buffers", record_large_buffers },
+    { "channel_order", channel_order },
     { NULL, NULL }
 };
 

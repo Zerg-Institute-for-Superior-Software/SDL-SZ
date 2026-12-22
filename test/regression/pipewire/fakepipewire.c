@@ -18,7 +18,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <pipewire/extensions/metadata.h>
-#include <spa/param/audio/format-utils.h>
 
 #define METADATA_ID 1000
 
@@ -569,6 +568,8 @@ int pw_stream_connect(struct pw_stream *stream, enum pw_direction direction, uin
     if (direction == PW_DIRECTION_INPUT) {
         recording_stream = stream;
     }
+    SDL_zero(fakepipewire.stream_format);
+    spa_format_audio_raw_parse(params[0], &fakepipewire.stream_format);
     SetStreamState(stream, PW_STREAM_STATE_CONNECTING, NULL);
     PostJob(stream->loop, &job);
     return 0;

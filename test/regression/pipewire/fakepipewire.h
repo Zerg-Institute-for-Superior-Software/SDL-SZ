@@ -17,6 +17,7 @@
 
 #include <SDL3/SDL.h>
 #include <pipewire/pipewire.h>
+#include <spa/param/audio/format-utils.h>
 
 /* A sink or a source */
 typedef struct FakePipeWireNode
@@ -38,6 +39,9 @@ typedef struct FakePipeWireServer
 
     bool connection_lost; /* the daemon quits right after it has accepted the connection */
     void (*context_hook)(void); /* called when the client creates a context */
+
+    /* What the client did */
+    struct spa_audio_info_raw stream_format; /* the format of the newest stream */
 } FakePipeWireServer;
 
 extern FakePipeWireServer fakepipewire;
