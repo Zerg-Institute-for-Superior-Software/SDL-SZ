@@ -369,26 +369,29 @@ static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_T
     return true;
 }
 
-static bool Blit_to_Screen(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *surface, SDL_Rect *dstrect,
-                          float scale_x, float scale_y, SDL_ScaleMode scaleMode)
+static bool Blit_to_Screen(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *surface, const SDL_Rect *dstrect,
+                          const SDL_Point *offset, float scale_x, float scale_y, SDL_ScaleMode scaleMode)
 {
     bool result;
+    SDL_Rect r = *dstrect;
     // Renderer scaling, if needed
     if (scale_x != 1.0f || scale_y != 1.0f) {
-        SDL_Rect r;
-        r.x = (int)((float)dstrect->x * scale_x);
-        r.y = (int)((float)dstrect->y * scale_y);
+        r.x = (int)((float)dstrect->x * scale_x) + offset->x;
+        r.y = (int)((float)dstrect->y * scale_y) + offset->y;
         r.w = (int)((float)dstrect->w * scale_x);
         r.h = (int)((float)dstrect->h * scale_y);
         result = SDL_BlitSurfaceScaled(src, srcrect, surface, &r, scaleMode);
     } else {
-        result = SDL_BlitSurface(src, srcrect, surface, dstrect);
+        r.x += offset->x;
+        r.y += offset->y;
+        result = SDL_BlitSurface(src, srcrect, surface, &r);
     }
     return result;
 }
 
+// The offset is in pixels of the surface, everything else is not scaled yet
 static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Texture *texture,
-                            const SDL_Rect *srcrect, const SDL_Rect *final_rect,
+                            const SDL_Rect *srcrect, const SDL_Rect *final_rect, const SDL_Point *offset,
                             const double angle, const SDL_FPoint *center, const SDL_FlipMode flip, float scale_x, float scale_y, const SDL_ScaleMode scaleMode)
 {
     SDL_Surface *src = (SDL_Surface *)texture->internal;
@@ -535,26 +538,24 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                     SDL_SetSurfaceColorMod(src_rotated, rMod, gMod, bMod);
                 }
                 // Renderer scaling, if needed
-                result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, scale_x, scale_y, scaleMode);
+                result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
             } else {
                 /* The NONE blend mode requires three steps to get the pixels onto the destination surface.
                  * First, the area where the rotated pixels will be blitted to get set to zero.
                  * This is accomplished by simply blitting a mask with the NONE blend mode.
                  * The colorkey set by the rotate function will discard the correct pixels.
                  */
-                SDL_Rect mask_rect = tmp_rect;
                 SDL_SetSurfaceBlendMode(mask_rotated, SDL_BLENDMODE_NONE);
                 // Renderer scaling, if needed
-                result = Blit_to_Screen(mask_rotated, NULL, surface, &mask_rect, scale_x, scale_y, scaleMode);
+                result = Blit_to_Screen(mask_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
                 if (result) {
                     /* The next step copies the alpha value. This is done with the BLEND blend mode and
                      * by modulating the source colors with 0. Since the destination is all zeros, this
                      * will effectively set the destination alpha to the source alpha.
                      */
                     SDL_SetSurfaceColorMod(src_rotated, 0, 0, 0);
-                    mask_rect = tmp_rect;
                     // Renderer scaling, if needed
-                    result = Blit_to_Screen(src_rotated, NULL, surface, &mask_rect, scale_x, scale_y, scaleMode);
+                    result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
                     if (result) {
                         /* The last step gets the color values in place. The ADD blend mode simply adds them to
                          * the destination (where the color values are all zero). However, because the ADD blend
@@ -569,7 +570,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                         } else {
                             SDL_SetSurfaceBlendMode(src_rotated_rgb, SDL_BLENDMODE_ADD);
                             // Renderer scaling, if needed
-                            result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, scale_x, scale_y, scaleMode);
+                            result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
                             SDL_DestroySurface(src_rotated_rgb);
                         }
                     }
@@ -965,19 +966,18 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
         case SDL_RENDERCMD_COPY_EX:
         {
             CopyExData *copydata = (CopyExData *)(((Uint8 *)vertices) + cmd->data.draw.first);
+            SDL_Point offset = { 0, 0 };
             SetDrawState(surface, &drawstate);
             PrepTextureForCopy(cmd, &drawstate, &copydata->srcrect);
 
             // Apply viewport
-            if (drawstate.viewport &&
-                (drawstate.viewport->x || drawstate.viewport->y) &&
-                (copydata->scale_x > 0.0f && copydata->scale_y > 0.0f)) {
-                copydata->dstrect.x += (int)(drawstate.viewport->x / copydata->scale_x);
-                copydata->dstrect.y += (int)(drawstate.viewport->y / copydata->scale_y);
+            if (drawstate.viewport) {
+                offset.x = drawstate.viewport->x;
+                offset.y = drawstate.viewport->y;
             }
 
             SW_RenderCopyEx(renderer, surface, cmd->data.draw.texture, &copydata->srcrect,
-                            &copydata->dstrect, copydata->angle, &copydata->center, copydata->flip,
+                            &copydata->dstrect, &offset, copydata->angle, &copydata->center, copydata->flip,
                             copydata->scale_x, copydata->scale_y, cmd->data.draw.texture_scale_mode);
             break;
         }

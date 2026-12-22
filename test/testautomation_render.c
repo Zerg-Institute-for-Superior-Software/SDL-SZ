@@ -5102,6 +5102,68 @@ static int SDLCALL render_testBlendSinglePixelLines(void *arg)
 }
 
 /**
+ * Tests that rotated and flipped textures are at the right position with a scale and a viewport that is not a multiple of it
+ */
+static int SDLCALL render_testRotatedViewportOffset(void *arg)
+{
+    static const struct
+    {
+        const char *name;
+        double angle;
+        SDL_FlipMode flip;
+    } copies[] = {
+        { "drawn normally", 0.0, SDL_FLIP_NONE },
+        { "flipped horizontally", 0.0, SDL_FLIP_HORIZONTAL },
+        { "flipped vertically", 0.0, SDL_FLIP_VERTICAL },
+        { "rotated by 90 degrees", 90.0, SDL_FLIP_NONE }
+    };
+    static const SDL_BlendMode modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    static const SDL_Point sizes[] = { { 74, 64 }, { 64, 74 }, { 68, 64 }, { 106, 96 }, { 39, 32 }, { 32, 39 } };
+    int i, j, k, m;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        /* The logical size is centered in the output with an integer scale */
+        const int scale = SDL_min(sizes[i].x, sizes[i].y) / 32;
+        const int offset_x = (sizes[i].x - 32 * scale) / 2;
+        const int offset_y = (sizes[i].y - 32 * scale) / 2;
+        SDL_Surface *surface;
+        SDL_Renderer *software = createSurfaceRenderer(sizes[i].x, sizes[i].y, &surface);
+        SDL_Texture *texture;
+
+        if (!software) {
+            return TEST_ABORTED;
+        }
+        texture = createPixelTexture(software, RENDER_COMPARE_FORMAT, 255, 0, 0, 255);
+        CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 32, 32, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE))
+
+        for (j = 0; j < SDL_arraysize(copies); ++j) {
+            for (m = 0; m < SDL_arraysize(modes); ++m) {
+                CHECK_FUNC(SDL_SetTextureBlendMode, (texture, modes[m]))
+                for (k = 0; k <= 28; k += 7) {
+                    const SDL_FRect dst = { (float)k, (float)k, 4.0f, 4.0f };
+                    int inside, all;
+
+                    CHECK_FUNC(SDL_RenderClear, (software))
+                    CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &dst, copies[j].angle, NULL, copies[j].flip))
+                    CHECK_FUNC(SDL_FlushRenderer, (software))
+                    inside = countPixels(surface, offset_x + k * scale, offset_y + k * scale, 4 * scale, 4 * scale, 0xFF0000);
+                    all = countPixels(surface, 0, 0, surface->w, surface->h, 0xFF0000);
+                    SDLTest_AssertCheck(inside == 16 * scale * scale && all == inside,
+                                        "Validate a texture at %d,%d, %s with blend mode %" SDL_PRIu32 ", on a target of %dx%d pixels with scale %d, expected: %d pixels at the right position and %d in total, got: %d and %d",
+                                        k, k, copies[j].name, modes[m], sizes[i].x, sizes[i].y, scale, 16 * scale * scale, 16 * scale * scale, inside, all);
+                }
+            }
+        }
+
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -5366,6 +5428,10 @@ static const SDLTest_TestCaseReference renderTestBlendSinglePixelLines = {
     render_testBlendSinglePixelLines, "render_testBlendSinglePixelLines", "Tests blended lines and rectangles with a size of one pixel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestRotatedViewportOffset = {
+    render_testRotatedViewportOffset, "render_testRotatedViewportOffset", "Tests the position of rotated and flipped textures with a scale and a viewport", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5424,6 +5490,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestBlendTrianglesLowAlphaFormats,
     &renderTestUVWrappingNegative,
     &renderTestBlendSinglePixelLines,
+    &renderTestRotatedViewportOffset,
     &renderTestSoftware,
     NULL
 };
