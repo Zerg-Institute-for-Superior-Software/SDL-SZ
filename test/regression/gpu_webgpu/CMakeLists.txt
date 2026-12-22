@@ -43,4 +43,5 @@ add_sdl_regression_test(gpu_webgpu
         guaranteed_formats
         sample_formats
         sample_unfilterable_formats
+        failed_submission_fence
 )

@@ -1712,6 +1712,23 @@ static void failed_submission(void)
     DestroyDevice(device);
 }
 
+static void failed_submission_fence(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUFence *fence;
+
+    fake.fail_finish = true;
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_AcquireGPUCommandBuffer(device));
+    fake.fail_finish = false;
+    CHECK(fence == NULL);
+    SDL_ReleaseGPUFence(device, fence);
+
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_AcquireGPUCommandBuffer(device));
+    CHECK(fence != NULL);
+    SDL_ReleaseGPUFence(device, fence);
+    DestroyDevice(device);
+}
+
 /* Apps without a window never acquire a swapchain texture */
 static void reclaim_after_idle(void)
 {
@@ -2065,6 +2082,7 @@ static const RegressionCase cases[] = {
     { "guaranteed_formats", guaranteed_formats },
     { "sample_formats", sample_formats },
     { "sample_unfilterable_formats", sample_unfilterable_formats },
+    { "failed_submission_fence", failed_submission_fence },
     { NULL, NULL }
 };
 

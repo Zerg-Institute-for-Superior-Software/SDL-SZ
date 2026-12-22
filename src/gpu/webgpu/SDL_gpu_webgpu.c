@@ -5779,7 +5779,9 @@ static bool WEBGPU_Submit(SDL_GPUCommandBuffer *commandBuffer)
 static SDL_GPUFence *WEBGPU_SubmitAndAcquireFence(SDL_GPUCommandBuffer *commandBuffer)
 {
     WGPUQueue queue = ((WebGPUCommandBuffer *)commandBuffer)->queue;
-    WEBGPU_Submit(commandBuffer);
+    if (!WEBGPU_Submit(commandBuffer)) {
+        return NULL;
+    }
 
     // I hate this. I'm not sure why I do, but I do. -- TheStickmahn
     return (SDL_GPUFence *)WEBGPU_INTERNAL_CreateFence(queue);
