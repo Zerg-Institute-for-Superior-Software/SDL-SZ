@@ -609,7 +609,7 @@ static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int
 
     SDL_CursorData *data = NULL;
     Wayland_SHMPool *shm_pool = NULL;
-    int pool_size = 0;
+    Sint64 pool_size = 0;
     int max_images = 0;
     bool is_stack = false;
     struct SurfaceArray
@@ -632,8 +632,14 @@ static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int
         SDL_qsort(surfaces[i].surfaces, surfaces[i].count, sizeof(SDL_Surface *), surface_sort_callback);
         max_images = SDL_max(max_images, surfaces[i].count);
         for (int j = 0; j < surfaces[i].count; ++j) {
-            pool_size += surfaces[i].surfaces[j]->w * surfaces[i].surfaces[j]->h * 4;
+            pool_size += (Sint64)surfaces[i].surfaces[j]->w * surfaces[i].surfaces[j]->h * 4;
         }
+    }
+
+    // The protocol limits the pool with all images to the size of a signed 32-bit integer, and it's rounded up to 16 bytes.
+    if (pool_size > SDL_MAX_SINT32 - 15) {
+        SDL_SetError("The images of the cursor are too large");
+        goto failed;
     }
 
     data = SDL_calloc(1, sizeof(*data) + (sizeof(CustomCursorImage) * max_images * frame_count));
@@ -646,7 +652,7 @@ static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int
         goto failed;
     }
 
-    shm_pool = Wayland_AllocSHMPool(pool_size);
+    shm_pool = Wayland_AllocSHMPool((int)pool_size);
     if (!shm_pool) {
         goto failed;
     }

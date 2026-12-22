@@ -13,8 +13,10 @@
 /* Drag and drop, the clipboard and cursors of the Wayland backend, driven by a compositor in this process */
 
 #include "SDL_internal.h"
+#include "events/SDL_mouse_c.h"
 #include "video/SDL_sysvideo.h"
 
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -918,6 +920,46 @@ static void system_cursor_out_of_memory(void)
     stop_video();
 }
 
+/* The memory for the images of a cursor can't be larger than 2 GB. With 4 of these images, the size wraps around to a small one. */
+static void huge_cursor_images(void)
+{
+    const int size = 16384;
+    const size_t memory_size = (size_t)size * size * 4;
+    /* Pages that are only read don't need memory */
+    void *pixels = mmap(NULL, memory_size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    SDL_Surface *surface, *huge;
+    SDL_Cursor *custom;
+    int i;
+
+    if (pixels == MAP_FAILED) {
+        SKIP("not enough address space");
+    }
+    huge = SDL_CreateSurfaceFrom(size, size, SDL_PIXELFORMAT_ARGB8888, pixels, size * 4);
+    REQUIRE(huge != NULL);
+    surface = create_image(16, 1);
+    start_cursor_test(NULL);
+
+    /* SDL_CreateColorCursor() would copy the images before it calls this */
+    for (i = 1; i <= 4; ++i) {
+        CHECK(SDL_AddSurfaceAlternateImage(surface, huge));
+        if (i >= 2) {
+            SDL_ClearError();
+            CHECK(SDL_GetMouse()->CreateCursor(surface, 0, 0) == NULL);
+            CHECK(SDL_GetError()[0] != '\0');
+        }
+    }
+
+    SDL_RemoveSurfaceAlternateImages(surface);
+    custom = SDL_GetMouse()->CreateCursor(surface, 0, 0);
+    REQUIRE(custom != NULL);
+    SDL_GetMouse()->FreeCursor(custom);
+
+    SDL_DestroySurface(surface);
+    SDL_DestroySurface(huge);
+    munmap(pixels, memory_size);
+    stop_video();
+}
+
 #ifdef HAVE_TEST_BUS
 
 /* The cursor theme in the settings of the desktop */
@@ -1242,6 +1284,7 @@ static const RegressionCase cases[] = {
     { "cursor_with_long_frames", cursor_with_long_frames },
     { "cursor_images_for_scales", cursor_images_for_scales },
     { "cursor_images_with_equal_sizes", cursor_images_with_equal_sizes },
+    { "huge_cursor_images", huge_cursor_images },
     { "system_cursor_out_of_memory", system_cursor_out_of_memory },
 #ifdef HAVE_TEST_BUS
     { "change_cursor_theme", change_cursor_theme },
