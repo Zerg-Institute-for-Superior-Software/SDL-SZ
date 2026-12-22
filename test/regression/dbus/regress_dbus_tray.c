@@ -1198,6 +1198,22 @@ static void label_of_separator(void)
     destroy_tray(tray);
 }
 
+static void label_from_old_label(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayEntry *entry = add_entry(SDL_GetTrayMenu(tray), "* Unsaved", SDL_TRAYENTRY_BUTTON);
+    Layout layout;
+
+    SDL_SetTrayEntryLabel(entry, SDL_GetTrayEntryLabel(entry));
+    check_label(entry, "* Unsaved");
+    SDL_SetTrayEntryLabel(entry, SDL_GetTrayEntryLabel(entry) + 2);
+    check_label(entry, "Unsaved");
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, 0, "Unsaved ");
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1219,6 +1235,7 @@ static const RegressionCase cases[] = {
     { "insert_position_out_of_bounds", insert_position_out_of_bounds },
     { "parent_of_menu", parent_of_menu },
     { "label_of_separator", label_of_separator },
+    { "label_from_old_label", label_from_old_label },
     { NULL, NULL }
 };
 

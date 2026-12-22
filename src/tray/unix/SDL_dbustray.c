@@ -1286,6 +1286,7 @@ void SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
     SDL_TrayDriverDBus *driver;
     SDL_TrayDBus *tray_dbus;
     SDL_TrayMenuDBus *main_menu_dbus;
+    char *new_label;
 
     tray = entry->parent->parent_tray;
     tray_dbus = (SDL_TrayDBus *)tray->internal;
@@ -1298,11 +1299,14 @@ void SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
         return;
     }
 
-    if (entry_dbus->item->utf8) {
-        SDL_free((void*)entry_dbus->item->utf8);
+    // The new label may be a part of the old one
+    new_label = SDL_strdup(label);
+    if (!new_label) {
+        return;
     }
 
-    entry_dbus->item->utf8 = (const char*)SDL_strdup(label);
+    SDL_free((void*)entry_dbus->item->utf8);
+    entry_dbus->item->utf8 = new_label;
 
     SDL_DBus_UpdateMenu(driver->dbus, tray_dbus->connection, main_menu_dbus->menu, main_menu_dbus->menu_path, TrayNewMenuOnMenuUpdateCallback, tray, SDL_DBUS_UPDATE_MENU_FLAGS_NONE);
 }

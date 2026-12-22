@@ -34,4 +34,5 @@ add_sdl_regression_test(dbus/tray
         insert_position_out_of_bounds
         parent_of_menu
         label_of_separator
+        label_from_old_label
 )
