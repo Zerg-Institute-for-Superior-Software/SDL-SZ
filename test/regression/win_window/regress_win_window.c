@@ -14,9 +14,65 @@
 
 #include "SDL_internal.h"
 
-#include "video/windows/SDL_windowsvideo.h"
+#include "core/windows/SDL_windows.h"
+
+/* The tests must not change the video mode of a real display. */
+static BOOL WINAPI FakeEnumDisplaySettingsW(LPCWSTR device, DWORD index, DEVMODEW *mode);
+static LONG WINAPI FakeChangeDisplaySettingsExW(LPCWSTR device, DEVMODEW *mode, HWND hwnd, DWORD flags, LPVOID param);
+#undef EnumDisplaySettingsW
+#undef ChangeDisplaySettingsExW
+#define EnumDisplaySettingsW FakeEnumDisplaySettingsW
+#define ChangeDisplaySettingsExW FakeChangeDisplaySettingsExW
+
+#include "../../../src/video/windows/SDL_windowsmodes.c"
 
 #include "regression.h"
+
+/* All displays have the same modes. The first one is the mode of the desktop, and only one display can be in another mode. */
+static const SIZE fake_modes[] = { { 1024, 768 }, { 800, 600 }, { 640, 480 } };
+static WCHAR changed_display[32];
+static int changed_mode;
+
+static int GetFakeMode(LPCWSTR device)
+{
+    return SDL_wcscmp(device, changed_display) == 0 ? changed_mode : 0;
+}
+
+static BOOL WINAPI FakeEnumDisplaySettingsW(LPCWSTR device, DWORD index, DEVMODEW *mode)
+{
+    if (index == ENUM_CURRENT_SETTINGS) {
+        index = (DWORD)GetFakeMode(device);
+    }
+    if (index >= SDL_arraysize(fake_modes)) {
+        return FALSE;
+    }
+    mode->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION;
+    mode->dmPelsWidth = (DWORD)fake_modes[index].cx;
+    mode->dmPelsHeight = (DWORD)fake_modes[index].cy;
+    mode->dmBitsPerPel = 32;
+    mode->dmDisplayFrequency = 60;
+    mode->dmDisplayFlags = 0;
+    mode->dmDisplayOrientation = DMDO_DEFAULT;
+    return TRUE;
+}
+
+static LONG WINAPI FakeChangeDisplaySettingsExW(LPCWSTR device, DEVMODEW *mode, HWND hwnd, DWORD flags, LPVOID param)
+{
+    int i = 0;
+
+    if (mode) {
+        while (i < (int)SDL_arraysize(fake_modes) && (fake_modes[i].cx != (LONG)mode->dmPelsWidth || fake_modes[i].cy != (LONG)mode->dmPelsHeight)) {
+            ++i;
+        }
+        if (i == (int)SDL_arraysize(fake_modes)) {
+            return DISP_CHANGE_BADMODE;
+        }
+    }
+    CHECK(!changed_mode || SDL_wcscmp(device, changed_display) == 0);
+    SDL_wcslcpy(changed_display, device, SDL_arraysize(changed_display));
+    changed_mode = i;
+    return DISP_CHANGE_SUCCESSFUL;
+}
 
 /* A window station has its own desktops, input focus and clipboard. Only the one of the user is ever shown. */
 static void UseHiddenDesktop(void)
@@ -404,6 +460,75 @@ static void transparent_shape(void)
     SDL_Quit();
 }
 
+static void EnterTestFullscreen(SDL_Window *window, SDL_DisplayID display)
+{
+    SDL_DisplayMode mode;
+
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(display, 640, 480, 0.0f, false, &mode));
+    REQUIRE(mode.w == 640 && mode.h == 480);
+    REQUIRE(SDL_SetWindowFullscreenMode(window, &mode));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+    REQUIRE(fake_modes[changed_mode].cx == 640);
+}
+
+static void CheckDisplayMode(SDL_DisplayID display, int width)
+{
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(display);
+
+    REQUIRE(mode != NULL);
+    CHECK_INT(mode->w, width);
+    CHECK_INT(fake_modes[changed_mode].cx, width);
+
+    mode = SDL_GetDesktopDisplayMode(display);
+    REQUIRE(mode != NULL);
+    CHECK_INT(mode->w, 1024);
+}
+
+static void display_change_in_fullscreen(void)
+{
+    SDL_Window *window;
+    SDL_DisplayID display;
+
+    InitVideo();
+    window = CreateTestWindow(0, NULL);
+    display = SDL_GetDisplayForWindow(window);
+    if (SDL_GetDesktopDisplayMode(display)->w != 1024) {
+        SKIP("the display is too small");
+    }
+    CheckDisplayMode(display, 1024);
+
+    EnterTestFullscreen(window, display);
+    CheckDisplayMode(display, 640);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CheckDisplayMode(display, 1024);
+
+    /* A new window makes SDL look for new displays */
+    EnterTestFullscreen(window, display);
+    CreateTestWindow(SDL_WINDOW_HIDDEN, NULL);
+    CheckDisplayMode(display, 640);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CheckDisplayMode(display, 1024);
+
+    /* Windows tells all windows when a mode has changed or a display was unplugged */
+    EnterTestFullscreen(window, display);
+    SendMessageW(window->internal->hwnd, WM_DISPLAYCHANGE, 32, MAKELPARAM(640, 480));
+    CheckDisplayMode(display, 640);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CheckDisplayMode(display, 1024);
+
+    /* A fullscreen window that uses the mode of the desktop also gets a new one */
+    CHECK(SDL_SetWindowFullscreenMode(window, NULL));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CheckDisplayMode(display, 1024);
+    changed_mode = 1;
+    SendMessageW(window->internal->hwnd, WM_DISPLAYCHANGE, 32, MAKELPARAM(800, 600));
+    CHECK_INT(SDL_GetCurrentDisplayMode(display)->w, 800);
+    CHECK_INT(SDL_GetDesktopDisplayMode(display)->w, 800);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -412,6 +537,7 @@ static const RegressionCase cases[] = {
     { "recreate_with_children", recreate_with_children },
     { "recreate_with_shape", recreate_with_shape },
     { "transparent_shape", transparent_shape },
+    { "display_change_in_fullscreen", display_change_in_fullscreen },
     { NULL, NULL }
 };
 

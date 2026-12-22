@@ -9,6 +9,7 @@ if(WIN32)
             recreate_with_children
             recreate_with_shape
             transparent_shape
+            display_change_in_fullscreen
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers

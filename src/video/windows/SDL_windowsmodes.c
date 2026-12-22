@@ -636,10 +636,13 @@ static void WIN_AddDisplay(SDL_VideoDevice *_this, HMONITOR hMonitor, const MONI
                 SDL_VideoDisplay *existing_display = _this->displays[i];
                 SDL_Rect bounds;
 
-                SDL_ResetFullscreenDisplayModes(existing_display);
-                SDL_SetDesktopDisplayMode(existing_display, &mode);
-                // The mode is owned by the video subsystem
-                mode.internal = NULL;
+                // During exclusive fullscreen the modes are in use, and the current one is not the desktop mode
+                if (!existing_display->fullscreen_active) {
+                    SDL_ResetFullscreenDisplayModes(existing_display);
+                    SDL_SetDesktopDisplayMode(existing_display, &mode);
+                    // The mode is owned by the video subsystem
+                    mode.internal = NULL;
+                }
                 if (WIN_GetDisplayBounds(_this, existing_display, &bounds) &&
                     SDL_memcmp(&internal->bounds, &bounds, sizeof(bounds)) != 0) {
                     changed_bounds = true;
