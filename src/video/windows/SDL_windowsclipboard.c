@@ -115,6 +115,19 @@ static HANDLE WIN_ConvertBMPtoDIB(const void *bmp, size_t bmp_size, UINT *format
     return hMem;
 }
 
+// Windows repeats the color masks after the header if it converts another format to CF_DIBV5
+static bool HasRepeatedColorMasks(const BITMAPINFOHEADER *pbih, size_t mem_size)
+{
+    const size_t masks_size = 3 * sizeof(DWORD);
+    const Uint8 *header_masks = (const Uint8 *)pbih + sizeof(*pbih);
+    const Uint8 *repeated_masks = (const Uint8 *)pbih + pbih->biSize;
+
+    return (pbih->biCompression == BI_BITFIELDS &&
+            pbih->biSize >= sizeof(*pbih) + masks_size &&
+            (Uint64)pbih->biSize + masks_size + pbih->biSizeImage <= mem_size &&
+            SDL_memcmp(header_masks, repeated_masks, masks_size) == 0);
+}
+
 static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
 {
     void *bmp = NULL;
@@ -137,10 +150,17 @@ static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
                 break;
             case BI_BITFIELDS:
                 color_table_size = 3 * sizeof(DWORD);
+                if (pbih->biSize >= sizeof(*pbih) + color_table_size && !HasRepeatedColorMasks(pbih, mem_size)) {
+                    // The masks are only in the header
+                    color_table_size = 0;
+                }
                 break;
             case 6 /* BI_ALPHABITFIELDS */:
                 // https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa452885(v=msdn.10)
                 color_table_size = 4 * sizeof(DWORD);
+                if (pbih->biSize >= sizeof(*pbih) + color_table_size) {
+                    color_table_size = 0;
+                }
                 break;
             default: // FOURCC
                 color_table_size = sizeof(RGBQUAD) * pbih->biClrUsed;
