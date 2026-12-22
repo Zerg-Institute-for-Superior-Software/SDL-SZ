@@ -493,6 +493,9 @@ static Wayland_CachedSystemCursor *CacheSystemCursor(SDL_CursorData *cdata, stru
     if (!cache) {
         const int num_frames = cursor->image_count;
         cache = SDL_calloc(1, sizeof(Wayland_CachedSystemCursor) + ((sizeof(struct wl_buffer *) + sizeof(Uint32)) * num_frames));
+        if (!cache) {
+            return NULL;
+        }
 
         cache->size = size;
         cache->animation.frame_durations_ms = (Uint32 *)&cache->buffers[num_frames];
@@ -575,6 +578,9 @@ static bool GetSystemCursor(SDL_CursorData *cdata, Wayland_CursorState *state, i
 
     // ... Set the cursor data, finally.
     Wayland_CachedSystemCursor *c = CacheSystemCursor(cdata, cursor, scaled_size);
+    if (!c) {
+        return false;
+    }
     state->system_cursor_handle = c;
 
     *dst_size = SDL_lround(cursor->images[0]->width / state->scale);

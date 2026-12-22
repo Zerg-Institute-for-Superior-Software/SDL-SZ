@@ -874,6 +874,50 @@ static void cursor_images_with_equal_sizes(void)
     stop_video();
 }
 
+/* The cursor doesn't change if there isn't enough memory for the new one. */
+static void system_cursor_out_of_memory(void)
+{
+    static const ThemeImage images[] = { { 24, 0, 1 }, { 48, 0, 3 }, { 48, 0, 3 } };
+    SDL_Window *window;
+    SDL_Surface *surface;
+    SDL_Cursor *custom, *text;
+    int failures = 0;
+    bool failed;
+
+    create_theme("two-images", images, SDL_arraysize(images));
+    window = start_cursor_test("two-images");
+    enter_window(window);
+    check_cursor(1, 24, 24);
+    set_window_scale(2); /* The next system cursor needs the theme in another size */
+    surface = create_image(16, 2);
+    custom = SDL_CreateColorCursor(surface, 0, 0);
+    SDL_DestroySurface(surface);
+    text = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
+    REQUIRE(custom != NULL && text != NULL);
+    CHECK(SDL_SetCursor(custom));
+    enter_window(window);
+    check_cursor(2, 16, 16);
+
+    for (;;) {
+        FailAllocation(failures);
+        SDL_SetCursor(text);
+        failed = RestoreAllocations();
+        settle();
+        if (!failed) {
+            break;
+        }
+        ++failures;
+        check_cursor(2, 16, 16);
+        CHECK(SDL_SetCursor(custom));
+    }
+    CHECK(failures >= 2); /* At least the theme and the images can't be stored */
+    check_cursor(3, 48, 24);
+
+    SDL_DestroyCursor(text);
+    SDL_DestroyCursor(custom);
+    stop_video();
+}
+
 #ifdef HAVE_TEST_BUS
 
 /* The cursor theme in the settings of the desktop */
@@ -1198,6 +1242,7 @@ static const RegressionCase cases[] = {
     { "cursor_with_long_frames", cursor_with_long_frames },
     { "cursor_images_for_scales", cursor_images_for_scales },
     { "cursor_images_with_equal_sizes", cursor_images_with_equal_sizes },
+    { "system_cursor_out_of_memory", system_cursor_out_of_memory },
 #ifdef HAVE_TEST_BUS
     { "change_cursor_theme", change_cursor_theme },
     { "change_animated_cursor_theme", change_animated_cursor_theme },
