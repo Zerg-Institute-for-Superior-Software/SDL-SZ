@@ -171,8 +171,82 @@ static void recreation_during_cleanup(void)
     SDL_Quit();
 }
 
+static SDL_GPUFence *SubmitEmptyCommandBuffer(SDL_GPUDevice *device)
+{
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUFence *fence;
+
+    REQUIRE(command_buffer != NULL);
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(command_buffer);
+    REQUIRE(fence != NULL);
+    return fence;
+}
+
+/* An application can release a fence that it doesn't need anymore before the command buffer is done */
+static void released_fence_in_use(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUFence *fences[3], *fence;
+    int i, num_fences;
+
+    fake_queue.busy = true;
+    SDL_ReleaseGPUFence(device, SubmitEmptyCommandBuffer(device));
+    fences[0] = SubmitEmptyCommandBuffer(device);
+    CHECK_INT(fake_queue.num_submissions, 2);
+    CHECK(!SDL_QueryGPUFence(device, fences[0]));
+    FakeFinishSubmission();
+    CHECK(!SDL_QueryGPUFence(device, fences[0]));
+    CHECK(SDL_WaitForGPUFences(device, true, fences, 1));
+    CHECK_INT(fake_queue.num_submissions, 0);
+    CHECK(SDL_QueryGPUFence(device, fences[0]));
+    SDL_ReleaseGPUFence(device, fences[0]);
+    num_fences = FakeCountObjects(VK_OBJECT_TYPE_FENCE);
+
+    /* The fences are used again, no matter whether the application or the queue needs them longer */
+    for (i = 0; i < 4; ++i) {
+        fences[0] = SubmitEmptyCommandBuffer(device);
+        if (i % 2) {
+            SDL_ReleaseGPUFence(device, fences[0]);
+        }
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(fake_queue.num_submissions, 0);
+        if (!(i % 2)) {
+            CHECK(SDL_QueryGPUFence(device, fences[0]));
+            SDL_ReleaseGPUFence(device, fences[0]);
+        }
+    }
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_FENCE), num_fences);
+
+    /* A command buffer that is canceled has no fence to give back */
+    command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(command_buffer != NULL);
+    CHECK(SDL_CancelGPUCommandBuffer(command_buffer));
+    for (i = 0; i < SDL_arraysize(fences); ++i) {
+        fences[i] = SubmitEmptyCommandBuffer(device);
+    }
+    CHECK(fences[0] != fences[1] && fences[0] != fences[2] && fences[1] != fences[2]);
+    CHECK(SDL_WaitForGPUFences(device, true, fences, SDL_arraysize(fences)));
+
+    /* The queue is done with these fences, but the application isn't */
+    fence = SubmitEmptyCommandBuffer(device);
+    for (i = 0; i < SDL_arraysize(fences); ++i) {
+        CHECK(fence != fences[i]);
+        CHECK(SDL_QueryGPUFence(device, fences[i]));
+        SDL_ReleaseGPUFence(device, fences[i]);
+    }
+    CHECK(!SDL_QueryGPUFence(device, fence));
+    SDL_ReleaseGPUFence(device, fence);
+
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
+    { "released_fence_in_use", released_fence_in_use },
     { NULL, NULL }
 };
 
