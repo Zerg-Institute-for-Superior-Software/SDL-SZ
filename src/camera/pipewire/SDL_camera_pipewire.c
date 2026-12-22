@@ -428,6 +428,7 @@ struct SDL_PrivateCameraData
 {
     struct pw_stream *stream;
     struct spa_hook stream_listener;
+    bool approved;
 };
 
 static void on_process(void *data)
@@ -443,7 +444,12 @@ static void on_stream_state_changed(void *data, enum pw_stream_state old,
     case PW_STREAM_STATE_UNCONNECTED:
         break;
     case PW_STREAM_STATE_STREAMING:
-        SDL_CameraPermissionOutcome(device, true);
+        // The stream can restart at any time. This needs the device lock, but once frames are read, the camera's
+        // thread can hold that and wait for the thread_loop lock that we hold here.
+        if (!device->hidden->approved) {
+            device->hidden->approved = true;
+            SDL_CameraPermissionOutcome(device, true);
+        }
         break;
     default:
         break;

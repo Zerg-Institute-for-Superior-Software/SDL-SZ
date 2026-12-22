@@ -131,6 +131,9 @@ static SDL_AtomicInt num_properties; /* how many of them exist */
 
 static int connect_error; /* the result of the next pw_stream_connect() call */
 
+static SDL_ThreadID camera_thread; /* while this isn't 0, before_lock_hook is called when this thread takes the lock of the loop */
+static void (*before_lock_hook)(void);
+
 /* The loop */
 
 static void PostJob(const Job *template)
@@ -249,6 +252,9 @@ struct pw_loop *pw_thread_loop_get_loop(struct pw_thread_loop *l)
 
 void pw_thread_loop_lock(struct pw_thread_loop *l)
 {
+    if (camera_thread && SDL_GetCurrentThreadID() == camera_thread) {
+        before_lock_hook();
+    }
     SDL_LockMutex(l->lock);
 }
 
@@ -1043,6 +1049,59 @@ static void failed_connect(void)
     CHECK_INT(SDL_GetAtomicInt(&num_properties), 0);
 }
 
+static SDL_Semaphore *restart_started;
+static SDL_AtomicInt num_restarts;
+
+static void RestartStream(const Job *job)
+{
+    SetStreamState(PW_STREAM_STATE_PAUSED);
+    SetStreamState(PW_STREAM_STATE_STREAMING);
+    SDL_AddAtomicInt(&num_restarts, 1);
+}
+
+static void RestartStreamBeforeLock(void)
+{
+    static int calls;
+
+    /* One of two calls is for a new frame, the other one waits for it. */
+    if (calls < 4) {
+        Job job = { RestartStream };
+        calls++;
+        job.started = restart_started;
+        PostJob(&job);
+        SDL_WaitSemaphore(restart_started);
+    }
+}
+
+static void stream_restarts(void)
+{
+    SDL_Camera *camera;
+    SDL_CameraID id;
+    SDL_Surface *frame;
+
+    SetupRGB(&nodes[0], "Webcam");
+    StartCameras();
+    camera = OpenCamera("Webcam");
+    id = SDL_GetCameraID(camera);
+    SDL_ReleaseCameraFrame(camera, WaitForPicture(camera));
+    CHECK_INT(TakeCameraEvents(SDL_EVENT_CAMERA_DEVICE_APPROVED, id), 1);
+
+    /* This happens when the session manager suspends the camera or links it again, for example. */
+    restart_started = SDL_CreateSemaphore(0);
+    before_lock_hook = RestartStreamBeforeLock;
+    camera_thread = SDL_GetThreadID(camera->thread);
+    WAIT_FOR(SDL_GetAtomicInt(&num_restarts) == 4);
+    REQUIRE(SDL_GetAtomicInt(&num_restarts) == 4);
+
+    frame = WaitForPicture(camera);
+    CHECK(IsPictureOf(frame, &nodes[0]));
+    SDL_ReleaseCameraFrame(camera, frame);
+    CHECK_INT(TakeCameraEvents(SDL_EVENT_CAMERA_DEVICE_APPROVED, id), 0);
+    SDL_CloseCamera(camera);
+    SDL_Quit();
+    SDL_DestroySemaphore(restart_started);
+}
+
 static void properties_are_freed(void)
 {
     SDL_Camera *camera;
@@ -1150,6 +1209,7 @@ static const RegressionCase cases[] = {
     { "capture", capture },
     { "failed_connect", failed_connect },
     { "properties_are_freed", properties_are_freed },
+    { "stream_restarts", stream_restarts },
     { "unplug", unplug },
     { "unplug_before_quit", unplug_before_quit },
     { "unplug_while_open", unplug_while_open },

@@ -9,6 +9,7 @@ add_sdl_regression_test(camera_pipewire
         capture
         failed_connect
         properties_are_freed
+        stream_restarts
         unplug
         unplug_before_quit
         unplug_while_open
