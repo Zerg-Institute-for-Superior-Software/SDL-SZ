@@ -456,30 +456,34 @@ static bool PULSEAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, 
 
     //SDL_Log("PULSEAUDIO PLAYDEVICE START! mixlen=%d", available);
 
+    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
+
     SDL_assert(h->bytes_requested >= buffer_size);
 
-    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
     const int rc = PULSEAUDIO_pa_stream_write(h->stream, buffer, buffer_size, NULL, 0LL, PA_SEEK_RELATIVE);
-    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
-
-    if (rc < 0) {
-        return false;
+    if (rc >= 0) {
+        //SDL_Log("PULSEAUDIO FEED! nbytes=%d", buffer_size);
+        h->bytes_requested -= buffer_size;  // WriteCallback changes this, too, so hold the lock.
     }
 
-    //SDL_Log("PULSEAUDIO FEED! nbytes=%d", buffer_size);
-    h->bytes_requested -= buffer_size;
+    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
 
     //SDL_Log("PULSEAUDIO PLAYDEVICE END! written=%d", written);
-    return true;
+    return (rc >= 0);
 }
 
 static Uint8 *PULSEAUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
 {
     struct SDL_PrivateAudioData *h = device->hidden;
+
+    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
     const size_t reqsize = (size_t) SDL_min(*buffer_size, h->bytes_requested);
     size_t nbytes = reqsize;
     void *data = NULL;
-    if (PULSEAUDIO_pa_stream_begin_write(h->stream, &data, &nbytes) == 0) {
+    const int rc = PULSEAUDIO_pa_stream_begin_write(h->stream, &data, &nbytes);
+    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
+
+    if (rc == 0) {
         *buffer_size = (int) nbytes;
         return (Uint8 *) data;
     }

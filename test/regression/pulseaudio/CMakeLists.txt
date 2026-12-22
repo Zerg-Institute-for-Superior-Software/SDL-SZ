@@ -14,4 +14,5 @@ add_sdl_regression_test(pulseaudio
         server_without_defaults
         server_info_error
         stream_fails_with_larger_buffer
+        playback_uses_mainloop_lock
 )

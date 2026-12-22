@@ -38,6 +38,11 @@ typedef struct FakePulseServer
     uint32_t tlength_factor;       /* grant a larger playback buffer than requested if this isn't 0 */
     bool kill_stream_before_write; /* a playback stream fails when the client is about to write to it */
     bool suspended; /* sinks and sources don't transfer data, like after "pactl suspend-sink" */
+    void (*unlock_hook)(void); /* called on any thread right before it unlocks the main loop */
+
+    /* What the client did */
+    int num_writes;
+    SDL_AtomicInt num_unlocked_calls; /* calls that need the lock of the main loop, but were made without */
 } FakePulseServer;
 
 /* Hold the lock to change this once SDL is initialized. */
@@ -51,6 +56,10 @@ extern void FakePulse_SendEvent(pa_subscription_event_type_t type, uint32_t inde
 
 /* The number of threads that wait for a signal of the main loop and won't return before they get one */
 extern int FakePulse_GetNumWaitingThreads(void);
+
+/* Gets the callback data of the newest stream, and how many bytes the server still expects for it.
+   Needs the lock. */
+extern bool FakePulse_GetStreamRequest(void **userdata, size_t *nbytes);
 
 /* The number of streams that the client has connected to a sink or source */
 extern int FakePulse_GetNumStreams(void);

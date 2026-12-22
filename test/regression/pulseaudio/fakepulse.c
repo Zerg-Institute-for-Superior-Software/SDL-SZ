@@ -98,6 +98,7 @@ static pa_operation *operations;
 static pa_stream *streams;
 static Event events[16];
 static int num_events;
+static __thread int lock_depth; /* how often this thread has locked the main loop */
 
 /* The server. All of this runs on the main loop's thread with the lock held, like the callbacks of libpulse. */
 
@@ -248,6 +249,16 @@ int FakePulse_GetNumWaitingThreads(void)
     return result;
 }
 
+bool FakePulse_GetStreamRequest(void **userdata, size_t *nbytes)
+{
+    if (!streams) {
+        return false;
+    }
+    *userdata = streams->request_userdata;
+    *nbytes = streams->requested - streams->written;
+    return true;
+}
+
 int FakePulse_GetNumStreams(void)
 {
     int result = 0;
@@ -333,10 +344,15 @@ void pa_threaded_mainloop_stop(pa_threaded_mainloop *m)
 void pa_threaded_mainloop_lock(pa_threaded_mainloop *m)
 {
     SDL_LockMutex(m->lock);
+    lock_depth++;
 }
 
 void pa_threaded_mainloop_unlock(pa_threaded_mainloop *m)
 {
+    if (fakepulse.unlock_hook) {
+        fakepulse.unlock_hook();
+    }
+    lock_depth--;
     SDL_UnlockMutex(m->lock);
 }
 
@@ -482,42 +498,57 @@ void pa_context_set_subscribe_callback(pa_context *c, pa_context_subscribe_cb_t 
     c->subscribe_userdata = userdata;
 }
 
+/* Everything that belongs to a threaded main loop may only be used with its lock held. */
+static void CheckLock(void)
+{
+    if (lock_depth == 0) {
+        SDL_AddAtomicInt(&fakepulse.num_unlocked_calls, 1);
+    }
+}
+
 pa_stream *pa_stream_new(pa_context *c, const char *name, const pa_sample_spec *ss, const pa_channel_map *map)
 {
+    CheckLock();
     return (pa_stream *)calloc(1, sizeof(pa_stream));
 }
 
 void pa_stream_unref(pa_stream *s)
 {
+    CheckLock();
     free(s->buffer);
     free(s);
 }
 
 pa_stream_state_t pa_stream_get_state(const pa_stream *s)
 {
+    CheckLock();
     return s->state;
 }
 
 void pa_stream_set_state_callback(pa_stream *s, pa_stream_notify_cb_t cb, void *userdata)
 {
+    CheckLock();
     s->state_callback = cb;
     s->state_userdata = userdata;
 }
 
 void pa_stream_set_write_callback(pa_stream *s, pa_stream_request_cb_t cb, void *userdata)
 {
+    CheckLock();
     s->request_callback = cb;
     s->request_userdata = userdata;
 }
 
 void pa_stream_set_read_callback(pa_stream *s, pa_stream_request_cb_t cb, void *userdata)
 {
+    CheckLock();
     s->request_callback = cb;
     s->request_userdata = userdata;
 }
 
 static int ConnectStream(pa_stream *s, const pa_buffer_attr *attr, bool recording)
 {
+    CheckLock();
     s->recording = recording;
     s->attr = *attr;
     if (fakepulse.tlength_factor > 0) {
@@ -544,6 +575,7 @@ int pa_stream_disconnect(pa_stream *s)
 {
     pa_stream **i;
 
+    CheckLock();
     for (i = &streams; *i; i = &(*i)->next) {
         if (*i == s) {
             *i = s->next;
@@ -556,21 +588,25 @@ int pa_stream_disconnect(pa_stream *s)
 
 const pa_buffer_attr *pa_stream_get_buffer_attr(pa_stream *s)
 {
+    CheckLock();
     return &s->attr;
 }
 
 size_t pa_stream_writable_size(const pa_stream *s)
 {
+    CheckLock();
     return s->requested - s->written;
 }
 
 size_t pa_stream_readable_size(const pa_stream *s)
 {
+    CheckLock();
     return s->readable;
 }
 
 int pa_stream_begin_write(pa_stream *s, void **data, size_t *nbytes)
 {
+    CheckLock();
     if (fakepulse.kill_stream_before_write && *nbytes > 0) {
         s->state = PA_STREAM_FAILED;
     }
@@ -584,15 +620,18 @@ int pa_stream_begin_write(pa_stream *s, void **data, size_t *nbytes)
 
 int pa_stream_write(pa_stream *s, const void *data, size_t nbytes, pa_free_cb_t free_cb, int64_t offset, pa_seek_mode_t seek)
 {
+    CheckLock();
     if (s->state != PA_STREAM_READY) {
         return -1;
     }
     s->written += nbytes;
+    fakepulse.num_writes++;
     return 0;
 }
 
 int pa_stream_peek(pa_stream *s, const void **data, size_t *nbytes)
 {
+    CheckLock();
     *data = s->readable ? s->buffer : NULL;
     *nbytes = s->readable;
     return 0;
@@ -600,6 +639,7 @@ int pa_stream_peek(pa_stream *s, const void **data, size_t *nbytes)
 
 int pa_stream_drop(pa_stream *s)
 {
+    CheckLock();
     s->readable = 0;
     return 0;
 }

@@ -338,6 +338,48 @@ static void stream_fails_with_larger_buffer(void)
     CHECK_INT(SDL_GetAtomicInt(&num_overflows), 0);
 }
 
+static SDL_AtomicInt num_wrong_requests;
+
+/* When the lock is free, a new request can come in at any time. If the driver has yet to update its own count
+   then, one of the two changes can get lost. */
+static void CheckBytesRequested(void)
+{
+    void *userdata;
+    size_t nbytes;
+
+    if (FakePulse_GetStreamRequest(&userdata, &nbytes)) {
+        const struct SDL_PrivateAudioData *h = (const struct SDL_PrivateAudioData *)userdata;
+        if (h->bytes_requested != (int)nbytes) {
+            SDL_AddAtomicInt(&num_wrong_requests, 1);
+        }
+    }
+}
+
+static int GetNumWrites(void)
+{
+    int result;
+
+    FakePulse_Lock();
+    result = fakepulse.num_writes;
+    FakePulse_Unlock();
+    return result;
+}
+
+static void playback_uses_mainloop_lock(void)
+{
+    SetupServer();
+    fakepulse.unlock_hook = CheckBytesRequested;
+    InitAudio();
+
+    REQUIRE(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL) != 0);
+    WAIT_FOR(GetNumWrites() >= 20);
+    CHECK(GetNumWrites() >= 20);
+
+    SDL_Quit();
+    CHECK_INT(SDL_GetAtomicInt(&num_wrong_requests), 0);
+    CHECK_INT(SDL_GetAtomicInt(&fakepulse.num_unlocked_calls), 0);
+}
+
 static const RegressionCase cases[] = {
     { "remove_source_with_index_of_sink", remove_source_with_index_of_sink },
     { "close_suspended_sink", close_suspended_sink },
@@ -346,6 +388,7 @@ static const RegressionCase cases[] = {
     { "server_without_defaults", server_without_defaults },
     { "server_info_error", server_info_error },
     { "stream_fails_with_larger_buffer", stream_fails_with_larger_buffer },
+    { "playback_uses_mainloop_lock", playback_uses_mainloop_lock },
     { NULL, NULL }
 };
 
