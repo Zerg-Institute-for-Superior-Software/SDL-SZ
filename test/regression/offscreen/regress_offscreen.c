@@ -165,8 +165,226 @@ static void failed_attribute_callbacks(void)
     SDL_Quit();
 }
 
+/* ---- Resized windows ---- */
+
+/* Checks the size of the surface that is current on this thread */
+#define CHECK_SURFACE(w, h) CheckSurface(__LINE__, w, h)
+
+static void CheckSurface(int line, int w, int h)
+{
+    const FakeEGLSurface *surface = FakeEGL_GetThread()->surface;
+
+    if (!surface || !surface->exists || surface->w != w || surface->h != h) {
+        ++regression_failures;
+        printf("%s:%d: check failed: ", __FILE__, line);
+        if (surface) {
+            printf("the current surface is %dx%d%s, expected %dx%d\n", surface->w, surface->h, surface->exists ? "" : " and was destroyed", w, h);
+        } else {
+            printf("there is no current surface, expected %dx%d\n", w, h);
+        }
+        fflush(stdout);
+    }
+}
+
+static void resized_window(void)
+{
+    SDL_Window *window;
+    SDL_Window *another;
+    SDL_GLContext context;
+    const FakeEGLSurface *surface;
+
+    Init();
+    window = CreateOpenGLWindow(64, 48, SDL_WINDOW_RESIZABLE);
+
+    printf("before there is a context\n");
+    CHECK(SDL_SetWindowSize(window, 80, 60));
+    context = CreateContext(window);
+    CHECK_SURFACE(80, 60);
+
+    printf("while the window is current\n");
+    CHECK(SDL_SetWindowSize(window, 200, 100));
+    CHECK_SURFACE(200, 100);
+    CHECK(FakeEGL_GetThread()->context == (FakeEGLContext *)context);
+    CHECK(SDL_GL_SwapWindow(window));
+    CHECK_SURFACE(200, 100);
+
+    printf("while no window is current\n");
+    CHECK(SDL_GL_MakeCurrent(NULL, NULL));
+    CHECK(SDL_SetWindowSize(window, 300, 10));
+    CHECK(FakeEGL_GetThread()->surface == NULL);
+    CHECK(FakeEGL_GetThread()->context == NULL);
+    CHECK(SDL_GL_MakeCurrent(window, context));
+    CHECK_SURFACE(300, 10);
+    CHECK(SDL_GL_SwapWindow(window));
+
+    printf("while another window is current\n");
+    another = CreateOpenGLWindow(32, 32, 0);
+    CHECK(SDL_GL_MakeCurrent(another, context));
+    CHECK_SURFACE(32, 32);
+    CHECK(SDL_SetWindowSize(window, 50, 40));
+    CHECK_SURFACE(32, 32);
+    CHECK(SDL_GL_MakeCurrent(window, context));
+    CHECK_SURFACE(50, 40);
+    SDL_DestroyWindow(another);
+
+    printf("without a new size\n");
+    surface = FakeEGL_GetThread()->surface;
+    CHECK(SDL_SetWindowSize(window, 50, 40));
+    CHECK(SDL_GL_SwapWindow(window));
+    CHECK(FakeEGL_GetThread()->surface == surface);
+
+    /* The old ones were destroyed */
+    CHECK_INT(fakeegl.num_surfaces, 1);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    CHECK_INT(fakeegl.num_surfaces, 0);
+    SDL_Quit();
+}
+
+static void fullscreen_window(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+    const SDL_DisplayMode *mode;
+
+    Init();
+    mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    REQUIRE(mode != NULL);
+
+    window = CreateOpenGLWindow(64, 48, 0);
+    context = CreateContext(window);
+    CHECK_SURFACE(64, 48);
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_SURFACE(mode->w, mode->h);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK_SURFACE(64, 48);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+
+    printf("created as fullscreen window\n");
+    window = CreateOpenGLWindow(64, 48, SDL_WINDOW_FULLSCREEN);
+    context = CreateContext(window);
+    CHECK_SURFACE(mode->w, mode->h);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+
+    CHECK_INT(fakeegl.num_surfaces, 0);
+    SDL_Quit();
+}
+
+typedef struct RenderThreadData
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+    SDL_Semaphore *is_current;
+    SDL_Semaphore *is_resized;
+} RenderThreadData;
+
+static int SDLCALL RenderThread(void *userdata)
+{
+    RenderThreadData *data = (RenderThreadData *)userdata;
+
+    CHECK(SDL_GL_MakeCurrent(data->window, data->context));
+    CHECK_SURFACE(64, 48);
+    SDL_SignalSemaphore(data->is_current);
+    SDL_WaitSemaphore(data->is_resized);
+
+    /* The frame that is being drawn isn't affected, but the next one is */
+    CHECK_SURFACE(64, 48);
+    CHECK(SDL_GL_SwapWindow(data->window));
+    CHECK_SURFACE(200, 100);
+    CHECK(FakeEGL_GetThread()->context == (FakeEGLContext *)data->context);
+    CHECK(SDL_GL_SwapWindow(data->window));
+
+    CHECK(SDL_GL_MakeCurrent(NULL, NULL));
+    return 0;
+}
+
+static void window_resized_on_other_thread(void)
+{
+    RenderThreadData data;
+    SDL_Thread *thread;
+
+    Init();
+    data.window = CreateOpenGLWindow(64, 48, 0);
+    data.context = CreateContext(data.window);
+    data.is_current = SDL_CreateSemaphore(0);
+    data.is_resized = SDL_CreateSemaphore(0);
+    CHECK(SDL_GL_MakeCurrent(NULL, NULL));
+
+    thread = SDL_CreateThread(RenderThread, "render", &data);
+    REQUIRE(thread != NULL);
+    SDL_WaitSemaphore(data.is_current);
+    CHECK(SDL_SetWindowSize(data.window, 200, 100));
+    CHECK(FakeEGL_GetThread()->context == NULL);
+    SDL_SignalSemaphore(data.is_resized);
+    SDL_WaitThread(thread, NULL);
+
+    CHECK_INT(fakeegl.num_surfaces, 1);
+    SDL_DestroySemaphore(data.is_current);
+    SDL_DestroySemaphore(data.is_resized);
+    SDL_GL_DestroyContext(data.context);
+    SDL_DestroyWindow(data.window);
+    SDL_Quit();
+}
+
+static void resize_after_attributes_changed(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+
+    Init();
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
+    window = CreateOpenGLWindow(64, 48, 0);
+    context = CreateContext(window);
+
+    /* The new surface still has to work with the context of the window */
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    CHECK(SDL_SetWindowSize(window, 200, 100));
+    CHECK_SURFACE(200, 100);
+    REQUIRE(FakeEGL_GetThread()->surface != NULL);
+    CHECK_INT(FakeEGL_GetThread()->surface->config->depth_size, 16);
+    CHECK(SDL_GL_SwapWindow(window));
+
+    CHECK_INT(fakeegl.num_surfaces, 1);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+static void failed_resize(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+
+    Init();
+    window = CreateOpenGLWindow(64, 48, 0);
+    context = CreateContext(window);
+
+    /* The window goes on using the old surface */
+    fakeegl.fail_surfaces = true;
+    CHECK(SDL_SetWindowSize(window, 200, 100));
+    CHECK_SURFACE(64, 48);
+    CHECK(SDL_GL_SwapWindow(window));
+    CHECK_SURFACE(64, 48);
+
+    fakeegl.fail_surfaces = false;
+    CHECK(SDL_GL_SwapWindow(window));
+    CHECK_SURFACE(200, 100);
+
+    CHECK_INT(fakeegl.num_surfaces, 1);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_attribute_callbacks", failed_attribute_callbacks },
+    { "resized_window", resized_window },
+    { "fullscreen_window", fullscreen_window },
+    { "window_resized_on_other_thread", window_resized_on_other_thread },
+    { "resize_after_attributes_changed", resize_after_attributes_changed },
+    { "failed_resize", failed_resize },
     { NULL, NULL }
 };
 

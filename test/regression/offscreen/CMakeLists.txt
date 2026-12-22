@@ -7,6 +7,11 @@ add_sdl_regression_test(offscreen
     SOURCES regress_offscreen.c
     CASES
         failed_attribute_callbacks
+        resized_window
+        fullscreen_window
+        window_resized_on_other_thread
+        resize_after_attributes_changed
+        failed_resize
 )
 
 # Don't show warnings about the headers of the libraries.
