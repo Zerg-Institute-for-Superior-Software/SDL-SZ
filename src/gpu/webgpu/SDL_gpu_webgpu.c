@@ -1650,12 +1650,14 @@ static bool WEBGPU_INTERNAL_GetSupportedFeatures(WGPUAdapter adapter, WGPUFeatur
     }
 
     if (clipDistances) {
-        if (!wgpuAdapterHasFeature(adapter, WGPUFeatureName_ClipDistances)) {
-            // NOTE: Not entirely sure we should assert here?
-            SDL_assert_release(!"WebGPU device does not support required ClipDistances feature!");
+        if (wgpuAdapterHasFeature(adapter, WGPUFeatureName_ClipDistances)) {
+            if (features) {
+                features[numFeatures++] = WGPUFeatureName_ClipDistances;
+            }
+        } else {
+            SDL_LogError(SDL_LOG_CATEGORY_GPU, "WebGPU adapter does not support required feature \"%s\"!", WEBGPU_FeatureNameToString(WGPUFeatureName_ClipDistances));
+            goto unsupported;
         }
-
-        features[numFeatures++] = WGPUFeatureName_ClipDistances;
     }
 
     for (int i = 0; i < SDL_arraysize(WEBGPU_INTERNAL_RequiredFeatures); i++) {
@@ -1665,17 +1667,7 @@ static bool WEBGPU_INTERNAL_GetSupportedFeatures(WGPUAdapter adapter, WGPUFeatur
             }
         } else {
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "WebGPU adapter does not support required feature \"%s\"!", WEBGPU_FeatureNameToString(WEBGPU_INTERNAL_RequiredFeatures[i]));
-
-            SDL_free(features);
-
-            if (_features) {
-                *_features = NULL;
-            }
-            if (_numFeatures) {
-                *_numFeatures = 0;
-            }
-
-            return false;
+            goto unsupported;
         }
     }
 
@@ -1697,6 +1689,18 @@ static bool WEBGPU_INTERNAL_GetSupportedFeatures(WGPUAdapter adapter, WGPUFeatur
     }
 
     return true;
+
+unsupported:
+    SDL_free(features);
+
+    if (_features) {
+        *_features = NULL;
+    }
+    if (_numFeatures) {
+        *_numFeatures = 0;
+    }
+
+    return false;
 }
 
 static void WEBGPU_INTERNAL_RequestAdapter(WGPUInstance instance, WGPUAdapter *adapter, bool preferLowPower)

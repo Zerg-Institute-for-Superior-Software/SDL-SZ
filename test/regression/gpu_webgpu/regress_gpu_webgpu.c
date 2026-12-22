@@ -31,14 +31,19 @@
 
 #include "fake_webgpu.h"
 
-static SDL_GPUDevice *CreateDevice(void)
+static SDL_GPUDevice *CreateDeviceWithProperties(SDL_PropertiesID props)
 {
-    SDL_GPUDevice *device = WebGPUDriver.CreateDevice(false, false, 0);
+    SDL_GPUDevice *device = WebGPUDriver.CreateDevice(false, false, props);
 
     REQUIRE(device != NULL);
     device->backend = WebGPUDriver.name;
     device->debug_mode = true; /* let the public functions check what the test does */
     return device;
+}
+
+static SDL_GPUDevice *CreateDevice(void)
+{
+    return CreateDeviceWithProperties(0);
 }
 
 static void DestroyDevice(SDL_GPUDevice *device)
@@ -870,6 +875,33 @@ static void vertex_storage_write(void)
     DestroyDevice(device);
 }
 
+static void clip_distances(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUDevice *device;
+
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, true);
+    CHECK(WebGPUDriver.PrepareDriver(NULL, props));
+    device = CreateDeviceWithProperties(props);
+    CHECK(FakeDeviceHasFeature(((WebGPURenderer *)device->driverData)->device, WGPUFeatureName_ClipDistances));
+    DestroyDevice(device);
+    SDL_DestroyProperties(props);
+}
+
+/* The driver can't be used if the adapter has no clip distances, but only if the app wants them */
+static void missing_clip_distances(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_ClipDistances);
+    CHECK(WebGPUDriver.PrepareDriver(NULL, props));
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, true);
+    CHECK(!WebGPUDriver.PrepareDriver(NULL, props));
+    CHECK_INT(FakeWebGPU_CountObjects(), 0);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_DestroyProperties(props);
+}
+
 /* A buffer for query results that is full of 0xEE */
 static SDL_GPUBuffer *CreateQueryBuffer(SDL_GPUDevice *device, Uint32 size)
 {
@@ -1644,6 +1676,8 @@ static const RegressionCase cases[] = {
     { "fragment_storage_write", fragment_storage_write },
     { "fragment_storage_write_only", fragment_storage_write_only },
     { "vertex_storage_write", vertex_storage_write },
+    { "clip_distances", clip_distances },
+    { "missing_clip_distances", missing_clip_distances },
     { NULL, NULL }
 };
 

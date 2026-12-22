@@ -30,4 +30,6 @@ add_sdl_regression_test(gpu_webgpu
         fragment_storage_write
         fragment_storage_write_only
         vertex_storage_write
+        clip_distances
+        missing_clip_distances
 )
