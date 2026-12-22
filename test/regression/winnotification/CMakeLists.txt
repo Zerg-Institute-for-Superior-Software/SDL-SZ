@@ -4,5 +4,6 @@ if(WIN32 AND HAVE_WINDOWS_UI_NOTIFICATIONS_H)
         CASES
             long_action
             long_image_path
+            long_sound_path
     )
 endif()

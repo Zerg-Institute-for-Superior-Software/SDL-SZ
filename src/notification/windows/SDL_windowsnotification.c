@@ -725,8 +725,12 @@ static bool AppendXmlAudio(SDL_IOStream *dst, const char *sound)
             break;
         }
 
-        buf_ptr = SDL_malloc((len + 1) * sizeof(WCHAR));
-        buf_len = len;
+        buf_len = len + 1;
+        buf_ptr = SDL_malloc(buf_len * sizeof(WCHAR));
+        if (!buf_ptr) {
+            SDL_free(path_format);
+            return false;
+        }
     }
 
     SDL_free(path_format);

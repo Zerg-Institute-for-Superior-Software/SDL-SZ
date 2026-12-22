@@ -19,6 +19,8 @@
 
 #include "regression.h"
 
+#include <setjmp.h>
+
 /* An allocator that notices writes past the end of a block and pointers that it didn't return */
 #define BLOCK_MAGIC 0x5d1b10c5u
 #define GUARD_BYTE  0xa5
@@ -39,11 +41,20 @@ static SDL_realloc_func original_realloc;
 static SDL_free_func original_free;
 static int foreign_pointers;
 static int overruns;
+static int allocation_limit = -1; /* the allocation after this many jumps to allocation_limit_reached */
+static jmp_buf allocation_limit_reached;
 
 static void *SDLCALL checked_malloc(size_t size)
 {
-    BlockHeader *block = (BlockHeader *)original_malloc(sizeof(*block) + size + sizeof(*block));
+    BlockHeader *block;
 
+    if (allocation_limit == 0) {
+        longjmp(allocation_limit_reached, 1);
+    } else if (allocation_limit > 0) {
+        --allocation_limit;
+    }
+
+    block = (BlockHeader *)original_malloc(sizeof(*block) + size + sizeof(*block));
     if (!block) {
         return NULL;
     }
@@ -211,9 +222,111 @@ static void long_image_path(void)
     CHECK_INT(overruns, 0);
 }
 
+/* The element for a sound that is an existing file */
+static void check_sound_file(const WCHAR *path)
+{
+    static WCHAR expected[2048];
+    static bool finished;
+    SDL_IOStream *dst = SDL_IOFromDynamicMem();
+    char *sound = WIN_StringToUTF8W(path);
+    const WCHAR *xml;
+
+    REQUIRE(dst != NULL);
+    REQUIRE(sound != NULL);
+
+    finished = false;
+    allocation_limit = 2000; /* plenty, the first log message reads the whole environment */
+    if (setjmp(allocation_limit_reached) == 0) {
+        CHECK(AppendXmlAudio(dst, sound));
+        finished = true;
+    }
+    allocation_limit = -1;
+    CHECK(finished);
+
+    if (finished) {
+        CHECK_INT(SDL_WriteIO(dst, L"", sizeof(WCHAR)), sizeof(WCHAR));
+        SDL_swprintf(expected, SDL_arraysize(expected), L"<audio src=\"file:///%ls\" loop=\"false\" silent=\"false\"/>", path);
+        xml = (const WCHAR *)SDL_GetPointerProperty(SDL_GetIOProperties(dst), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL);
+        CHECK(xml && SDL_wcscmp(xml, expected) == 0);
+    }
+    SDL_free(sound);
+    SDL_CloseIO(dst);
+}
+
+static bool create_file(const WCHAR *path)
+{
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    CloseHandle(file);
+    return true;
+}
+
+static void long_sound_path(void)
+{
+    static WCHAR path[1024];
+    size_t len, base_len, i;
+    int checked = 0;
+
+    /* The prefix allows paths that are longer than MAX_PATH */
+    SDL_wcslcpy(path, L"\\\\?\\", SDL_arraysize(path));
+    len = SDL_wcslen(path);
+    base_len = len + GetCurrentDirectoryW((DWORD)(400 - len), path + len);
+    REQUIRE(base_len > len && base_len < 400);
+
+    SDL_wcslcpy(path + base_len, L"\\regress_sound.wav", 100);
+    REQUIRE(create_file(path));
+    check_sound_file(path);
+    CHECK(DeleteFileW(path));
+
+    /* Make nested directories until the path has 440 characters */
+    len = base_len;
+    while (len < 440) {
+        const size_t component = SDL_clamp(440 - len, 2, 100);
+        path[len] = L'\\';
+        for (i = 1; i < component; ++i) {
+            path[len + i] = L'd';
+        }
+        len += component;
+        path[len] = L'\0';
+        if (!CreateDirectoryW(path, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            break;
+        }
+    }
+
+    /* All lengths that give an element of around 512 characters, and a much longer one */
+    for (i = 1; len >= 440 && i <= 200; i += (i < 30) ? 1 : 170) {
+        path[len] = L'\\';
+        for (size_t j = 1; j <= i; ++j) {
+            path[len + j] = L'f';
+        }
+        path[len + i + 1] = L'\0';
+        if (create_file(path)) {
+            check_sound_file(path);
+            CHECK(DeleteFileW(path));
+            ++checked;
+        }
+    }
+    CHECK_INT(checked, 31);
+
+    path[len] = L'\0';
+    while (len > base_len) {
+        CHECK(RemoveDirectoryW(path) || len < 440);
+        while (path[--len] != L'\\') {
+        }
+        path[len] = L'\0';
+    }
+
+    CHECK_INT(foreign_pointers, 0);
+    CHECK_INT(overruns, 0);
+}
+
 static const RegressionCase cases[] = {
     { "long_action", long_action },
     { "long_image_path", long_image_path },
+    { "long_sound_path", long_sound_path },
     { NULL, NULL }
 };
 
