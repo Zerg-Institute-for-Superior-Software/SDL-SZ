@@ -350,6 +350,16 @@ static void SDLCALL CountingFree(void *mem)
     }
 }
 
+/* The contents of new memory are undefined, this makes them visible */
+static void *SDLCALL FillingMalloc(size_t size)
+{
+    void *mem = malloc(size);
+    if (mem) {
+        memset(mem, 0x35, size);
+    }
+    return mem;
+}
+
 static void gip_unfinished_messages(void)
 {
     static const Uint8 data[16] = { 0 };
@@ -934,6 +944,42 @@ static void gip_retries_per_message(void)
     CHECK(SDL_GetJoystickSerial(joystick) && SDL_strcmp(SDL_GetJoystickSerial(joystick), serial) == 0);
 }
 
+static void gip_early_end_marker(void)
+{
+    /* The A button, triggers in the middle and at a quarter, then the sticks: 10000, 20000, -10000, -20000 */
+    static const Uint8 report[14] = { 0x10, 0, 0x00, 0x02, 0x00, 0x01, 0x10, 0x27, 0x20, 0x4e, 0xf0, 0xd8, 0xe0, 0xb1 };
+    const unsigned int flags = GIP_FLAG_FRAGMENT;
+    SDL_Joystick *joystick;
+    FakeHidWrite write;
+
+    REQUIRE(SDL_SetMemoryFunctions(FillingMalloc, calloc, realloc, free));
+    joystick = OpenGIPController(&xbox_one_s);
+    while (FakeHid_NextWrite(&write)) {
+    }
+
+    /* 8 bytes are missing when the controller says that this was everything */
+    SendGIPPacket(GIP_LL_INPUT_REPORT, flags | GIP_FLAG_INIT_FRAG, 6, 14, report, 6);
+    SendGIPPacket(GIP_LL_INPUT_REPORT, flags, 0, 6, NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 0);
+
+    /* SDL says that it has 6 bytes and expects 8 more */
+    CHECK(FakeHid_NextWrite(&write));
+    CHECK_INT(write.data[0], GIP_CMD_PROTO_CONTROL);
+    CHECK_INT(write.data[4], GIP_CONTROL_CODE_ACK);
+    CHECK_INT(write.data[7], 6);
+    CHECK_INT(write.data[11], 8);
+
+    SendGIPPacket(GIP_LL_INPUT_REPORT, flags, 8, 6, &report[6], 8);
+    SendGIPPacket(GIP_LL_INPUT_REPORT, flags, 0, 14, NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX), 10000);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 19999);
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -1175,6 +1221,7 @@ static const RegressionCase cases[] = {
     { "gip_chatpad_rollover", gip_chatpad_rollover },
     { "gip_overlong_length", gip_overlong_length },
     { "gip_retries_per_message", gip_retries_per_message },
+    { "gip_early_end_marker", gip_early_end_marker },
     { NULL, NULL }
 };
 

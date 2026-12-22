@@ -33,4 +33,5 @@ add_sdl_regression_test(hid_xbox
         gip_chatpad_rollover
         gip_overlong_length
         gip_retries_per_message
+        gip_early_end_marker
 )

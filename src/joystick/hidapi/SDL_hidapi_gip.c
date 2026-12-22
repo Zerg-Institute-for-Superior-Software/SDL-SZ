@@ -2679,6 +2679,12 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
                     header.length, num_bytes - offset);
                 GIP_FragmentFailed(attachment, &header);
                 return;
+            } else if (header.length == 0 && fragment_offset < attachment->total_length) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                    "GIP: Received end of message after %" SDL_PRIu64 " bytes, expected %d",
+                    fragment_offset, attachment->total_length);
+                GIP_FragmentFailed(attachment, &header);
+                return;
             }
 
             bytes_remaining = attachment->total_length - (Uint16) (fragment_offset + header.length);
