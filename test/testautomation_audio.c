@@ -1470,6 +1470,86 @@ cleanup:
 
     return status;
 }
+
+/**
+ * The tests below need a device that takes and delivers data on every machine.
+ */
+static bool audio_haveDummyDevices(void)
+{
+    const char *driver = SDL_GetCurrentAudioDriver();
+
+    if (!driver || SDL_strcmp(driver, "dummy") != 0) {
+        SDLTest_Log("Skipped: needs the dummy audio driver, but the current driver is '%s'", driver ? driver : "(null)");
+        return false;
+    }
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    SDLTest_Log("Skipped: the audio devices don't run while a test waits for them");
+    return false;
+#else
+    return true;
+#endif
+}
+
+/**
+ * Waits until at least `len` bytes can be read from the stream.
+ */
+static bool audio_waitForStreamData(SDL_AudioStream *stream, int len)
+{
+    const Uint64 timeout = SDL_GetTicks() + 10000;
+
+    while (SDL_GetAudioStreamAvailable(stream) < len) {
+        if (SDL_GetTicks() >= timeout) {
+            return false;
+        }
+        SDL_Delay(1);
+    }
+    return true;
+}
+
+/**
+ * Check that recording goes on after the gain of the device was changed
+ *
+ * \sa SDL_SetAudioDeviceGain
+ */
+static int SDLCALL audio_recordingDeviceGain(void *arg)
+{
+    static const SDL_AudioFormat formats[] = { SDL_AUDIO_S16, SDL_AUDIO_F32 };
+    int i;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_AudioSpec spec = { formats[i], 2, 48000 };
+        const char *format_name = SDL_GetAudioFormatName(formats[i]);
+        SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, NULL, NULL);
+        SDL_AudioDeviceID device;
+        float gain;
+        bool result;
+
+        SDLTest_AssertCheck(stream != NULL, "Open a %s recording device: %s", format_name, stream ? "ok" : SDL_GetError());
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+        device = SDL_GetAudioStreamDevice(stream);
+
+        result = SDL_SetAudioDeviceGain(device, 0.5f);
+        SDLTest_AssertCheck(result == true, "SDL_SetAudioDeviceGain(0.5) should succeed");
+        gain = SDL_GetAudioDeviceGain(device);
+        SDLTest_AssertCheck(gain == 0.5f, "SDL_GetAudioDeviceGain() should return 0.5, got %f", gain);
+
+        result = SDL_ResumeAudioStreamDevice(stream);
+        SDLTest_AssertCheck(result == true, "SDL_ResumeAudioStreamDevice() should succeed");
+        result = audio_waitForStreamData(stream, 1);
+        SDLTest_AssertCheck(result == true, "The device should deliver data with a gain of 0.5");
+
+        SDL_DestroyAudioStream(stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -1551,13 +1631,19 @@ static const SDLTest_TestCaseReference audioTest18 = {
     audio_formatChange, "audio_formatChange", "Check handling of format changes.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
+    audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
     &audioTest1, &audioTest2, &audioTest3, &audioTest4, &audioTest5, &audioTest6,
     &audioTest7, &audioTest8, &audioTest9, &audioTest10, &audioTest11,
     &audioTest12, &audioTest13, &audioTest14, &audioTest15, &audioTest16,
-    &audioTest17, &audioTest18, NULL
+    &audioTest17, &audioTest18,
+    &audioTestRecordingDeviceGain,
+    NULL
 };
 
 /* Audio test suite (global) */
