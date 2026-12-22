@@ -2899,6 +2899,61 @@ static int SDLCALL video_destroyWindowWithOpenGLThread(void *arg)
     return TEST_COMPLETED;
 }
 
+/* The calling convention of the OpenGL functions */
+#ifdef SDL_PLATFORM_WINDOWS
+#define OPENGL_CALL __stdcall
+#else
+#define OPENGL_CALL
+#endif
+
+/* Returns 1 if new OpenGL contexts have GL_FRAMEBUFFER_SRGB enabled with this hint, 0 if they don't, and -1 if there is no OpenGL */
+static int getFramebufferSRGBState(const char *hint)
+{
+    typedef Uint8(OPENGL_CALL *glIsEnabledFunc)(unsigned int);
+    const unsigned int framebuffer_srgb = 0x8DB9;
+    glIsEnabledFunc gl_is_enabled;
+    SDL_Window *window;
+    SDL_GLContext context;
+    int result = -1;
+
+    SDL_SetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER, hint);
+    window = createOpenGLTestWindow("video_skipSRGBHint", &context);
+    if (window) {
+        gl_is_enabled = (glIsEnabledFunc)SDL_GL_GetProcAddress("glIsEnabled");
+        if (gl_is_enabled) {
+            result = gl_is_enabled(framebuffer_srgb) ? 1 : 0;
+        }
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+    }
+    SDL_ResetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER);
+    return result;
+}
+
+/**
+ * Tests the values of SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER
+ *
+ * \sa SDL_GL_CreateContext
+ */
+static int SDLCALL video_skipSRGBHint(void *arg)
+{
+    int state;
+    int expected;
+
+    expected = getFramebufferSRGBState(NULL);
+    if (expected < 0) {
+        return TEST_SKIPPED;
+    }
+
+    state = getFramebufferSRGBState("0");
+    SDLTest_AssertCheck(state == 0, "Validate that sRGB is disabled with the hint \"0\"; expected: 0, got: %d", state);
+
+    state = getFramebufferSRGBState("skip");
+    SDLTest_AssertCheck(state == expected, "Validate that the hint \"skip\" doesn't change the sRGB state; expected: %d, got: %d", expected, state);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -3008,6 +3063,10 @@ static const SDLTest_TestCaseReference videoTestDestroyWindowWithOpenGLThread = 
     video_destroyWindowWithOpenGLThread, "video_destroyWindowWithOpenGLThread", "Checks destroying OpenGL windows after another thread made its own window current", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestSkipSRGBHint = {
+    video_skipSRGBHint, "video_skipSRGBHint", "Checks that the hint for sRGB framebuffers can be set to skip", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -3037,6 +3096,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestMakePopupFocusable,
     &videoTestDestroyUnfocusablePopup,
     &videoTestDestroyWindowWithOpenGLThread,
+    &videoTestSkipSRGBHint,
     NULL
 };
 
