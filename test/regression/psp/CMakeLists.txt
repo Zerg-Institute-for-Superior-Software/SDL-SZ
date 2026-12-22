@@ -19,6 +19,7 @@ if(SDL_DUMMYVIDEO)
             fake_psp.c
         CASES
             message_box_buttons
+            message_box_errors
     )
 endif()
 

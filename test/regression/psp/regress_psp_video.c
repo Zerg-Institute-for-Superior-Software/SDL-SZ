@@ -90,6 +90,7 @@ bool PSP_GL_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)
 
 static int dialog_state = PSP_UTILITY_DIALOG_NONE;
 static int dialog_updates;
+static int dialog_error = 0;
 static pspUtilityMsgDialogParams *message_dialog;
 static int message_options;
 static pspUtilityMsgDialogPressed press_button;
@@ -105,6 +106,9 @@ int sceUtilityMsgDialogInitStart(pspUtilityMsgDialogParams *params)
     CHECK_INT(dialog_state, PSP_UTILITY_DIALOG_NONE);
     CHECK_INT(params->base.size, sizeof(*params));
     CHECK_INT(params->mode, PSP_UTILITY_MSGDIALOG_MODE_TEXT);
+    if (dialog_error) {
+        return dialog_error;
+    }
     message_dialog = params;
     message_options = params->options;
     dialog_state = PSP_UTILITY_DIALOG_INIT;
@@ -209,8 +213,36 @@ static void message_box_buttons(void)
     SDL_Quit();
 }
 
+/* The GU and its buffers are only used while a message box is visible */
+static void message_box_errors(void)
+{
+    size_t memory;
+    int buttonid;
+
+    REQUIRE(FakePSP_Init());
+    memory = vmemavail();
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "psp", SDL_HINT_OVERRIDE);
+
+    /* Too many buttons */
+    CHECK(!ShowMessageBox(3, PSP_UTILITY_MSGDIALOG_RESULT_YES, &buttonid));
+    CHECK_INT(fake_psp_gu_contexts, 0);
+    CHECK_INT(vmemavail(), memory);
+
+    dialog_error = -1;
+    CHECK(!ShowMessageBox(1, PSP_UTILITY_MSGDIALOG_RESULT_YES, &buttonid));
+    dialog_error = 0;
+    CHECK_INT(fake_psp_gu_contexts, 0);
+    CHECK_INT(vmemavail(), memory);
+
+    CheckMessageBoxes();
+    CHECK_INT(fake_psp_gu_contexts, 0);
+    CHECK_INT(vmemavail(), memory);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "message_box_buttons", message_box_buttons },
+    { "message_box_errors", message_box_errors },
     { NULL, NULL }
 };
 

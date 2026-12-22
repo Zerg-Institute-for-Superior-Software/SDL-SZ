@@ -190,6 +190,10 @@ bool PSP_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 	int button;
     void *guBuffer = NULL;
 
+	// too many buttons
+	if (messageboxdata->numbuttons > 2)
+		return SDL_SetError("messageboxdata->numbuttons valid values are 0, 1, 2");
+
 	// check if it's possible to use existing video context
 	if (SDL_GetKeyboardFocus() == NULL) {
 		guBuffer = setup_temporal_gu(list);
@@ -205,17 +209,19 @@ bool PSP_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 	// copy the message in, 512 bytes max
 	SDL_snprintf(dialog.message, sizeof(dialog.message), "%s\r\n\r\n%s", messageboxdata->title, messageboxdata->message);
 
-	// too many buttons
-	if (messageboxdata->numbuttons > 2)
-		return SDL_SetError("messageboxdata->numbuttons valid values are 0, 1, 2");
-
 	// we only have two options, "yes/no" or "ok"
 	if (messageboxdata->numbuttons == 2)
 		dialog.options |= PSP_UTILITY_MSGDIALOG_OPTION_YESNO_BUTTONS | PSP_UTILITY_MSGDIALOG_OPTION_DEFAULT_NO;
 
 	// start dialog
 	if (sceUtilityMsgDialogInitStart(&dialog) != 0)
+	{
+		if (guBuffer)
+		{
+			term_temporal_gu(guBuffer);
+		}
 		return SDL_SetError("sceUtilityMsgDialogInitStart() failed for some reason");
+	}
 
 	// loop while the dialog is active
 	status = PSP_UTILITY_DIALOG_NONE;
