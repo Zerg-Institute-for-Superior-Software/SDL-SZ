@@ -239,6 +239,15 @@ static void invoke_portal_action(const char *action, PlatformData platform_data)
     SendSignalToSDL(NOTIFICATION_PORTAL_NODE, signal);
 }
 
+/* The user clicks on this notification of the notification server */
+static void invoke_core_action(SDL_NotificationID id, const char *action)
+{
+    DBusMessage *signal = dbus_message_new_signal(NOTIFICATION_CORE_PATH, NOTIFICATION_CORE_INTERFACE, "ActionInvoked");
+
+    dbus_message_append_args(signal, DBUS_TYPE_UINT32, &id, DBUS_TYPE_STRING, &action, DBUS_TYPE_INVALID);
+    SendSignalToSDL(NOTIFICATION_CORE_NODE, signal);
+}
+
 typedef struct ActionEvents
 {
     int count;
@@ -298,6 +307,39 @@ static void core_malformed_reply(void)
     reply_type = REPLY_OK;
     CHECK(SDL_ShowNotification("Title", "Message", NULL, NULL, 0) != 0);
     CHECK_INT(request.count, 4);
+
+    stop();
+}
+
+/* Updating one notification, for example to show progress, must not disable the others */
+static void core_many_updates(void)
+{
+    SDL_NotificationID first, second;
+    ActionEvents events;
+    int i;
+
+    start(NOTIFICATION_CORE_NODE, handle_core_call);
+
+    first = show_with_id(0);
+    second = show_with_id(0);
+    CHECK(first != 0 && second != 0 && first != second);
+    for (i = 0; i < 100; ++i) {
+        CHECK_INT(show_with_id(second), second);
+    }
+
+    invoke_core_action(first, "default");
+    events = get_action_events();
+    CHECK_INT(events.count, 1);
+    CHECK_INT(events.which, first);
+
+    invoke_core_action(second, "default");
+    events = get_action_events();
+    CHECK_INT(events.count, 1);
+    CHECK_INT(events.which, second);
+
+    /* This is a notification of another program */
+    invoke_core_action(1000, "default");
+    CHECK_INT(get_action_events().count, 0);
 
     stop();
 }
@@ -390,6 +432,7 @@ static void portal_activation_token(void)
 static const RegressionCase cases[] = {
     { "core_without_message", core_without_message },
     { "core_malformed_reply", core_malformed_reply },
+    { "core_many_updates", core_many_updates },
     { "portal_without_message", portal_without_message },
     { "portal_refuses", portal_refuses },
     { "portal_action", portal_action },

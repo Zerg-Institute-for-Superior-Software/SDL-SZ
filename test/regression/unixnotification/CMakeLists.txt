@@ -17,6 +17,7 @@ add_sdl_regression_test(unixnotification
     CASES
         core_without_message
         core_malformed_reply
+        core_many_updates
         portal_without_message
         portal_refuses
         portal_action

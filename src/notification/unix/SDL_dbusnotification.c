@@ -740,6 +740,13 @@ static SDL_NotificationID ShowCoreNotification(SDL_DBusContext *dbus, SDL_Proper
         dbus->message_unref(reply);
     }
 
+    // The ID is in the list already if this replaces another notification.
+    for (Uint32 i = 0; i < core_id_count; ++i) {
+        if (core_id_list[i] == message_id) {
+            RemoveIDFromListAtIndex(i);
+            break;
+        }
+    }
     if (core_id_count == SDL_arraysize(core_id_list)) {
         RemoveIDFromListAtIndex(0);
     }
