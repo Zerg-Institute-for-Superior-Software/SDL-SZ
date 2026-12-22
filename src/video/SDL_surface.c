@@ -157,6 +157,12 @@ static bool SDL_CopyPixels(int width, int height, SDL_PixelFormat format, const 
         return false;
     }
 
+    if (height > 1 && !unused_bits && src_pitch == dst_pitch && length == (size_t)src_pitch) {
+        // There's nothing between the rows
+        length *= height;
+        height = 1;
+    }
+
     for (int y = 0; y < height; ++y) {
         if (unused_bits) {
             const Uint8 last = (Uint8)((src_row[length - 1] & ~unused_bits) | (dst_row[length - 1] & unused_bits));
@@ -2769,12 +2775,7 @@ bool SDL_ConvertPixelsAndColorspace(int width, int height,
 
     // Fast path for same format copy
     if (src_format == dst_format && src_colorspace == dst_colorspace) {
-        if (src_pitch == dst_pitch) {
-            SDL_memcpy(dst, src, height * src_pitch);
-        } else {
-            return SDL_CopyPixels(width, height, src_format, src, src_pitch, dst, dst_pitch);
-        }
-        return true;
+        return SDL_CopyPixels(width, height, src_format, src, src_pitch, dst, dst_pitch);
     }
 
     if (!SDL_InitializeSurface(&src_surface, width, height, src_format, src_colorspace, src_properties, nonconst_src, src_pitch, true)) {

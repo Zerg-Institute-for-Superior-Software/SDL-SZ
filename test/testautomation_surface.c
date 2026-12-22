@@ -2312,6 +2312,71 @@ static int SDLCALL surface_testConvertPixelsBitmap(void *arg)
 }
 
 /**
+ *  Tests copying a block of pixels between two images with the same size and format
+ */
+static int SDLCALL surface_testConvertPixelsBlock(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_RGBA128_FLOAT
+    };
+    const int image_w = 8, image_h = 6;
+    const SDL_Rect blocks[] = {
+        { 0, 0, 3, 2 }, /* At the start of the image */
+        { 2, 1, 4, 3 }, /* In the middle */
+        { 5, 4, 3, 2 }, /* At the end, there must not be any access after the last pixel */
+        { 0, 2, 8, 3 }, /* Whole rows */
+        { 0, 0, 8, 6 }, /* The whole image */
+        { 1, 1, 0, 2 }, /* Nothing */
+        { 1, 1, 2, 0 }
+    };
+    const int guard_size = 8 * 16;
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int bpp = SDL_BYTESPERPIXEL(formats[i]);
+        const int pitch = image_w * bpp;
+        const int size = pitch * image_h;
+        Uint8 *src = (Uint8 *)SDL_malloc(size);
+        Uint8 *dst = (Uint8 *)SDL_malloc(size + guard_size);
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "SDL_malloc()");
+        if (!src || !dst) {
+            SDL_free(src);
+            SDL_free(dst);
+            return TEST_ABORTED;
+        }
+        for (k = 0; k < size; ++k) {
+            src[k] = (Uint8)(k % 251);
+        }
+
+        for (j = 0; j < SDL_arraysize(blocks); ++j) {
+            const SDL_Rect *block = &blocks[j];
+            const int offset = block->y * pitch + block->x * bpp;
+            int missing = 0, outside = 0;
+
+            SDL_memset(dst, 0xFF, size + guard_size);
+            CHECK_FUNC(SDL_ConvertPixels, (block->w, block->h, formats[i], src + offset, pitch, formats[i], dst + offset, pitch));
+            for (k = 0; k < size + guard_size; ++k) {
+                const SDL_Point point = { (k % pitch) / bpp, k / pitch };
+                if (k < size && SDL_PointInRect(&point, block)) {
+                    if (dst[k] != src[k]) {
+                        ++missing;
+                    }
+                } else if (dst[k] != 0xFF) {
+                    ++outside;
+                }
+            }
+            SDLTest_AssertCheck(missing == 0 && outside == 0, "Copy %s block %d,%d %dx%d, expected 0 wrong bytes inside and outside, got: %d and %d",
+                                SDL_GetPixelFormatName(formats[i]), block->x, block->y, block->w, block->h, missing, outside);
+        }
+        SDL_free(src);
+        SDL_free(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests operations on surfaces with NULL pixels
  */
 static int SDLCALL surface_testSurfaceNULLPixels(void *arg)
@@ -8255,6 +8320,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertPixelsBitmap = {
     surface_testConvertPixelsBitmap, "surface_testConvertPixelsBitmap", "Tests copying pixels with less than 8 bits.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertPixelsBlock = {
+    surface_testConvertPixelsBlock, "surface_testConvertPixelsBlock", "Tests copying a block of pixels between images.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestNULLPixels = {
     surface_testSurfaceNULLPixels, "surface_testSurfaceNULLPixels", "Tests surface operations with NULL pixels.", TEST_ENABLED
 };
@@ -8521,6 +8590,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitMultiple,
     &surfaceTestLoadFailure,
     &surfaceTestConvertPixelsBitmap,
+    &surfaceTestConvertPixelsBlock,
     &surfaceTestNULLPixels,
     &surfaceTestBlitTiledNULLPixels,
     &surfaceTestRLEPixels,
