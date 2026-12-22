@@ -280,6 +280,9 @@ static bool X11_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, int
 // Display an x11 message box.
 bool X11_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 {
+    // Initialize the return buttonID value to -1 (for error or dialogbox closed).
+    *buttonID = -1;
+
     if (SDL_Zenity_ShowMessageBox(messageboxdata, buttonID)) {
         return true;
     }

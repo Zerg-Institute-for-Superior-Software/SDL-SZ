@@ -929,6 +929,32 @@ static void thai_between_latin(void)
 #endif
 }
 
+static void closed_without_button(void)
+{
+    static const UserStep press_return[] = { PressReturn, NULL };
+    static const SDL_MessageBoxButtonData button = { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK" };
+    SDL_MessageBoxData data;
+    int button_id;
+
+    NeedXServer();
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "Message";
+    data.numbuttons = 1;
+    data.buttons = &button;
+
+    button_id = 777;
+    CHECK(ShowBox(&data, &button_id, press_return));
+    CHECK(!user_closed_box);
+    CHECK_INT(button_id, 1);
+
+    button_id = 777;
+    CHECK(ShowBox(&data, &button_id, NULL));
+    CHECK(user_closed_box);
+    CHECK_INT(button_id, -1);
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -942,6 +968,7 @@ static const RegressionCase cases[] = {
     { "thai_without_libthai", thai_without_libthai },
     { "thai_without_converter", thai_without_converter },
     { "thai_between_latin", thai_between_latin },
+    { "closed_without_button", closed_without_button },
     { NULL, NULL }
 };
 
