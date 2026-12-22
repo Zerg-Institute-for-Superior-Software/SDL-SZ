@@ -297,11 +297,12 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
             for (x = 0; x < dst->w; x++) {
                 int dx = (sdx >> 16);
                 int dy = (sdy >> 16);
+                // The pixels dx + 1 and dy + 1 are used too, so they are the first ones if the image is flipped
                 if (flipx) {
-                    dx = sw - dx;
+                    dx = sw - 1 - dx;
                 }
                 if (flipy) {
-                    dy = sh - dy;
+                    dy = sh - 1 - dy;
                 }
                 if ((dx > -1) && (dy > -1) && (dx < (src->w - 1)) && (dy < (src->h - 1))) {
                     int ex, ey;

@@ -5388,6 +5388,82 @@ static int SDLCALL render_testSoftware(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that the software renderer draws a rotated and flipped texture like a rotated texture with a flipped image
+ */
+static int SDLCALL render_testSoftwareRotatedFlip(void *arg)
+{
+    const SDL_FlipMode flips[] = { SDL_FLIP_HORIZONTAL, SDL_FLIP_VERTICAL, SDL_FLIP_HORIZONTAL_AND_VERTICAL };
+    const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const double angles[] = { 30.0, 90.0, 100.0, -20.0 };
+    const SDL_FRect dstrect = { 20.0f, 20.0f, 13.0f, 9.0f };
+    SDL_Surface *image = SDL_CreateSurface(13, 9, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Surface *targets[2];
+    SDL_Renderer *software[2];
+    int i, j, k, n, x, y;
+
+    SDLTest_AssertCheck(image != NULL, "SDL_CreateSurface()");
+    for (n = 0; n < 2; ++n) {
+        targets[n] = SDL_CreateSurface(50, 50, SDL_PIXELFORMAT_ARGB8888);
+        software[n] = SDL_CreateSoftwareRenderer(targets[n]);
+        SDLTest_AssertCheck(targets[n] != NULL && software[n] != NULL, "Create a software renderer for a surface");
+    }
+
+    for (y = 0; y < image->h; ++y) {
+        for (x = 0; x < image->w; ++x) {
+            CHECK_FUNC(SDL_WriteSurfacePixel, (image, x, y, (Uint8)(x * 19), (Uint8)(y * 28), (Uint8)((x * y) % 7 * 36), 255));
+        }
+    }
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        for (j = 0; j < SDL_arraysize(flips); ++j) {
+            SDL_Surface *flipped = SDL_DuplicateSurface(image);
+            SDL_Texture *textures[2];
+
+            CHECK_FUNC(SDL_FlipSurface, (flipped, flips[j]));
+            textures[0] = SDL_CreateTextureFromSurface(software[0], image);
+            textures[1] = SDL_CreateTextureFromSurface(software[1], flipped);
+
+            for (k = 0; k < SDL_arraysize(angles); ++k) {
+                int num_different = 0, num_drawn = 0;
+
+                for (n = 0; n < 2; ++n) {
+                    CHECK_FUNC(SDL_SetTextureScaleMode, (textures[n], modes[i]));
+                    CHECK_FUNC(SDL_SetRenderDrawColor, (software[n], 0, 0, 0, 0));
+                    CHECK_FUNC(SDL_RenderClear, (software[n]));
+                    CHECK_FUNC(SDL_RenderTextureRotated, (software[n], textures[n], NULL, &dstrect, angles[k], NULL, (n == 0) ? flips[j] : SDL_FLIP_NONE));
+                    CHECK_FUNC(SDL_RenderPresent, (software[n]));
+                }
+                for (y = 0; y < targets[0]->h; ++y) {
+                    const Uint32 *row0 = (const Uint32 *)((const Uint8 *)targets[0]->pixels + y * targets[0]->pitch);
+                    const Uint32 *row1 = (const Uint32 *)((const Uint8 *)targets[1]->pixels + y * targets[1]->pitch);
+                    for (x = 0; x < targets[0]->w; ++x) {
+                        if (row0[x] != row1[x]) {
+                            ++num_different;
+                        }
+                        if (row1[x]) {
+                            ++num_drawn;
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(num_different == 0 && num_drawn >= 80, "Scale mode %d, flip %d, rotated by %g degrees, expected: 0 different pixels, got: %d different pixels of %d",
+                                    modes[i], flips[j], angles[k], num_different, num_drawn);
+            }
+            SDL_DestroyTexture(textures[0]);
+            SDL_DestroyTexture(textures[1]);
+            SDL_DestroySurface(flipped);
+        }
+    }
+
+    for (n = 0; n < 2; ++n) {
+        SDL_DestroyRenderer(software[n]);
+        SDL_DestroySurface(targets[n]);
+    }
+    SDL_DestroySurface(image);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -5611,6 +5687,10 @@ static const SDLTest_TestCaseReference renderTestTriangleTexelEdges = {
     render_testTriangleTexelEdges, "render_testTriangleTexelEdges", "Tests that triangles start with the right texel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareRotatedFlip = {
+    render_testSoftwareRotatedFlip, "render_testSoftwareRotatedFlip", "Tests rotated and flipped textures using software renderer", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5672,6 +5752,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestRotatedViewportOffset,
     &renderTestReadPixelsPalette,
     &renderTestTriangleTexelEdges,
+    &renderTestSoftwareRotatedFlip,
     &renderTestSoftware,
     NULL
 };
