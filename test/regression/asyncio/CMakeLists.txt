@@ -1,3 +1,9 @@
+add_sdl_regression_test(asyncio/frontend
+    SOURCES regress_asyncio_frontend.c
+    CASES
+        destroy_queue_of_later_close
+)
+
 add_sdl_regression_test(asyncio/generic
     SOURCES regress_asyncio_generic.c
     CASES
