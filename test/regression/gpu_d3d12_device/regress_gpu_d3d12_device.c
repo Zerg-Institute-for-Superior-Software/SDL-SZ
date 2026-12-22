@@ -19,6 +19,17 @@ static HRESULT FindWarpAdapter(IDXGIFactory6 *factory, UINT index, REFIID riid, 
 #define IDXGIFactory6_EnumAdapterByGpuPreference(factory, index, preference, riid, adapter) \
     FindWarpAdapter(factory, index, riid, adapter)
 
+/* Returned by the next reset of a command allocator that fails */
+static HRESULT allocator_reset_error = S_OK;
+
+static HRESULT ResetCommandAllocator(ID3D12CommandAllocator *allocator)
+{
+    return FAILED(allocator_reset_error) ? allocator_reset_error : ID3D12CommandAllocator_Reset(allocator);
+}
+
+#undef ID3D12CommandAllocator_Reset
+#define ID3D12CommandAllocator_Reset(allocator) ResetCommandAllocator(allocator)
+
 #include "gpu/d3d12/SDL_gpu_d3d12.c"
 
 #include "regression.h"
@@ -438,8 +449,123 @@ static void pipeline_with_all_bindings(void)
     DestroyDevice(device);
 }
 
+static SDL_GPUFence *SubmitAndAcquireFence(SDL_GPUDevice *device)
+{
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
+
+    REQUIRE(commands != NULL);
+    return SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+}
+
+static ID3D12Fence *CreateFence(D3D12Renderer *renderer)
+{
+    ID3D12Fence *fence = NULL;
+
+    REQUIRE(SUCCEEDED(ID3D12Device_CreateFence(renderer->device, 0, D3D12_FENCE_FLAG_NONE, D3D_GUID(D3D_IID_ID3D12Fence), (void **)&fence)));
+    return fence;
+}
+
+/* A program may release a fence that it no longer needs before the GPU has signaled it. */
+static void fence_released_early(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    ID3D12Fence *gate = CreateFence(renderer);
+    ID3D12Fence *progress = CreateFence(renderer);
+    SDL_GPUFence *first;
+    SDL_GPUFence *second;
+    Uint32 available;
+    int i;
+
+    /* The GPU runs the first command buffer when the gate is at 1 and the second one when it is at 2. */
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, gate, 1)));
+    first = SubmitAndAcquireFence(device);
+    REQUIRE(first != NULL);
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Signal(renderer->commandQueue, progress, 1)));
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, gate, 2)));
+
+    CHECK(!SDL_QueryGPUFence(device, first));
+    SDL_ReleaseGPUFence(device, first);
+    second = SubmitAndAcquireFence(device);
+    REQUIRE(second != NULL);
+    CHECK(!SDL_QueryGPUFence(device, second));
+
+    /* Wait until the GPU is done with the first command buffer. */
+    REQUIRE(SUCCEEDED(ID3D12Fence_Signal(gate, 1)));
+    REQUIRE(SUCCEEDED(ID3D12Fence_SetEventOnCompletion(progress, 1, NULL)));
+    CHECK(!SDL_QueryGPUFence(device, second));
+
+    REQUIRE(SUCCEEDED(ID3D12Fence_Signal(gate, 2)));
+    CHECK(SDL_WaitForGPUFences(device, true, &second, 1));
+    CHECK(SDL_QueryGPUFence(device, second));
+    SDL_ReleaseGPUFence(device, second);
+    ID3D12Fence_Release(gate);
+    ID3D12Fence_Release(progress);
+
+    /* Every fence gets back to the pool exactly once, no matter when it is released. */
+    CHECK(SDL_WaitForGPUIdle(device));
+    available = renderer->availableFenceCount;
+    for (i = 0; i < 4; ++i) {
+        first = SubmitAndAcquireFence(device);
+        REQUIRE(first != NULL);
+        CHECK(SDL_WaitForGPUFences(device, true, &first, 1));
+        CHECK_INT(renderer->availableFenceCount, available - 1);
+        SDL_ReleaseGPUFence(device, first);
+        CHECK_INT(renderer->availableFenceCount, available);
+
+        first = SubmitAndAcquireFence(device);
+        REQUIRE(first != NULL);
+        SDL_ReleaseGPUFence(device, first);
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(renderer->availableFenceCount, available);
+
+        CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(renderer->availableFenceCount, available);
+
+        CHECK(SDL_CancelGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+        CHECK_INT(renderer->availableFenceCount, available);
+    }
+
+    DestroyDevice(device);
+}
+
+/* If a submission reports an error, then the caller doesn't get the fence and can't release it. */
+static void fence_of_failed_submission(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    ID3D12Fence *gate = CreateFence(renderer);
+    Uint32 available;
+
+    /* Make sure that there are enough fences, so that no new ones are needed below. */
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, gate, 1)));
+    REQUIRE(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    REQUIRE(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    REQUIRE(SUCCEEDED(ID3D12Fence_Signal(gate, 1)));
+    REQUIRE(SDL_WaitForGPUIdle(device));
+    available = renderer->availableFenceCount;
+
+    /* The first command buffer can't be reset when it is done, which the second submission reports. */
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, gate, 2)));
+    REQUIRE(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    REQUIRE(renderer->submittedCommandBufferCount == 1);
+    REQUIRE(SUCCEEDED(ID3D12Fence_Signal(gate, 2)));
+    REQUIRE(SUCCEEDED(ID3D12Fence_SetEventOnCompletion(renderer->submittedCommandBuffers[0]->inFlightFence->handle, D3D12_FENCE_SIGNAL_VALUE, NULL)));
+    allocator_reset_error = E_FAIL;
+    CHECK(SubmitAndAcquireFence(device) == NULL);
+    allocator_reset_error = S_OK;
+
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(renderer->availableFenceCount, available);
+    ID3D12Fence_Release(gate);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
+    { "fence_released_early", fence_released_early },
+    { "fence_of_failed_submission", fence_of_failed_submission },
     { NULL, NULL }
 };
 
