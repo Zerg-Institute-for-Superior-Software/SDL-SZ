@@ -10992,6 +10992,44 @@ static int SDLCALL surface_testRotateLine(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a rotated surface has the colorspace of the source
+ */
+static int SDLCALL surface_testRotateColorspace(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XBGR8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_INDEX8 };
+    const SDL_Colorspace colorspaces[] = { SDL_COLORSPACE_SRGB, SDL_COLORSPACE_SRGB_LINEAR };
+    const float angles[] = { 45.0f, 90.0f, 180.0f };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(colorspaces); ++j) {
+            SDL_Surface *surface = SDL_CreateSurface(20, 20, formats[i]);
+
+            SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (surface, colorspaces[j]));
+            if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+                DitherPalette(SDL_CreateSurfacePalette(surface));
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 1));
+            }
+
+            for (k = 0; k < SDL_arraysize(angles); ++k) {
+                SDL_Surface *rotated = SDL_RotateSurface(surface, angles[k]);
+                SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface()");
+                if (rotated) {
+                    const SDL_Colorspace colorspace = SDL_GetSurfaceColorspace(rotated);
+                    SDLTest_AssertCheck(colorspace == colorspaces[j], "Rotate %s by %g degrees, expected colorspace: 0x%x, got: 0x%x",
+                                        SDL_GetPixelFormatName(formats[i]), angles[k], (unsigned int)colorspaces[j], (unsigned int)colorspace);
+                    SDL_DestroySurface(rotated);
+                }
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -13050,6 +13088,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateLine = {
     surface_testRotateLine, "surface_testRotateLine", "Test rotating surfaces that are one pixel wide or high.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateColorspace = {
+    surface_testRotateColorspace, "surface_testRotateColorspace", "Test the colorspace of rotated surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -13272,6 +13314,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitNewPaletteSameAddress,
     &surfaceTestReleaseSharedPalette,
     &surfaceTestRotateLine,
+    &surfaceTestRotateColorspace,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

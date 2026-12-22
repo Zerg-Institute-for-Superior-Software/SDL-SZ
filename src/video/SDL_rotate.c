@@ -531,6 +531,8 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
     // Adjust for guard rows
     rz_dst->h = rect_dest->h;
 
+    SDL_SetSurfaceColorspace(rz_dst, src->colorspace);
+
     SDL_GetSurfaceBlendMode(src, &blendmode);
 
     if (colorKeyAvailable) {
