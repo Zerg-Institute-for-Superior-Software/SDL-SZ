@@ -339,13 +339,24 @@ bool SDL_CopyProperties(SDL_PropertiesID src, SDL_PropertiesID dst)
     SDL_Mutex *first_lock = (src < dst) ? src_properties->lock : dst_properties->lock;
     SDL_Mutex *second_lock = (src < dst) ? dst_properties->lock : src_properties->lock;
 
-    bool result = true;
+    bool result = false;
     SDL_LockMutex(first_lock);
     SDL_LockMutex(second_lock);
     {
-        CopyOnePropertyData data = { dst_properties, true };
-        SDL_IterateHashTable(src_properties->props, CopyOneProperty, &data);
-        result = data.result;
+        // The cleanup functions of overwritten properties might change the source
+        size_t size;
+        char *names = GetPropertyNames(src_properties, &size);
+        if (names) {
+            CopyOnePropertyData data = { dst_properties, true };
+            for (const char *name = names; name < names + size; name += SDL_strlen(name) + 1) {
+                const SDL_Property *src_property = NULL;
+                if (SDL_FindInHashTable(src_properties->props, name, (const void **)&src_property)) {
+                    CopyOneProperty(&data, src_properties->props, name, src_property);
+                }
+            }
+            SDL_free(names);
+            result = data.result;
+        }
     }
     SDL_UnlockMutex(second_lock);
     SDL_UnlockMutex(first_lock);

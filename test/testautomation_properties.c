@@ -866,6 +866,79 @@ static int SDLCALL properties_testCopyBothWays(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test copying to a group with cleanup callbacks that change the source group
+ */
+#define MAX_COPIED 32
+
+struct copied_group
+{
+    SDL_PropertiesID src;
+    bool clear;
+    int cleanup_calls;
+};
+static void SDLCALL cleanup_and_change_source(void *userdata, void *value)
+{
+    struct copied_group *group = (struct copied_group *)userdata;
+    const char *name = (const char *)value;
+
+    ++group->cleanup_calls;
+    if (group->clear) {
+        SDL_ClearProperty(group->src, name);
+    } else {
+        char new_name[32];
+        SDL_snprintf(new_name, sizeof(new_name), "released %s", name);
+        SDL_SetBooleanProperty(group->src, new_name, true);
+    }
+}
+static int SDLCALL properties_testCopyCleanupChangesSource(void *arg)
+{
+    char names[MAX_COPIED][8];
+    int i, clear, count;
+
+    for (i = 0; i < MAX_COPIED; ++i) {
+        SDL_snprintf(names[i], sizeof(names[i]), "%d", i);
+    }
+
+    for (clear = 0; clear <= 1; ++clear) {
+        for (count = 1; count <= MAX_COPIED; ++count) {
+            struct copied_group group;
+            SDL_PropertiesID dst = SDL_CreateProperties();
+            int wrong = 0, num, expected;
+            bool result;
+
+            SDL_zero(group);
+            group.src = SDL_CreateProperties();
+            group.clear = (clear != 0);
+            for (i = 0; i < count; ++i) {
+                SDL_SetNumberProperty(group.src, names[i], i);
+                SDL_SetPointerPropertyWithCleanup(dst, names[i], names[i], cleanup_and_change_source, &group);
+            }
+
+            result = SDL_CopyProperties(group.src, dst);
+            SDLTest_AssertPass("Call to SDL_CopyProperties() with %d properties, each cleanup %s", count, clear ? "clears the property in the source" : "adds a property to the source");
+            SDLTest_AssertCheck(result, "Verify result, got %d, expected 1", result);
+            SDLTest_AssertCheck(group.cleanup_calls == count,
+                "Verify cleanup calls, got %d, expected %d", group.cleanup_calls, count);
+            for (i = 0; i < count; ++i) {
+                if (SDL_GetPropertyType(dst, names[i]) != SDL_PROPERTY_TYPE_NUMBER || SDL_GetNumberProperty(dst, names[i], -1) != i) {
+                    ++wrong;
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0, "Verify copied properties, %d are wrong", wrong);
+
+            num = SDL_GetNumProperties(group.src);
+            expected = clear ? 0 : 2 * count;
+            SDLTest_AssertCheck(num == expected,
+                "Verify property count of the source, got %d, expected %d", num, expected);
+            SDL_DestroyProperties(dst);
+            SDL_DestroyProperties(group.src);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Properties test cases */
@@ -917,6 +990,10 @@ static const SDLTest_TestCaseReference propertiesTestCopyBothWays = {
     properties_testCopyBothWays, "properties_testCopyBothWays", "Test copying two groups to each other at the same time", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference propertiesTestCopyCleanupChangesSource = {
+    properties_testCopyCleanupChangesSource, "properties_testCopyCleanupChangesSource", "Test copying with cleanup callbacks that change the source", TEST_ENABLED
+};
+
 /* Sequence of Properties test cases */
 static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestBasic,
@@ -931,6 +1008,7 @@ static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestChangedNumberAsString,
     &propertiesTestCleanupOutOfMemory,
     &propertiesTestCopyBothWays,
+    &propertiesTestCopyCleanupChangesSource,
     NULL
 };
 
