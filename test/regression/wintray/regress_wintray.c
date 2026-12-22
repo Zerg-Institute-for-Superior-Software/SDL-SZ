@@ -419,6 +419,28 @@ static void insert_out_of_memory(void)
     destroy_tray(tray);
 }
 
+static void tooltip_out_of_memory(void)
+{
+    SDL_Tray *tray = create_tray();
+    int i;
+
+    /* The first error of a thread allocates memory that stays */
+    SDL_SetError("Test");
+
+    /* Let each allocation of the function fail once */
+    for (i = 0; i < 100; ++i) {
+        allocations_until_failure = i;
+        SDL_SetTrayTooltip(tray, "New");
+        allocations_until_failure = -1;
+        if (SDL_wcscmp(tray->nid.szTip, L"New") == 0) {
+            break;
+        }
+        CHECK(SDL_wcscmp(tray->nid.szTip, L"Test") == 0);
+    }
+    CHECK(i > 0 && i < 100);
+    destroy_tray(tray);
+}
+
 /* An entry that isn't in the menu must not be in the list of SDL, either */
 static void insert_into_full_menu(void)
 {
@@ -474,6 +496,7 @@ static const RegressionCase cases[] = {
     { "many_new_entries", many_new_entries },
     { "insert_out_of_memory", insert_out_of_memory },
     { "insert_into_full_menu", insert_into_full_menu },
+    { "tooltip_out_of_memory", tooltip_out_of_memory },
     { NULL, NULL }
 };
 

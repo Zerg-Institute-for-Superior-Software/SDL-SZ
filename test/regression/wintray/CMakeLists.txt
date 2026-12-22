@@ -10,5 +10,6 @@ if(WIN32)
             many_new_entries
             insert_out_of_memory
             insert_into_full_menu
+            tooltip_out_of_memory
     )
 endif()
