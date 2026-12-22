@@ -2209,9 +2209,9 @@ static void SDL_FixupHIDAPIMapping(SDL_Gamepad *gamepad)
 
     for (int i = 0; i < gamepad->num_bindings; ++i) {
         SDL_GamepadBinding *binding = &gamepad->bindings[i];
-        if (binding->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON &&
-            binding->output_type == SDL_GAMEPAD_BINDTYPE_BUTTON) {
-            switch (binding->output.button) {
+        if (binding->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON) {
+            // The joystick buttons of SDL2 have the same numbers as the gamepad buttons
+            switch (binding->input.button) {
             case SDL_GAMEPAD_BUTTON_DPAD_UP:
                 binding->input_type = SDL_GAMEPAD_BINDTYPE_HAT;
                 binding->input.hat.hat = 0;
@@ -2233,7 +2233,7 @@ static void SDL_FixupHIDAPIMapping(SDL_Gamepad *gamepad)
                 binding->input.hat.hat_mask = SDL_HAT_RIGHT;
                 break;
             default:
-                if (binding->output.button > SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+                if (binding->input.button > SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
                     binding->input.button -= 4;
                 }
                 break;
