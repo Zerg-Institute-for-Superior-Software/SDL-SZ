@@ -10,4 +10,5 @@ add_sdl_regression_test(snprintf
         precision_without_terminator
         float_out_of_range
         negative_star
+        float_zero_padding_sign
 )

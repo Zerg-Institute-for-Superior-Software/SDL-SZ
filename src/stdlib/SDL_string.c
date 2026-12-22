@@ -2252,7 +2252,17 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     num[length] = '\0';
 
     info->precision = -1;
-    length = SDL_PrintString(text, maxlen, info, num);
+    if (info->pad_zeroes && info->width > 0 && (num[0] == '-' || num[0] == '+')) {
+        // The zeroes must be placed _after_ the sign.
+        if (maxlen > 0) {
+            *text++ = num[0];
+            --maxlen;
+        }
+        --info->width;
+        length = 1 + SDL_PrintString(text, maxlen, info, &num[1]);
+    } else {
+        length = SDL_PrintString(text, maxlen, info, num);
+    }
 
     if (num != smallnum) {
         SDL_free(num);

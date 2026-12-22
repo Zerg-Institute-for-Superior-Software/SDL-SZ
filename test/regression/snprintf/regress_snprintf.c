@@ -283,6 +283,18 @@ static void negative_star(void)
     CHECK_FORMAT("||", "|%.s|", "text");
 }
 
+static void float_zero_padding_sign(void)
+{
+    CHECK_FORMAT("-003.250", "%08.3f", -3.25);
+    CHECK_FORMAT("+003.250", "%+08.3f", 3.25);
+    CHECK_FORMAT("-0003.25", "%08g", -3.25);
+    CHECK_FORMAT("0003.250", "%08.3f", 3.25);
+    CHECK_FORMAT("  -3.250", "%8.3f", -3.25);
+    CHECK_FORMAT("-3.250", "%06.3f", -3.25);
+    CHECK_FORMAT("-3.250", "%01.3f", -3.25);
+    CHECK_FORMAT("-0000003", "%08d", -3);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -293,6 +305,7 @@ static const RegressionCase cases[] = {
     { "precision_without_terminator", precision_without_terminator },
     { "float_out_of_range", float_out_of_range },
     { "negative_star", negative_star },
+    { "float_zero_padding_sign", float_zero_padding_sign },
     { NULL, NULL }
 };
 
