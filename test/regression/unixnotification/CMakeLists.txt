@@ -16,6 +16,7 @@ add_sdl_regression_test(unixnotification
     DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../dbus"
     CASES
         core_without_message
+        core_malformed_reply
         portal_without_message
         portal_refuses
         portal_action

@@ -23,7 +23,9 @@
 typedef enum ReplyType
 {
     REPLY_OK,
-    REPLY_ERROR
+    REPLY_ERROR,
+    REPLY_WITHOUT_ID,
+    REPLY_WITH_STRING
 } ReplyType;
 
 static ReplyType reply_type; /* not changed during a request */
@@ -84,10 +86,14 @@ static bool handle_core_call(DBusConnection *service, DBusMessage *call)
         copy_string(&iter, request.body, sizeof(request.body));
 
         reply = new_reply(call);
-        if (!id) {
-            id = ++last_id;
+        if (reply_type == REPLY_WITH_STRING) {
+            dbus_message_append_args(reply, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
+        } else if (reply_type == REPLY_OK) {
+            if (!id) {
+                id = ++last_id;
+            }
+            dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
         }
-        dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
     } else {
         return HandleSendSignal(service, call);
     }
@@ -273,6 +279,29 @@ static void core_without_message(void)
     stop();
 }
 
+static void core_malformed_reply(void)
+{
+    static const ReplyType types[] = { REPLY_ERROR, REPLY_WITHOUT_ID, REPLY_WITH_STRING };
+    int i;
+
+    start(NOTIFICATION_CORE_NODE, handle_core_call);
+
+    for (i = 0; i < (int)SDL_arraysize(types); ++i) {
+        reply_type = types[i];
+        SDL_ClearError();
+        CHECK_INT(SDL_ShowNotification("Title", "Message", NULL, NULL, 0), 0);
+        CHECK(*SDL_GetError() != '\0');
+        CHECK_INT(held_messages, 0);
+    }
+
+    /* The next notification isn't affected */
+    reply_type = REPLY_OK;
+    CHECK(SDL_ShowNotification("Title", "Message", NULL, NULL, 0) != 0);
+    CHECK_INT(request.count, 4);
+
+    stop();
+}
+
 static void portal_without_message(void)
 {
     start(NOTIFICATION_PORTAL_NODE, handle_portal_call);
@@ -360,6 +389,7 @@ static void portal_activation_token(void)
 
 static const RegressionCase cases[] = {
     { "core_without_message", core_without_message },
+    { "core_malformed_reply", core_malformed_reply },
     { "portal_without_message", portal_without_message },
     { "portal_refuses", portal_refuses },
     { "portal_action", portal_action },

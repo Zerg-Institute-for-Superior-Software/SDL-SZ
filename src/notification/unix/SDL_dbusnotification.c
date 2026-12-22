@@ -726,8 +726,10 @@ static SDL_NotificationID ShowCoreNotification(SDL_DBusContext *dbus, SDL_Proper
 
         dbus->error_free(&error);
         dbus->message_unref(msg);
+        msg = NULL;
 
         if (!dbus->message_iter_init(reply, &reply_iter)) {
+            dbus->message_unref(reply);
             goto failure;
         }
         if (dbus->message_iter_get_arg_type(&reply_iter) != DBUS_TYPE_UINT32) {
