@@ -1231,13 +1231,13 @@ int SDL_GetSystemRAM(void)
         if (SDL_SystemRAM <= 0) {
             /* Vita has 512MiB on SoC, that's split into 256MiB(+109MiB in extended memory mode) for app
                +26MiB of physically continuous memory, +112MiB of CDRAM(VRAM) + system reserved memory. */
-            SDL_SystemRAM = 536870912;
+            SDL_SystemRAM = 512;
         }
 #endif
 #ifdef SDL_PLATFORM_PS2
         if (SDL_SystemRAM <= 0) {
             // PlayStation 2 has 32MiB however there are some special models with 64 and 128
-            SDL_SystemRAM = GetMemorySize();
+            SDL_SystemRAM = (int)(GetMemorySize() / (1024 * 1024));
         }
 #endif
 #ifdef SDL_PLATFORM_HAIKU
