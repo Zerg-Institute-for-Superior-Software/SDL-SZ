@@ -1315,10 +1315,10 @@ bool SDL_BlitSurfaceScaled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surfac
         }
 
         // Shift dstrect, if srcrect origin has changed
-        r_dst.x += (tmp.x - desired.x) * r_dst.w / desired.w;
-        r_dst.y += (tmp.y - desired.y) * r_dst.h / desired.h;
-        r_dst.w += (tmp.w - desired.w) * r_dst.w / desired.w;
-        r_dst.h += (tmp.h - desired.h) * r_dst.h / desired.h;
+        r_dst.x += (int)((Sint64)(tmp.x - desired.x) * r_dst.w / desired.w);
+        r_dst.y += (int)((Sint64)(tmp.y - desired.y) * r_dst.h / desired.h);
+        r_dst.w += (int)((Sint64)(tmp.w - desired.w) * r_dst.w / desired.w);
+        r_dst.h += (int)((Sint64)(tmp.h - desired.h) * r_dst.h / desired.h);
 
         // Update srcrect
         r_src = tmp;

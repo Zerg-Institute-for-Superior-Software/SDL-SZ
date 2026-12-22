@@ -1899,6 +1899,63 @@ static int SDLCALL surface_testConvertColorProperties(void *arg)
 }
 
 /**
+ * Tests scaled blits with a source rectangle that is much larger than the source
+ */
+static int SDLCALL surface_testBlitScaledLargeSourceRect(void *arg)
+{
+    const int size = 4096;
+    /* The source starts in the middle of all these source rectangles, so it has to start in the middle of the destination */
+    const int offsets[] = { -4096, -100000, -409600, -614400, -100000000 };
+    int i, j, k;
+
+    for (i = 0; i < 2; ++i) {
+        const bool vertical = (i == 1);
+        SDL_Surface *src = SDL_CreateSurface(vertical ? 1 : size, vertical ? size : 1, SDL_PIXELFORMAT_INDEX8);
+        SDL_Surface *dst = SDL_CreateSurface(vertical ? 1 : size, vertical ? size : 1, SDL_PIXELFORMAT_INDEX8);
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create %dx%d surfaces", vertical ? 1 : size, vertical ? size : 1);
+        if (!src || !dst) {
+            return TEST_ABORTED;
+        }
+        DitherPalette(SDL_CreateSurfacePalette(src));
+        CHECK_FUNC(SDL_SetSurfacePalette, (dst, SDL_GetSurfacePalette(src)));
+        CHECK_FUNC(SDL_FillSurfaceRect, (src, NULL, 0xFF));
+
+        for (j = 0; j < SDL_arraysize(offsets); ++j) {
+            const int length = -2 * offsets[j];
+            /* The exact length of the scaled source is not an integer in most cases */
+            const double scaled = (double)size * size / length;
+            int first = -1;
+            int count = 0;
+            SDL_Rect srcrect = { 0, 0, 1, 1 };
+
+            if (vertical) {
+                srcrect.y = offsets[j];
+                srcrect.h = length;
+            } else {
+                srcrect.x = offsets[j];
+                srcrect.w = length;
+            }
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+            CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, dst, NULL, SDL_SCALEMODE_NEAREST));
+            for (k = 0; k < size; ++k) {
+                if (((Uint8 *)dst->pixels)[k * (vertical ? dst->pitch : 1)] != 0) {
+                    if (first < 0) {
+                        first = k;
+                    }
+                    ++count;
+                }
+            }
+            SDLTest_AssertCheck(SDL_fabs(count - scaled) <= 1.0, "Source rectangle {%d,%d,%d,%d}, expected length: %g, got: %d", srcrect.x, srcrect.y, srcrect.w, srcrect.h, scaled, count);
+            SDLTest_AssertCheck(first == size / 2, "Source rectangle {%d,%d,%d,%d}, expected start: %d, got: %d", srcrect.x, srcrect.y, srcrect.w, srcrect.h, size / 2, first);
+        }
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that a clipped scaled blit doesn't change the source, and draws the right part of it
  */
 static int SDLCALL surface_testBlitScaledClippedRLE(void *arg)
@@ -10976,6 +11033,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedRLE = {
     surface_testBlitScaledClippedRLE, "surface_testBlitScaledClippedRLE", "Tests clipped scaled blitting from an RLE encoded surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledLargeSourceRect = {
+    surface_testBlitScaledLargeSourceRect, "surface_testBlitScaledLargeSourceRect", "Tests scaled blitting with a very large source rectangle.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertColorkeyOutsidePalette = {
     surface_testConvertColorkeyOutsidePalette, "surface_testConvertColorkeyOutsidePalette", "Tests converting a surface with a colorkey outside of its palette.", TEST_ENABLED
 };
@@ -11441,6 +11502,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
     &surfaceTestBlitScaledClippedRLE,
+    &surfaceTestBlitScaledLargeSourceRect,
     &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,
     &surfaceTestBlit9Grid,
