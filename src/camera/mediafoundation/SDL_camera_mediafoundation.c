@@ -482,9 +482,6 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                 if (frame->format == SDL_PIXELFORMAT_MJPG) {
                     pitch = (LONG)buflen;
                 }
-                if (pitch < 0) { // image rows are reversed.
-                    pixels += -pitch * (frame->h - 1);
-                }
                 frame->pixels = pixels;
                 frame->pitch = (int)pitch;
                 if (!SDL_SetPointerPropertyWithCleanup(surfprops, PROP_SURFACE_IMFOBJS_POINTER, objs, CleanupIMF2DBuffer2, NULL)) {
@@ -498,9 +495,6 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                 CleanupIMF2DBuffer(NULL, objs);
                 result = SDL_CAMERA_FRAME_ERROR;
             } else {
-                if (pitch < 0) { // image rows are reversed.
-                    pixels += -pitch * (frame->h - 1);
-                }
                 frame->pixels = pixels;
                 frame->pitch = (int)pitch;
                 if (!SDL_SetPointerPropertyWithCleanup(surfprops, PROP_SURFACE_IMFOBJS_POINTER, objs, CleanupIMF2DBuffer, NULL)) {
@@ -549,19 +543,28 @@ static void MEDIAFOUNDATION_ReleaseFrame(SDL_Camera *device, SDL_Surface *frame)
 
 #else
 
+// `pixels` is the top row of the image, and `pitch` is what leads to the next one, so it's negative if the image rows are reversed.
 static SDL_CameraFrameResult MEDIAFOUNDATION_CopyFrame(SDL_Surface *frame, const BYTE *pixels, LONG pitch, DWORD buflen)
 {
+    const int framepitch = SDL_abs((int)pitch);
+    if (pitch < 0) {
+        buflen = (DWORD)framepitch * frame->h;
+    }
+
     frame->pixels = SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
     if (!frame->pixels) {
         return SDL_CAMERA_FRAME_ERROR;
     }
 
-    const BYTE *start = pixels;
-    if (pitch < 0) { // image rows are reversed.
-        start += -pitch * (frame->h - 1);
+    if (pitch < 0) {
+        const size_t rowlen = SDL_min(framepitch, frame->w * SDL_BYTESPERPIXEL(frame->format));
+        for (int y = 0; y < frame->h; y++) {
+            SDL_memcpy((BYTE *)frame->pixels + (y * framepitch), pixels + (y * pitch), rowlen);
+        }
+    } else {
+        SDL_memcpy(frame->pixels, pixels, buflen);
     }
-    SDL_memcpy(frame->pixels, start, buflen);
-    frame->pitch = (int)pitch;
+    frame->pitch = framepitch;
 
     return SDL_CAMERA_FRAME_READY;
 }
@@ -635,6 +638,9 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                     pitch = (LONG)buflen;
                 } else {
                     pitch = (LONG)device->hidden->pitch;
+                }
+                if (pitch < 0) { // image rows are reversed, the last one in memory is the top row.
+                    pixels += -pitch * (frame->h - 1);
                 }
                 result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
                 IMFMediaBuffer_Unlock(buffer);
