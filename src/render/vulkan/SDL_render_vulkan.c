@@ -789,8 +789,7 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
         vkDestroyCommandPool(rendererData->device, rendererData->commandPool, NULL);
         rendererData->commandPool = VK_NULL_HANDLE;
     }
-    if (rendererData->descriptorPools) {
-        SDL_assert(rendererData->numDescriptorPools);
+    if (rendererData->descriptorPools && rendererData->numDescriptorPools) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
             for (uint32_t j = 0; j < rendererData->numDescriptorPools[i]; j++) {
                 if (rendererData->descriptorPools[i][j] != VK_NULL_HANDLE) {
@@ -799,11 +798,11 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
             }
             SDL_free(rendererData->descriptorPools[i]);
         }
-        SDL_free(rendererData->descriptorPools);
-        rendererData->descriptorPools = NULL;
-        SDL_free(rendererData->numDescriptorPools);
-        rendererData->numDescriptorPools = NULL;
     }
+    SDL_free(rendererData->descriptorPools);
+    rendererData->descriptorPools = NULL;
+    SDL_free(rendererData->numDescriptorPools);
+    rendererData->numDescriptorPools = NULL;
     for (uint32_t i = 0; i < NUM_SHADERS; i++) {
         if (rendererData->vertexShaderModules[i] != VK_NULL_HANDLE) {
             vkDestroyShaderModule(rendererData->device, rendererData->vertexShaderModules[i], NULL);
@@ -829,32 +828,31 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
     rendererData->pipelineStates = NULL;
     rendererData->pipelineStateCount = 0;
 
-    if (rendererData->currentUploadBuffer) {
+    if (rendererData->uploadBuffers && rendererData->currentUploadBuffer) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; ++i) {
             for (int j = 0; j < rendererData->currentUploadBuffer[i]; ++j) {
                 VULKAN_DestroyBuffer(rendererData, &rendererData->uploadBuffers[i][j]);
             }
             SDL_free(rendererData->uploadBuffers[i]);
         }
-        SDL_free(rendererData->uploadBuffers);
-        rendererData->uploadBuffers = NULL;
-        SDL_free(rendererData->currentUploadBuffer);
-        rendererData->currentUploadBuffer = NULL;
     }
+    SDL_free(rendererData->uploadBuffers);
+    rendererData->uploadBuffers = NULL;
+    SDL_free(rendererData->currentUploadBuffer);
+    rendererData->currentUploadBuffer = NULL;
 
-    if (rendererData->constantBuffers) {
-        SDL_assert(rendererData->numConstantBuffers);
+    if (rendererData->constantBuffers && rendererData->numConstantBuffers) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; ++i) {
             for (uint32_t j = 0; j < rendererData->numConstantBuffers[i]; j++) {
                 VULKAN_DestroyBuffer(rendererData, &rendererData->constantBuffers[i][j]);
             }
             SDL_free(rendererData->constantBuffers[i]);
         }
-        SDL_free(rendererData->constantBuffers);
-        rendererData->constantBuffers = NULL;
-        SDL_free(rendererData->numConstantBuffers);
-        rendererData->numConstantBuffers = NULL;
     }
+    SDL_free(rendererData->constantBuffers);
+    rendererData->constantBuffers = NULL;
+    SDL_free(rendererData->numConstantBuffers);
+    rendererData->numConstantBuffers = NULL;
 
     if (rendererData->device != VK_NULL_HANDLE) {
         if (!rendererData->device_external) {
@@ -1611,6 +1609,7 @@ static VULKAN_PipelineState *VULKAN_CreatePipelineState(SDL_Renderer *renderer,
 
     pipelineStates = (VULKAN_PipelineState *)SDL_realloc(rendererData->pipelineStates, (rendererData->pipelineStateCount + 1) * sizeof(*pipelineStates));
     if (!pipelineStates) {
+        vkDestroyPipeline(rendererData->device, pipeline, NULL);
         return NULL;
     }
     pipelineStates[rendererData->pipelineStateCount].shader = shader;
@@ -1767,6 +1766,9 @@ static VkResult VULKAN_FindPhysicalDevice(VULKAN_RenderData *rendererData)
         return VK_ERROR_UNKNOWN;
     }
     physicalDevices = (VkPhysicalDevice *)SDL_malloc(sizeof(VkPhysicalDevice) * physicalDeviceCount);
+    if (!physicalDevices) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = vkEnumeratePhysicalDevices(rendererData->instance, &physicalDeviceCount, physicalDevices);
     if (result != VK_SUCCESS) {
         SDL_free(physicalDevices);
@@ -1901,9 +1903,14 @@ static VkResult VULKAN_GetSurfaceFormats(VULKAN_RenderData *rendererData)
         return result;
     }
     if (rendererData->surfaceFormatsCount > rendererData->surfaceFormatsAllocatedCount) {
-        rendererData->surfaceFormatsAllocatedCount = rendererData->surfaceFormatsCount;
         SDL_free(rendererData->surfaceFormats);
-        rendererData->surfaceFormats = (VkSurfaceFormatKHR *)SDL_malloc(sizeof(VkSurfaceFormatKHR) * rendererData->surfaceFormatsAllocatedCount);
+        rendererData->surfaceFormatsAllocatedCount = 0;
+        rendererData->surfaceFormats = (VkSurfaceFormatKHR *)SDL_malloc(sizeof(VkSurfaceFormatKHR) * rendererData->surfaceFormatsCount);
+        if (!rendererData->surfaceFormats) {
+            rendererData->surfaceFormatsCount = 0;
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        rendererData->surfaceFormatsAllocatedCount = rendererData->surfaceFormatsCount;
     }
     result = vkGetPhysicalDeviceSurfaceFormatsKHR(rendererData->physicalDevice,
                                                   rendererData->surface,
@@ -1944,6 +1951,9 @@ static bool VULKAN_DeviceExtensionsFound(VULKAN_RenderData *rendererData, int ex
     }
     if (extensionCount > 0 ) {
         VkExtensionProperties *extensionProperties = (VkExtensionProperties *)SDL_calloc(extensionCount, sizeof(VkExtensionProperties));
+        if (!extensionProperties) {
+            return false;
+        }
         result = vkEnumerateDeviceExtensionProperties(rendererData->physicalDevice, NULL, &extensionCount, extensionProperties);
         if (result != VK_SUCCESS ) {
             SET_ERROR_CODE("vkEnumerateDeviceExtensionProperties()", result);
@@ -1977,6 +1987,9 @@ static bool VULKAN_InstanceExtensionFound(VULKAN_RenderData *rendererData, const
     }
     if (extensionCount > 0 ) {
         VkExtensionProperties *extensionProperties = (VkExtensionProperties *)SDL_calloc(extensionCount, sizeof(VkExtensionProperties));
+        if (!extensionProperties) {
+            return false;
+        }
         result = vkEnumerateInstanceExtensionProperties(NULL, &extensionCount, extensionProperties);
         if (result != VK_SUCCESS ) {
             SET_ERROR_CODE("vkEnumerateInstanceExtensionProperties()", result);
@@ -2004,6 +2017,9 @@ static bool VULKAN_ValidationLayersFound(void)
     vkEnumerateInstanceLayerProperties(&instanceLayerCount, NULL);
     if (instanceLayerCount > 0) {
         VkLayerProperties *instanceLayers = (VkLayerProperties *)SDL_calloc(instanceLayerCount, sizeof(VkLayerProperties));
+        if (!instanceLayers) {
+            return false;
+        }
         vkEnumerateInstanceLayerProperties(&instanceLayerCount, instanceLayers);
         for (i = 0; i < instanceLayerCount; i++) {
             if (!SDL_strcmp(SDL_VULKAN_VALIDATION_LAYER_NAME, instanceLayers[i].layerName)) {
@@ -2096,6 +2112,9 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         char const *const *instanceExtensions = SDL_Vulkan_GetInstanceExtensions(&instanceCreateInfo.enabledExtensionCount);
 
         const char **instanceExtensionsCopy = (const char **)SDL_calloc(instanceCreateInfo.enabledExtensionCount + 3, sizeof(const char *));
+        if (!instanceExtensionsCopy) {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
         for (uint32_t i = 0; i < instanceCreateInfo.enabledExtensionCount; i++) {
             instanceExtensionsCopy[i] = instanceExtensions[i];
         }
@@ -2279,7 +2298,8 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         return result;
     }
 
-    if (VULKAN_GetSurfaceFormats(rendererData) != VK_SUCCESS) {
+    result = VULKAN_GetSurfaceFormats(rendererData);
+    if (result != VK_SUCCESS) {
         VULKAN_DestroyAll(renderer);
         return result;
     }
@@ -2592,6 +2612,9 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
         if (presentModeCount > 0) {
             VkPresentModeKHR *presentModes = (VkPresentModeKHR *)SDL_calloc(presentModeCount, sizeof(VkPresentModeKHR));
+            if (!presentModes) {
+                return VK_ERROR_OUT_OF_HOST_MEMORY;
+            }
             result = vkGetPhysicalDeviceSurfacePresentModesKHR(rendererData->physicalDevice, rendererData->surface, &presentModeCount, presentModes);
             if (result != VK_SUCCESS) {
                 SET_ERROR_CODE("vkGetPhysicalDeviceSurfacePresentModesKHR()", result);
@@ -2691,6 +2714,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     }
 
     rendererData->swapchainImages = (VkImage *)SDL_malloc(sizeof(VkImage) * rendererData->swapchainImageCount);
+    if (!rendererData->swapchainImages) {
+        rendererData->swapchainImageCount = 0;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = vkGetSwapchainImagesKHR(rendererData->device,
                                      rendererData->swapchain,
                                      &rendererData->swapchainImageCount,
@@ -2722,6 +2749,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         rendererData->swapchainImageViews = (VkImageView *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkImageView));
         SDL_free(rendererData->swapchainImageLayouts);
         rendererData->swapchainImageLayouts = (VkImageLayout *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkImageLayout));
+        if (!rendererData->swapchainImageViews || !rendererData->swapchainImageLayouts) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
             imageViewCreateInfo.image = rendererData->swapchainImages[i];
             result = vkCreateImageView(rendererData->device, &imageViewCreateInfo, NULL, &rendererData->swapchainImageViews[i]);
@@ -2741,6 +2772,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     commandBufferAllocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     commandBufferAllocateInfo.commandBufferCount = rendererData->swapchainImageCount;
     rendererData->commandBuffers = (VkCommandBuffer *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkCommandBuffer));
+    if (!rendererData->commandBuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = vkAllocateCommandBuffers(rendererData->device, &commandBufferAllocateInfo, rendererData->commandBuffers);
     if (result != VK_SUCCESS) {
         VULKAN_DestroyAll(renderer);
@@ -2750,6 +2785,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
 
     // Create fences
     rendererData->fences = (VkFence *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkFence));
+    if (!rendererData->fences) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         VkFenceCreateInfo fenceCreateInfo = { 0 };
         fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -2770,6 +2809,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
     }
     rendererData->framebuffers = (VkFramebuffer *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkFramebuffer));
+    if (!rendererData->framebuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = VULKAN_CreateFramebuffersAndRenderPasses(renderer,
         rendererData->swapchainSize.width,
         rendererData->swapchainSize.height,
@@ -2787,20 +2830,32 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     // Create descriptor pools - start by allocating one per swapchain image, let it grow if more are needed
     rendererData->descriptorPools = (VkDescriptorPool **)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkDescriptorPool *));
     rendererData->numDescriptorPools = (uint32_t *)SDL_calloc(rendererData->swapchainImageCount, sizeof(uint32_t));
+    if (!rendererData->descriptorPools || !rendererData->numDescriptorPools) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         // Start by just allocating one pool, it will grow if needed
-        rendererData->numDescriptorPools[i] = 1;
         rendererData->descriptorPools[i] = (VkDescriptorPool *)SDL_calloc(1, sizeof(VkDescriptorPool));
-        rendererData->descriptorPools[i][0] = VULKAN_AllocateDescriptorPool(rendererData);
-        if (result != VK_SUCCESS) {
+        if (!rendererData->descriptorPools[i]) {
             VULKAN_DestroyAll(renderer);
-            return result;
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        rendererData->numDescriptorPools[i] = 1;
+        rendererData->descriptorPools[i][0] = VULKAN_AllocateDescriptorPool(rendererData);
+        if (rendererData->descriptorPools[i][0] == VK_NULL_HANDLE) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_UNKNOWN;
         }
     }
 
     // Create semaphores
     rendererData->imageAvailableSemaphores = (VkSemaphore *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkSemaphore));
     rendererData->renderingFinishedSemaphores = (VkSemaphore *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkSemaphore));
+    if (!rendererData->imageAvailableSemaphores || !rendererData->renderingFinishedSemaphores) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         rendererData->imageAvailableSemaphores[i] = VULKAN_CreateSemaphore(rendererData);
         if (rendererData->imageAvailableSemaphores[i] == VK_NULL_HANDLE) {
@@ -2823,18 +2878,34 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
 
     // Upload buffers
     rendererData->uploadBuffers = (VULKAN_Buffer **)SDL_calloc(rendererData->swapchainImageCount, sizeof(VULKAN_Buffer *));
+    rendererData->currentUploadBuffer = (int *)SDL_calloc(rendererData->swapchainImageCount, sizeof(int));
+    if (!rendererData->uploadBuffers || !rendererData->currentUploadBuffer) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         rendererData->uploadBuffers[i] = (VULKAN_Buffer *)SDL_calloc(SDL_VULKAN_NUM_UPLOAD_BUFFERS, sizeof(VULKAN_Buffer));
+        if (!rendererData->uploadBuffers[i]) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
     }
-    rendererData->currentUploadBuffer = (int *)SDL_calloc(rendererData->swapchainImageCount, sizeof(int));
 
     // Constant buffers
     rendererData->constantBuffers = (VULKAN_Buffer **)SDL_calloc(rendererData->swapchainImageCount, sizeof(VULKAN_Buffer *));
     rendererData->numConstantBuffers = (uint32_t *)SDL_calloc(rendererData->swapchainImageCount, sizeof(uint32_t));
+    if (!rendererData->constantBuffers || !rendererData->numConstantBuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         // Start with just allocating one, will grow if needed
-        rendererData->numConstantBuffers[i] = 1;
         rendererData->constantBuffers[i] = (VULKAN_Buffer *)SDL_calloc(1, sizeof(VULKAN_Buffer));
+        if (!rendererData->constantBuffers[i]) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        rendererData->numConstantBuffers[i] = 1;
         result = VULKAN_AllocateBuffer(rendererData,
             SDL_VULKAN_CONSTANT_BUFFER_DEFAULT_SIZE,
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -4413,11 +4484,15 @@ static VkDescriptorSet VULKAN_AllocateDescriptorSet(SDL_Renderer *renderer, VULK
                 // SDL_SetError called in VULKAN_AllocateDescriptorPool if we failed to allocate a new pool
                 return VK_NULL_HANDLE;
             }
-            rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex]++;
             VkDescriptorPool *descriptorPools = (VkDescriptorPool *)SDL_realloc(rendererData->descriptorPools[rendererData->currentCommandBufferIndex],
-                                                            sizeof(VkDescriptorPool) * rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex]);
-            descriptorPools[rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex] - 1] = descriptorPool;
+                                                            sizeof(VkDescriptorPool) * (currentDescriptorPoolIndex + 1));
+            if (!descriptorPools) {
+                vkDestroyDescriptorPool(rendererData->device, descriptorPool, NULL);
+                return VK_NULL_HANDLE;
+            }
+            descriptorPools[currentDescriptorPoolIndex] = descriptorPool;
             rendererData->descriptorPools[rendererData->currentCommandBufferIndex] = descriptorPools;
+            rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex]++;
             rendererData->currentDescriptorPoolIndex = currentDescriptorPoolIndex;
             rendererData->currentDescriptorSetIndex = 0;
 
@@ -4675,14 +4750,21 @@ static bool VULKAN_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand 
                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                     &newConstantBuffer);
                 if (result != VK_SUCCESS) {
+                    // The next draw has to upload its constants, even if they are the same as the last ones
+                    rendererData->currentPipelineState = NULL;
                     return false;
                 }
 
-                rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex]++;
                 VULKAN_Buffer *newConstantBuffers = (VULKAN_Buffer *)SDL_realloc(rendererData->constantBuffers[rendererData->currentCommandBufferIndex],
-                                                                sizeof(VULKAN_Buffer) * rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex]);
-                newConstantBuffers[rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex] - 1] = newConstantBuffer;
+                                                                sizeof(VULKAN_Buffer) * (newConstantBufferIndex + 1));
+                if (!newConstantBuffers) {
+                    VULKAN_DestroyBuffer(rendererData, &newConstantBuffer);
+                    rendererData->currentPipelineState = NULL;
+                    return false;
+                }
+                newConstantBuffers[newConstantBufferIndex] = newConstantBuffer;
                 rendererData->constantBuffers[rendererData->currentCommandBufferIndex] = newConstantBuffers;
+                rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex]++;
             }
             rendererData->currentConstantBufferIndex = newConstantBufferIndex;
             rendererData->currentConstantBufferOffset = 0;

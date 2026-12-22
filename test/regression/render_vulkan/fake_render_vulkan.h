@@ -44,6 +44,7 @@ static struct
 {
     /* Set this to change the behavior of the driver */
     bool lose_device; /* the next vkQueueSubmit() returns VK_ERROR_DEVICE_LOST */
+    int max_descriptor_sets; /* the number of sets that fit into a descriptor pool, or 0 to use the limits of the pool */
 
     /* What the driver has seen */
     FakeDraw draws[64]; /* the first ones */
@@ -132,7 +133,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_render_vkCmdSetScissor(VkCommandBuffer co
 
 static VKAPI_ATTR void VKAPI_CALL fake_render_vkCmdDraw(VkCommandBuffer command_buffer, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance)
 {
-    Uint32 i;
+    Uint32 i, j;
 
     if (!fake.in_render_pass) {
         FakeError("a draw is outside of a render pass");
@@ -142,8 +143,19 @@ static VKAPI_ATTR void VKAPI_CALL fake_render_vkCmdDraw(VkCommandBuffer command_
         return;
     }
     for (i = 0; i < fake.pipeline->num_sets; ++i) {
-        if (!fake.bound_sets[i]) {
+        const FakeObject *set = fake.bound_sets[i];
+        if (!set) {
             FakeError("a descriptor set is missing");
+            continue;
+        }
+        for (j = 0; j < set->num_bindings; ++j) {
+            const VkDescriptorBufferInfo *info = &set->buffer_infos[j];
+            if (set->bindings[j].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && info->buffer) {
+                const FakeObject *buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(info->buffer));
+                if (buffer && info->offset + info->range > buffer->size) {
+                    FakeError("a draw reads shader constants behind the end of their buffer");
+                }
+            }
         }
     }
     ++fake.num_draws;
@@ -235,6 +247,23 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_render_vkCreateDescriptorPool(VkDevic
         SDL_memcpy(object->user_data, object->num_descriptors, sizeof(object->num_descriptors));
     }
     return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_render_vkAllocateDescriptorSets(VkDevice device, const VkDescriptorSetAllocateInfo *info, VkDescriptorSet *sets)
+{
+    if (fake_render.max_descriptor_sets > 0) {
+        const FakeObject *object;
+        int num_sets = (int)info->descriptorSetCount;
+        for (object = fake.objects; object; object = object->next) {
+            if (object->owner && FAKE_HANDLE(object->owner) == FAKE_HANDLE(info->descriptorPool)) {
+                ++num_sets;
+            }
+        }
+        if (num_sets > fake_render.max_descriptor_sets) {
+            return VK_ERROR_OUT_OF_POOL_MEMORY;
+        }
+    }
+    return fake_vkAllocateDescriptorSets(device, info, sets);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkResetDescriptorPool(VkDevice device, VkDescriptorPool pool, VkDescriptorPoolResetFlags flags)
@@ -368,6 +397,7 @@ static const struct
     PFN_vkVoidFunction function;
 } fake_render_functions[] = {
     { "vkAllocateCommandBuffers", (PFN_vkVoidFunction)fake_render_vkAllocateCommandBuffers },
+    { "vkAllocateDescriptorSets", (PFN_vkVoidFunction)fake_render_vkAllocateDescriptorSets },
     { "vkCmdBindVertexBuffers", (PFN_vkVoidFunction)fake_vkCmdBindVertexBuffers },
     { "vkCmdBlitImage", (PFN_vkVoidFunction)fake_vkCmdBlitImage },
     { "vkCmdClearColorImage", (PFN_vkVoidFunction)fake_vkCmdClearColorImage },

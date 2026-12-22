@@ -15,6 +15,7 @@
 
 #include "regression.h"
 
+#include "../../testautomation_memory.h"
 #include "fake_render_vulkan.h"
 #include "render/SDL_sysrender.h"
 
@@ -98,7 +99,7 @@ static void DrawWithManyConstants(SDL_Renderer *renderer)
 {
     int i;
     for (i = 0; i < 400; ++i) {
-        CHECK(SDL_SetRenderColorScale(renderer, 1.0f + i));
+        CHECK(SDL_SetRenderColorScale(renderer, 1.0f + i % 2));
         DrawRect(renderer, NULL, 1.0f, 2.0f);
     }
 }
@@ -536,6 +537,112 @@ static void renderer_memory(void)
     DestroyRenderer(renderer);
 }
 
+/* A renderer that can't be created must free everything, without a crash */
+static void out_of_memory_create(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    bool failed = true;
+    int i;
+
+    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, "vulkan");
+
+    SDL_DestroyRenderer(renderer);
+    fake.failing_function = "vkCreateDescriptorPool";
+    CHECK(SDL_CreateRenderer(window, "vulkan") == NULL);
+    fake.failing_function = NULL;
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+    for (i = 0; failed; ++i) {
+        const int num_kept_allocations = SDL_GetAtomicInt(&num_allocations);
+
+        FailAllocation(i);
+        renderer = SDL_CreateRendererWithProperties(props);
+        failed = RestoreAllocations();
+        CHECK(renderer != NULL || failed);
+        if (renderer) {
+            DrawRect(renderer, NULL, 1.0f, 2.0f);
+            CHECK(SDL_RenderPresent(renderer));
+            SDL_DestroyRenderer(renderer);
+        }
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.num_errors, 0);
+        CHECK(SDL_GetAtomicInt(&num_allocations) <= num_kept_allocations);
+    }
+    SDL_DestroyProperties(props);
+
+    renderer = SDL_CreateRenderer(window, "vulkan");
+    REQUIRE(renderer != NULL);
+    DestroyRenderer(renderer);
+}
+
+/* The renderer can't draw if the swapchain can't be recreated, but it must not crash */
+static void out_of_memory_swapchain(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    bool failed = true;
+    int i;
+
+    for (i = 0; failed; ++i) {
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_RenderPresent(renderer));
+
+        CHECK(SDL_SetRenderVSync(renderer, 1));
+        CHECK(SDL_SetRenderVSync(renderer, 0));
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        FailAllocation(i);
+        SDL_FlushRenderer(renderer);
+        failed = RestoreAllocations();
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer) || failed);
+        CHECK(SDL_RenderPresent(renderer) || failed);
+        SDL_DestroyRenderer(renderer);
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.num_errors, 0);
+
+        renderer = SDL_CreateRenderer(window, "vulkan");
+        REQUIRE(renderer != NULL);
+    }
+    CHECK(i > 10);
+
+    DestroyRenderer(renderer);
+}
+
+/* If the arrays of buffers and descriptor pools can't grow, only some draws are missing */
+static void out_of_memory_draws(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    bool failed = true;
+    int i;
+
+    for (i = 0; failed; ++i) {
+        fake_render.max_descriptor_sets = 50;
+        DrawWithManyConstants(renderer);
+        FailAllocation(i);
+        SDL_FlushRenderer(renderer);
+        failed = RestoreAllocations();
+        CHECK_INT(fake.num_errors, 0);
+
+        fake.num_draws = 0;
+        DrawWithManyConstants(renderer);
+        CHECK(SDL_RenderPresent(renderer));
+        CHECK_INT(fake.num_draws, 400);
+        SDL_DestroyRenderer(renderer);
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.num_errors, 0);
+
+        renderer = SDL_CreateRenderer(window, "vulkan");
+        REQUIRE(renderer != NULL);
+    }
+    CHECK(i > 8);
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
@@ -546,6 +653,9 @@ static const RegressionCase cases[] = {
     { "render_target_without_swapchain", render_target_without_swapchain },
     { "semaphores_after_device_lost", semaphores_after_device_lost },
     { "renderer_memory", renderer_memory },
+    { "out_of_memory_create", out_of_memory_create },
+    { "out_of_memory_swapchain", out_of_memory_swapchain },
+    { "out_of_memory_draws", out_of_memory_draws },
     { NULL, NULL }
 };
 
