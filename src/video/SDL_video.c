@@ -5511,6 +5511,11 @@ bool SDL_GL_GetAttribute(SDL_GLAttr attr, int *value)
         *value = _this->gl_config.framebuffer_srgb_capable;
         return true;
     }
+    case SDL_GL_CONTEXT_RESET_NOTIFICATION:
+    {
+        *value = _this->gl_config.reset_notification;
+        return true;
+    }
     case SDL_GL_CONTEXT_NO_ERROR:
     {
         *value = _this->gl_config.no_error;

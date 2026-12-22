@@ -3061,6 +3061,41 @@ static int SDLCALL video_getFloatbuffersAttribute(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests setting and getting the OpenGL attribute for reset notifications
+ *
+ * \sa SDL_GL_SetAttribute
+ * \sa SDL_GL_GetAttribute
+ */
+static int SDLCALL video_getResetNotificationAttribute(void *arg)
+{
+    static const int values[] = { SDL_GL_CONTEXT_RESET_LOSE_CONTEXT, SDL_GL_CONTEXT_RESET_NO_NOTIFICATION, SDL_GL_CONTEXT_RESET_LOSE_CONTEXT };
+    int value;
+    bool result;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(values); ++i) {
+        result = SDL_GL_SetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, values[i]);
+        SDLTest_AssertPass("Call to SDL_GL_SetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, %d)", values[i]);
+        SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+
+        value = 77;
+        result = SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, &value);
+        SDLTest_AssertPass("Call to SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION)");
+        SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+        SDLTest_AssertCheck(value == values[i], "Verify attribute value; expected: %d, got: %d", values[i], value);
+    }
+
+    SDL_GL_ResetAttributes();
+    value = 77;
+    result = SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, &value);
+    SDLTest_AssertPass("Call to SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION) after SDL_GL_ResetAttributes()");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDLTest_AssertCheck(value == SDL_GL_CONTEXT_RESET_NO_NOTIFICATION, "Verify attribute value; expected: %d, got: %d", SDL_GL_CONTEXT_RESET_NO_NOTIFICATION, value);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -3182,6 +3217,10 @@ static const SDLTest_TestCaseReference videoTestGetFloatbuffersAttribute = {
     video_getFloatbuffersAttribute, "video_getFloatbuffersAttribute", "Checks the attribute for floating point framebuffers", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestGetResetNotificationAttribute = {
+    video_getResetNotificationAttribute, "video_getResetNotificationAttribute", "Checks the attribute for reset notifications", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -3214,6 +3253,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestSkipSRGBHint,
     &videoTestGetWindowSurfaceWithoutMemory,
     &videoTestGetFloatbuffersAttribute,
+    &videoTestGetResetNotificationAttribute,
     NULL
 };
 
