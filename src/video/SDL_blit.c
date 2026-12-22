@@ -113,14 +113,14 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
         // Set up the blit information
         if (info->src_fmt->bits_per_pixel >= 8) {
             info->src = (Uint8 *)src->pixels +
-                        srcrect->y * src->pitch +
+                        (size_t)srcrect->y * src->pitch +
                         srcrect->x * info->src_fmt->bytes_per_pixel;
         } else {
             info->src = (Uint8 *)src->pixels +
-                        srcrect->y * src->pitch +
-                        (srcrect->x * info->src_fmt->bits_per_pixel) / 8;
+                        (size_t)srcrect->y * src->pitch +
+                        ((size_t)srcrect->x * info->src_fmt->bits_per_pixel) / 8;
             info->leading_skip =
-                        ((srcrect->x * info->src_fmt->bits_per_pixel) % 8) /
+                        (((size_t)srcrect->x * info->src_fmt->bits_per_pixel) % 8) /
                         info->src_fmt->bits_per_pixel;
         }
         info->src_w = srcrect->w;
@@ -129,7 +129,7 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
         info->src_skip =
             info->src_pitch - (info->leading_skip + info->src_w) * info->src_fmt->bytes_per_pixel;
         info->dst = (Uint8 *)dst->pixels +
-                    dstrect->y * dst->pitch +
+                    (size_t)dstrect->y * dst->pitch +
                     dstrect->x * info->dst_fmt->bytes_per_pixel;
         info->dst_w = dstrect->w;
         info->dst_h = dstrect->h;

@@ -5451,6 +5451,117 @@ static int SDLCALL surface_testPixelAccessLargePitch(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests blits from and to pixels that are more than 2 GB after the start of the surface
+ */
+static int SDLCALL surface_testBlitLargePitch(void *arg)
+{
+    const Uint32 colors[LARGE_PITCH_ROWS] = { 0xFF112233, 0xFF445566, 0xFF778899 };
+    const SDL_Color red = { 0xff, 0x00, 0x00, 0xff };
+    const struct
+    {
+        const char *name;
+        SDL_PixelFormat format;
+        bool colorkey;
+        bool rle;
+    } sources[] = {
+        { "copy", SDL_PIXELFORMAT_XRGB8888, false, false },
+        { "colorkey", SDL_PIXELFORMAT_XRGB8888, true, false },
+        { "colorkey with RLE", SDL_PIXELFORMAT_XRGB8888, true, true },
+        { "blend", SDL_PIXELFORMAT_ARGB8888, false, false },
+        { "blend with RLE", SDL_PIXELFORMAT_ARGB8888, false, true }
+    };
+    SDL_Surface *large, *small;
+    SDL_Palette *palette;
+    Uint8 *pixels = AllocateLargePitchPixels();
+    int i, row;
+
+    if (!pixels) {
+        return TEST_SKIPPED;
+    }
+
+    /* From the large surface */
+    small = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_XRGB8888);
+    large = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, SDL_PIXELFORMAT_XRGB8888, pixels, LARGE_PITCH);
+    SDLTest_AssertCheck(small != NULL && large != NULL, "Create the surfaces");
+    if (!small || !large) {
+        SDL_free(pixels);
+        return TEST_ABORTED;
+    }
+    for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+        *(Uint32 *)GetLargePitchRow(pixels, row) = colors[row];
+    }
+    for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+        const SDL_Rect rect = { 0, row, 1, 1 };
+        *(Uint32 *)small->pixels = 0;
+        CHECK_FUNC(SDL_BlitSurface, (large, &rect, small, NULL));
+        SDLTest_AssertCheck((*(Uint32 *)small->pixels & 0xFFFFFF) == (colors[row] & 0xFFFFFF), "Blit from row %d, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32,
+                            row, colors[row] & 0xFFFFFF, *(Uint32 *)small->pixels & 0xFFFFFF);
+    }
+
+    /* From a large bitmap, only the last row has the color 0 */
+    SDL_DestroySurface(large);
+    large = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, SDL_PIXELFORMAT_INDEX1MSB, pixels, LARGE_PITCH);
+    palette = SDL_CreateSurfacePalette(large);
+    SDLTest_AssertCheck(large != NULL && palette != NULL, "Create a bitmap with a palette");
+    for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+        const SDL_Rect rect = { 0, row, 1, 1 };
+        *GetLargePitchRow(pixels, row) = (row == LARGE_PITCH_ROWS - 1) ? 0x00 : 0xFF;
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, &red, 0, 1));
+        *(Uint32 *)small->pixels = 0;
+        CHECK_FUNC(SDL_BlitSurface, (large, &rect, small, NULL));
+        SDLTest_AssertCheck(((*(Uint32 *)small->pixels & 0xFFFFFF) == 0xFF0000) == (row == LARGE_PITCH_ROWS - 1), "Blit from row %d of a bitmap, got: 0x%.6" SDL_PRIx32,
+                            row, *(Uint32 *)small->pixels & 0xFFFFFF);
+    }
+    SDL_DestroySurface(large);
+
+    /* From the middle of a very wide bitmap */
+    large = SDL_CreateSurfaceFrom(LARGE_PITCH / 2 + 8, 1, SDL_PIXELFORMAT_INDEX4MSB, pixels, LARGE_PITCH / 4 + 4);
+    palette = SDL_CreateSurfacePalette(large);
+    SDLTest_AssertCheck(large != NULL && palette != NULL, "Create a wide bitmap with a palette");
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, &red, 1, 1));
+    pixels[LARGE_PITCH / 4 - 1] = 0x22;
+    pixels[LARGE_PITCH / 4] = 0x21;
+    for (i = 0; i < 4; ++i) {
+        const SDL_Rect rect = { LARGE_PITCH / 2 - 2 + i, 0, 1, 1 };
+        *(Uint32 *)small->pixels = 0;
+        CHECK_FUNC(SDL_BlitSurface, (large, &rect, small, NULL));
+        SDLTest_AssertCheck(((*(Uint32 *)small->pixels & 0xFFFFFF) == 0xFF0000) == (i == 3), "Blit from column %d of a bitmap, got: 0x%.6" SDL_PRIx32,
+                            rect.x, *(Uint32 *)small->pixels & 0xFFFFFF);
+    }
+    SDL_DestroySurface(large);
+    SDL_DestroySurface(small);
+
+    /* To the large surface */
+    large = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, SDL_PIXELFORMAT_XRGB8888, pixels, LARGE_PITCH);
+    SDLTest_AssertCheck(large != NULL, "SDL_CreateSurfaceFrom()");
+    for (i = 0; i < SDL_arraysize(sources); ++i) {
+        small = SDL_CreateSurface(1, LARGE_PITCH_ROWS, sources[i].format);
+        SDLTest_AssertCheck(small != NULL, "SDL_CreateSurface()");
+        CHECK_FUNC(SDL_SetSurfaceBlendMode, (small, SDL_ISPIXELFORMAT_ALPHA(sources[i].format) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE));
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (small, sources[i].colorkey, 0));
+        CHECK_FUNC(SDL_SetSurfaceRLE, (small, sources[i].rle));
+        for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+            ((Uint32 *)((Uint8 *)small->pixels + row * small->pitch))[0] = colors[row];
+            *(Uint32 *)GetLargePitchRow(pixels, row) = 0;
+        }
+        for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+            const SDL_Rect rect = { 0, row, 1, 1 };
+            CHECK_FUNC(SDL_BlitSurface, (small, &rect, large, &rect));
+        }
+        for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+            const Uint32 actual = *(Uint32 *)GetLargePitchRow(pixels, row) & 0xFFFFFF;
+            SDLTest_AssertCheck(actual == (colors[row] & 0xFFFFFF), "Blit to row %d, %s, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32,
+                                row, sources[i].name, colors[row] & 0xFFFFFF, actual);
+        }
+        SDL_DestroySurface(small);
+    }
+    SDL_DestroySurface(large);
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testPalette(void *arg)
 {
     SDL_Surface *source, *surface, *output;
@@ -6147,6 +6258,10 @@ static const SDLTest_TestCaseReference surfaceTestPixelAccessLargePitch = {
     surface_testPixelAccessLargePitch, "surface_testPixelAccessLargePitch", "Test accessing pixels more than 2 GB after the start of a surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitLargePitch = {
+    surface_testBlitLargePitch, "surface_testBlitLargePitch", "Test blitting pixels more than 2 GB after the start of a surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPalette = {
     surface_testPalette, "surface_testPalette", "Test surface palette operations.", TEST_ENABLED
 };
@@ -6239,6 +6354,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEColorspace,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
+    &surfaceTestBlitLargePitch,
     &surfaceTestPalette,
     &surfaceTestPalettization,
     &surfaceTestClearSurface,
