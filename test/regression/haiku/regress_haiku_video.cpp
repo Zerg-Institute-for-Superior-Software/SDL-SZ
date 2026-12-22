@@ -18,6 +18,7 @@
 #include "../../../src/video/haiku/SDL_bmodes.h"
 #include "../../../src/video/haiku/SDL_BWin.h"
 extern "C" {
+#include "../../../src/video/haiku/SDL_bclipboard.h"
 #include "../../../src/video/haiku/SDL_bwindow.h"
 }
 
@@ -27,6 +28,8 @@ extern "C" {
 
 FakeScreen fake_screen;
 BApplication *be_app;
+static BClipboard the_clipboard;
+BClipboard *be_clipboard = &the_clipboard;
 
 extern "C" {
 SDL_BLooper *SDL_Looper;
@@ -92,6 +95,9 @@ static SDL_VideoDevice *Test_CreateDevice(void)
         device->ShowWindow = HAIKU_ShowWindow;
         device->HideWindow = HAIKU_HideWindow;
         device->DestroyWindow = HAIKU_DestroyWindow;
+        device->SetClipboardText = HAIKU_SetClipboardText;
+        device->GetClipboardText = HAIKU_GetClipboardText;
+        device->HasClipboardText = HAIKU_HasClipboardText;
         device->free = Test_DeleteDevice;
     }
     return device;
@@ -175,8 +181,50 @@ static void test_exclusive_fullscreen(void)
     quit_video();
 }
 
+static void check_clipboard(const char *expected)
+{
+    char *text = SDL_GetClipboardText();
+
+    REQUIRE(text != NULL);
+    CHECK(SDL_strcmp(text, expected) == 0);
+    SDL_free(text);
+    CHECK_INT(SDL_HasClipboardText(), *expected != '\0');
+}
+
+/* The text in the clipboard has a length, but no null character at the end. */
+static void test_clipboard_text(void)
+{
+    static const char other_text[] = "text of another application";
+    char *long_text;
+
+    init_video();
+    check_clipboard("");
+    CHECK(SDL_SetClipboardText("text"));
+    check_clipboard("text");
+
+    long_text = (char *)SDL_malloc(10000);
+    REQUIRE(long_text != NULL);
+    SDL_memset(long_text, 'x', 9999);
+    long_text[9999] = '\0';
+    CHECK(SDL_SetClipboardText(long_text));
+    check_clipboard(long_text);
+    SDL_free(long_text);
+
+    REQUIRE(be_clipboard->Lock());
+    be_clipboard->Clear();
+    be_clipboard->Data()->AddData("text/plain", B_MIME_TYPE, other_text, sizeof(other_text) - 1);
+    be_clipboard->Commit();
+    be_clipboard->Unlock();
+    check_clipboard(other_text);
+
+    CHECK(SDL_SetClipboardText(""));
+    check_clipboard("");
+    quit_video();
+}
+
 static const RegressionCase cases[] = {
     { "exclusive_fullscreen", test_exclusive_fullscreen },
+    { "clipboard_text", test_clipboard_text },
     { NULL, NULL }
 };
 

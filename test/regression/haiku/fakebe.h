@@ -24,10 +24,13 @@ extern "C++" {
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <map>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -48,6 +51,7 @@ enum
 enum
 {
     B_INT8_TYPE = 'BYTE',
+    B_MIME_TYPE = 'MIME',
     B_MOUSE_MOVED = '_MMV',
     B_MOUSE_DOWN = '_MDN',
     B_MOUSE_UP = '_MUP',
@@ -223,6 +227,35 @@ class BNode
     bool directory;
 };
 
+/* Data that ends right before an inaccessible page, so reading too much of it crashes */
+class GuardedData
+{
+  public:
+    GuardedData(const void *data, size_t data_size) : size(data_size)
+    {
+        const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+        readable_size = (size / page + 1) * page;
+        mapped_size = readable_size + page;
+        memory = (char *)mmap(NULL, mapped_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED) {
+            abort();
+        }
+        memcpy(memory + readable_size - size, data, size);
+        mprotect(memory + readable_size, page, PROT_NONE);
+    }
+    ~GuardedData() { munmap(memory, mapped_size); }
+    GuardedData(const GuardedData &) = delete;
+    GuardedData &operator=(const GuardedData &) = delete;
+
+    const void *Data() const { return memory + readable_size - size; }
+    size_t Size() const { return size; }
+    void SetReadable(bool readable) { mprotect(memory, readable_size, readable ? PROT_READ : PROT_NONE); }
+
+  private:
+    size_t size, readable_size, mapped_size;
+    char *memory;
+};
+
 class BMessage
 {
   public:
@@ -238,7 +271,11 @@ class BMessage
         refs[name].push_back(*file);
         return B_OK;
     }
-    status_t AddData(const char *name, type_code, const void *data, ssize_t size) { return Add(strings, name, std::string((const char *)data, size)); }
+    status_t AddData(const char *name, type_code, const void *value, ssize_t size)
+    {
+        data[name] = std::make_shared<GuardedData>(value, (size_t)size);
+        return B_OK;
+    }
 
     status_t FindInt32(const char *name, int32 *value) const
     {
@@ -267,14 +304,15 @@ class BMessage
         *value = i->second.c_str();
         return B_OK;
     }
-    status_t FindData(const char *name, type_code, const void **data, ssize_t *size) const
+    /* The data isn't terminated, and belongs to the message */
+    status_t FindData(const char *name, type_code, const void **value, ssize_t *size) const
     {
-        const std::map<std::string, std::string>::const_iterator i = strings.find(name);
-        if (i == strings.end()) {
+        const std::map<std::string, std::shared_ptr<GuardedData> >::const_iterator i = data.find(name);
+        if (i == data.end()) {
             return B_ERROR;
         }
-        *data = i->second.data();
-        *size = (ssize_t)i->second.size();
+        *value = i->second->Data();
+        *size = (ssize_t)i->second->Size();
         return B_OK;
     }
     /* Only counts the files */
@@ -300,6 +338,15 @@ class BMessage
     status_t FindFloat(const char *, float *) const { return B_ERROR; }
     status_t FindPoint(const char *, BPoint *) const { return B_ERROR; }
 
+    /* Not a part of the Haiku API */
+    void SetDataReadable(bool readable)
+    {
+        std::map<std::string, std::shared_ptr<GuardedData> >::iterator i;
+        for (i = data.begin(); i != data.end(); ++i) {
+            i->second->SetReadable(readable);
+        }
+    }
+
   private:
     template<class T> status_t Add(std::map<std::string, T> &values, const char *name, const T &value)
     {
@@ -310,7 +357,32 @@ class BMessage
     std::map<std::string, int32> numbers;
     std::map<std::string, std::string> strings;
     std::map<std::string, std::vector<entry_ref> > refs;
+    std::map<std::string, std::shared_ptr<GuardedData> > data;
 };
+
+/* Other threads can change the data as soon as the clipboard is unlocked, so nobody can read it then */
+class BClipboard
+{
+  public:
+    bool Lock()
+    {
+        contents.SetDataReadable(true);
+        return true;
+    }
+    void Unlock() { contents.SetDataReadable(false); }
+    status_t Clear()
+    {
+        contents = BMessage();
+        return B_OK;
+    }
+    status_t Commit() { return B_OK; }
+    BMessage *Data() { return &contents; }
+
+  private:
+    BMessage contents;
+};
+
+extern BClipboard *be_clipboard;
 
 class BMessageQueue
 {

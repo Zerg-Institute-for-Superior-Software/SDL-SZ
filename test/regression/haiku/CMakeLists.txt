@@ -41,9 +41,11 @@ if(SDL_DUMMYVIDEO)
         SOURCES
             regress_haiku_video.cpp
             haiku_modes.cpp
+            "${SDL3_SOURCE_DIR}/src/video/haiku/SDL_bclipboard.cc"
             "${SDL3_SOURCE_DIR}/src/video/haiku/SDL_bwindow.cc"
         CASES
             exclusive_fullscreen
+            clipboard_text
     )
 endif()
 
