@@ -4794,6 +4794,105 @@ static int SDLCALL surface_testLoadPNGStreamPosition(void *arg)
 }
 
 /**
+ * Helper that sets a pixel of a surface with 1, 2, 4 or 8 bits per pixel
+ */
+static void SetIndexedPixel(SDL_Surface *surface, int x, int y, int index)
+{
+    const int bpp = SDL_BITSPERPIXEL(surface->format);
+    const int pixels_per_byte = 8 / bpp;
+    Uint8 *p = (Uint8 *)surface->pixels + y * surface->pitch + x / pixels_per_byte;
+    int shift = (x % pixels_per_byte) * bpp;
+
+    if (surface->format == SDL_PIXELFORMAT_INDEX1MSB || surface->format == SDL_PIXELFORMAT_INDEX2MSB || surface->format == SDL_PIXELFORMAT_INDEX4MSB) {
+        /* The first pixel is in the highest bits */
+        shift = 8 - bpp - shift;
+    }
+    *p = (Uint8)((*p & ~(((1 << bpp) - 1) << shift)) | (index << shift));
+}
+
+/**
+ * Tests that saving indexed surfaces as PNG doesn't change the colors
+ */
+static int SDLCALL surface_testSavePNGIndexedColors(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX1LSB, SDL_PIXELFORMAT_INDEX1MSB, SDL_PIXELFORMAT_INDEX2LSB, SDL_PIXELFORMAT_INDEX2MSB,
+        SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_INDEX8
+    };
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        const int ncolors = 1 << SDL_BITSPERPIXEL(formats[i]);
+        int white;
+        SDL_Surface *surface = SDL_CreateSurface(13, 5, formats[i]);
+
+        SDLTest_AssertCheck(surface != NULL, "Verify %s surface is not NULL", name);
+        if (surface == NULL) {
+            return TEST_ABORTED;
+        }
+        for (y = 0; y < surface->h; ++y) {
+            for (x = 0; x < surface->w; ++x) {
+                SetIndexedPixel(surface, x, y, (x * 7 + y * 3 + x * y) % ncolors);
+            }
+        }
+
+        /* A palette with any colors, and one that only has white */
+        for (white = 0; white < 2; ++white) {
+            SDL_Palette *palette = SDL_CreatePalette(ncolors);
+            SDL_Surface *loaded;
+            int wrong_colors = 0;
+
+            SDLTest_AssertCheck(palette != NULL, "Verify palette is not NULL");
+            for (j = 0; j < ncolors && !white; ++j) {
+                SDL_Color color;
+                color.r = (Uint8)(123 + j * 13);
+                color.g = (Uint8)(45 - j * 11);
+                color.b = (Uint8)(67 + j * 7);
+                color.a = SDL_ALPHA_OPAQUE;
+                CHECK_FUNC(SDL_SetPaletteColors, (palette, &color, j, 1));
+            }
+            CHECK_FUNC(SDL_SetSurfacePalette, (surface, palette));
+
+            loaded = SaveAndLoadPNG(surface);
+            if (loaded != NULL) {
+                SDLTest_AssertCheck(loaded->w == surface->w && loaded->h == surface->h, "Verify size, expected: %dx%d, got: %dx%d", surface->w, surface->h, loaded->w, loaded->h);
+                for (y = 0; y < loaded->h; ++y) {
+                    for (x = 0; x < loaded->w; ++x) {
+                        const SDL_Color *expected = &palette->colors[(x * 7 + y * 3 + x * y) % ncolors];
+                        SDL_Color color;
+                        SDL_zero(color);
+                        SDL_ReadSurfacePixel(loaded, x, y, &color.r, &color.g, &color.b, &color.a);
+                        if (SDL_memcmp(&color, expected, sizeof(color)) != 0) {
+                            if (wrong_colors++ == 0) {
+                                SDLTest_Log("%s: color of pixel %d,%d is %d,%d,%d,%d, expected %d,%d,%d,%d", name, x, y, color.r, color.g, color.b, color.a, expected->r, expected->g, expected->b, expected->a);
+                            }
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(wrong_colors == 0, "Verify pixels of a saved %s surface, expected: 0 wrong colors, got: %d", name, wrong_colors);
+                SDL_DestroySurface(loaded);
+            }
+            SDL_DestroyPalette(palette);
+        }
+        SDL_DestroySurface(surface);
+
+        /* A surface without pixels can't be saved */
+        surface = SDL_CreateSurfaceFrom(13, 5, formats[i], NULL, 0);
+        SDLTest_AssertCheck(surface != NULL, "Verify %s surface without pixels is not NULL", name);
+        if (surface != NULL) {
+            bool result;
+            SDL_CreateSurfacePalette(surface);
+            result = SDL_SavePNG_IO(surface, SDL_IOFromDynamicMem(), true);
+            SDLTest_AssertCheck(result == false, "Verify result from SDL_SavePNG_IO with a %s surface without pixels, expected: false, got: %i", name, result);
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7636,6 +7735,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadPNGStreamPosition = {
     surface_testLoadPNGStreamPosition, "surface_testLoadPNGStreamPosition", "Tests that the data after an image in a stream can be read after loading the image.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSavePNGIndexedColors = {
+    surface_testSavePNGIndexedColors, "surface_testSavePNGIndexedColors", "Tests that saving indexed surfaces as PNG doesn't change the colors.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7940,6 +8043,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSavePNGWriteError,
     &surfaceTestLoadPNGSmallPalette,
     &surfaceTestLoadPNGStreamPosition,
+    &surfaceTestSavePNGIndexedColors,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

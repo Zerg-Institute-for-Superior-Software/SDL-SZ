@@ -533,6 +533,41 @@ SDL_Surface *SDL_LoadPNG(const char *file)
     return SDL_LoadPNG_IO(stream, true);
 }
 
+#ifdef SDL_HAVE_STB
+// Convert a surface with less than 8 bits per pixel to INDEX8, with the same palette
+static SDL_Surface *ExpandIndexedSurface(SDL_Surface *surface)
+{
+    const int bpp = SDL_BITSPERPIXEL(surface->format);
+    const int pixels_per_byte = 8 / bpp;
+    const Uint8 mask = (Uint8)((1 << bpp) - 1);
+    const bool msb = (SDL_PIXELORDER(surface->format) == SDL_BITMAPORDER_1234);
+
+    if (!surface->pixels && surface->w > 0 && surface->h > 0) {
+        SDL_InvalidParamError("surface");
+        return NULL;
+    }
+
+    SDL_Surface *result = SDL_CreateSurfaceUninitialized(surface->w, surface->h, SDL_PIXELFORMAT_INDEX8);
+    if (!result) {
+        return NULL;
+    }
+    SDL_SetSurfacePalette(result, surface->palette);
+
+    for (int y = 0; y < surface->h; ++y) {
+        const Uint8 *src = (const Uint8 *)surface->pixels + (size_t)y * surface->pitch;
+        Uint8 *dst = (Uint8 *)result->pixels + (size_t)y * result->pitch;
+        for (int x = 0; x < surface->w; ++x) {
+            int shift = (x % pixels_per_byte) * bpp;
+            if (msb) {
+                shift = 8 - bpp - shift;
+            }
+            dst[x] = (src[x / pixels_per_byte] >> shift) & mask;
+        }
+    }
+    return result;
+}
+#endif // SDL_HAVE_STB
+
 bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
 {
     bool retval = false;
@@ -561,7 +596,7 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
         }
 
         if (surface->format != SDL_PIXELFORMAT_INDEX8) {
-            surface = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_INDEX8);
+            surface = ExpandIndexedSurface(surface);
             if (!surface) {
                 goto done;
             }
