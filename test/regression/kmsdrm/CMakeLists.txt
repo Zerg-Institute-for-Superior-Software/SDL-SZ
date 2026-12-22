@@ -16,6 +16,7 @@ add_sdl_regression_test(kmsdrm
         failed_window_creation
         cursor_with_two_windows
         unshown_window
+        current_window_stays_current
 )
 
 # Don't show warnings about the headers of the libraries.

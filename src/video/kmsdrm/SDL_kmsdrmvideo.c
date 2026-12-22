@@ -1742,7 +1742,10 @@ static void KMSDRM_DestroySurfaces(SDL_VideoDevice *_this, SDL_Window *window)
     // Destroy the EGL surface
     /***************************/
 
-    SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    // Don't unbind the surface of another window
+    if (_this->egl_data->eglGetCurrentSurface(EGL_DRAW) == windata->egl_surface) {
+        SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
 
     if (windata->egl_surface != EGL_NO_SURFACE) {
         SDL_EGL_DestroySurface(_this, windata->egl_surface);
@@ -1909,12 +1912,14 @@ bool KMSDRM_CreateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
             continue;  // try the next one.
         }
 
-        /* Current context passing to EGL is now done here. If something fails,
-           go back to delayed SDL_EGL_MakeCurrent() call in SwapWindow. */
-        egl_context = (EGLContext)SDL_GL_GetCurrentContext();
-        result = SDL_EGL_MakeCurrent(_this, windata->egl_surface, egl_context);
-        if (!result) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "KMSDRM: SDL_EGL_MakeCurrent with GBM_FORMAT_%s failed: %s", gbm_formats[i].name, SDL_GetError());
+        /* If this window is current, SDL_GL_MakeCurrent() does nothing, so the
+           context has to be bound to the new surface here. */
+        if (SDL_GL_GetCurrentWindow() == window) {
+            egl_context = (EGLContext)SDL_GL_GetCurrentContext();
+            result = SDL_EGL_MakeCurrent(_this, windata->egl_surface, egl_context);
+            if (!result) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "KMSDRM: SDL_EGL_MakeCurrent with GBM_FORMAT_%s failed: %s", gbm_formats[i].name, SDL_GetError());
+            }
         }
 
         _this->gl_config.red_size = gbm_formats[i].r;

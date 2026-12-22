@@ -603,6 +603,58 @@ static void unshown_window(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* SDL remembers the current window, so an app can't fix it with SDL_GL_MakeCurrent() if EGL has another one. */
+static void current_window_stays_current(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window, *second;
+        SDL_GLContext context, second_context;
+
+        Init((SwapMethod)method);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CHECK(ShowFrame(window, 0));
+
+        second = CreateWindow(SDL_WINDOW_OPENGL);
+        CHECK(SDL_GL_GetCurrentWindow() == window);
+        CHECK(ShowFrame(window, 0));
+
+        SDL_DestroyWindow(second);
+        CHECK(SDL_GL_GetCurrentWindow() == window);
+        CHECK(ShowFrame(window, 0));
+
+        /* The current window gets a new surface for another video mode, also if it isn't the newest one. */
+        second = CreateWindow(SDL_WINDOW_OPENGL);
+        CHECK(SDL_SetWindowSize(window, 1280, 720));
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].w, 1280);
+        CHECK(ShowFrame(window, 0));
+
+        /* And if the user comes back from another terminal. */
+        FakeKMS_LeaveVT();
+        FakeKMS_EnterVT();
+        CHECK(ShowFrame(window, 0));
+
+        /* The current window can be destroyed first. */
+        second_context = CreateContext(second);
+        CHECK(SDL_GL_MakeCurrent(window, context));
+        SDL_DestroyWindow(window);
+        CHECK(SDL_GL_GetCurrentWindow() == NULL);
+        CHECK(SDL_GL_MakeCurrent(second, second_context));
+        CHECK(ShowFrame(second, 0));
+
+        SDL_GL_DestroyContext(context);
+        SDL_GL_DestroyContext(second_context);
+        SDL_DestroyWindow(second);
+        CHECK_INT(fakekms.num_egl_surfaces, 0);
+        CheckCardIsUnused();
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -614,6 +666,7 @@ int main(int argc, char *argv[])
         { "failed_window_creation", failed_window_creation },
         { "cursor_with_two_windows", cursor_with_two_windows },
         { "unshown_window", unshown_window },
+        { "current_window_stays_current", current_window_stays_current },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
