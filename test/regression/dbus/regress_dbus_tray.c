@@ -714,6 +714,47 @@ static void event_group_quits(void)
     CHECK_INT(clicks, 0);
 }
 
+static void click_entry(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *button = add_entry(menu, "Button", SDL_TRAYENTRY_BUTTON);
+    SDL_TrayEntry *checkbox = add_entry(menu, "Checkbox", SDL_TRAYENTRY_CHECKBOX);
+    SDL_TrayEntry *no_callback = add_entry(menu, "No callback", SDL_TRAYENTRY_CHECKBOX);
+    SDL_TrayEntry *quit = add_entry(menu, "Quit", SDL_TRAYENTRY_BUTTON);
+    Layout layout;
+    int button_clicks = 0, checkbox_clicks = 0;
+
+    SDL_SetTrayEntryCallback(button, count_click, &button_clicks);
+    SDL_SetTrayEntryCallback(checkbox, count_click, &checkbox_clicks);
+    SDL_SetTrayEntryCallback(quit, destroy_tray_on_click, &tray);
+
+    SDL_ClickTrayEntry(button);
+    CHECK_INT(button_clicks, 1);
+    CHECK_INT(checkbox_clicks, 0);
+    CHECK_INT(SDL_GetTrayEntryChecked(button), false);
+
+    SDL_ClickTrayEntry(checkbox);
+    CHECK_INT(checkbox_clicks, 1);
+    CHECK_INT(SDL_GetTrayEntryChecked(checkbox), true);
+    REQUIRE(get_layout(0, &layout));
+    CHECK_INT(layout.items[find_item(&layout, "Checkbox")].toggle_state, 1);
+    CHECK_INT(layout.items[find_item(&layout, "No callback")].toggle_state, 0);
+
+    SDL_ClickTrayEntry(checkbox);
+    CHECK_INT(checkbox_clicks, 2);
+    CHECK_INT(SDL_GetTrayEntryChecked(checkbox), false);
+
+    SDL_ClickTrayEntry(no_callback);
+    CHECK_INT(SDL_GetTrayEntryChecked(no_callback), true);
+    CHECK_INT(button_clicks, 1);
+    CHECK_INT(checkbox_clicks, 2);
+
+    SDL_ClickTrayEntry(quit);
+    CHECK(tray == NULL);
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -725,6 +766,7 @@ static const RegressionCase cases[] = {
     { "event_group_removes_entries", event_group_removes_entries },
     { "event_group_destroys_tray", event_group_destroys_tray },
     { "event_group_quits", event_group_quits },
+    { "click_entry", click_entry },
     { NULL, NULL }
 };
 

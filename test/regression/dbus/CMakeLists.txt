@@ -24,4 +24,5 @@ add_sdl_regression_test(dbus/tray
         event_group_removes_entries
         event_group_destroys_tray
         event_group_quits
+        click_entry
 )
