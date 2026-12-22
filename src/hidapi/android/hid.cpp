@@ -604,17 +604,15 @@ public:
 		}
 
 		const hid_buffer &buffer = m_vecData.front();
-		size_t nDataLen = buffer.size() > length ? length : buffer.size();
-		if ( m_bIsBLESteamController )
+		size_t nHeaderLen = 0;
+		if ( m_bIsBLESteamController && length > 0 )
 		{
 			data[0] = m_nReportID;
-			SDL_memcpy( data + 1, buffer.data(), nDataLen );
-			++nDataLen;
+			nHeaderLen = 1;
 		}
-		else
-		{
-			SDL_memcpy( data, buffer.data(), nDataLen );
-		}
+		size_t nDataLen = buffer.size() > length - nHeaderLen ? length - nHeaderLen : buffer.size();
+		SDL_memcpy( data + nHeaderLen, buffer.data(), nDataLen );
+		nDataLen += nHeaderLen;
 		m_vecData.pop_front();
 
 //		LOGV("Read %u bytes", nDataLen);

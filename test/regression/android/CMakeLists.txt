@@ -10,6 +10,14 @@ function(add_android_regression_test NAME)
     )
 endfunction()
 
+if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
+    add_android_regression_test(hid
+        SOURCES regress_android_hid.cpp
+        CASES
+            read_buffer_size
+    )
+endif()
+
 if(SDL_SENSOR_DUMMY)
     add_android_regression_test(sensor
         SOURCES regress_android_sensor.c
