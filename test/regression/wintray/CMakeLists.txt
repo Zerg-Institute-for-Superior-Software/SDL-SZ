@@ -1,0 +1,7 @@
+if(WIN32)
+    add_sdl_regression_test(wintray
+        SOURCES regress_wintray.c
+        CASES
+            entry_enabled
+    )
+endif()
