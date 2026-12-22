@@ -6,4 +6,5 @@ add_sdl_regression_test(win_render_d3d
     SOURCES regress_win_render_d3d.c
     CASES
         d3d9_update_odd_row
+        d3d12_update_nv12_position
 )

@@ -273,10 +273,23 @@ static void d3d9_update_odd_row(void)
     CloseRenderer();
 }
 
+/* The chroma of a part was written at twice its position */
+static void d3d12_update_nv12_position(void)
+{
+    OpenRenderer("direct3d12");
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 0, 0, 16, 16);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 4, 6, 8, 10);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV21, 0, 20, IMAGE_W, 4);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 48, 0, 16, 16);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 48, 48, 16, 16);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "d3d9_update_odd_row", d3d9_update_odd_row },
+        { "d3d12_update_nv12_position", d3d12_update_nv12_position },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
