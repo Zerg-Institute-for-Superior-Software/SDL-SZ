@@ -1867,6 +1867,9 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     done = true;
                     break;
                 case 's':
+                    if (inttype > DO_INT && !suppress) {
+                        return result; // wide strings aren't implemented
+                    }
                     if (!*text) {
                         return GetEarlyScanResult(text, result);
                     }
@@ -1932,6 +1935,9 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     break;
                 case '[':
                 {
+                    if (inttype > DO_INT && !suppress) {
+                        return result; // wide strings aren't implemented
+                    }
                     text = before_space;
                     const char *set = ++fmt;
                     if (*fmt == '^') {

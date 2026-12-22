@@ -629,6 +629,40 @@ static void unknown_conversion(void)
     }
 }
 
+static void wide_string(void)
+{
+    static const char *formats[] = { "%ls", "%7ls", "%l[a-z]", "%7l[^,]" };
+    wchar_t word[8];
+    char narrow[8];
+    size_t i;
+
+    /* These aren't implemented. That's fine, but then they must not report a success. */
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int failures = regression_failures;
+        int result;
+
+        SDL_memset(word, 0, sizeof(word));
+        result = scan("name", formats[i], word);
+        if (result == 1) {
+            CHECK(word[0] == L'n' && word[1] == L'a' && word[2] == L'm' && word[3] == L'e' && word[4] == L'\0');
+        } else {
+            CHECK_INT(result, 0);
+            CHECK(word[0] == L'\0');
+        }
+        if (regression_failures != failures) {
+            printf("... with \"%s\"\n", formats[i]);
+        }
+    }
+
+    /* The size doesn't matter if nothing is stored */
+    CHECK_INT(scan("name,x", "%*l[a-z],%s", narrow), 1);
+    CHECK_INT(strcmp(narrow, "x"), 0);
+    CHECK_INT(scan("name y", "%*ls%s", narrow), 1);
+    CHECK_INT(strcmp(narrow, "y"), 0);
+    CHECK_INT(scan("name", "%hs", narrow), 1);
+    CHECK_INT(strcmp(narrow, "name"), 0);
+}
+
 static void bracket_in_set(void)
 {
     char first[16], second[16];
@@ -767,6 +801,7 @@ static const RegressionCase cases[] = {
     { "float_and_pointer_width", float_and_pointer_width },
     { "white_space_in_format", white_space_in_format },
     { "unknown_conversion", unknown_conversion },
+    { "wide_string", wide_string },
     { "bracket_in_set", bracket_in_set },
     { "white_space_is_text", white_space_is_text },
     { "white_space_before_percent", white_space_before_percent },

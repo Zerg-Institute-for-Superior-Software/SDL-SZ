@@ -13,6 +13,7 @@ add_sdl_regression_test(string_scan
         float_and_pointer_width
         white_space_in_format
         unknown_conversion
+        wide_string
         bracket_in_set
         white_space_is_text
         white_space_before_percent
