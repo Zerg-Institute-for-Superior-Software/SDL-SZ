@@ -2211,6 +2211,9 @@ static void GLES2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 static bool GLES2_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
+
+    GLES2_ActivateRenderer(renderer);
+
     data->drawstate.viewport_dirty = true;
     data->glBindFramebuffer(GL_FRAMEBUFFER, texture ? ((GLES2_TextureData *)texture->internal)->fbo : data->window_framebuffer);
     return true;
@@ -2257,6 +2260,8 @@ static SDL_Surface *GLES2_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
     SDL_PixelFormat format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_RGBA32;
     SDL_Surface *surface;
 
+    GLES2_ActivateRenderer(renderer);
+
     // glReadPixels() doesn't write pixels that are outside of the framebuffer
     surface = SDL_CreateSurfaceZeroed(rect->w, rect->h, format);
     if (!surface) {
@@ -2285,6 +2290,8 @@ static SDL_Surface *GLES2_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
 
 static bool GLES2_RenderPresent(SDL_Renderer *renderer)
 {
+    GLES2_ActivateRenderer(renderer);
+
     // Tell the video driver to swap buffers
     return SDL_GL_SwapWindow(renderer->window);
 }

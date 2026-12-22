@@ -711,6 +711,63 @@ static void palettes_of_two_renderers(void)
     RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckPalettesOfTwoRenderers);
 }
 
+static int num_swaps;
+static SDL_Window *swapped_window;
+static bool (*RealSwapWindow)(SDL_VideoDevice *_this, SDL_Window *window);
+
+static bool RecordSwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    ++num_swaps;
+    swapped_window = window;
+    return RealSwapWindow(_this, window);
+}
+
+static void CheckDrawingWithTwoRenderers(void)
+{
+    SDL_VideoDevice *device = SDL_GetVideoDevice();
+    SDL_Renderer *a, *b;
+    SDL_Texture *target;
+
+    CreateTwoRenderers(&a, &b);
+    target = SDL_CreateTexture(a, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, OUTPUT_SIZE, OUTPUT_SIZE);
+    REQUIRE(target != NULL);
+
+    /* Nothing is queued for A, so only the call itself can make its context current */
+    MakeCurrent(a, 0xff0000);
+    MakeCurrent(b, 0x0000ff);
+    CHECK_PIXEL(a, 5, 5, 0xff0000);
+
+    MakeCurrent(b, 0x0000ff);
+    REQUIRE(SDL_SetRenderTarget(a, target));
+    Clear(a, 0x00ff00);
+    CHECK_PIXEL(a, 5, 5, 0x00ff00);
+    CHECK_PIXEL(b, 5, 5, 0x0000ff);
+    REQUIRE(SDL_SetRenderTarget(a, NULL));
+    CHECK_PIXEL(a, 5, 5, 0xff0000);
+    REQUIRE(SDL_RenderTexture(a, target, NULL, NULL));
+    CHECK_PIXEL(a, 5, 5, 0x00ff00);
+
+    if (device->GL_SwapWindow) {
+        RealSwapWindow = device->GL_SwapWindow;
+        device->GL_SwapWindow = RecordSwapWindow;
+        num_swaps = 0;
+        MakeCurrent(b, 0x0000ff);
+        CHECK(SDL_RenderPresent(a));
+        CHECK_INT(num_swaps, 1);
+        CHECK(swapped_window == SDL_GetRenderWindow(a));
+        device->GL_SwapWindow = RealSwapWindow;
+    }
+
+    DestroyRenderer(a);
+    DestroyRenderer(b);
+}
+
+/* The OpenGL ES renderers changed the target, read and presented in the OpenGL context that happened to be current */
+static void draw_with_two_renderers(void)
+{
+    RunWithDrivers(ALL_GL, CheckDrawingWithTwoRenderers);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -719,6 +776,7 @@ int main(int argc, char *argv[])
         { "lock_part_of_updated_texture", lock_part_of_updated_texture },
         { "read_pixels_outside_output", read_pixels_outside_output },
         { "palettes_of_two_renderers", palettes_of_two_renderers },
+        { "draw_with_two_renderers", draw_with_two_renderers },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

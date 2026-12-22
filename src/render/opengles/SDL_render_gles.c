@@ -508,6 +508,8 @@ static bool GLES_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES_RenderData *data = (GLES_RenderData *)renderer->internal;
 
+    GLES_ActivateRenderer(renderer);
+
     if (!data->GL_OES_framebuffer_object_supported) {
         return SDL_SetError("Can't enable render target support in this renderer");
     }
@@ -928,6 +930,8 @@ static SDL_Surface *GLES_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect
     GLES_RenderData *data = (GLES_RenderData *)renderer->internal;
     SDL_PixelFormat format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_RGBA32;
     SDL_Surface *surface;
+
+    GLES_ActivateRenderer(renderer);
 
     // glReadPixels() doesn't write pixels that are outside of the framebuffer
     surface = SDL_CreateSurfaceZeroed(rect->w, rect->h, format);
