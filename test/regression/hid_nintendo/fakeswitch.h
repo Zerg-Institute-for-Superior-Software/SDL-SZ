@@ -42,4 +42,7 @@ typedef struct FakeSwitch
 /* Plugs in a new controller */
 extern void FakeSwitch_Plug(FakeSwitch *controller, Uint16 product_id, bool bluetooth);
 
+/* Sends a full input report, with the bytes for the buttons on the right, in the middle and on the left */
+extern void FakeSwitch_SendFullReport(FakeSwitch *controller, Uint8 right, Uint8 middle, Uint8 left);
+
 #endif /* fakeswitch_h_ */

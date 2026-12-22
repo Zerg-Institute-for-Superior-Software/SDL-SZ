@@ -761,6 +761,9 @@ static bool SetInputMode(SDL_DriverSwitch_Context *ctx, Uint8 input_mode)
     } else {
         ctx->m_nCurrentInputMode = input_mode;
 
+        // The simple mode only reports changes, so the last input may be older than the timeout of the other modes
+        ctx->m_ulLastInput = SDL_GetTicks();
+
         return WriteSubcommand(ctx, k_eSwitchSubcommandIDs_SetInputReportMode, &input_mode, sizeof(input_mode), NULL);
     }
 }

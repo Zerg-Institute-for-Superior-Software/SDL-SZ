@@ -15,9 +15,17 @@
 
 #include "joystick/SDL_joystick_c.h"
 
+#include "driverclock.h"
 #include "fakeswitch.h"
 #include "fakeswitch2.h"
 #include "regression.h"
+
+static Uint64 clock_offset;
+
+Uint64 DriverClock_GetTicks(void)
+{
+    return SDL_GetTicks() + clock_offset;
+}
 
 static void InitJoysticks(void)
 {
@@ -186,6 +194,42 @@ static void switch_player_led_hint(void)
     CHECK(WaitForValue(&pro.player_lights, 0x0));
 }
 
+static void switch_enable_sensors_while_idle(void)
+{
+    static FakeSwitch pro;
+    SDL_Gamepad *gamepad;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto");
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, true);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+
+    /* The simple mode only reports changes, so it's fine that there is no input for some time */
+    clock_offset += 10000;
+    SDL_UpdateGamepads();
+    CHECK(SDL_GamepadConnected(gamepad));
+
+    /* The sensors need the full mode, but the first report isn't there immediately */
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+    SDL_UpdateGamepads();
+    CHECK(SDL_GamepadConnected(gamepad));
+
+    FakeSwitch_SendFullReport(&pro, 0x08, 0x00, 0x00);
+    SDL_UpdateGamepads();
+    CHECK(SDL_GamepadConnected(gamepad));
+    CHECK(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+
+    /* The full mode always sends reports, so now the controller is gone if there are none */
+    clock_offset += 2000;
+    SDL_UpdateGamepads();
+    CHECK(SDL_GamepadConnected(gamepad));
+    clock_offset += 2000;
+    SDL_UpdateGamepads();
+    CHECK(!SDL_GamepadConnected(gamepad));
+
+    SDL_CloseGamepad(gamepad);
+}
+
 /* ---------------------------------------------------------------------------
  * Nintendo Switch 2
  * ------------------------------------------------------------------------- */
@@ -234,6 +278,7 @@ static void NoLibUSB(void)
 static const RegressionCase cases[] = {
     { "switch_effect_size", switch_effect_size },
     { "switch_player_led_hint", switch_player_led_hint },
+    { "switch_enable_sensors_while_idle", switch_enable_sensors_while_idle },
     SWITCH2_CASE(switch2_player_led_hint),
     { NULL, NULL }
 };

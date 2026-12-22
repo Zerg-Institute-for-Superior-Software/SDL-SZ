@@ -101,3 +101,18 @@ void FakeSwitch_Plug(FakeSwitch *controller, Uint16 product_id, bool bluetooth)
     }
     FakeHid_Plug(&controller->hid);
 }
+
+void FakeSwitch_SendFullReport(FakeSwitch *controller, Uint8 right, Uint8 middle, Uint8 left)
+{
+    Uint8 report[64] = { 0x30 };
+
+    report[2] = 0x80; /* The battery is full */
+    report[3] = right;
+    report[4] = middle;
+    report[5] = left;
+    report[7] = 0x08; /* Both sticks are centered at 0x800 */
+    report[8] = 0x80;
+    report[10] = 0x08;
+    report[11] = 0x80;
+    FakeHid_QueuePacket(&controller->hid, report, sizeof(report));
+}

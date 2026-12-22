@@ -4,9 +4,10 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT SDL_JOYSTICK OR NOT SDL_HIDAPI_
 endif()
 
 add_sdl_regression_test(hid_nintendo
-    SOURCES regress_hid_nintendo.c fakehid.c fakeswitch.c fakeswitch2.c
+    SOURCES regress_hid_nintendo.c driver_switch.c fakehid.c fakeswitch.c fakeswitch2.c
     CASES
         switch_effect_size
         switch_player_led_hint
+        switch_enable_sensors_while_idle
         switch2_player_led_hint
 )
