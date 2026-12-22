@@ -2080,7 +2080,10 @@ static int SDLCALL audio_closedDeviceFormat(void *arg)
     return TEST_COMPLETED;
 }
 
-/* Memory functions that clear the blocks that this thread frees, as if they were used for something else right away */
+#define AUDIO_GUARD_SIZE 16
+
+/* Memory functions that clear the blocks that this thread frees, as if they were used for something else right away,
+   and that notice when something is written behind a block */
 static struct
 {
     SDL_malloc_func malloc_func;
@@ -2093,7 +2096,20 @@ static struct
         void *mem;
         size_t size;
     } blocks[256];
+    bool damaged;
 } audio_memory;
+
+static void audio_checkBlock(int i)
+{
+    const Uint8 *guard = (const Uint8 *)audio_memory.blocks[i].mem + audio_memory.blocks[i].size;
+    int j;
+
+    for (j = 0; j < AUDIO_GUARD_SIZE; ++j) {
+        if (guard[j] != 0xA5) {
+            audio_memory.damaged = true;
+        }
+    }
+}
 
 static void audio_trackBlock(void *old_mem, void *mem, size_t size)
 {
@@ -2102,6 +2118,9 @@ static void audio_trackBlock(void *old_mem, void *mem, size_t size)
     if (SDL_GetCurrentThreadID() == audio_memory.thread) {
         for (i = 0; i < SDL_arraysize(audio_memory.blocks); ++i) {
             if (audio_memory.blocks[i].mem == old_mem) {
+                if (mem) {
+                    SDL_memset((Uint8 *)mem + size, 0xA5, AUDIO_GUARD_SIZE);
+                }
                 audio_memory.blocks[i].mem = mem;
                 audio_memory.blocks[i].size = size;
                 break;
@@ -2112,21 +2131,32 @@ static void audio_trackBlock(void *old_mem, void *mem, size_t size)
 
 static void *SDLCALL audio_trackingMalloc(size_t size)
 {
-    void *mem = audio_memory.malloc_func(size);
+    void *mem = audio_memory.malloc_func(size + AUDIO_GUARD_SIZE);
     audio_trackBlock(NULL, mem, size);
     return mem;
 }
 
 static void *SDLCALL audio_trackingCalloc(size_t nmemb, size_t size)
 {
-    void *mem = audio_memory.calloc_func(nmemb, size);
+    void *mem = audio_memory.calloc_func(1, nmemb * size + AUDIO_GUARD_SIZE);
     audio_trackBlock(NULL, mem, nmemb * size);
     return mem;
 }
 
 static void *SDLCALL audio_trackingRealloc(void *old_mem, size_t size)
 {
-    void *mem = audio_memory.realloc_func(old_mem, size);
+    void *mem;
+    int i;
+
+    if (old_mem && SDL_GetCurrentThreadID() == audio_memory.thread) {
+        for (i = 0; i < SDL_arraysize(audio_memory.blocks); ++i) {
+            if (audio_memory.blocks[i].mem == old_mem) {
+                audio_checkBlock(i);
+                break;
+            }
+        }
+    }
+    mem = audio_memory.realloc_func(old_mem, size + AUDIO_GUARD_SIZE);
     if (mem) {
         audio_trackBlock(old_mem, mem, size);
     }
@@ -2140,6 +2170,7 @@ static void SDLCALL audio_trackingFree(void *mem)
     if (mem && SDL_GetCurrentThreadID() == audio_memory.thread) {
         for (i = 0; i < SDL_arraysize(audio_memory.blocks); ++i) {
             if (audio_memory.blocks[i].mem == mem) {
+                audio_checkBlock(i);
                 SDL_memset(mem, 0, audio_memory.blocks[i].size);
                 audio_memory.blocks[i].mem = NULL;
                 break;
@@ -2157,9 +2188,18 @@ static void audio_startTrackingMemory(void)
     SDL_SetMemoryFunctions(audio_trackingMalloc, audio_trackingCalloc, audio_trackingRealloc, audio_trackingFree);
 }
 
-static void audio_stopTrackingMemory(void)
+/* Returns false if something was written behind a block. */
+static bool audio_stopTrackingMemory(void)
 {
+    int i;
+
+    for (i = 0; i < SDL_arraysize(audio_memory.blocks); ++i) {
+        if (audio_memory.blocks[i].mem) {
+            audio_checkBlock(i);
+        }
+    }
     SDL_SetMemoryFunctions(audio_memory.malloc_func, audio_memory.calloc_func, audio_memory.realloc_func, audio_memory.free_func);
+    return !audio_memory.damaged;
 }
 
 /* What an app needs to play the same buffer several times with SDL_PutAudioStreamDataNoCopy() */
@@ -2798,6 +2838,164 @@ static int SDLCALL audio_convertToUnalignedBuffer(void *arg)
     return TEST_COMPLETED;
 }
 
+#define WAVE_FORMAT_MS_ADPCM 0x0002
+
+/* The contents of a WAVE file */
+typedef struct
+{
+    Uint16 format;
+    Uint16 channels;
+    Uint16 block_align;
+    Uint16 bits;
+    const Uint16 *extension; /* the fields behind the extension size in the fmt chunk */
+    int num_extension;
+    int fact; /* the number of sample frames in the fact chunk, or 0 for no fact chunk */
+    const void *data;
+    int data_len;
+    int declared_len; /* the size of the data chunk if it isn't data_len, or 0 */
+} audio_Wave;
+
+/* Writes a WAVE file into memory and goes back to its start. */
+static SDL_IOStream *audio_openWave(const audio_Wave *wave)
+{
+    const Uint32 fmt_len = 16 + (wave->num_extension ? 2 + wave->num_extension * 2 : 0);
+    const Uint32 fact_len = wave->fact ? 4 : 0;
+    const Uint32 data_len = wave->declared_len ? wave->declared_len : wave->data_len;
+    SDL_IOStream *io = SDL_IOFromDynamicMem();
+    int i;
+
+    SDL_WriteIO(io, "RIFF", 4);
+    SDL_WriteU32LE(io, 4 + (8 + fmt_len) + (fact_len ? 8 + fact_len : 0) + (8 + data_len));
+    SDL_WriteIO(io, "WAVE", 4);
+
+    SDL_WriteIO(io, "fmt ", 4);
+    SDL_WriteU32LE(io, fmt_len);
+    SDL_WriteU16LE(io, wave->format);
+    SDL_WriteU16LE(io, wave->channels);
+    SDL_WriteU32LE(io, 22050);
+    SDL_WriteU32LE(io, 22050 * wave->block_align);
+    SDL_WriteU16LE(io, wave->block_align);
+    SDL_WriteU16LE(io, wave->bits);
+    if (wave->num_extension) {
+        SDL_WriteU16LE(io, (Uint16)(wave->num_extension * 2));
+        for (i = 0; i < wave->num_extension; ++i) {
+            SDL_WriteU16LE(io, wave->extension[i]);
+        }
+    }
+
+    if (wave->fact) {
+        SDL_WriteIO(io, "fact", 4);
+        SDL_WriteU32LE(io, fact_len);
+        SDL_WriteU32LE(io, wave->fact);
+    }
+
+    SDL_WriteIO(io, "data", 4);
+    SDL_WriteU32LE(io, data_len);
+    SDL_WriteIO(io, wave->data, wave->data_len);
+
+    SDL_SeekIO(io, 0, SDL_IO_SEEK_SET);
+    return io;
+}
+
+/* Fills a buffer with bytes that look random but are always the same. */
+static void audio_fillNoise(Uint8 *data, int len)
+{
+    Uint32 state = 12345;
+    int i;
+
+    for (i = 0; i < len; ++i) {
+        state = state * 1103515245u + 12345u;
+        data[i] = (Uint8)(state >> 16);
+    }
+}
+
+/* Lets the fact chunk limit the sound to each possible length, and checks that the start of the whole sound is loaded. */
+static void audio_checkWaveFactLengths(const audio_Wave *whole, int expected_frames)
+{
+    audio_Wave wave = *whole;
+    SDL_AudioSpec spec;
+    Uint8 *expected = NULL;
+    Uint32 expected_len = 0;
+    int wrong = 0;
+    bool result;
+
+    result = SDL_LoadWAV_IO(audio_openWave(whole), true, &spec, &expected, &expected_len);
+    SDLTest_AssertCheck(result == true, "Load the whole file with %d channels: %s", whole->channels, result ? "ok" : SDL_GetError());
+    SDLTest_AssertCheck(expected_len == expected_frames * whole->channels * sizeof(Sint16), "It should have %d frames, got %d bytes", expected_frames, (int)expected_len);
+    if (!result) {
+        return;
+    }
+
+    SDL_SetHint(SDL_HINT_WAVE_FACT_CHUNK, "truncate");
+    for (wave.fact = 1; wave.fact <= expected_frames + 1; ++wave.fact) {
+        const Uint32 len = (Uint32)(SDL_min(wave.fact, expected_frames) * whole->channels * sizeof(Sint16));
+        Uint8 *output = NULL;
+        Uint32 output_len = 0;
+        bool intact;
+
+        audio_startTrackingMemory();
+        result = SDL_LoadWAV_IO(audio_openWave(&wave), true, &spec, &output, &output_len);
+        intact = audio_stopTrackingMemory();
+        if (!result || !intact || output_len != len || SDL_memcmp(output, expected, len) != 0) {
+            if (++wrong == 1) {
+                SDLTest_LogError("Loading %d frames: result %d, %d bytes instead of %d, %s, %s", wave.fact, result, (int)output_len, (int)len,
+                                 intact ? "memory ok" : "written behind a memory block",
+                                 (output_len == len && SDL_memcmp(output, expected, len) == 0) ? "data ok" : "wrong data");
+            }
+        }
+        SDL_free(output);
+    }
+    SDL_ResetHint(SDL_HINT_WAVE_FACT_CHUNK);
+    SDLTest_AssertCheck(wrong == 0, "All lengths of the fact chunk should load the start of the sound, got %d wrong ones", wrong);
+
+    SDL_free(expected);
+}
+
+/* wSamplesPerBlock (0 for the maximum), wNumCoef and the 7 coefficient pairs that all files have */
+static const Uint16 audio_ms_adpcm_extension[] = {
+    0, 7,
+    256, 0, 512, (Uint16)-256, 0, 0, 192, 64, 240, 0, 460, (Uint16)-208, 392, (Uint16)-232
+};
+
+/**
+ * Check that MS ADPCM files can be limited to any number of sample frames
+ *
+ * \sa SDL_LoadWAV_IO
+ * \sa SDL_HINT_WAVE_FACT_CHUNK
+ */
+static int SDLCALL audio_loadMSADPCMFactLength(void *arg)
+{
+    int channels;
+
+    for (channels = 1; channels <= 2; ++channels) {
+        const int block_align = channels * 7 + 32;
+        const int block_frames = 2 + 32 * 2 / channels;
+        Uint8 data[2 * (2 * 7 + 32)];
+        audio_Wave wave;
+        int i;
+
+        audio_fillNoise(data, sizeof(data));
+        for (i = 0; i < channels; ++i) {
+            /* the indices of the coefficients */
+            data[i] = (Uint8)(i + 1);
+            data[block_align + i] = (Uint8)(i + 3);
+        }
+
+        SDL_zero(wave);
+        wave.format = WAVE_FORMAT_MS_ADPCM;
+        wave.channels = (Uint16)channels;
+        wave.block_align = (Uint16)block_align;
+        wave.bits = 4;
+        wave.extension = audio_ms_adpcm_extension;
+        wave.num_extension = SDL_arraysize(audio_ms_adpcm_extension);
+        wave.data = data;
+        wave.data_len = 2 * block_align;
+        audio_checkWaveFactLengths(&wave, 2 * block_frames);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2943,6 +3141,10 @@ static const SDLTest_TestCaseReference audioTestConvertToUnalignedBuffer = {
     audio_convertToUnalignedBuffer, "audio_convertToUnalignedBuffer", "Read converted data into a buffer that isn't aligned.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadMSADPCMFactLength = {
+    audio_loadMSADPCMFactLength, "audio_loadMSADPCMFactLength", "Limit MS ADPCM files to every number of sample frames.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2961,6 +3163,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestInputChannelMapResample,
     &audioTestReadWholeNoCopyBuffer,
     &audioTestConvertToUnalignedBuffer,
+    &audioTestLoadMSADPCMFactLength,
     NULL
 };
 

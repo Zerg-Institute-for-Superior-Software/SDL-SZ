@@ -559,7 +559,9 @@ static bool MS_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
         if (sample >= 0x8000) {
             sample -= 0x10000;
         }
-        state->output.data[state->output.pos + channels] = (Sint16)sample;
+        if (state->framesleft > 1) {
+            state->output.data[state->output.pos + channels] = (Sint16)sample;
+        }
 
         o = (size_t)channels * 5 + c * 2;
         sample = state->block.data[o] | ((Sint32)state->block.data[o + 1] << 8);
@@ -573,11 +575,12 @@ static bool MS_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
 
     state->block.pos += state->blockheadersize;
 
-    // Skip second sample frame that came from the header.
-    state->output.pos += state->channels;
-
-    // Header provided two sample frames.
-    state->framesleft -= 2;
+    // Header provided two sample frames, but the second one may not be needed.
+    state->framesleft--;
+    if (state->framesleft > 0) {
+        state->output.pos += state->channels;
+        state->framesleft--;
+    }
 
     return true;
 }
