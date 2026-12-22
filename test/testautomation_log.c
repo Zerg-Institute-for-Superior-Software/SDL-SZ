@@ -284,6 +284,60 @@ static int SDLCALL log_testFilterDuringReset(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that the default priorities are the same as with the hint that is documented for them
+ */
+static int SDLCALL log_testDebugInvocation(void *arg)
+{
+    static const struct
+    {
+        const char *debug_invocation;
+        const char *hint;
+    } defaults[] = {
+        { NULL, "app=info,assert=warn,test=verbose,*=error" },
+        { "0", "app=info,assert=warn,test=verbose,*=error" },
+        { "1", "assert=warn,test=verbose,*=debug" }
+    };
+    static const int categories[] = {
+        SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_CATEGORY_ERROR, SDL_LOG_CATEGORY_ASSERT, SDL_LOG_CATEGORY_SYSTEM,
+        SDL_LOG_CATEGORY_AUDIO, SDL_LOG_CATEGORY_VIDEO, SDL_LOG_CATEGORY_RENDER, SDL_LOG_CATEGORY_INPUT,
+        SDL_LOG_CATEGORY_TEST, SDL_LOG_CATEGORY_GPU, SDL_LOG_CATEGORY_CUSTOM, SDL_LOG_CATEGORY_CUSTOM + 5
+    };
+    SDL_Environment *env = SDL_GetEnvironment();
+    const char *original = SDL_GetEnvironmentVariable(env, "DEBUG_INVOCATION");
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(defaults); ++i) {
+        SDL_LogPriority expected[SDL_arraysize(categories)];
+
+        SDL_UnsetEnvironmentVariable(env, "DEBUG_INVOCATION");
+        SDL_SetHint(SDL_HINT_LOGGING, defaults[i].hint);
+        for (j = 0; j < SDL_arraysize(categories); ++j) {
+            expected[j] = SDL_GetLogPriority(categories[j]);
+        }
+
+        if (defaults[i].debug_invocation) {
+            SDL_SetEnvironmentVariable(env, "DEBUG_INVOCATION", defaults[i].debug_invocation, true);
+        }
+        SDL_SetHint(SDL_HINT_LOGGING, NULL);
+        SDL_ResetLogPriorities();
+        for (j = 0; j < SDL_arraysize(categories); ++j) {
+            const SDL_LogPriority actual = SDL_GetLogPriority(categories[j]);
+            SDLTest_AssertCheck(actual == expected[j], "DEBUG_INVOCATION=%s: check priority of category %d, expected: %d, got: %d",
+                                defaults[i].debug_invocation ? defaults[i].debug_invocation : "(unset)", categories[j], (int)expected[j], (int)actual);
+        }
+    }
+
+    if (original) {
+        SDL_SetEnvironmentVariable(env, "DEBUG_INVOCATION", original, true);
+    } else {
+        SDL_UnsetEnvironmentVariable(env, "DEBUG_INVOCATION");
+    }
+    SDL_ResetLogPriorities();
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Log test cases */
@@ -299,9 +353,13 @@ static const SDLTest_TestCaseReference logTestFilterDuringReset = {
     log_testFilterDuringReset, "log_testFilterDuringReset", "Check that messages are still filtered while the priorities are reset", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference logTestDebugInvocation = {
+    log_testDebugInvocation, "log_testDebugInvocation", "Check that the default priorities are the same as with the hint that is documented for them", TEST_ENABLED
+};
+
 /* Sequence of Log test cases */
 static const SDLTest_TestCaseReference *logTests[] = {
-    &logTestHint, &logTestResetHint, &logTestFilterDuringReset, NULL
+    &logTestHint, &logTestResetHint, &logTestFilterDuringReset, &logTestDebugInvocation, NULL
 };
 
 /* Timer test suite (global) */

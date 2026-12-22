@@ -425,7 +425,7 @@ static void ResetLogPriorities(const char *hint)
         }
 
         if (SDL_log_default_priority == SDL_LOG_PRIORITY_INVALID) {
-            SDL_log_default_priority = SDL_LOG_PRIORITY_ERROR;
+            SDL_log_default_priority = debug ? SDL_LOG_PRIORITY_DEBUG : SDL_LOG_PRIORITY_ERROR;
         }
         for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
             if (priorities[i] != SDL_LOG_PRIORITY_INVALID) {
