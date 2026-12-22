@@ -9,6 +9,8 @@ endif()
 
 foreach(header
     psp2/apputil.h
+    psp2/audioin.h
+    psp2/audioout.h
     psp2/kernel/error.h
     psp2/kernel/threadmgr.h
     psp2/rtc.h
@@ -41,6 +43,19 @@ function(add_psp_regression_test NAME)
         ${ARGN}
     )
 endfunction()
+
+if(SDL_DUMMYAUDIO)
+    add_vita_regression_test(audio
+        SOURCES
+            regress_vita_audio.c
+            "${SDL3_SOURCE_DIR}/src/audio/vita/SDL_vitaaudio.c"
+        DEFINITIONS
+            SDL_AUDIO_DRIVER_VITA=1
+            VITAAUD_bootstrap=DUMMYAUDIO_bootstrap
+        CASES
+            surround_sound
+    )
+endif()
 
 add_vita_regression_test(semaphore
     SOURCES

@@ -80,6 +80,59 @@ extern int sceRtcGetCurrentTick(SceRtcTick *tick);
 extern int sceRtcSetTick(SceDateTime *time, const SceRtcTick *tick);
 extern int sceRtcConvertUtcToLocalTime(const SceRtcTick *utc, SceRtcTick *local_time);
 
+/* Audio */
+
+typedef enum
+{
+    SCE_AUDIO_OUT_PORT_TYPE_MAIN,
+    SCE_AUDIO_OUT_PORT_TYPE_BGM,
+    SCE_AUDIO_OUT_PORT_TYPE_VOICE
+} SceAudioOutPortType;
+
+typedef enum
+{
+    SCE_AUDIO_OUT_MODE_MONO,
+    SCE_AUDIO_OUT_MODE_STEREO
+} SceAudioOutMode;
+
+typedef enum
+{
+    SCE_AUDIO_VOLUME_FLAG_L_CH = 1,
+    SCE_AUDIO_VOLUME_FLAG_R_CH = 2
+} SceAudioOutChannelFlag;
+
+typedef enum
+{
+    SCE_AUDIO_IN_PORT_TYPE_VOICE
+} SceAudioInPortType;
+
+typedef enum
+{
+    SCE_AUDIO_IN_PARAM_FORMAT_S16_MONO
+} SceAudioInParam;
+
+extern int sceAudioOutOpenPort(SceAudioOutPortType type, int len, int freq, SceAudioOutMode mode);
+extern int sceAudioOutReleasePort(int port);
+extern int sceAudioOutSetVolume(int port, SceAudioOutChannelFlag channels, int *volumes);
+extern int sceAudioOutGetRestSample(int port);
+extern int sceAudioOutOutput(int port, const void *buffer); /* plays as many frames as the port was opened with */
+
+extern int sceAudioInOpenPort(SceAudioInPortType type, int grain, int freq, SceAudioInParam param);
+extern int sceAudioInReleasePort(int port);
+extern int sceAudioInInput(int port, void *buffer);
+
+/* Threads */
+
+typedef struct
+{
+    unsigned int size;
+    int currentPriority;
+} SceKernelThreadInfo;
+
+extern SceUID sceKernelGetThreadId(void);
+extern int sceKernelGetThreadInfo(SceUID thread, SceKernelThreadInfo *info);
+extern int sceKernelChangeThreadPriority(SceUID thread, int priority);
+
 /* Semaphores */
 
 typedef enum
