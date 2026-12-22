@@ -37,6 +37,27 @@ static HRESULT SetEventOnCompletion(ID3D12Fence *fence, UINT64 value, HANDLE eve
 #undef ID3D12Fence_SetEventOnCompletion
 #define ID3D12Fence_SetEventOnCompletion(fence, value, event) SetEventOnCompletion(fence, value, event)
 
+/* If this is set, shaders can only read from textures that they also write to if these have the R32 formats
+   that are supported by every GPU. */
+static bool only_basic_typed_loads;
+
+static HRESULT CheckFeatureSupport(ID3D12Device *device, D3D12_FEATURE feature, void *data, UINT size)
+{
+    HRESULT result = ID3D12Device_CheckFeatureSupport(device, feature, data, size);
+
+    if (SUCCEEDED(result) && feature == D3D12_FEATURE_FORMAT_SUPPORT && only_basic_typed_loads) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT *support = (D3D12_FEATURE_DATA_FORMAT_SUPPORT *)data;
+
+        if (support->Format != DXGI_FORMAT_R32_FLOAT && support->Format != DXGI_FORMAT_R32_UINT && support->Format != DXGI_FORMAT_R32_SINT) {
+            support->Support2 = (D3D12_FORMAT_SUPPORT2)(support->Support2 & ~D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD);
+        }
+    }
+    return result;
+}
+
+#undef ID3D12Device_CheckFeatureSupport
+#define ID3D12Device_CheckFeatureSupport(device, feature, data, size) CheckFeatureSupport(device, feature, data, size)
+
 #include "gpu/d3d12/SDL_gpu_d3d12.c"
 
 #include "regression.h"
@@ -963,6 +984,35 @@ static void copy_compressed_mips_to_buffer(void)
     DestroyDevice(device);
 }
 
+static void formats_for_simultaneous_read_write(void)
+{
+    static const struct
+    {
+        SDL_GPUTextureFormat format;
+        bool basic;
+    } formats[] = {
+        { SDL_GPU_TEXTUREFORMAT_R32_FLOAT, true },
+        { SDL_GPU_TEXTUREFORMAT_R32_UINT, true },
+        { SDL_GPU_TEXTUREFORMAT_R32_INT, true },
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false },
+        { SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, false },
+        { SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT, false }
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    int i;
+
+    only_basic_typed_loads = true;
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_GPUTextureFormat format = formats[i].format;
+
+        CHECK(SDL_GPUTextureSupportsFormat(device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE));
+        CHECK(SDL_GPUTextureSupportsFormat(device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE) == formats[i].basic);
+        CHECK(SDL_GPUTextureSupportsFormat(device, format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE) == formats[i].basic);
+    }
+    only_basic_typed_loads = false;
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -976,6 +1026,7 @@ static const RegressionCase cases[] = {
     { "occlusion_query_without_buffer", occlusion_query_without_buffer },
     { "vertex_buffers_with_empty_slots", vertex_buffers_with_empty_slots },
     { "copy_compressed_mips_to_buffer", copy_compressed_mips_to_buffer },
+    { "formats_for_simultaneous_read_write", formats_for_simultaneous_read_write },
     { NULL, NULL }
 };
 
