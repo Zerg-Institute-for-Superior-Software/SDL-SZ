@@ -2252,6 +2252,18 @@ void KMSDRM_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
     /*********************************************************************/
     SDL_free(window->internal);
     window->internal = NULL;
+
+    // There is no window manager, so if this window had the focus, give it to the newest one that is left.
+    if (!SDL_GetKeyboardFocus()) {
+        for (unsigned int i = viddata->num_windows; i > 0; i--) {
+            SDL_Window *next = viddata->windows[i - 1];
+            if (!next->is_destroying && !(next->flags & SDL_WINDOW_NOT_FOCUSABLE)) {
+                SDL_SetMouseFocus(next);
+                SDL_SetKeyboardFocus(next);
+                break;
+            }
+        }
+    }
 }
 
 /**********************************************************************/

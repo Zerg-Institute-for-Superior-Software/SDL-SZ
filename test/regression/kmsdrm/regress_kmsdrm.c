@@ -1348,6 +1348,57 @@ static void missing_properties(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void CheckFocus(SDL_Window *window)
+{
+    CHECK(SDL_GetKeyboardFocus() == window);
+    CHECK(SDL_GetMouseFocus() == window);
+}
+
+/* There is no window manager that could give the focus to another window. */
+static void focus_after_destroyed_window(void)
+{
+    SDL_Window *window, *second, *third;
+    SDL_Event event;
+
+    fakekms.num_displays = 2;
+    Init(SWAP_DOUBLE_BUFFERED);
+    window = CreateWindow(SDL_WINDOW_OPENGL);
+    second = CreateWindow(0);
+    CheckFocus(second);
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_DestroyWindow(second);
+    CheckFocus(window);
+    CHECK_INT(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_WINDOW_FOCUS_GAINED, SDL_EVENT_WINDOW_FOCUS_GAINED), 1);
+    CHECK_INT(event.window.windowID, SDL_GetWindowID(window));
+    CheckCursorWorks(window, 0);
+
+    /* The newest one is on top. */
+    second = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, 1);
+    third = CreateWindow(0);
+    CheckFocus(third);
+    SDL_DestroyWindow(third);
+    CheckFocus(second);
+    CheckCursorWorks(second, 1);
+
+    /* The focus doesn't change if another window is destroyed, and some windows don't get it. */
+    SDL_DestroyWindow(window);
+    CheckFocus(second);
+    third = CreateWindow(SDL_WINDOW_NOT_FOCUSABLE);
+    CheckFocus(second);
+    SDL_DestroyWindow(second);
+    CheckFocus(NULL);
+    SDL_DestroyWindow(third);
+    CheckFocus(NULL);
+    CheckCardIsUnused();
+
+    /* SDL_Quit() destroys the windows too. */
+    CreateWindow(0);
+    CreateWindow(SDL_WINDOW_OPENGL);
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1376,6 +1427,7 @@ int main(int argc, char *argv[])
         { "reconfigured_window_properties", reconfigured_window_properties },
         { "shared_planes", shared_planes },
         { "unusable_displays", unusable_displays },
+        { "focus_after_destroyed_window", focus_after_destroyed_window },
         { "missing_properties", missing_properties },
         { NULL, NULL }
     };
