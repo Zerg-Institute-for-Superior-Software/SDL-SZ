@@ -181,6 +181,15 @@ static FakeObject *FakeLast(VkObjectType type)
         FakeDestroy(TYPE, FAKE_HANDLE(handle));                                                                                           \
     }
 
+/* The channels of an image can be reordered for sampling, but not in an attachment */
+static bool FakeHasIdentitySwizzle(const FakeObject *view)
+{
+    return (view->swizzle.r == VK_COMPONENT_SWIZZLE_IDENTITY || view->swizzle.r == VK_COMPONENT_SWIZZLE_R) &&
+           (view->swizzle.g == VK_COMPONENT_SWIZZLE_IDENTITY || view->swizzle.g == VK_COMPONENT_SWIZZLE_G) &&
+           (view->swizzle.b == VK_COMPONENT_SWIZZLE_IDENTITY || view->swizzle.b == VK_COMPONENT_SWIZZLE_B) &&
+           (view->swizzle.a == VK_COMPONENT_SWIZZLE_IDENTITY || view->swizzle.a == VK_COMPONENT_SWIZZLE_A);
+}
+
 static void FakeRecordAttachments(FakeObject *object, Uint32 count, const VkImageView *views)
 {
     Uint32 i;
@@ -188,8 +197,11 @@ static void FakeRecordAttachments(FakeObject *object, Uint32 count, const VkImag
     object->num_attachments = count;
     if (views) {
         for (i = 0; i < count && i < SDL_arraysize(object->attachments); ++i) {
+            const FakeObject *view = FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(views[i]));
+            if (view && !FakeHasIdentitySwizzle(view)) {
+                FakeError("the view of a framebuffer attachment has a swizzle");
+            }
             object->attachments[i] = views[i];
-            FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(views[i]));
         }
     }
 }
@@ -626,6 +638,9 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceQueueFamilyProperties(
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice device, VkFormat format, VkImageType type, VkImageTiling tiling, VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties *properties)
 {
     SDL_zerop(properties);
+    if (format >= VK_FORMAT_D16_UNORM && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        return VK_ERROR_FORMAT_NOT_SUPPORTED; /* depth and compressed formats */
+    }
     return VK_SUCCESS;
 }
 

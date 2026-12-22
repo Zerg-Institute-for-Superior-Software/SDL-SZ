@@ -12080,6 +12080,12 @@ static bool VULKAN_SupportsTextureFormat(
     VkImageFormatProperties properties;
     VkResult vulkanResult;
 
+    // These are emulated with a swizzle, which doesn't apply when writing to an attachment
+    if ((usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) &&
+        (format == SDL_GPU_TEXTUREFORMAT_A8_UNORM || format == SDL_GPU_TEXTUREFORMAT_B4G4R4A4_UNORM)) {
+        return false;
+    }
+
     if (usage & SDL_GPU_TEXTUREUSAGE_SAMPLER) {
         vulkanUsage |= VK_IMAGE_USAGE_SAMPLED_BIT;
     }

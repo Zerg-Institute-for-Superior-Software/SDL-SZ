@@ -523,12 +523,47 @@ static void resolve_another_color_target(void)
     SDL_Quit();
 }
 
+/* SDL emulates some formats by reordering the channels when they are sampled. Vulkan can't do that
+   for a color target, so such a format must not be reported as one. */
+static void formats_reported_as_color_targets(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUColorTargetInfo target;
+    int format;
+
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_A8_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER));
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_B4G4R4A4_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER));
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_B5G5R5A1_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));
+
+    for (format = SDL_GPU_TEXTUREFORMAT_INVALID + 1; format <= SDL_GPU_TEXTUREFORMAT_ASTC_12x12_FLOAT; ++format) {
+        const int errors = fake.num_errors;
+
+        if (!SDL_GPUTextureSupportsFormat(device, (SDL_GPUTextureFormat)format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+            continue;
+        }
+        SDL_zero(target);
+        target.texture = CreateTexture(device, (SDL_GPUTextureFormat)format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        REQUIRE(target.texture != NULL);
+        RenderToTargets(device, &target, 1);
+        if (fake.num_errors != errors) {
+            printf("SDL_GPUTextureFormat %d can't be a color target\n", format);
+            CHECK_INT(fake.num_errors, errors);
+        }
+        SDL_ReleaseGPUTexture(device, target.texture);
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
     { "draw_with_all_bindings", draw_with_all_bindings },
     { "unused_resolve_texture", unused_resolve_texture },
     { "resolve_another_color_target", resolve_another_color_target },
+    { "formats_reported_as_color_targets", formats_reported_as_color_targets },
     { NULL, NULL }
 };
 
