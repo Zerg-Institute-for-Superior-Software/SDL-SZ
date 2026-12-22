@@ -166,10 +166,56 @@ static void close_suspended_source(void)
     CloseSuspendedDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
 }
 
+static bool DefaultDeviceIs(SDL_AudioDeviceID default_devid, const char *description)
+{
+    const char *name = SDL_GetAudioDeviceName(default_devid);
+    return name && SDL_strcmp(name, description) == 0;
+}
+
+/* Opens the default playback device and checks that this connects a stream to the server. */
+static void OpenDefaultDevice(void)
+{
+    const int num_streams = FakePulse_GetNumStreams();
+
+    REQUIRE(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL) != 0);
+    CHECK_INT(FakePulse_GetNumStreams(), num_streams + 1);
+}
+
+static void replugged_device_becomes_default(void)
+{
+    SetupServer();
+    AddFakeDevice(fakepulse.sinks, "sink.usb", "Headset", 1);
+    InitAudio();
+
+    /* The app keeps the device open, so SDL can't forget about it when it is unplugged. */
+    REQUIRE(SDL_OpenAudioDevice(FindDevice(false, "Headset"), NULL) != 0);
+    FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_REMOVE, 1);
+    WAIT_FOR(!FindDevice(false, "Headset"));
+    REQUIRE(!FindDevice(false, "Headset"));
+
+    FakePulse_Lock();
+    fakepulse.sinks[1].index = 2;
+    FakePulse_Unlock();
+    FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW, 2);
+    WAIT_FOR(FindDevice(false, "Headset"));
+    REQUIRE(FindDevice(false, "Headset"));
+
+    FakePulse_Lock();
+    fakepulse.default_sink = "sink.usb";
+    FakePulse_Unlock();
+    FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SERVER | PA_SUBSCRIPTION_EVENT_CHANGE, 0);
+    WAIT_FOR(DefaultDeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "Headset"));
+    REQUIRE(DefaultDeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "Headset"));
+    OpenDefaultDevice();
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "remove_source_with_index_of_sink", remove_source_with_index_of_sink },
     { "close_suspended_sink", close_suspended_sink },
     { "close_suspended_source", close_suspended_source },
+    { "replugged_device_becomes_default", replugged_device_becomes_default },
     { NULL, NULL }
 };
 

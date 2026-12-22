@@ -49,4 +49,7 @@ extern void FakePulse_SendEvent(pa_subscription_event_type_t type, uint32_t inde
 /* The number of threads that wait for a signal of the main loop and won't return before they get one */
 extern int FakePulse_GetNumWaitingThreads(void);
 
+/* The number of streams that the client has connected to a sink or source */
+extern int FakePulse_GetNumStreams(void);
+
 #endif /* fakepulse_h_ */

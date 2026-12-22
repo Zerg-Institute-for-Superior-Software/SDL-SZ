@@ -248,6 +248,19 @@ int FakePulse_GetNumWaitingThreads(void)
     return result;
 }
 
+int FakePulse_GetNumStreams(void)
+{
+    int result = 0;
+    const pa_stream *s;
+
+    pa_threaded_mainloop_lock(&mainloop);
+    for (s = streams; s; s = s->next) {
+        result++;
+    }
+    pa_threaded_mainloop_unlock(&mainloop);
+    return result;
+}
+
 /* The client library */
 
 const char *pa_get_library_version(void)

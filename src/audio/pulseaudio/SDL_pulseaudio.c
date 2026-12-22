@@ -945,6 +945,9 @@ static bool FindAudioDeviceByPath(void *userdata, SDL_AudioDevice *device)
 {
     const char *path = (const char *) userdata;
     const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // this was unplugged, but it's still open. If it was plugged in again, there's a new device with the same path.
+    }
     return (SDL_strcmp(handle->device_path, path) == 0);
 }
 

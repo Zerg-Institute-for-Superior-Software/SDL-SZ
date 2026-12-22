@@ -10,4 +10,5 @@ add_sdl_regression_test(pulseaudio
         remove_source_with_index_of_sink
         close_suspended_sink
         close_suspended_source
+        replugged_device_becomes_default
 )
