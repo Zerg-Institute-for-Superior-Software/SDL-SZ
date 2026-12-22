@@ -2253,6 +2253,65 @@ static int SDLCALL surface_testBlitMultiple(void *arg)
 }
 
 /**
+ *  Helpers for pixels with 8 bits or less in rows of an indexed format
+ */
+static Uint8 GetIndexedPixel(const Uint8 *row, SDL_PixelFormat format, int x)
+{
+    const int bits = SDL_BITSPERPIXEL(format);
+    const int offset = (x * bits) % 8;
+    const int shift = (SDL_PIXELORDER(format) == SDL_BITMAPORDER_4321) ? offset : (8 - bits - offset);
+
+    return (Uint8)((row[x * bits / 8] >> shift) & ((1 << bits) - 1));
+}
+
+static const SDL_PixelFormat bitmapFormats[] = {
+    SDL_PIXELFORMAT_INDEX1LSB, SDL_PIXELFORMAT_INDEX1MSB,
+    SDL_PIXELFORMAT_INDEX2LSB, SDL_PIXELFORMAT_INDEX2MSB,
+    SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB
+};
+
+/**
+ *  Tests copying pixels with less than 8 bits to a buffer with another pitch
+ */
+static int SDLCALL surface_testConvertPixelsBitmap(void *arg)
+{
+    const int src_pitch = 5, dst_pitch = 7, height = 3;
+    Uint8 src[5 * 3], dst[7 * 3];
+    int i, j, width, x, y;
+
+    for (i = 0; i < SDL_arraysize(src); ++i) {
+        src[i] = (Uint8)(0x1B + 0x35 * i);
+    }
+
+    for (i = 0; i < SDL_arraysize(bitmapFormats); ++i) {
+        const SDL_PixelFormat format = bitmapFormats[i];
+        const int dst_pixels = dst_pitch * 8 / SDL_BITSPERPIXEL(format);
+
+        for (width = 1; width <= 10; ++width) {
+            /* Everything outside of the block has to stay the same */
+            for (j = 0; j < 2; ++j) {
+                const Uint8 background = (j == 0) ? 0x00 : 0xFF;
+                int wrong = 0;
+
+                SDL_memset(dst, background, sizeof(dst));
+                CHECK_FUNC(SDL_ConvertPixels, (width, height, format, src, src_pitch, format, dst, dst_pitch));
+                for (y = 0; y < height; ++y) {
+                    for (x = 0; x < dst_pixels; ++x) {
+                        const Uint8 expected = GetIndexedPixel((x < width) ? &src[y * src_pitch] : &background, format, (x < width) ? x : 0);
+                        if (GetIndexedPixel(&dst[y * dst_pitch], format, x) != expected) {
+                            ++wrong;
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0, "Copy %d %s pixels on 0x%.2x, wrong pixels, expected: 0, got: %d", width, SDL_GetPixelFormatName(format), background, wrong);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests operations on surfaces with NULL pixels
  */
 static int SDLCALL surface_testSurfaceNULLPixels(void *arg)
@@ -8192,6 +8251,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadFailure = {
     surface_testLoadFailure, "surface_testLoadFailure", "Tests sprite loading. A failure case.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertPixelsBitmap = {
+    surface_testConvertPixelsBitmap, "surface_testConvertPixelsBitmap", "Tests copying pixels with less than 8 bits.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestNULLPixels = {
     surface_testSurfaceNULLPixels, "surface_testSurfaceNULLPixels", "Tests surface operations with NULL pixels.", TEST_ENABLED
 };
@@ -8457,6 +8520,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlit9Grid,
     &surfaceTestBlitMultiple,
     &surfaceTestLoadFailure,
+    &surfaceTestConvertPixelsBitmap,
     &surfaceTestNULLPixels,
     &surfaceTestBlitTiledNULLPixels,
     &surfaceTestRLEPixels,

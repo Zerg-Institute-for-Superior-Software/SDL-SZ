@@ -134,6 +134,43 @@ bool SDL_CalculateSurfaceSize(SDL_PixelFormat format, int width, int height, siz
     return true;
 }
 
+// Returns the bits in the last byte of a row that don't belong to its pixels
+static Uint8 SDL_GetUnusedRowBits(SDL_PixelFormat format, int width)
+{
+    if (SDL_BITSPERPIXEL(format) < 8) {
+        const int used = ((width % 8) * SDL_BITSPERPIXEL(format)) % 8;
+        if (used) {
+            return (SDL_PIXELORDER(format) == SDL_BITMAPORDER_4321) ? (Uint8)(0xFF << used) : (Uint8)(0xFF >> used);
+        }
+    }
+    return 0;
+}
+
+static bool SDL_CopyPixels(int width, int height, SDL_PixelFormat format, const void *src, int src_pitch, void *dst, int dst_pitch)
+{
+    const Uint8 unused_bits = SDL_GetUnusedRowBits(format, width);
+    const Uint8 *src_row = (const Uint8 *)src;
+    Uint8 *dst_row = (Uint8 *)dst;
+    size_t length;
+
+    if (!SDL_CalculateSurfaceSize(format, width, height, NULL, &length, true /* minimal pitch */)) {
+        return false;
+    }
+
+    for (int y = 0; y < height; ++y) {
+        if (unused_bits) {
+            const Uint8 last = (Uint8)((src_row[length - 1] & ~unused_bits) | (dst_row[length - 1] & unused_bits));
+            SDL_memcpy(dst_row, src_row, length - 1);
+            dst_row[length - 1] = last;
+        } else {
+            SDL_memcpy(dst_row, src_row, length);
+        }
+        src_row += src_pitch;
+        dst_row += dst_pitch;
+    }
+    return true;
+}
+
 static bool SDL_InitializeSurface(SDL_Surface *surface, int width, int height, SDL_PixelFormat format, SDL_Colorspace colorspace, SDL_PropertiesID props, void *pixels, int pitch, bool onstack)
 {
     SDL_zerop(surface);
@@ -1875,7 +1912,7 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
 {
     bool isstack;
     Uint8 *a, *b, *tmp;
-    Uint8 unused_bits = 0;
+    Uint8 unused_bits;
     size_t length;
     int i;
 
@@ -1895,12 +1932,7 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
     if (!SDL_CalculateSurfaceSize(surface->format, surface->w, surface->h, NULL, &length, true)) {
         return false;
     }
-    if (SDL_BITSPERPIXEL(surface->format) < 8) {
-        const int used = ((surface->w % 8) * SDL_BITSPERPIXEL(surface->format)) % 8;
-        if (used) {
-            unused_bits = (SDL_PIXELORDER(surface->format) == SDL_BITMAPORDER_4321) ? (Uint8)(0xFF << used) : (Uint8)(0xFF >> used);
-        }
-    }
+    unused_bits = SDL_GetUnusedRowBits(surface->format, surface->w);
 
     a = (Uint8 *)surface->pixels;
     b = a + (size_t)(surface->h - 1) * surface->pitch;
@@ -2680,16 +2712,9 @@ SDL_Surface *SDL_DuplicatePixels(int width, int height, SDL_PixelFormat format, 
     }
     SDL_SetSurfaceColorspace(surface, colorspace);
 
-    if (surface->pixels) {
-        int length = width * SDL_BYTESPERPIXEL(format);
-        Uint8 *src = (Uint8 *)pixels;
-        Uint8 *dst = (Uint8 *)surface->pixels;
-        int rows = height;
-        while (rows--) {
-            SDL_memcpy(dst, src, length);
-            dst += surface->pitch;
-            src += pitch;
-        }
+    if (surface->pixels && !SDL_CopyPixels(width, height, format, pixels, pitch, surface->pixels, surface->pitch)) {
+        SDL_DestroySurface(surface);
+        return NULL;
     }
     return surface;
 }
@@ -2747,14 +2772,7 @@ bool SDL_ConvertPixelsAndColorspace(int width, int height,
         if (src_pitch == dst_pitch) {
             SDL_memcpy(dst, src, height * src_pitch);
         } else {
-            int i;
-            const int bpp = SDL_BYTESPERPIXEL(src_format);
-            width *= bpp;
-            for (i = height; i--;) {
-                SDL_memcpy(dst, src, width);
-                src = (const Uint8 *)src + src_pitch;
-                dst = (Uint8 *)dst + dst_pitch;
-            }
+            return SDL_CopyPixels(width, height, src_format, src, src_pitch, dst, dst_pitch);
         }
         return true;
     }
