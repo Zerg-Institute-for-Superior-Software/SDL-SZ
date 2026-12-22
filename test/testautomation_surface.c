@@ -10273,6 +10273,45 @@ static int SDLCALL surface_test16BitTo32Bit(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests 16-bit to 32-bit conversion of narrow surfaces, which have pixels that remain after the vectorized part
+ */
+static int SDLCALL surface_test16BitTo32BitNarrow(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_ABGR8888,
+        SDL_PIXELFORMAT_RGBA8888,
+        SDL_PIXELFORMAT_BGRA8888
+    };
+    static const Uint16 pixels[] = {
+        0xFFFF, 0x8000, 0x07E0, 0x001F, 0xF81F, 0x0000, 0xF800, 0x1234,
+        0xABCD, 0x0010, 0x8410, 0x7BEF, 0x0400, 0xFFFF, 0x4321
+    };
+    int i, w, x;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(formats[i]);
+
+        for (w = 1; w <= SDL_arraysize(pixels); ++w) {
+            Uint32 converted[SDL_arraysize(pixels) + 1];
+
+            SDL_memset(converted, 0x55, sizeof(converted));
+            CHECK_FUNC(SDL_ConvertPixels, (w, 1, SDL_PIXELFORMAT_RGB565, pixels, sizeof(pixels), formats[i], converted, sizeof(converted)));
+            for (x = 0; x < SDL_arraysize(converted); ++x) {
+                const Uint32 expected = (x < w) ? Calculate565toARGB(pixels[x], fmt) : 0x55555555;
+                if (converted[x] != expected) {
+                    SDLTest_AssertCheck(false, "Convert %d pixels from SDL_PIXELFORMAT_RGB565 to %s, pixel %d, expected: 0x%08" SDL_PRIx32 ", got: 0x%08" SDL_PRIx32,
+                                        w, SDL_GetPixelFormatName(formats[i]), x, expected, converted[x]);
+                }
+            }
+        }
+        SDLTest_AssertPass("Converted up to %d pixels from SDL_PIXELFORMAT_RGB565 to %s", (int)SDL_arraysize(pixels), SDL_GetPixelFormatName(formats[i]));
+    }
+
+    return TEST_COMPLETED;
+}
+
 
 /* ================= Test References ================== */
 
@@ -10797,6 +10836,10 @@ static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTest16BitTo32BitNarrow = {
+    surface_test16BitTo32BitNarrow, "surface_test16BitTo32BitNarrow", "Test conversion from 16-bit to 32-bit pixels for narrow surfaces.", TEST_ENABLED
+};
+
 /* Sequence of Surface test cases */
 static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestInvalidFormat,
@@ -10929,6 +10972,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertYUVNoPixels,
     &surfaceTestScaleNULLPixelsSettings,
     &surfaceTest16BitTo32Bit,
+    &surfaceTest16BitTo32BitNarrow,
     NULL
 };
 

@@ -1163,7 +1163,7 @@ static void SDL_TARGETING("sse4.1") Blit_RGB565_32_SSE41(SDL_BlitInfo *info)
     const Uint16 *src;
     Uint32 *dst;
     int srcskip, dstskip;
-    Uint8 r, g, b;
+    Uint32 r, g, b;
 
     // Set up some basic variables
     width = info->dst_w;
