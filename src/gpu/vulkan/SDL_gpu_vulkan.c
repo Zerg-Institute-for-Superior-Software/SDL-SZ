@@ -967,6 +967,7 @@ typedef struct VulkanCommandBuffer
     Uint32 presentDataCapacity;
 
     VkSemaphore *waitSemaphores;
+    VkPipelineStageFlags *waitStages; // One for each wait semaphore
     Uint32 waitSemaphoreCount;
     Uint32 waitSemaphoreCapacity;
 
@@ -3361,6 +3362,7 @@ static void VULKAN_INTERNAL_DestroyCommandBuffer(
 {
     SDL_free(commandBuffer->presentDatas);
     SDL_free(commandBuffer->waitSemaphores);
+    SDL_free(commandBuffer->waitStages);
     SDL_free(commandBuffer->signalSemaphores);
     SDL_free(commandBuffer->usedBuffers);
     SDL_free(commandBuffer->buffersUsedInPendingTransfers);
@@ -10692,6 +10694,8 @@ static bool VULKAN_INTERNAL_AllocateCommandBuffer(
     commandBuffer->waitSemaphoreCount = 0;
     commandBuffer->waitSemaphores = SDL_malloc(
         commandBuffer->waitSemaphoreCapacity * sizeof(VkSemaphore));
+    commandBuffer->waitStages = SDL_malloc(
+        commandBuffer->waitSemaphoreCapacity * sizeof(VkPipelineStageFlags));
 
     commandBuffer->signalSemaphoreCapacity = 1;
     commandBuffer->signalSemaphoreCount = 0;
@@ -10778,6 +10782,7 @@ static bool VULKAN_INTERNAL_AllocateCommandBuffer(
 
     if (!commandBuffer->presentDatas ||
         !commandBuffer->waitSemaphores ||
+        !commandBuffer->waitStages ||
         !commandBuffer->signalSemaphores ||
         !commandBuffer->usedBuffers ||
         !commandBuffer->buffersUsedInPendingTransfers ||
@@ -11627,10 +11632,15 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
         vulkanCommandBuffer->waitSemaphores = SDL_realloc(
             vulkanCommandBuffer->waitSemaphores,
             vulkanCommandBuffer->waitSemaphoreCapacity * sizeof(VkSemaphore));
+        vulkanCommandBuffer->waitStages = SDL_realloc(
+            vulkanCommandBuffer->waitStages,
+            vulkanCommandBuffer->waitSemaphoreCapacity * sizeof(VkPipelineStageFlags));
     }
 
     vulkanCommandBuffer->waitSemaphores[vulkanCommandBuffer->waitSemaphoreCount] =
         windowData->imageAvailableSemaphore[windowData->frameCounter];
+    vulkanCommandBuffer->waitStages[vulkanCommandBuffer->waitSemaphoreCount] =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     vulkanCommandBuffer->waitSemaphoreCount += 1;
 
     if (vulkanCommandBuffer->signalSemaphoreCount == vulkanCommandBuffer->signalSemaphoreCapacity) {
@@ -12143,7 +12153,6 @@ static bool VULKAN_INTERNAL_Submit(
     VkPresentInfoKHR presentInfo;
     VulkanPresentData *presentData;
     VkResult vulkanResult, presentResult = VK_SUCCESS;
-    VkPipelineStageFlags waitStages[MAX_PRESENT_COUNT];
     Uint32 swapchainImageIndex;
     VulkanTextureSubresource *swapchainTextureSubresource;
     VulkanMemorySubAllocator *allocator;
@@ -12152,11 +12161,6 @@ static bool VULKAN_INTERNAL_Submit(
         renderer->claimedWindowCount == 0;
 
     SDL_LockMutex(renderer->submitLock);
-
-    // FIXME: Can this just be permanent?
-    for (Uint32 i = 0; i < MAX_PRESENT_COUNT; i += 1) {
-        waitStages[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    }
 
     for (Uint32 j = 0; j < vulkanCommandBuffer->presentDataCount; j += 1) {
         swapchainImageIndex = vulkanCommandBuffer->presentDatas[j].swapchainImageIndex;
@@ -12204,7 +12208,7 @@ static bool VULKAN_INTERNAL_Submit(
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &vulkanCommandBuffer->commandBuffer;
 
-    submitInfo.pWaitDstStageMask = waitStages;
+    submitInfo.pWaitDstStageMask = vulkanCommandBuffer->waitStages;
     submitInfo.pWaitSemaphores = vulkanCommandBuffer->waitSemaphores;
     submitInfo.waitSemaphoreCount = vulkanCommandBuffer->waitSemaphoreCount;
     submitInfo.pSignalSemaphores = vulkanCommandBuffer->signalSemaphores;

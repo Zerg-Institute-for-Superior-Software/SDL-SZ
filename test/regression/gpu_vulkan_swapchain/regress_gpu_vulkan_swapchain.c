@@ -580,6 +580,44 @@ static void window_claimed_twice(void)
     SDL_Quit();
 }
 
+/* There is no limit for the number of windows that a command buffer can present to */
+static void present_to_many_windows(void)
+{
+    static const int counts[] = { 1, 16, 17, 40 };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *texture;
+    SDL_Window *windows[40];
+    int i, j, frame;
+
+    for (i = 0; i < SDL_arraysize(windows); ++i) {
+        windows[i] = CreateClaimedWindow(device);
+    }
+    for (i = 0; i < SDL_arraysize(counts); ++i) {
+        for (frame = 0; frame < 3; ++frame) {
+            fake_queue.num_presents = 0;
+            command_buffer = SDL_AcquireGPUCommandBuffer(device);
+            REQUIRE(command_buffer != NULL);
+            for (j = 0; j < counts[i]; ++j) {
+                texture = NULL;
+                CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, windows[j], &texture, NULL, NULL));
+                CHECK(texture != NULL);
+            }
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+            CHECK_INT(fake_queue.num_presents, counts[i]);
+            CHECK_INT(fake.num_errors, 0);
+        }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    for (i = 0; i < SDL_arraysize(windows); ++i) {
+        SDL_DestroyWindow(windows[i]);
+    }
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -590,6 +628,7 @@ static const RegressionCase cases[] = {
     { "lost_surface", lost_surface },
     { "window_without_surface", window_without_surface },
     { "window_claimed_twice", window_claimed_twice },
+    { "present_to_many_windows", present_to_many_windows },
     { NULL, NULL }
 };
 
