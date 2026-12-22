@@ -4556,6 +4556,71 @@ static int SDLCALL surface_testFillRLE(void *arg)
 }
 
 /**
+ * Tests blitting surfaces with 10 bits per channel, a colorkey and an alpha mod with and without RLE
+ */
+static int SDLCALL surface_testRLEAlphaMod10Bit(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_XBGR2101010
+    };
+    const Uint8 alphas[] = { 255, 128, 100, 0 };
+    const Uint32 key = 0x3FF003FF;
+    const Uint32 image[4] = { 0x3FFFFFFF, 0x3FF003FF, 0x00000000, 0x20080200 };
+    const Uint32 background = 0x10040100;
+    const SDL_Rect full = { 0, 0, 4, 1 };
+    const SDL_Rect clipped = { 1, 0, 3, 1 };
+    /* The blitters may use only 8 bits of each channel */
+    const int tolerance = 8;
+    int i, j, k, x, shift;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *dst = SDL_CreateSurface(4, 1, formats[i]);
+        SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(formats[i]));
+        if (!dst) {
+            return TEST_ABORTED;
+        }
+
+        for (j = 0; j < SDL_arraysize(alphas); ++j) {
+            /* Without RLE, with RLE, and with RLE for only a part of the surface */
+            for (k = 0; k < 3; ++k) {
+                const SDL_Rect *rect = (k == 2) ? &clipped : &full;
+                SDL_Surface *src = SDL_CreateSurface(4, 1, formats[i]);
+                SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(formats[i]));
+                if (!src) {
+                    SDL_DestroySurface(dst);
+                    return TEST_ABORTED;
+                }
+                SDL_memcpy(src->pixels, image, sizeof(image));
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, key));
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, alphas[j]));
+                CHECK_FUNC(SDL_SetSurfaceRLE, (src, (k > 0)));
+
+                for (x = 0; x < 4; ++x) {
+                    ((Uint32 *)dst->pixels)[x] = background;
+                }
+                CHECK_FUNC(SDL_BlitSurface, (src, rect, dst, rect));
+
+                for (x = 0; x < 4; ++x) {
+                    const Uint32 actual = ((Uint32 *)dst->pixels)[x];
+                    const int alpha = (x < rect->x || image[x] == key) ? 0 : alphas[j];
+                    for (shift = 0; shift < 30; shift += 10) {
+                        const int expected = (int)(((image[x] >> shift) & 0x3FF) * alpha + ((background >> shift) & 0x3FF) * (255 - alpha)) / 255;
+                        const int channel = (int)((actual >> shift) & 0x3FF);
+                        SDLTest_AssertCheck(SDL_abs(channel - expected) <= tolerance, "%s pixel %d, bits %d to %d, alpha mod %d, RLE %s%s, expected: %d, got: %d",
+                                            SDL_GetPixelFormatName(formats[i]), x, shift, shift + 9, alphas[j], (k > 0) ? "enabled" : "disabled", (k == 2) ? ", clipped" : "", expected, channel);
+                    }
+                }
+                SDL_DestroySurface(src);
+            }
+        }
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -5319,6 +5384,10 @@ static const SDLTest_TestCaseReference surfaceTestFillRLE = {
     surface_testFillRLE, "surface_testFillRLE", "Test filling RLE encoded surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEAlphaMod10Bit = {
+    surface_testRLEAlphaMod10Bit, "surface_testRLEAlphaMod10Bit", "Test blitting 10-bit surfaces with a colorkey, an alpha mod and RLE.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -5406,6 +5475,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFlipYUV,
     &surfaceTestFlipRLE,
     &surfaceTestFillRLE,
+    &surfaceTestRLEAlphaMod10Bit,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,
