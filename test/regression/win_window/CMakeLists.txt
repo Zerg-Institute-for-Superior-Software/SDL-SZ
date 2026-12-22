@@ -1,0 +1,11 @@
+if(WIN32)
+    add_sdl_regression_test(win_window
+        SOURCES regress_win_window.c
+        CASES
+            nolegacy_hint_after_quit
+    )
+    if(NOT MSVC)
+        # SDL_egl_c.h repeats typedefs of the EGL headers
+        target_compile_options(regress_win_window PRIVATE -Wno-typedef-redefinition)
+    endif()
+endif()
