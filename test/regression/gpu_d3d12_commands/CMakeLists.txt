@@ -24,4 +24,6 @@ add_sdl_regression_test(gpu_d3d12_commands
         change_swapchain_with_error
         change_frames_in_flight_with_error
         claim_window_without_swapchain_parent
+        memory_after_failed_submission
+        window_after_failed_submission
 )

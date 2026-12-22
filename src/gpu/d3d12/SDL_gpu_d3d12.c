@@ -9225,6 +9225,43 @@ static bool D3D12_INTERNAL_CleanCommandBuffer(
     return true;
 }
 
+// Gives back everything that a command buffer uses if its command list couldn't be closed
+static bool D3D12_INTERNAL_CleanInvalidCommandBuffer(
+    D3D12Renderer *renderer,
+    D3D12CommandBuffer *commandBuffer)
+{
+    ID3D12GraphicsCommandList *commandList;
+    HRESULT res;
+
+    // The swapchain textures won't be presented
+    for (Uint32 i = 0; i < commandBuffer->presentDataCount; i += 1) {
+        D3D12WindowData *windowData = commandBuffer->presentDatas[i].windowData;
+
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+        ID3D12Resource_Release(windowData->textureContainers[commandBuffer->presentDatas[i].swapchainImageIndex].activeTexture->resource);
+#endif
+        windowData->acquiredTextureCount -= 1;
+    }
+    commandBuffer->presentDataCount = 0;
+
+    // The command list can't be reset after an error, so replace it
+    res = ID3D12Device_CreateCommandList(
+        renderer->device,
+        0,
+        D3D12_COMMAND_LIST_TYPE_DIRECT,
+        commandBuffer->commandAllocator,
+        NULL,
+        D3D_GUID(D3D_IID_ID3D12GraphicsCommandList),
+        (void **)&commandList);
+    CHECK_D3D12_ERROR_AND_RETURN("Failed to create ID3D12CommandList", false);
+
+    ID3D12GraphicsCommandList_Close(commandList);
+    ID3D12GraphicsCommandList_Release(commandBuffer->graphicsCommandList);
+    commandBuffer->graphicsCommandList = commandList;
+
+    return D3D12_INTERNAL_CleanCommandBuffer(renderer, commandBuffer, true);
+}
+
 static bool D3D12_INTERNAL_Submit(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUFence **fence)
@@ -9283,6 +9320,7 @@ static bool D3D12_INTERNAL_Submit(
     D3D12_INTERNAL_DrainInfoQueueMessages(renderer);
 #endif
     if (FAILED(res)) {
+        D3D12_INTERNAL_CleanInvalidCommandBuffer(renderer, d3d12CommandBuffer);
         SDL_UnlockMutex(renderer->submitLock);
         CHECK_D3D12_ERROR_AND_RETURN("Failed to close command list!", false);
     }
@@ -9452,10 +9490,13 @@ static bool D3D12_Cancel(
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     D3D12_INTERNAL_DrainInfoQueueMessages(renderer);
 #endif
-    CHECK_D3D12_ERROR_AND_RETURN("Failed to close command list!", false);
 
     SDL_LockMutex(renderer->submitLock);
-    result = D3D12_INTERNAL_CleanCommandBuffer(renderer, d3d12CommandBuffer, true);
+    if (FAILED(res)) {
+        result = D3D12_INTERNAL_CleanInvalidCommandBuffer(renderer, d3d12CommandBuffer);
+    } else {
+        result = D3D12_INTERNAL_CleanCommandBuffer(renderer, d3d12CommandBuffer, true);
+    }
     SDL_UnlockMutex(renderer->submitLock);
 
     return result;

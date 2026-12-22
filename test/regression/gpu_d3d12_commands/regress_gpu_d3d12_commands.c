@@ -141,6 +141,7 @@ typedef struct MemoryBlock
 } MemoryBlock;
 
 static SDL_malloc_func original_malloc;
+static int used_blocks;
 static int double_frees;
 
 static void *SDLCALL CheckedMalloc(size_t size)
@@ -152,6 +153,7 @@ static void *SDLCALL CheckedMalloc(size_t size)
     }
     block->size = size;
     block->used = 1;
+    ++used_blocks;
     return block + 1;
 }
 
@@ -172,6 +174,7 @@ static void SDLCALL CheckedFree(void *memory)
 
         if (block->used) {
             block->used = 0;
+            --used_blocks;
             SDL_memset(memory, 0xDD, block->size);
         } else {
             ++double_frees;
@@ -603,13 +606,11 @@ static void CheckDeviceOnOtherThread(SDL_GPUDevice *device)
     SDL_DestroySemaphore(data.done);
 }
 
-/* D3D12 only reports a bad command when the command buffer is submitted. */
-static void other_thread_after_failed_submission(void)
+/* Copies past the end of a buffer. D3D12 only reports such a mistake when the command buffer is submitted. */
+static void AddBadCommand(SDL_GPUDevice *device, SDL_GPUCommandBuffer *commands)
 {
-    SDL_GPUDevice *device = CreateDevice();
     SDL_GPUBuffer *source = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
     SDL_GPUBuffer *destination = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
-    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
     SDL_GPUBufferLocation from;
     SDL_GPUBufferLocation to;
@@ -620,12 +621,54 @@ static void other_thread_after_failed_submission(void)
     to.offset = 0;
     SDL_CopyGPUBufferToBuffer(pass, &from, &to, 1024 * 1024, false);
     SDL_EndGPUCopyPass(pass);
-    CHECK(!SDL_SubmitGPUCommandBuffer(commands));
-    CheckDeviceOnOtherThread(device);
-
     SDL_ReleaseGPUBuffer(device, source);
     SDL_ReleaseGPUBuffer(device, destination);
+}
+
+static void other_thread_after_failed_submission(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+
+    AddBadCommand(device, commands);
+    CHECK(!SDL_SubmitGPUCommandBuffer(commands));
+    CheckDeviceOnOtherThread(device);
     DestroyDevice(device);
+}
+
+/* A command buffer and everything that it uses can be used again after an error, instead of new ones each time. */
+static void memory_after_failed_submission(void)
+{
+    SDL_GPUDevice *device;
+    int cancel;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    for (cancel = 0; cancel < 2; ++cancel) {
+        int expected_blocks = 0;
+        int i;
+
+        for (i = 0; i < 6; ++i) {
+            SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+
+            AddBadCommand(device, commands);
+            if (cancel) {
+                CHECK(SDL_CancelGPUCommandBuffer(commands));
+            } else {
+                SDL_ClearError();
+                CHECK(!SDL_SubmitGPUCommandBuffer(commands));
+                CHECK(*SDL_GetError() != '\0');
+            }
+            CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+            CHECK(SDL_WaitForGPUIdle(device));
+            if (i == 2) {
+                expected_blocks = used_blocks;
+            }
+        }
+        CHECK_INT(used_blocks, expected_blocks);
+    }
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
 }
 
 static void other_thread_after_failed_wait(void)
@@ -1271,6 +1314,28 @@ static void change_swapchain_with_unfinished_frame(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* The swapchain texture of a command buffer that couldn't be submitted isn't used anymore. */
+static void window_after_failed_submission(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device, 64, 48);
+    SDL_GPUCommandBuffer *commands = DrawFrame(device, window, 64, 48);
+
+    AddBadCommand(device, commands);
+    CHECK(!SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+    REQUIRE(SDL_SetWindowSize(window, 80, 60));
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 80, 60)));
+
+    commands = DrawFrame(device, window, 80, 60);
+    AddBadCommand(device, commands);
+    CHECK(!SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 80, 60)));
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+}
+
 static bool SetVSync(SDL_GPUDevice *device, SDL_Window *window, bool enabled)
 {
     return SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, enabled ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE);
@@ -1380,6 +1445,8 @@ static const RegressionCase cases[] = {
     { "change_swapchain_with_error", change_swapchain_with_error },
     { "change_frames_in_flight_with_error", change_frames_in_flight_with_error },
     { "claim_window_without_swapchain_parent", claim_window_without_swapchain_parent },
+    { "memory_after_failed_submission", memory_after_failed_submission },
+    { "window_after_failed_submission", window_after_failed_submission },
     { NULL, NULL }
 };
 
