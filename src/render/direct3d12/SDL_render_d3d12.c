@@ -25,6 +25,7 @@
 #define SDL_D3D12_NUM_BUFFERS        2
 #define SDL_D3D12_NUM_VERTEX_BUFFERS 256
 #define SDL_D3D12_MAX_NUM_TEXTURES   16384
+#define SDL_D3D12_INVALID_SRV_INDEX  ((SIZE_T)-1)
 #define SDL_D3D12_NUM_UPLOAD_BUFFERS 32
 
 #include "../../core/windows/SDL_windows.h"
@@ -1550,6 +1551,9 @@ static SIZE_T D3D12_GetAvailableSRVIndex(SDL_Renderer *renderer)
 static void D3D12_FreeSRVIndex(SDL_Renderer *renderer, SIZE_T index)
 {
     D3D12_RenderData *rendererData = (D3D12_RenderData *)renderer->internal;
+    if (index == SDL_D3D12_INVALID_SRV_INDEX) {
+        return;
+    }
     rendererData->srvPoolNodes[index].next = rendererData->srvPoolHead;
     rendererData->srvPoolHead = &rendererData->srvPoolNodes[index];
 }
@@ -1719,6 +1723,10 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     }
 
     texture->internal = textureData;
+    textureData->mainSRVIndex = SDL_D3D12_INVALID_SRV_INDEX;
+    textureData->mainSRVIndexU = SDL_D3D12_INVALID_SRV_INDEX;
+    textureData->mainSRVIndexV = SDL_D3D12_INVALID_SRV_INDEX;
+    textureData->mainSRVIndexNV = SDL_D3D12_INVALID_SRV_INDEX;
     textureData->srgb_view = DXGIFormatIsSRGB(textureFormat);
     textureData->mainTextureFormat = textureFormat;
 

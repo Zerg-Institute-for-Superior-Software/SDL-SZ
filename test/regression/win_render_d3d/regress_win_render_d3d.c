@@ -909,6 +909,58 @@ static void d3d11_resize_during_render_target(void)
     CloseRenderer();
 }
 
+/* Creating a texture with this colorspace fails after the renderer has allocated its data */
+#define UNSUPPORTED_COLORSPACE \
+    SDL_DEFINE_COLORSPACE(SDL_COLOR_TYPE_YCBCR, SDL_COLOR_RANGE_LIMITED, SDL_COLOR_PRIMARIES_BT709, \
+                          SDL_TRANSFER_CHARACTERISTICS_BT709, SDL_MATRIX_COEFFICIENTS_YCGCO, SDL_CHROMA_LOCATION_LEFT)
+
+static void FailToCreateTexture(SDL_PixelFormat format)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+
+    REQUIRE(props != 0);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, UNSUPPORTED_COLORSPACE);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+    REQUIRE(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+    SDL_DestroyProperties(props);
+}
+
+/* Checks that every texture still shows its own color */
+static void CheckSolidTextures(SDL_Texture **textures, const Uint32 *colors, int count)
+{
+    SDL_Surface *surface;
+    int i;
+
+    Clear(0, 0, 0);
+    for (i = 0; i < count; ++i) {
+        DrawTextureAt(textures[i], i * 8, 0, 8, 8);
+    }
+    surface = ReadPixels();
+    for (i = 0; i < count; ++i) {
+        CHECK_INT(GetSurfacePixel(surface, i * 8 + 4, 4), colors[i]);
+    }
+    SDL_DestroySurface(surface);
+}
+
+static void d3d12_textures_after_failed_creation(void)
+{
+    static const Uint32 colors[] = { 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF };
+    SDL_Texture *textures[SDL_arraysize(colors)];
+    int i;
+
+    OpenRenderer("direct3d12");
+    textures[0] = CreateSolidTexture(colors[0]);
+    for (i = 1; i < (int)SDL_arraysize(colors); ++i) {
+        FailToCreateTexture((i & 1) ? SDL_PIXELFORMAT_IYUV : SDL_PIXELFORMAT_NV12);
+        textures[i] = CreateSolidTexture(colors[i]);
+    }
+    CheckSolidTextures(textures, colors, SDL_arraysize(colors));
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -930,6 +982,7 @@ int main(int argc, char *argv[])
         { "d3d11_resize_after_device_lost", d3d11_resize_after_device_lost },
         { "d3d11_failed_resize", d3d11_failed_resize },
         { "d3d11_resize_during_render_target", d3d11_resize_during_render_target },
+        { "d3d12_textures_after_failed_creation", d3d12_textures_after_failed_creation },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
