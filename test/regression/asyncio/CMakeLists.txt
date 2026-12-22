@@ -16,6 +16,7 @@ if(HAVE_LIBURING_H)
     add_sdl_regression_test(asyncio/liburing
         SOURCES regress_asyncio_liburing.c
         CASES
+            failed_submit
             flush_close_from_two_threads
             large_transfers
             read_from_ended_thread

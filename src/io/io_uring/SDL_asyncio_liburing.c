@@ -224,6 +224,14 @@ static bool liburing_asyncioqueue_queue_task(void *userdata, SDL_AsyncIOTask *ta
     return (rc < 0) ? liburing_SetError("io_uring_submit", rc) : true;
 }
 
+// If a request can't be submitted, it's still in the ring, and the next submit will start it. Its task won't exist then, so it must not do anything.
+// you must hold sqe_lock when calling this!
+static void liburing_neutralize_sqe(struct io_uring_sqe *sqe)
+{
+    liburing.io_uring_prep_nop(sqe);
+    liburing.io_uring_sqe_set_data(sqe, NULL);
+}
+
 static void liburing_asyncioqueue_cancel_task(void *userdata, SDL_AsyncIOTask *task)
 {
     SDL_AsyncIOTask *cancel_task = (SDL_AsyncIOTask *) SDL_calloc(1, sizeof (*cancel_task));
@@ -450,6 +458,9 @@ static bool liburing_asyncio_read(void *userdata, SDL_AsyncIOTask *task)
         // This makes it use its own worker threads. Writes that have to wait and fsync always do that.
         liburing.io_uring_sqe_set_flags(sqe, IOSQE_ASYNC);
         retval = task->queue->iface.queue_task(task->queue->userdata, task);
+        if (!retval) {
+            liburing_neutralize_sqe(sqe);
+        }
     }
     SDL_UnlockMutex(queuedata->sqe_lock);
     return retval;
@@ -479,6 +490,9 @@ static bool liburing_asyncio_write(void *userdata, SDL_AsyncIOTask *task)
         liburing.io_uring_prep_write(sqe, fd, ptr, size, offset);
         liburing.io_uring_sqe_set_data(sqe, task);
         retval = task->queue->iface.queue_task(task->queue->userdata, task);
+        if (!retval) {
+            liburing_neutralize_sqe(sqe);
+        }
     }
     SDL_UnlockMutex(queuedata->sqe_lock);
     return retval;
@@ -496,8 +510,9 @@ static bool liburing_asyncio_close(void *userdata, SDL_AsyncIOTask *task)
     if (!sqe) {
         retval = SDL_SetError("io_uring: submission queue is full");
     } else {
+        struct io_uring_sqe *flush_sqe = NULL;
         if (task->flush) {
-            struct io_uring_sqe *flush_sqe = sqe;
+            flush_sqe = sqe;
             sqe = liburing.io_uring_get_sqe(&queuedata->ring);  // this will be our actual close task.
             if (!sqe) {
                 liburing.io_uring_prep_nop(flush_sqe);  // we already have the first sqe, just make it a NOP.
@@ -515,6 +530,12 @@ static bool liburing_asyncio_close(void *userdata, SDL_AsyncIOTask *task)
         liburing.io_uring_sqe_set_data(sqe, task);
 
         retval = task->queue->iface.queue_task(task->queue->userdata, task);
+        if (!retval) {
+            liburing_neutralize_sqe(sqe);
+            if (flush_sqe) {
+                liburing_neutralize_sqe(flush_sqe);
+            }
+        }
     }
     SDL_UnlockMutex(queuedata->sqe_lock);
     return retval;

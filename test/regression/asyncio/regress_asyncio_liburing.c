@@ -403,7 +403,94 @@ static void signal_all_threads(void)
     SDL_Quit();
 }
 
+static SDL_fntype_io_uring_submit real_submit;
+static bool fail_submit;
+
+/* The requests stay in the ring if this fails */
+static int SubmitOrFail(struct io_uring *ring)
+{
+    if (fail_submit) {
+        fail_submit = false;
+        return -EAGAIN;
+    }
+    return real_submit(ring);
+}
+
+/* If a function returns false, "the work couldn't start at all", also not later */
+static void failed_submit(void)
+{
+    const char *name = "regress_asyncio_submit.tmp";
+    SDL_AsyncIOQueue *queue = CreateQueue();
+    LibUringAsyncIOQueueData *queuedata = (LibUringAsyncIOQueueData *)queue->userdata;
+    SDL_AsyncIO *file;
+    SDL_AsyncIOOutcome outcome;
+    struct io_uring_cqe *cqe;
+    unsigned head;
+    int num_tasks = 0;
+    char zeros[8];
+    char buffer[8];
+    char unused[8];
+    char *data;
+    size_t size = 0;
+    int i;
+
+    REQUIRE(SDL_SaveFile(name, "12345678", 8));
+    file = SDL_AsyncIOFromFile(name, "r+");
+    REQUIRE(file != NULL);
+    SDL_zeroa(zeros);
+    SDL_zeroa(buffer);
+    SDL_zeroa(unused);
+    real_submit = liburing.io_uring_submit;
+    liburing.io_uring_submit = SubmitOrFail;
+
+    fail_submit = true;
+    CHECK(!SDL_ReadAsyncIO(file, unused, 0, sizeof(unused), queue, &unused));
+    fail_submit = true;
+    CHECK(!SDL_WriteAsyncIO(file, zeros, 4, 4, queue, &zeros));
+    fail_submit = true;
+    CHECK(!SDL_CloseAsyncIO(file, true, queue, &file));
+    fail_submit = true;
+    CHECK(!SDL_CloseAsyncIO(file, false, queue, &file));
+
+    /* This also starts the five requests that are still in the ring. Only the new one may have a task, the others were freed. */
+    CHECK(SDL_ReadAsyncIO(file, buffer, 0, sizeof(buffer), queue, &buffer));
+    for (i = 0; i < 10000 && io_uring_cq_ready(&queuedata->ring) < 6; ++i) {
+        SDL_Delay(1);
+    }
+    io_uring_for_each_cqe(&queuedata->ring, head, cqe) {
+        if (io_uring_cqe_get_data(cqe)) {
+            ++num_tasks;
+        }
+    }
+    CHECK_INT(num_tasks, 1);
+    CHECK(SDL_memcmp(buffer, "12345678", 8) == 0);
+    CHECK(SDL_memcmp(unused, zeros, sizeof(unused)) == 0);
+    data = (char *)SDL_LoadFile(name, &size);
+    CHECK(data && size == 8 && SDL_memcmp(data, "12345678", 8) == 0);
+    SDL_free(data);
+    SDL_RemovePath(name);
+    if (regression_failures) {
+        return;  /* the rest would use the tasks that were freed */
+    }
+
+    WaitForResult(queue, &outcome);
+    CHECK(outcome.userdata == &buffer);
+    CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_READ);
+    CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+
+    /* The failed close can be repeated */
+    CHECK(SDL_CloseAsyncIO(file, true, queue, &file));
+    WaitForResult(queue, &outcome);
+    CHECK(outcome.userdata == &file);
+    CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_CLOSE);
+    CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+    CHECK(!SDL_GetAsyncIOResult(queue, &outcome));
+    SDL_DestroyAsyncIOQueue(queue);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
+    { "failed_submit", failed_submit },
     { "flush_close_from_two_threads", flush_close_from_two_threads },
     { "large_transfers", large_transfers },
     { "read_from_ended_thread", read_from_ended_thread },
