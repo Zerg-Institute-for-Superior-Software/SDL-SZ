@@ -5027,6 +5027,81 @@ static int SDLCALL render_testUVWrappingNegative(void *arg)
 }
 
 /**
+ * Tests that lines and rectangles with a size of one pixel are drawn with blend modes, and that no pixel is blended twice
+ */
+static int SDLCALL render_testBlendSinglePixelLines(void *arg)
+{
+    static const struct
+    {
+        const char *name;
+        int count;
+        SDL_FPoint points[7];
+        int pixels;
+    } tests[] = {
+        { "a line", 2, { { 2, 2 }, { 8, 2 } }, 7 },
+        { "a line without a length", 2, { { 5, 5 }, { 5, 5 } }, 1 },
+        { "three times the same point", 3, { { 5, 5 }, { 5, 5 }, { 5, 5 } }, 1 },
+        { "a repeated first point", 3, { { 2, 2 }, { 2, 2 }, { 8, 2 } }, 7 },
+        { "a repeated last point", 3, { { 2, 2 }, { 2, 6 }, { 2, 6 } }, 5 },
+        { "a closed line with repeated ends", 7, { { 2, 2 }, { 2, 2 }, { 8, 2 }, { 8, 6 }, { 2, 6 }, { 2, 2 }, { 2, 2 } }, 20 },
+        { "a point outside of the target", 2, { { -1, 5 }, { -1, 5 } }, 0 },
+        { "a line that ends in the first column", 2, { { -4, 5 }, { 0, 5 } }, 1 },
+        { "a line that starts in the last column", 2, { { 15, 5 }, { 20, 5 } }, 1 }
+    };
+    static const SDL_BlendMode modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(16, 16, &surface);
+    int i, j, x, y;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        /* The last pass draws a rectangle */
+        for (j = 0; j <= SDL_arraysize(tests); ++j) {
+            const bool is_rect = (j == SDL_arraysize(tests));
+            const char *name = is_rect ? "a rectangle of 1x1 pixels" : tests[j].name;
+            const int expected = is_rect ? 1 : tests[j].pixels;
+            const int color = (modes[i] == SDL_BLENDMODE_NONE) ? 255 : 128;
+            int once = 0;
+            int wrong = 0;
+
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, modes[i]))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 255, 255, 128))
+            if (is_rect) {
+                const SDL_FRect rect = { 5.0f, 5.0f, 1.0f, 1.0f };
+                CHECK_FUNC(SDL_RenderRect, (software, &rect))
+            } else {
+                CHECK_FUNC(SDL_RenderLines, (software, tests[j].points, tests[j].count))
+            }
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+
+            for (y = 0; y < 16; ++y) {
+                for (x = 0; x < 16; ++x) {
+                    Uint8 r = 0, g = 0, b = 0, a = 0;
+                    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &r, &g, &b, &a))
+                    if (SDL_abs(r - color) <= 2) {
+                        ++once;
+                    } else if (r != 0) {
+                        ++wrong;
+                    }
+                }
+            }
+            SDLTest_AssertCheck(once == expected && wrong == 0, "Validate %s with blend mode %" SDL_PRIu32 ", expected: %d pixels drawn once and 0 more often, got: %d and %d",
+                                name, modes[i], expected, once, wrong);
+        }
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -5287,6 +5362,10 @@ static const SDLTest_TestCaseReference renderTestUVWrappingNegative = {
     render_testUVWrappingNegative, "render_testUVWrappingNegative", "Tests geometry UV wrapping with negative texture coordinates", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestBlendSinglePixelLines = {
+    render_testBlendSinglePixelLines, "render_testBlendSinglePixelLines", "Tests blended lines and rectangles with a size of one pixel", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5344,6 +5423,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestBlendLines16BitFormats,
     &renderTestBlendTrianglesLowAlphaFormats,
     &renderTestUVWrappingNegative,
+    &renderTestBlendSinglePixelLines,
     &renderTestSoftware,
     NULL
 };

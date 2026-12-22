@@ -1073,6 +1073,7 @@ bool SDL_BlendLines(SDL_Surface *dst, const SDL_Point *points, int count, SDL_Bl
     int x1, y1;
     int x2, y2;
     bool draw_end;
+    bool single_point = true;
     BlendLineFunc func;
 
     if (!SDL_SurfaceValid(dst)) {
@@ -1090,6 +1091,10 @@ bool SDL_BlendLines(SDL_Surface *dst, const SDL_Point *points, int count, SDL_Bl
         x2 = points[i].x;
         y2 = points[i].y;
 
+        if (x1 != x2 || y1 != y2) {
+            single_point = false;
+        }
+
         // Perform clipping
         // FIXME: We don't actually want to clip, as it may change line slope
         if (!SDL_GetRectAndLineIntersection(&dst->clip_rect, &x1, &y1, &x2, &y2)) {
@@ -1101,7 +1106,8 @@ bool SDL_BlendLines(SDL_Surface *dst, const SDL_Point *points, int count, SDL_Bl
 
         func(dst, x1, y1, x2, y2, blendMode, r, g, b, a, draw_end);
     }
-    if (points[0].x != points[count - 1].x || points[0].y != points[count - 1].y) {
+    // The end of the last line is still missing, unless it's also the start of the first line
+    if (single_point || points[0].x != points[count - 1].x || points[0].y != points[count - 1].y) {
         SDL_BlendPoint(dst, points[count - 1].x, points[count - 1].y,
                        blendMode, r, g, b, a);
     }
