@@ -1966,10 +1966,9 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     SDL_Rect bounds;
     bool result;
     bool has_colorkey;
+    bool set_opaque = false;
     bool palette_ck_transform = false;
-    Uint8 palette_ck_value = 0;
-    Uint8 *palette_saved_alpha = NULL;
-    int palette_saved_alpha_ncolors = 0;
+    SDL_Palette *saved_palette = NULL;
 
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         SDL_InvalidParamError("surface");
@@ -2080,8 +2079,6 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
      * Destination format has alpha.
      * -> set alpha channel to be opaque */
     if (surface->palette && SDL_ISPIXELFORMAT_ALPHA(format)) {
-        bool set_opaque = false;
-
         bool is_opaque, has_alpha_channel;
         SDL_DetectPalette(surface->palette, &is_opaque, &has_alpha_channel);
 
@@ -2090,48 +2087,44 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
                 set_opaque = true;
             }
         }
-
-        // Set opaque and backup palette alpha values
-        if (set_opaque) {
-            int i;
-            palette_saved_alpha_ncolors = surface->palette->ncolors;
-            if (palette_saved_alpha_ncolors > 0) {
-                palette_saved_alpha = SDL_stack_alloc(Uint8, palette_saved_alpha_ncolors);
-                for (i = 0; i < palette_saved_alpha_ncolors; i++) {
-                    palette_saved_alpha[i] = surface->palette->colors[i].a;
-                    surface->palette->colors[i].a = SDL_ALPHA_OPAQUE;
-                }
-            }
-        }
     }
 
     // Transform colorkey to alpha. for cases where source palette has duplicate values, and colorkey is one of them
     if (has_colorkey) {
         if (surface->palette && !palette) {
             palette_ck_transform = true;
-            palette_ck_value = surface->palette->colors[surface->map.info.colorkey].a;
-            surface->palette->colors[surface->map.info.colorkey].a = SDL_ALPHA_TRANSPARENT;
         }
     }
 
-    if (surface->pixels || SDL_MUSTLOCK(surface)) {
+    result = true;
+    if (set_opaque || palette_ck_transform) {
+        // The palette can be shared with surfaces on other threads, so change the alpha values in a copy
+        SDL_Palette *alpha_palette = SDL_CreatePalette(surface->palette->ncolors);
+        if (alpha_palette) {
+            SDL_memcpy(alpha_palette->colors, surface->palette->colors, alpha_palette->ncolors * sizeof(*alpha_palette->colors));
+            if (set_opaque) {
+                for (int i = 0; i < alpha_palette->ncolors; i++) {
+                    alpha_palette->colors[i].a = SDL_ALPHA_OPAQUE;
+                }
+            }
+            if (palette_ck_transform) {
+                alpha_palette->colors[surface->map.info.colorkey].a = SDL_ALPHA_TRANSPARENT;
+            }
+            saved_palette = surface->palette;
+            surface->palette = alpha_palette;
+        } else {
+            result = false;
+        }
+    }
+
+    if (result && (surface->pixels || SDL_MUSTLOCK(surface))) {
         result = SDL_BlitSurfaceUnchecked(surface, rect, convert, &bounds);
-    } else {
-        result = true;
     }
 
-    // Restore colorkey alpha value
-    if (palette_ck_transform) {
-        surface->palette->colors[surface->map.info.colorkey].a = palette_ck_value;
-    }
-
-    // Restore palette alpha values
-    if (palette_saved_alpha) {
-        int i;
-        for (i = 0; i < palette_saved_alpha_ncolors; i++) {
-            surface->palette->colors[i].a = palette_saved_alpha[i];
-        }
-        SDL_stack_free(palette_saved_alpha);
+    // Restore the palette
+    if (saved_palette) {
+        SDL_DestroyPalette(surface->palette);
+        surface->palette = saved_palette;
     }
 
     // Clean up the original surface, and update converted surface

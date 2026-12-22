@@ -1384,6 +1384,122 @@ static int SDLCALL surface_testConvertColorkeyOutsidePalette(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Memory functions that check whether a palette has the expected colors */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    const SDL_Palette *palette;
+    const SDL_Color *expected;
+    int num_calls;
+    int num_changed;
+} palette_watch;
+
+static void CheckWatchedPalette(void)
+{
+    const SDL_Palette *palette = palette_watch.palette;
+
+    ++palette_watch.num_calls;
+    if (SDL_memcmp(palette->colors, palette_watch.expected, palette->ncolors * sizeof(*palette->colors)) != 0) {
+        ++palette_watch.num_changed;
+    }
+}
+
+static void *SDLCALL PaletteWatchMalloc(size_t size)
+{
+    CheckWatchedPalette();
+    return palette_watch.malloc_func(size);
+}
+
+static void *SDLCALL PaletteWatchCalloc(size_t nmemb, size_t size)
+{
+    CheckWatchedPalette();
+    return palette_watch.calloc_func(nmemb, size);
+}
+
+static void *SDLCALL PaletteWatchRealloc(void *mem, size_t size)
+{
+    CheckWatchedPalette();
+    return palette_watch.realloc_func(mem, size);
+}
+
+static void SDLCALL PaletteWatchFree(void *mem)
+{
+    CheckWatchedPalette();
+    palette_watch.free_func(mem);
+}
+
+/**
+ *  Tests that converting a surface doesn't change its palette, not even temporarily.
+ *
+ *  The palette can be shared with a surface that is used on another thread, which could see the
+ *  change at any time. This thread can only look at it when the conversion allocates memory.
+ */
+static int SDLCALL surface_testConvertKeepsPalette(void *arg)
+{
+    const struct {
+        const char *name;
+        SDL_Color colors[2];
+        bool colorkey;      /* The colorkey is 1 */
+        Uint8 expected[2];  /* The alpha of the converted colors */
+    } tests[] = {
+        { "palette without alpha", { { 0x11, 0x22, 0x33, 0x00 }, { 0x44, 0x55, 0x66, 0x00 } }, false, { 0xff, 0xff } },
+        { "palette without alpha, with colorkey", { { 0x11, 0x22, 0x33, 0x00 }, { 0x44, 0x55, 0x66, 0x00 } }, true, { 0xff, 0x00 } },
+        { "opaque palette with colorkey", { { 0x11, 0x22, 0x33, 0xff }, { 0x44, 0x55, 0x66, 0xff } }, true, { 0xff, 0x00 } },
+        { "palette with alpha", { { 0x11, 0x22, 0x33, 0x80 }, { 0x44, 0x55, 0x66, 0xff } }, false, { 0x80, 0xff } },
+    };
+    SDL_Surface *src, *dst;
+    SDL_Palette *palette;
+    Uint8 r, g, b, a;
+    int i, x;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        src = SDL_CreateSurface(2, 1, SDL_PIXELFORMAT_INDEX8);
+        SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface()");
+        palette = SDL_CreatePalette(2);
+        SDLTest_AssertCheck(palette != NULL, "SDL_CreatePalette()");
+        if (!src || !palette) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, tests[i].colors, 0, 2));
+        CHECK_FUNC(SDL_SetSurfacePalette, (src, palette));
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (src, tests[i].colorkey, 1));
+        ((Uint8 *)src->pixels)[0] = 0;
+        ((Uint8 *)src->pixels)[1] = 1;
+
+        palette_watch.palette = palette;
+        palette_watch.expected = tests[i].colors;
+        palette_watch.num_calls = 0;
+        palette_watch.num_changed = 0;
+        SDL_GetMemoryFunctions(&palette_watch.malloc_func, &palette_watch.calloc_func, &palette_watch.realloc_func, &palette_watch.free_func);
+        SDL_SetMemoryFunctions(PaletteWatchMalloc, PaletteWatchCalloc, PaletteWatchRealloc, PaletteWatchFree);
+        dst = SDL_ConvertSurface(src, SDL_PIXELFORMAT_ARGB8888);
+        SDL_SetMemoryFunctions(palette_watch.malloc_func, palette_watch.calloc_func, palette_watch.realloc_func, palette_watch.free_func);
+
+        SDLTest_AssertCheck(palette_watch.num_calls > 0, "The conversion should allocate memory");
+        SDLTest_AssertCheck(palette_watch.num_changed == 0, "Convert a surface with a %s, the palette should not change during the conversion", tests[i].name);
+        SDLTest_AssertCheck(SDL_memcmp(palette->colors, tests[i].colors, sizeof(tests[i].colors)) == 0, "The palette should be the same after the conversion");
+        SDLTest_AssertCheck(SDL_GetSurfacePalette(src) == palette, "The surface should still use the palette");
+
+        SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurface()");
+        if (dst) {
+            for (x = 0; x < dst->w; ++x) {
+                CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, 0, &r, &g, &b, &a));
+                SDLTest_AssertCheck(r == tests[i].colors[x].r && g == tests[i].colors[x].g && b == tests[i].colors[x].b && a == tests[i].expected[x],
+                                    "Pixel %d, expected: 0x%.2x,0x%.2x,0x%.2x,0x%.2x, got: 0x%.2x,0x%.2x,0x%.2x,0x%.2x", x,
+                                    tests[i].colors[x].r, tests[i].colors[x].g, tests[i].colors[x].b, tests[i].expected[x], r, g, b, a);
+            }
+            SDL_DestroySurface(dst);
+        }
+        SDL_DestroySurface(src);
+        SDL_DestroyPalette(palette);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
@@ -4471,6 +4587,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertColorkeyOutsidePalette 
     surface_testConvertColorkeyOutsidePalette, "surface_testConvertColorkeyOutsidePalette", "Tests converting a surface with a colorkey outside of its palette.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertKeepsPalette = {
+    surface_testConvertKeepsPalette, "surface_testConvertKeepsPalette", "Tests that converting a surface doesn't change its palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitTiledEmptySource = {
     surface_testBlitTiledEmptySource, "surface_testBlitTiledEmptySource", "Tests tiled blitting from an empty surface.", TEST_ENABLED
 };
@@ -4646,6 +4766,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestCompleteSurfaceConversion,
     &surfaceTestConvertColorkeyWideFormat,
     &surfaceTestConvertColorkeyOutsidePalette,
+    &surfaceTestConvertKeepsPalette,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
