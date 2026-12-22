@@ -8,6 +8,7 @@ add_sdl_regression_test(x11window
         framebuffer_rects
         framebuffer_rects_shm
         framebuffer_memory_functions
+        workarea_format
 )
 
 # The cases change the input focus and the settings of the X server, so they can't run at the same time

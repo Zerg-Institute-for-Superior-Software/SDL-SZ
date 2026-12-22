@@ -31,6 +31,25 @@ static Atom PeerAtom(const char *name)
     return X11_XInternAtom(peer, name, False);
 }
 
+static SDL_DYNX11FN_XGetWindowProperty real_XGetWindowProperty;
+
+/* Xlib returns an array of long if the items of a property have 32 bits, but shorter items if they have 8 or 16 bits.
+ * Zeros behind such a property make the result the same every time if SDL reads too far. */
+static int PaddedGetWindowProperty(Display *display, Window w, Atom property, long offset, long length, Bool del, Atom req_type,
+                                   Atom *type, int *format, unsigned long *count, unsigned long *bytes_left, unsigned char **data)
+{
+    const int result = real_XGetWindowProperty(display, w, property, offset, length, del, req_type, type, format, count, bytes_left, data);
+
+    if (result == Success && *data && (*format == 8 || *format == 16)) {
+        unsigned char *padded = (unsigned char *)calloc(*count + 1, sizeof(long));
+        REQUIRE(padded != NULL);
+        memcpy(padded, *data, *count * (*format / 8));
+        X11_XFree(*data);
+        *data = padded;
+    }
+    return result;
+}
+
 /* Must run first in every test */
 static void StartPeer(void)
 {
@@ -61,6 +80,9 @@ static void StartPeer(void)
             SKIP("the X server is in use by a desktop, run the test on one of its own");
         }
     }
+
+    real_XGetWindowProperty = X11_XGetWindowProperty;
+    X11_XGetWindowProperty = PaddedGetWindowProperty;
 }
 
 static void QuitPeer(void)
@@ -280,10 +302,51 @@ static void framebuffer_memory_functions(void)
 #endif
 }
 
+/* Any client can set the property with the usable area of the desktop, and it can choose the size of the items */
+static void workarea_format(void)
+{
+    static const unsigned char bytes[] = { 10, 20, 100, 50 };
+    static const short shorts[] = { 10, 20, 100, 50 };
+    static const long longs[] = { 10, 20, 100, 50 };
+    SDL_Rect bounds, usable;
+    SDL_DisplayID display;
+
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    display = SDL_GetPrimaryDisplay();
+    REQUIRE(SDL_GetDisplayBounds(display, &bounds));
+
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_WORKAREA"), XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)longs, 4);
+    X11_XSync(peer, False);
+    CHECK(SDL_GetDisplayUsableBounds(display, &usable));
+    CHECK_INT(usable.x, 10);
+    CHECK_INT(usable.y, 20);
+    CHECK_INT(usable.w, 100);
+    CHECK_INT(usable.h, 50);
+
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_WORKAREA"), XA_CARDINAL, 8, PropModeReplace, bytes, 4);
+    X11_XSync(peer, False);
+    CHECK(SDL_GetDisplayUsableBounds(display, &usable));
+    CHECK(SDL_RectsEqual(&usable, &bounds));
+
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_WORKAREA"), XA_CARDINAL, 16, PropModeReplace, (const unsigned char *)shorts, 4);
+    X11_XSync(peer, False);
+    CHECK(SDL_GetDisplayUsableBounds(display, &usable));
+    CHECK(SDL_RectsEqual(&usable, &bounds));
+
+    X11_XDeleteProperty(peer, root, PeerAtom("_NET_WORKAREA"));
+    X11_XSync(peer, False);
+    CHECK(SDL_GetDisplayUsableBounds(display, &usable));
+    CHECK(SDL_RectsEqual(&usable, &bounds));
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
     { "framebuffer_memory_functions", framebuffer_memory_functions },
+    { "workarea_format", workarea_format },
     { NULL, NULL }
 };
 
