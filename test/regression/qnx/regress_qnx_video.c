@@ -76,6 +76,7 @@ static bool fail_get_buffers;
 static bool fail_get_stride;
 static bool fail_post;
 static bool fail_flush;
+static bool repeat_mode; /* The display lists its last mode twice */
 static int last_serial;
 static int num_posts;
 static int max_buffer_width; /* There is no memory for buffers that are wider than this, 0 for no limit */
@@ -126,7 +127,7 @@ int screen_get_display_property_iv(screen_display_t display, int property, int *
         *value = 1;
         return 0;
     case SCREEN_PROPERTY_MODE_COUNT:
-        *value = 2;
+        *value = repeat_mode ? 3 : 2;
         return 0;
     case SCREEN_PROPERTY_SIZE:
         value[0] = DISPLAY_W;
@@ -139,7 +140,7 @@ int screen_get_display_property_iv(screen_display_t display, int property, int *
 
 int screen_get_display_modes(screen_display_t display, int count, screen_display_mode_t *modes)
 {
-    if (count != 2) {
+    if (count != (repeat_mode ? 3 : 2)) {
         return -1;
     }
     memset(modes, 0, count * sizeof(*modes));
@@ -151,6 +152,10 @@ int screen_get_display_modes(screen_display_t display, int count, screen_display
     modes[1].width = SMALL_MODE_W;
     modes[1].height = SMALL_MODE_H;
     modes[1].index = 1;
+    if (repeat_mode) {
+        modes[2] = modes[1];
+        modes[2].index = 2;
+    }
     return 0;
 }
 
@@ -777,6 +782,29 @@ static void test_window_leak(void)
     SDL_Quit();
 }
 
+/* A display can list modes that are the same for SDL, and only the first one is used. */
+static void test_mode_leak(void)
+{
+    int i, allocations = 0;
+
+    count_allocations();
+    repeat_mode = true;
+    for (i = 0; i < 6; ++i) {
+        SDL_DisplayMode **modes;
+        int num_modes = 0;
+
+        init_video();
+        modes = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &num_modes);
+        CHECK_INT(num_modes, 2);
+        SDL_free(modes);
+        SDL_Quit();
+        if (i == 2) {
+            allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+}
+
 static void press_key(int sym, int cap, bool down)
 {
     struct fake_event *event = &queued_events[num_queued_events++];
@@ -860,6 +888,7 @@ static const RegressionCase cases[] = {
     { "update_leak", test_update_leak },
     { "window_leak", test_window_leak },
     { "key_events", test_key_events },
+    { "mode_leak", test_mode_leak },
     { NULL, NULL }
 };
 

@@ -120,7 +120,9 @@ bool QNX_GetDisplayModes(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
         display_mode_data->screen_display_mode = screen_display_modes[index];
 
         // This op can fail if the mode already exists.
-        SDL_AddFullscreenDisplayMode(display, &display_mode);
+        if (!SDL_AddFullscreenDisplayMode(display, &display_mode)) {
+            SDL_free(display_mode_data);
+        }
     }
 
     SDL_free(screen_display_modes);

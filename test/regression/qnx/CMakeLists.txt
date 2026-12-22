@@ -26,6 +26,7 @@ if(SDL_DUMMYVIDEO AND HAVE_OPENGL_EGL)
             update_leak
             window_leak
             key_events
+            mode_leak
     )
     # SDL_egl_c.h repeats typedefs of the EGL headers
     target_compile_options(regress_qnx_video PRIVATE -Wno-typedef-redefinition)
