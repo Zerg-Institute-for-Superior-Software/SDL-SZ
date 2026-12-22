@@ -6357,6 +6357,123 @@ static int SDLCALL render_testGetRendererWithoutMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Checks a pixel of a surface against the color 0xCC, 0x88, 0x22 */
+static void check10BitPixel(SDL_Surface *target, int x, int y, int max_error, const char *what)
+{
+    Uint8 r = 0, g = 0, b = 0;
+
+    SDL_ReadSurfacePixel(target, x, y, &r, &g, &b, NULL);
+    SDLTest_AssertCheck(SDL_abs(r - 0xCC) <= max_error && SDL_abs(g - 0x88) <= max_error && SDL_abs(b - 0x22) <= max_error,
+                        "Validate color of %s, expected: 204,136,34, got: %d,%d,%d", what, r, g, b);
+}
+
+/**
+ * Tests that the software renderer draws images with the right colors to surfaces with 10 bits per channel
+ *
+ * \sa SDL_CreateSoftwareRenderer
+ * \sa SDL_CreateTextureFromSurface
+ */
+static int SDLCALL render_testSoftware10BitColors(void *arg)
+{
+    static const SDL_PixelFormat target_formats[] = {
+        SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_XBGR2101010, SDL_PIXELFORMAT_ARGB2101010, SDL_PIXELFORMAT_ABGR2101010, SDL_PIXELFORMAT_XRGB8888
+    };
+    static const SDL_PixelFormat image_formats[] = {
+        SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_ARGB2101010
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(target_formats); ++i) {
+        for (j = 0; j < SDL_arraysize(image_formats); ++j) {
+            const SDL_FRect copy_rect = { 0.0f, 0.0f, 16.0f, 16.0f };
+            const SDL_FRect scaled_rect = { 0.0f, 20.0f, 24.0f, 24.0f };
+            const SDL_FRect clipped_rect = { 40.0f, 40.0f, 32.0f, 32.0f };
+            const SDL_FRect rotated_rect = { 40.0f, 0.0f, 16.0f, 16.0f };
+            const SDL_FRect fill_rect = { 24.0f, 0.0f, 8.0f, 8.0f };
+            /* The colors of 10-bit images are converted from HDR10 */
+            const int max_error = SDL_ISPIXELFORMAT_10BIT(image_formats[j]) ? 4 : 1;
+            SDL_Surface *target, *color, *image;
+            SDL_Renderer *software;
+            SDL_Texture *texture;
+
+            SDLTest_Log("%s to %s", SDL_GetPixelFormatName(image_formats[j]), SDL_GetPixelFormatName(target_formats[i]));
+
+            target = SDL_CreateSurface(64, 64, target_formats[i]);
+            SDL_SetSurfaceColorspace(target, SDL_COLORSPACE_SRGB);
+            software = SDL_CreateSoftwareRenderer(target);
+            SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result");
+            color = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_XRGB8888);
+            SDL_FillSurfaceRect(color, NULL, SDL_MapSurfaceRGB(color, 0xCC, 0x88, 0x22));
+            image = SDL_ConvertSurface(color, image_formats[j]);
+            texture = SDL_CreateTextureFromSurface(software, image);
+            SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureFromSurface() result");
+            if (!texture) {
+                SDL_DestroySurface(image);
+                SDL_DestroySurface(color);
+                SDL_DestroyRenderer(software);
+                SDL_DestroySurface(target);
+                return TEST_ABORTED;
+            }
+
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0xCC, 0x88, 0x22, 0xFF))
+            CHECK_FUNC(SDL_RenderFillRect, (software, &fill_rect))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &copy_rect))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &scaled_rect))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &clipped_rect))
+            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &rotated_rect, 90.0, NULL, SDL_FLIP_NONE))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+
+            check10BitPixel(target, 28, 4, 1, "the filled rectangle");
+            check10BitPixel(target, 8, 8, max_error, "the texture");
+            check10BitPixel(target, 12, 32, max_error, "the scaled texture");
+            check10BitPixel(target, 52, 52, max_error, "the scaled texture at the border");
+            check10BitPixel(target, 48, 8, max_error, "the rotated texture");
+
+            SDL_DestroyTexture(texture);
+            SDL_DestroySurface(image);
+            SDL_DestroySurface(color);
+            SDL_DestroyRenderer(software);
+            SDL_DestroySurface(target);
+        }
+
+        /* Drawing to a render target first doesn't change the colors */
+        for (j = 0; j < 2; ++j) {
+            const SDL_PixelFormat texture_format = (j == 0) ? target_formats[i] : SDL_PIXELFORMAT_ARGB8888;
+            const SDL_Colorspace texture_colorspace = (j == 0) ? SDL_COLORSPACE_SRGB : SDL_COLORSPACE_SRGB_LINEAR;
+            SDL_PropertiesID props = SDL_CreateProperties();
+            SDL_Surface *target = SDL_CreateSurface(64, 64, target_formats[i]);
+            SDL_Renderer *software;
+            SDL_Texture *texture;
+
+            SDL_SetSurfaceColorspace(target, SDL_COLORSPACE_SRGB);
+            software = SDL_CreateSoftwareRenderer(target);
+            SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result");
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, texture_format);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, texture_colorspace);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_TARGET);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+            texture = SDL_CreateTextureWithProperties(software, props);
+            SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureWithProperties() result for a render target");
+            SDL_DestroyProperties(props);
+
+            CHECK_FUNC(SDL_SetRenderTarget, (software, texture))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0xCC, 0x88, 0x22, 0xFF))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, NULL))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            check10BitPixel(target, 32, 32, 1, (j == 0) ? "the render target" : "the render target with a linear colorspace");
+
+            SDL_DestroyTexture(texture);
+            SDL_DestroyRenderer(software);
+            SDL_DestroySurface(target);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -6628,6 +6745,10 @@ static const SDLTest_TestCaseReference renderTestGetRendererWithoutMemory = {
     render_testGetRendererWithoutMemory, "render_testGetRendererWithoutMemory", "Tests that a window knows its renderer after a failed allocation", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftware10BitColors = {
+    render_testSoftware10BitColors, "render_testSoftware10BitColors", "Tests the colors of images on surfaces with 10 bits per channel", TEST_ENABLED
+};
+
 /* Sequence of Render test cases */
 static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetNumRenderDrivers,
@@ -6697,6 +6818,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareRotatedFlip,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
+    &renderTestSoftware10BitColors,
     NULL
 };
 

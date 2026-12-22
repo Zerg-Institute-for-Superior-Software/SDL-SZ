@@ -564,6 +564,99 @@ static void window_surface_without_memory(void)
     SDL_Quit();
 }
 
+/* A framebuffer with 10 bits per channel, like the one of an X server with a depth of 30 bits */
+static bool CreateFramebuffer10Bit(SDL_VideoDevice *_this, SDL_Window *window, SDL_PixelFormat *format, void **pixels, int *pitch)
+{
+    static Uint32 framebuffer[64 * 64];
+
+    REQUIRE(window->w == 64 && window->h == 64);
+    *format = SDL_PIXELFORMAT_XRGB2101010;
+    *pixels = framebuffer;
+    *pitch = 64 * sizeof(framebuffer[0]);
+    return true;
+}
+
+static bool UpdateFramebuffer10Bit(SDL_VideoDevice *_this, SDL_Window *window, const SDL_Rect *rects, int numrects)
+{
+    return true;
+}
+
+/* Checks that an image has the same color as a filled rectangle, except for the rounding from 8 to 10 bits */
+static void CheckColors10Bit(SDL_Surface *surface, int image_x, int image_y, int fill_x, int fill_y)
+{
+    const Uint32 *pixels = (const Uint32 *)surface->pixels;
+    const Uint32 image = pixels[image_y * surface->pitch / 4 + image_x];
+    const Uint32 fill = pixels[fill_y * surface->pitch / 4 + fill_x];
+    int shift;
+
+    for (shift = 0; shift <= 20; shift += 10) {
+        if (SDL_abs((int)((image >> shift) & 0x3FF) - (int)((fill >> shift) & 0x3FF)) > 3) {
+            printf("the image is %08x, but the rectangle is %08x\n", (unsigned int)image, (unsigned int)fill);
+            ++regression_failures;
+            break;
+        }
+    }
+}
+
+static void window_surface_10_bits(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24 };
+    const SDL_Rect fill_rect = { 0, 0, 16, 16 };
+    const SDL_FRect render_fill_rect = { 0.0f, 0.0f, 16.0f, 16.0f };
+    const SDL_FRect render_texture_rect = { 32.0f, 32.0f, 16.0f, 16.0f };
+    int i;
+
+    Init();
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+    SDL_GetVideoDevice()->CreateWindowFramebuffer = CreateFramebuffer10Bit;
+    SDL_GetVideoDevice()->UpdateWindowFramebuffer = UpdateFramebuffer10Bit;
+    SDL_GetVideoDevice()->DestroyWindowFramebuffer = NULL;
+
+    for (i = 0; i < (int)SDL_arraysize(formats); ++i) {
+        SDL_Window *window;
+        SDL_Surface *surface;
+        SDL_Surface *image;
+        SDL_Renderer *renderer;
+        SDL_Texture *texture;
+        SDL_Rect blit_rect = { 32, 32, 16, 16 };
+
+        printf("%s\n", SDL_GetPixelFormatName(formats[i]));
+        image = SDL_CreateSurface(16, 16, formats[i]);
+        SDL_FillSurfaceRect(image, NULL, SDL_MapSurfaceRGB(image, 128, 64, 32));
+
+        window = SDL_CreateWindow("regress_offscreen", 64, 64, 0);
+        REQUIRE(window != NULL);
+        surface = SDL_GetWindowSurface(window);
+        REQUIRE(surface != NULL);
+        CHECK_INT(surface->format, SDL_PIXELFORMAT_XRGB2101010);
+        SDL_FillSurfaceRect(surface, &fill_rect, SDL_MapSurfaceRGB(surface, 128, 64, 32));
+        CHECK(SDL_BlitSurface(image, NULL, surface, &blit_rect));
+        CheckColors10Bit(surface, 40, 40, 8, 8);
+        SDL_DestroyWindow(window);
+
+        printf("with the software renderer\n");
+        window = SDL_CreateWindow("regress_offscreen", 64, 64, 0);
+        REQUIRE(window != NULL);
+        renderer = SDL_CreateRenderer(window, SDL_SOFTWARE_RENDERER);
+        REQUIRE(renderer != NULL);
+        texture = SDL_CreateTextureFromSurface(renderer, image);
+        REQUIRE(texture != NULL);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_SetRenderDrawColor(renderer, 128, 64, 32, 255);
+        SDL_RenderFillRect(renderer, &render_fill_rect);
+        SDL_RenderTexture(renderer, texture, NULL, &render_texture_rect);
+        SDL_RenderPresent(renderer);
+        surface = SDL_GetWindowSurface(window);
+        REQUIRE(surface != NULL);
+        CheckColors10Bit(surface, 40, 40, 8, 8);
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_DestroySurface(image);
+    }
+    SDL_Quit();
+}
+
 /* ---- Vulkan ---- */
 
 static void vulkan_extensions_after_unload(void)
@@ -613,6 +706,7 @@ static const RegressionCase cases[] = {
     { "context_without_window", context_without_window },
     { "egl_device_hint", egl_device_hint },
     { "window_surface_without_memory", window_surface_without_memory },
+    { "window_surface_10_bits", window_surface_10_bits },
     { "vulkan_extensions_after_unload", vulkan_extensions_after_unload },
     { NULL, NULL }
 };

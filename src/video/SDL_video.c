@@ -3752,7 +3752,12 @@ static SDL_Surface *SDL_CreateWindowFramebuffer(SDL_Window *window)
         return window->surface;
     }
 
-    return SDL_CreateSurfaceFrom(w, h, format, pixels, pitch);
+    SDL_Surface *surface = SDL_CreateSurfaceFrom(w, h, format, pixels, pitch);
+    if (surface && window->framebuffer_type == SDL_WINDOW_FRAMEBUFFER_NATIVE) {
+        // 10-bit formats are HDR10 by default, but the system shows them as sRGB
+        SDL_SetSurfaceColorspace(surface, SDL_COLORSPACE_SRGB);
+    }
+    return surface;
 }
 
 bool SDL_WindowHasSurface(SDL_Window *window)

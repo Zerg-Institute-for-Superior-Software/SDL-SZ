@@ -191,6 +191,11 @@ static bool SW_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
     }
     texture->internal = surface;
 
+    // 10-bit surfaces are HDR10 by default, but everything that isn't HDR10 is drawn as sRGB
+    if (SDL_COLORSPACETRANSFER(texture->colorspace) != SDL_TRANSFER_CHARACTERISTICS_PQ) {
+        SDL_SetSurfaceColorspace(surface, SDL_COLORSPACE_SRGB);
+    }
+
     Uint8 r = (Uint8)SDL_roundf(SDL_clamp(texture->color.r, 0.0f, 1.0f) * 255.0f);
     Uint8 g = (Uint8)SDL_roundf(SDL_clamp(texture->color.g, 0.0f, 1.0f) * 255.0f);
     Uint8 b = (Uint8)SDL_roundf(SDL_clamp(texture->color.b, 0.0f, 1.0f) * 255.0f);
@@ -554,6 +559,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
     if (src->palette) {
         SDL_SetSurfacePalette(src_clone, src->palette);
     }
+    SDL_SetSurfaceColorspace(src_clone, SDL_GetSurfaceColorspace(src));
 
     SDL_GetSurfaceBlendMode(src, &blendmode);
     SDL_GetSurfaceAlphaMod(src, &alphaMod);
@@ -1082,6 +1088,10 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
                         SDL_GetSurfaceBlendMode(src, &blendmode);
                         SDL_GetSurfaceAlphaMod(src, &alphaMod);
                         SDL_GetSurfaceColorMod(src, &rMod, &gMod, &bMod);
+
+                        if (tmp_format == surface->format) {
+                            SDL_SetSurfaceColorspace(tmp, SDL_GetSurfaceColorspace(surface));
+                        }
 
                         r.x = 0;
                         r.y = 0;

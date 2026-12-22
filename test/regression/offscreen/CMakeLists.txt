@@ -16,6 +16,7 @@ add_sdl_regression_test(offscreen
         context_without_window
         egl_device_hint
         window_surface_without_memory
+        window_surface_10_bits
         vulkan_extensions_after_unload
 )
 
