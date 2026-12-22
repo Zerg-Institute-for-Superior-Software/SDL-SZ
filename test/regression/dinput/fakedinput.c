@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define IDLE_STATE { .rgdwPOV = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF } }
+
 typedef struct FakeInstance
 {
     IDirectInputDevice8W iface;
@@ -36,7 +38,8 @@ FakeDevice fake_wheel = {
     .dev_type = DIDEVTYPE_HID | (DI8DEVTYPEDRIVING_COMBINEDPEDALS << 8) | DI8DEVTYPE_DRIVING,
     .num_povs = 1,
     .num_buttons = 4,
-    .attached = true
+    .attached = true,
+    .state = IDLE_STATE
 };
 
 FakeDevice fake_mouse = {
@@ -44,7 +47,8 @@ FakeDevice fake_mouse = {
     .product = 0x0202,
     .dev_class = DI8DEVCLASS_POINTER,
     .dev_type = DIDEVTYPE_HID | (DI8DEVTYPEMOUSE_TRADITIONAL << 8) | DI8DEVTYPE_MOUSE,
-    .num_buttons = 3
+    .num_buttons = 3,
+    .state = IDLE_STATE
 };
 
 int fake_num_devices;
@@ -398,6 +402,7 @@ static HRESULT WINAPI DInput_CreateDevice(IDirectInput8W *iface, REFGUID guid, L
             instance->iface.lpVtbl = &device_vtbl;
             instance->refcount = 1;
             instance->device = devices[i];
+            devices[i]->num_events = 0;
             ++fake_num_devices;
             *result = &instance->iface;
             return DI_OK;

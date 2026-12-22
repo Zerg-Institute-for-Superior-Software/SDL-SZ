@@ -133,9 +133,53 @@ static void effects_are_released(void)
     SDL_Quit();
 }
 
+static void CheckSliders(void)
+{
+    SDL_Joystick *joystick = OpenWheel();
+
+    /* X, Y and the two sliders that DirectInput has room for */
+    CHECK_INT(SDL_GetNumJoystickAxes(joystick), 4);
+    CHECK_INT(SDL_GetNumJoystickHats(joystick), 1);
+    CHECK_INT(SDL_GetNumJoystickButtons(joystick), fake_wheel.num_buttons);
+    SDL_UpdateJoysticks();  /* The first update is always done without the buffered data */
+
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_SLIDER(0), 10000);
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_SLIDER(1), (DWORD)-20000);
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_POV(0), 9000);
+    SDL_UpdateJoysticks();
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 0), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 1), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 2), 10000);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 3), -20000);
+    CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_RIGHT);
+
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_SLIDER(0), 0);
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_SLIDER(1), 0);
+    FakeDInput_SetValue(&fake_wheel, DIJOFS_POV(0), 0xFFFFFFFF);
+    SDL_UpdateJoysticks();
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 2), 0);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 3), 0);
+    CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+    SDL_CloseJoystick(joystick);
+}
+
+/* DIJOYSTATE2 has two sliders, and the hats after them */
+static void more_than_two_sliders(void)
+{
+    InitJoysticks(SDL_INIT_JOYSTICK);
+    for (fake_wheel.num_sliders = 2; fake_wheel.num_sliders <= 4; ++fake_wheel.num_sliders) {
+        fake_wheel.polled = false;
+        CheckSliders();
+        fake_wheel.polled = true;
+        CheckSliders();
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "open_haptic_next_to_hidapi", open_haptic_next_to_hidapi },
     { "effects_are_released", effects_are_released },
+    { "more_than_two_sliders", more_than_two_sliders },
     { NULL, NULL }
 };
 
