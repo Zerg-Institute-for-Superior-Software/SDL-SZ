@@ -16,5 +16,6 @@ if(SDL_THREAD_PTHREAD)
             no_memory_in_new_thread
             storage_cannot_be_set
             key_deleted_by_quit
+            no_memory_for_error_text
     )
 endif()

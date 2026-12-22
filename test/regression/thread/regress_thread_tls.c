@@ -22,6 +22,8 @@ static bool fail_key_create = false;
 static bool fail_setspecific = false;
 static int setspecific_calls = 0;
 static int num_keys = 0;
+static bool fail_original_realloc = false;
+static SDL_realloc_func original_realloc;
 
 static int fake_pthread_key_create(pthread_key_t *key, void (*destructor)(void *))
 {
@@ -51,6 +53,21 @@ static int fake_pthread_setspecific(pthread_key_t key, const void *value)
     return pthread_setspecific(key, value);
 }
 
+static void *SDLCALL fake_original_realloc(void *memory, size_t size)
+{
+    return fail_original_realloc ? NULL : original_realloc(memory, size);
+}
+
+static void GetFakeOriginalMemoryFunctions(SDL_malloc_func *malloc_func, SDL_calloc_func *calloc_func, SDL_realloc_func *realloc_func, SDL_free_func *free_func)
+{
+    SDL_GetOriginalMemoryFunctions(malloc_func, calloc_func, &original_realloc, free_func);
+    if (realloc_func) {
+        *realloc_func = fake_original_realloc;
+    }
+}
+
+#undef SDL_GetOriginalMemoryFunctions
+#define SDL_GetOriginalMemoryFunctions GetFakeOriginalMemoryFunctions
 #define pthread_key_create  fake_pthread_key_create
 #define pthread_key_delete  fake_pthread_key_delete
 #define pthread_setspecific fake_pthread_setspecific
@@ -192,12 +209,35 @@ static void key_deleted_by_quit(void)
     CHECK_INT(num_keys, 0);
 }
 
+/* The text of an error is stored in memory from the original functions as well */
+static void no_memory_for_error_text(void)
+{
+    const char *error;
+
+    SDL_SetError("the first error");
+    CHECK(SDL_strcmp(SDL_GetError(), "the first error") == 0);
+
+    fail_original_realloc = true;
+    SDL_SetError("the second error");
+    error = SDL_GetError();
+    CHECK(error != NULL);
+    CHECK(error && SDL_strcmp(error, "Out of memory") == 0);
+
+    fail_original_realloc = false;
+    SDL_SetError("the third error");
+    CHECK(SDL_strcmp(SDL_GetError(), "the third error") == 0);
+    SDL_SetError("the fourth error");
+    CHECK(SDL_strcmp(SDL_GetError(), "the fourth error") == 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "no_memory_for_first_error", no_memory_for_first_error },
     { "no_memory_for_generic_storage", no_memory_for_generic_storage },
     { "no_memory_in_new_thread", no_memory_in_new_thread },
     { "storage_cannot_be_set", storage_cannot_be_set },
     { "key_deleted_by_quit", key_deleted_by_quit },
+    { "no_memory_for_error_text", no_memory_for_error_text },
     { NULL, NULL }
 };
 
