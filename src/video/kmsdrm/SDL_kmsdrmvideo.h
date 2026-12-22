@@ -146,6 +146,7 @@ struct SDL_DisplayData
     struct gbm_bo *cursor_bo;
     int cursor_bo_drm_fd;
     uint64_t cursor_w, cursor_h;
+    int cursor_hot_x, cursor_hot_y; // The hot spot of the cursor in the BO.
 
     /* Central atomic request list, used for the prop
        changeset related to pageflip in SwapWindow. */

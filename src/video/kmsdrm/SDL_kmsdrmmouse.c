@@ -132,6 +132,14 @@ static bool KMSDRM_RemoveCursorFromBO(SDL_VideoDisplay *display)
     return result;
 }
 
+/* Move the hot spot of the cursor to this position. The kernel moves the top left corner,
+   it knows the hot spot only to tell it to the host of a virtual machine. */
+static int KMSDRM_MoveHotSpot(SDL_DisplayData *dispdata, int drm_fd, float x, float y)
+{
+    return KMSDRM_drmModeMoveCursor(drm_fd, dispdata->crtc.crtc->crtc_id,
+                                    (int)x - dispdata->cursor_hot_x, (int)y - dispdata->cursor_hot_y);
+}
+
 // Dump a cursor buffer to a display's DRM cursor BO.
 static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, SDL_Cursor *cursor)
 {
@@ -193,7 +201,9 @@ static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, S
     }
 
     // Move the cursor to the current mouse position when it's shown
-    rc = KMSDRM_drmModeMoveCursor(viddata->drm_fd, dispdata->crtc.crtc->crtc_id, (int)mouse->x, (int)mouse->y);
+    dispdata->cursor_hot_x = curdata->hot_x;
+    dispdata->cursor_hot_y = curdata->hot_y;
+    rc = KMSDRM_MoveHotSpot(dispdata, viddata->drm_fd, mouse->x, mouse->y);
     if (rc < 0) {
         result = SDL_SetError("drmModeMoveCursor() failed: %s", strerror(-rc));
         goto cleanup;
@@ -345,7 +355,7 @@ static bool KMSDRM_WarpMouseGlobal(float x, float y)
 
         // And now update the cursor graphic position on screen.
         if (dispdata->cursor_bo) {
-            const int rc = KMSDRM_drmModeMoveCursor(dispdata->cursor_bo_drm_fd, dispdata->crtc.crtc->crtc_id, (int)x, (int)y);
+            const int rc = KMSDRM_MoveHotSpot(dispdata, dispdata->cursor_bo_drm_fd, x, y);
             if (rc < 0) {
                 return SDL_SetError("drmModeMoveCursor() failed: %s", strerror(-rc));
             }
@@ -405,7 +415,7 @@ static bool KMSDRM_MoveCursor(SDL_Cursor *cursor)
             return SDL_SetError("Cursor not initialized properly.");
         }
 
-        const int rc = KMSDRM_drmModeMoveCursor(dispdata->cursor_bo_drm_fd, dispdata->crtc.crtc->crtc_id, (int)mouse->x, (int)mouse->y);
+        const int rc = KMSDRM_MoveHotSpot(dispdata, dispdata->cursor_bo_drm_fd, mouse->x, mouse->y);
         if (rc < 0) {
             return SDL_SetError("drmModeMoveCursor() failed: %s", strerror(-rc));
         }

@@ -1127,6 +1127,54 @@ static void windows_of_different_sizes(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static SDL_Cursor *CreateCursorWithHotSpot(int hot_x, int hot_y)
+{
+    SDL_Surface *surface = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Cursor *cursor;
+
+    REQUIRE(surface != NULL);
+    cursor = SDL_CreateColorCursor(surface, hot_x, hot_y);
+    REQUIRE(cursor != NULL);
+    SDL_DestroySurface(surface);
+    return cursor;
+}
+
+/* The kernel moves the top left corner of the cursor, but the mouse is at its hot spot. */
+static void cursor_hot_spot(void)
+{
+    SDL_Window *window;
+    SDL_Cursor *cursor, *crosshair;
+
+    Init(SWAP_DOUBLE_BUFFERED);
+    window = CreateWindow(SDL_WINDOW_OPENGL);
+    cursor = CreateCursorWithHotSpot(0, 0);
+    crosshair = CreateCursorWithHotSpot(7, 5);
+
+    CHECK(SDL_SetCursor(crosshair));
+    SDL_WarpMouseInWindow(window, 100.0f, 50.0f);
+    CHECK_INT(fakekms.screens[0].cursor_x, 93);
+    CHECK_INT(fakekms.screens[0].cursor_y, 45);
+    SDL_SendMouseMotion(0, window, SDL_DEFAULT_MOUSE_ID, false, 3.0f, 2.0f);
+    CHECK_INT(fakekms.screens[0].cursor_x, -4);
+    CHECK_INT(fakekms.screens[0].cursor_y, -3);
+
+    CHECK(SDL_SetCursor(cursor));
+    CHECK_INT(fakekms.screens[0].cursor_x, 3);
+    CHECK_INT(fakekms.screens[0].cursor_y, 2);
+    SDL_WarpMouseInWindow(window, 100.0f, 50.0f);
+    CHECK_INT(fakekms.screens[0].cursor_x, 100);
+    CHECK_INT(fakekms.screens[0].cursor_y, 50);
+    CHECK(SDL_SetCursor(crosshair));
+    CHECK_INT(fakekms.screens[0].cursor_x, 93);
+    CHECK_INT(fakekms.screens[0].cursor_y, 45);
+
+    SDL_DestroyCursor(crosshair);
+    SDL_DestroyCursor(cursor);
+    SDL_DestroyWindow(window);
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1150,6 +1198,7 @@ int main(int argc, char *argv[])
         { "vulkan_planes", vulkan_planes },
         { "vulkan_planes_in_use", vulkan_planes_in_use },
         { "windows_of_different_sizes", windows_of_different_sizes },
+        { "cursor_hot_spot", cursor_hot_spot },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
