@@ -2029,6 +2029,82 @@ static int SDLCALL audio_putPlanarDataOutOfMemory(void *arg)
 }
 
 /**
+ * Check how much data comes out of streams with a frequency ratio
+ *
+ * \sa SDL_SetAudioStreamFrequencyRatio
+ */
+static int SDLCALL audio_frequencyRatioLength(void *arg)
+{
+    static const struct
+    {
+        int input_freq;
+        int output_freq;
+        float ratio;
+        int input_frames;
+        int expected; /* input_frames * output_freq / (input_freq * ratio), rounded up */
+        int tolerance;
+    } tests[] = {
+        { 48000, 48000, 0.5f, 1000, 2000, 0 },
+        { 48000, 44100, 2.0f, 1000, 460, 0 },
+        { 48000, 36000, 0.5f, 2000, 3000, 0 },
+        { 44100, 30870, 0.7f, 1000, 1000, 1 },
+        { 100, 100, 0.01f, 100, 10000, 1 },
+        { 99, 100, 0.01f, 100, 10102, 1 }, /* less than 1 Hz */
+        { 50, 100, 0.01f, 100, 20000, 1 },
+        { 48000, 48000, 1.00001f, 1000000, 999990, 1 }, /* less than 1 Hz of difference */
+        { 48000, 48000, 0.99999f, 1000000, 1000011, 1 },
+        { 2000000000, 48000, 100.0f, 1000000, 1, 0 }, /* 200 GHz */
+        { 2000000000, 29, 100.0f, 1000000, 1, 0 },
+        { SDL_MAX_SINT32, SDL_MAX_SINT32, 1.0f, 1000, 1000, 0 }
+    };
+    const int max_input_frames = 1000000;
+    Uint8 *input;
+    int i;
+
+    input = (Uint8 *)SDL_malloc(max_input_frames);
+    SDLTest_AssertCheck(input != NULL, "Allocating the input should succeed");
+    if (!input) {
+        return TEST_ABORTED;
+    }
+    SDL_memset(input, 0x80, max_input_frames);
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_AudioSpec input_spec = { SDL_AUDIO_U8, 1, tests[i].input_freq };
+        const SDL_AudioSpec output_spec = { SDL_AUDIO_U8, 1, tests[i].output_freq };
+        SDL_AudioStream *stream;
+        Uint8 output[4096];
+        int available, len;
+        int total = 0;
+        bool result;
+
+        SDLTest_Log("%d frames from %d Hz to %d Hz with a ratio of %f", tests[i].input_frames, tests[i].input_freq, tests[i].output_freq, tests[i].ratio);
+        stream = SDL_CreateAudioStream(&input_spec, &output_spec);
+        SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+        result = SDL_SetAudioStreamFrequencyRatio(stream, tests[i].ratio);
+        SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamFrequencyRatio() should succeed");
+        result = SDL_PutAudioStreamData(stream, input, tests[i].input_frames);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamData() should succeed");
+        result = SDL_FlushAudioStream(stream);
+        SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+
+        available = SDL_GetAudioStreamAvailable(stream);
+        SDLTest_AssertCheck(SDL_abs(available - tests[i].expected) <= tests[i].tolerance, "The stream should have %d frames (+/- %d), got %d",
+                            tests[i].expected, tests[i].tolerance, available);
+        do {
+            len = SDL_GetAudioStreamData(stream, output, sizeof(output));
+            total += len;
+        } while (len > 0 && total < 2 * tests[i].expected);
+        SDLTest_AssertCheck(len == 0 && total == available, "Reading everything should return %d frames, got %d", available, total);
+
+        SDL_DestroyAudioStream(stream);
+    }
+
+    SDL_free(input);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -4359,6 +4435,10 @@ static const SDLTest_TestCaseReference audioTestPutPlanarDataOutOfMemory = {
     audio_putPlanarDataOutOfMemory, "audio_putPlanarDataOutOfMemory", "Run out of memory when putting planar data.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestFrequencyRatioLength = {
+    audio_frequencyRatioLength, "audio_frequencyRatioLength", "Check the length of audio with a frequency ratio.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4484,6 +4564,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestSameChannelMapOnBothEnds,
     &audioTestPutPlanarDataSilence,
     &audioTestPutPlanarDataOutOfMemory,
+    &audioTestFrequencyRatioLength,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

@@ -414,10 +414,19 @@ static int CalculateMaxFrameSize(SDL_AudioFormat src_format, int src_channels, S
 
 static Sint64 GetAudioStreamResampleRate(SDL_AudioStream *stream, int src_freq, Sint64 resample_offset)
 {
-    src_freq = (int)((float)src_freq * stream->freq_ratio);
+    const int dst_freq = stream->dst_spec.freq;
+    Sint64 resample_rate;
 
-    Sint64 resample_rate = SDL_GetResampleRate(src_freq, stream->dst_spec.freq);
-
+    if (stream->freq_ratio == 1.0f) {
+        resample_rate = SDL_GetResampleRate(src_freq, dst_freq);
+    } else {
+        // Don't store the scaled frequency in an int: it can have a fraction, be less than 1, or be too large.
+        // Other than that, this does the same as SDL_GetResampleRate().
+        const float scaled_freq = (float)src_freq * stream->freq_ratio;
+        const double rate = SDL_ceil(((double)scaled_freq * 4294967296.0) / dst_freq);
+        const double max_rate = (double)SDL_MAX_SINT32 * 4294967296.0;
+        resample_rate = (Sint64)SDL_min(rate, max_rate);
+    }
     // If src_freq == dst_freq, and we aren't between frames, don't resample
     if ((resample_rate == 0x100000000) && (resample_offset == 0)) {
         resample_rate = 0;
