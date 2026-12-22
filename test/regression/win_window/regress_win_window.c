@@ -75,8 +75,88 @@ static void nolegacy_hint_after_quit(void)
     SDL_Quit();
 }
 
+static SDL_Window *TryCreateWindow(SDL_WindowFlags flags, SDL_Window *parent)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Window *window;
+
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 200));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 100));
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_PARENT_POINTER, parent));
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    return window;
+}
+
+static SDL_Window *CreateTestWindow(SDL_WindowFlags flags, SDL_Window *parent)
+{
+    SDL_Window *window = TryCreateWindow(flags, parent);
+    REQUIRE(window != NULL);
+    return window;
+}
+
+static BOOL CALLBACK CountSDLWindow(HWND hwnd, LPARAM lParam)
+{
+    WCHAR name[32];
+
+    if (GetClassNameW(hwnd, name, SDL_arraysize(name)) && SDL_wcscmp(name, L"SDL_app") == 0) {
+        ++*(int *)lParam;
+    }
+    return TRUE;
+}
+
+/* The number of windows that Windows knows of, including those that SDL only uses internally. */
+static int CountNativeWindows(void)
+{
+    int count = 0;
+    EnumThreadWindows(GetCurrentThreadId(), CountSDLWindow, (LPARAM)&count);
+    return count;
+}
+
+/* IsWindowVisible() also looks at the desktop, and that isn't visible here. */
+static bool IsWindowShown(HWND hwnd)
+{
+    return (GetWindowLongW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
+static void utility_window_with_parent(void)
+{
+    SDL_Window *parent, *utility;
+    HWND owner;
+
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    InitVideo();
+    parent = CreateTestWindow(SDL_WINDOW_HIDDEN, NULL);
+    CHECK_INT(CountNativeWindows(), 1);
+
+    /* Without a parent, it belongs to a window that nobody sees */
+    utility = CreateTestWindow(SDL_WINDOW_UTILITY | SDL_WINDOW_HIDDEN, NULL);
+    owner = GetWindow(utility->internal->hwnd, GW_OWNER);
+    CHECK(owner != NULL && owner != parent->internal->hwnd && !IsWindowShown(owner));
+    CHECK_INT(CountNativeWindows(), 3);
+    SDL_DestroyWindow(utility);
+    CHECK_INT(CountNativeWindows(), 1);
+
+    utility = CreateTestWindow(SDL_WINDOW_UTILITY | SDL_WINDOW_HIDDEN, parent);
+    CHECK(SDL_GetWindowParent(utility) == parent);
+    CHECK(GetWindow(utility->internal->hwnd, GW_OWNER) == parent->internal->hwnd);
+    SDL_DestroyWindow(utility);
+    CHECK_INT(CountNativeWindows(), 1);
+    CHECK(IsWindow(parent->internal->hwnd));
+
+    /* A window that is left would keep the window class in use, and new windows couldn't be created */
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    CHECK_INT(CountNativeWindows(), 0);
+    InitVideo();
+    CHECK(TryCreateWindow(SDL_WINDOW_HIDDEN, NULL) != NULL);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
+    { "utility_window_with_parent", utility_window_with_parent },
     { NULL, NULL }
 };
 

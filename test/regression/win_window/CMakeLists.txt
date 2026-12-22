@@ -3,6 +3,7 @@ if(WIN32)
         SOURCES regress_win_window.c
         CASES
             nolegacy_hint_after_quit
+            utility_window_with_parent
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers
