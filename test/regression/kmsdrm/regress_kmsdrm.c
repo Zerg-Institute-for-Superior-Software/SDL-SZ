@@ -826,6 +826,23 @@ static void fence_of_failed_swap(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void panel_orientation(void)
+{
+    /* In the order of enum drm_panel_orientation: normal, bottom up, left side up and right side up */
+    static const int rotations[] = { 0, 180, 90, 270 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(rotations); ++i) {
+        SDL_PropertiesID props;
+
+        fakekms.panel_orientation = i;
+        Init(SWAP_DOUBLE_BUFFERED);
+        props = SDL_GetDisplayProperties(SDL_GetPrimaryDisplay());
+        CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_DISPLAY_KMSDRM_PANEL_ORIENTATION_NUMBER, -1), rotations[i]);
+        Quit();
+    }
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -841,6 +858,7 @@ int main(int argc, char *argv[])
         { "failed_frames", failed_frames },
         { "frames_on_other_vt", frames_on_other_vt },
         { "fence_of_failed_swap", fence_of_failed_swap },
+        { "panel_orientation", panel_orientation },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

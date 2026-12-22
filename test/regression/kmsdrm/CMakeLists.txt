@@ -20,6 +20,7 @@ add_sdl_regression_test(kmsdrm
         failed_frames
         frames_on_other_vt
         fence_of_failed_swap
+        panel_orientation
 )
 
 # Don't show warnings about the headers of the libraries.

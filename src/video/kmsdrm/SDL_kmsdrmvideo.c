@@ -1079,24 +1079,28 @@ static bool KMSDRM_CrtcGetVrr(uint32_t drm_fd, uint32_t crtc_id)
     return false;
 }
 
-static int KMSDRM_CrtcGetOrientation(uint32_t drm_fd, uint32_t crtc_id)
+static int KMSDRM_ConnectorGetOrientation(uint32_t drm_fd, uint32_t output_id)
 {
     bool found = false;
     int orientation = 0;
 
-    drmModeObjectPropertiesPtr props = KMSDRM_drmModeObjectGetProperties(drm_fd, crtc_id, DRM_MODE_OBJECT_CONNECTOR);
+    drmModeObjectPropertiesPtr props = KMSDRM_drmModeObjectGetProperties(drm_fd, output_id, DRM_MODE_OBJECT_CONNECTOR);
     if (props) {
         for (uint32_t i = 0; !found && i < props->count_props; ++i) {
             drmModePropertyPtr prop = KMSDRM_drmModeGetProperty(drm_fd, props->props[i]);
             if (prop) {
                 if (SDL_strcasecmp(prop->name, "panel orientation") == 0 && (prop->flags & DRM_MODE_PROP_ENUM)) {
-                    if (prop->count_enums) {
+                    for (int j = 0; j < prop->count_enums; ++j) {
+                        if (prop->enums[j].value != props->prop_values[i]) {
+                            continue;
+                        }
+
                         // "Normal" is the default of no rotation (0 degrees)
-                        if (SDL_strcmp(prop->enums[0].name, "Left Side Up") == 0) {
+                        if (SDL_strcmp(prop->enums[j].name, "Left Side Up") == 0) {
                             orientation = 90;
-                        } else if (SDL_strcmp(prop->enums[0].name, "Upside Down") == 0) {
+                        } else if (SDL_strcmp(prop->enums[j].name, "Upside Down") == 0) {
                             orientation = 180;
-                        } else if (SDL_strcmp(prop->enums[0].name, "Right Side Up") == 0) {
+                        } else if (SDL_strcmp(prop->enums[j].name, "Right Side Up") == 0) {
                             orientation = 270;
                         }
                     }
@@ -1353,7 +1357,7 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
         goto cleanup;
     }
 
-    orientation = KMSDRM_CrtcGetOrientation(viddata->drm_fd, crtc->crtc_id);
+    orientation = KMSDRM_ConnectorGetOrientation(viddata->drm_fd, conn->connector_id);
     display_properties = SDL_GetDisplayProperties(display_id);
     SDL_SetNumberProperty(display_properties, SDL_PROP_DISPLAY_KMSDRM_PANEL_ORIENTATION_NUMBER, orientation);
 
