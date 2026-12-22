@@ -1493,6 +1493,44 @@ static void large_uniform_data(void)
     DestroyDevice(device);
 }
 
+/* This is what happens if the GPU hangs, or if its driver is updated. */
+static void RemoveDevice(void)
+{
+    static const GUID iid_device5 = { 0x8b4f173b, 0x2fea, 0x4b80, { 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d } };
+    ID3D12Device5 *device = NULL;
+
+    if (FAILED(ID3D12Device_QueryInterface(test_renderer->device, &iid_device5, (void **)&device))) {
+        SKIP("this version of Windows can't remove a device");
+    }
+    ID3D12Device5_RemoveDevice(device);
+    ID3D12Device5_Release(device);
+    REQUIRE(FAILED(ID3D12Device_GetDeviceRemovedReason(test_renderer->device)));
+}
+
+/* Nothing is running anymore on a device that was removed, so an app that waits for a fence must not do that forever. */
+static void removed_device_fence(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    ID3D12Fence *gate = CloseGate();
+    SDL_GPUFence *fence = SubmitAndAcquireFence(device);
+    int i;
+
+    CHECK(!SDL_QueryGPUFence(device, fence));
+    RemoveDevice();
+    CHECK(SDL_QueryGPUFence(device, fence));
+    CHECK(SDL_WaitForGPUFences(device, true, &fence, 1));
+    SDL_ReleaseGPUFence(device, fence);
+
+    /* The command buffers can be used again, too. */
+    CHECK_INT(test_renderer->submittedCommandBufferCount, 0);
+    for (i = 0; i < 3; ++i) {
+        CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+        CHECK_INT(test_renderer->submittedCommandBufferCount, 0);
+    }
+    ID3D12Fence_Release(gate);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1516,6 +1554,7 @@ static const RegressionCase cases[] = {
     { "memory_after_failed_submission", memory_after_failed_submission },
     { "window_after_failed_submission", window_after_failed_submission },
     { "large_uniform_data", large_uniform_data },
+    { "removed_device_fence", removed_device_fence },
     { NULL, NULL }
 };
 

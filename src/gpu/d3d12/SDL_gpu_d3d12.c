@@ -1645,18 +1645,17 @@ static void D3D12_ReleaseFence(
     }
 }
 
-static bool D3D12_QueryFence(
-    SDL_GPURenderer *driverData,
-    SDL_GPUFence *fence)
-{
-    D3D12Fence *d3d12Fence = (D3D12Fence *)fence;
-    return ID3D12Fence_GetCompletedValue(d3d12Fence->handle) == D3D12_FENCE_SIGNAL_VALUE;
-}
-
 static bool D3D12_INTERNAL_IsFencePending(D3D12Fence *fence)
 {
     // The completed value is UINT64_MAX if the device was removed
     return ID3D12Fence_GetCompletedValue(fence->handle) < D3D12_FENCE_SIGNAL_VALUE;
+}
+
+static bool D3D12_QueryFence(
+    SDL_GPURenderer *driverData,
+    SDL_GPUFence *fence)
+{
+    return !D3D12_INTERNAL_IsFencePending((D3D12Fence *)fence);
 }
 
 static void D3D12_INTERNAL_DestroyDescriptorHeap(D3D12DescriptorHeap *descriptorHeap)
@@ -9442,10 +9441,7 @@ static bool D3D12_INTERNAL_Submit(
 
     // Check for cleanups
     for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
-        Uint64 fenceValue = ID3D12Fence_GetCompletedValue(
-            renderer->submittedCommandBuffers[i]->inFlightFence->handle);
-
-        if (fenceValue == D3D12_FENCE_SIGNAL_VALUE) {
+        if (!D3D12_INTERNAL_IsFencePending(renderer->submittedCommandBuffers[i]->inFlightFence)) {
             result &= D3D12_INTERNAL_CleanCommandBuffer(
                 renderer,
                 renderer->submittedCommandBuffers[i],
@@ -9621,10 +9617,7 @@ static bool D3D12_WaitForFences(
 
     // Check for cleanups
     for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
-        Uint64 fenceValue = ID3D12Fence_GetCompletedValue(
-            renderer->submittedCommandBuffers[i]->inFlightFence->handle);
-
-        if (fenceValue == D3D12_FENCE_SIGNAL_VALUE) {
+        if (!D3D12_INTERNAL_IsFencePending(renderer->submittedCommandBuffers[i]->inFlightFence)) {
             result &= D3D12_INTERNAL_CleanCommandBuffer(
                 renderer,
                 renderer->submittedCommandBuffers[i],
