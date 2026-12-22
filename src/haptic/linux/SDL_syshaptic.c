@@ -135,7 +135,7 @@ static bool EV_IsMouse(int fd)
         return true;
     }
 
-    return true;
+    return false;
 }
 
 /*

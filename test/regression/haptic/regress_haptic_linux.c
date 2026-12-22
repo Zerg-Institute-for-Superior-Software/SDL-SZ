@@ -382,10 +382,33 @@ static void open_mouse(void)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
 }
 
+static void find_mouse(void)
+{
+    SDL_Haptic *haptic;
+
+    PlugWheel(0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 1);
+    CHECK(!SDL_IsMouseHaptic());
+    CHECK(SDL_OpenHapticFromMouse() == NULL);
+    CHECK_INT(devices[0].num_open, 0);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+
+    PlugMouse(1);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 2);
+    CHECK(SDL_IsMouseHaptic());
+    haptic = SDL_OpenHapticFromMouse();
+    REQUIRE(haptic != NULL);
+    CHECK_INT(SDL_GetHapticID(haptic), haptics[1]);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
     { "open_mouse", open_mouse },
+    { "find_mouse", find_mouse },
     { NULL, NULL }
 };
 
