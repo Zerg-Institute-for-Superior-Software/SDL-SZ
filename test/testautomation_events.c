@@ -411,6 +411,52 @@ static int SDLCALL events_mainThreadCallbacks(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Removes the first and the last of three event watches */
+static bool SDLCALL events_removeWatchesFilter(void *userdata, SDL_Event *event)
+{
+    WatchCounter *counters = (WatchCounter *)userdata;
+
+    if (event->type == SDL_EVENT_USER && event->user.code == WATCH_TEST_EVENT) {
+        SDL_RemoveEventWatch(events_countingWatch, &counters[0]);
+        SDL_RemoveEventWatch(events_countingWatch, &counters[2]);
+    }
+    return true;
+}
+
+/**
+ * Removes event watches in the event filter
+ *
+ * \sa SDL_SetEventFilter
+ * \sa SDL_RemoveEventWatch
+ *
+ */
+static int SDLCALL events_removeEventWatchInFilter(void *arg)
+{
+    WatchCounter counters[3];
+    SDL_EventFilter old_filter;
+    void *old_userdata;
+    int i;
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_zeroa(counters);
+    for (i = 0; i < 3; ++i) {
+        SDL_AddEventWatch(events_countingWatch, &counters[i]);
+    }
+    SDL_GetEventFilter(&old_filter, &old_userdata);
+    SDL_SetEventFilter(events_removeWatchesFilter, counters);
+    events_pushWatchTestEvent(WATCH_TEST_EVENT);
+    SDL_SetEventFilter(old_filter, old_userdata);
+
+    SDLTest_AssertCheck(counters[0].events == 0, "Check calls of the first watch after it was removed, expected: 0, got: %d", counters[0].events);
+    SDLTest_AssertCheck(counters[1].events == 1, "Check calls of the watch that was not removed, expected: 1, got: %d", counters[1].events);
+    SDLTest_AssertCheck(counters[2].events == 0, "Check calls of the last watch after it was removed, expected: 0, got: %d", counters[2].events);
+
+    SDL_RemoveEventWatch(events_countingWatch, &counters[1]);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Events test cases */
@@ -430,6 +476,10 @@ static const SDLTest_TestCaseReference eventsTest_removeEventWatchNested = {
     events_removeEventWatchNested, "events_removeEventWatchNested", "Removes event watches in an event watch that also pushes an event", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference eventsTest_removeEventWatchInFilter = {
+    events_removeEventWatchInFilter, "events_removeEventWatchInFilter", "Removes event watches in the event filter", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference eventsTest_mainThreadCallbacks = {
     events_mainThreadCallbacks, "events_mainThreadCallbacks", "Run callbacks on the main thread", TEST_ENABLED
 };
@@ -440,6 +490,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_addDelEventWatch,
     &eventsTest_addDelEventWatchWithUserdata,
     &eventsTest_removeEventWatchNested,
+    &eventsTest_removeEventWatchInFilter,
     &eventsTest_mainThreadCallbacks,
     NULL
 };
