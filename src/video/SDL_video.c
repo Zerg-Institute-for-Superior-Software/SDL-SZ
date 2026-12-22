@@ -4758,9 +4758,9 @@ void SDL_DestroyWindow(SDL_Window *window)
         }
     }
 
-    // Make no context current if this is the current context window
+    // Make no context current if this is the current context window of this thread
     if (window->flags & SDL_WINDOW_OPENGL) {
-        if (_this->current_glwin == window) {
+        if (SDL_GL_GetCurrentWindow() == window) {
             SDL_GL_MakeCurrent(window, NULL);
         }
     }
@@ -4783,6 +4783,7 @@ void SDL_DestroyWindow(SDL_Window *window)
 
     if (_this->current_glwin == window) {
         _this->current_glwin = NULL;
+        _this->current_glctx = NULL;
     }
 
     SDL_CompareAndSwapAtomicPointer(&_this->wakeup_window, window, NULL);

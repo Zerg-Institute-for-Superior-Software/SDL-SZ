@@ -2788,6 +2788,117 @@ cleanup:
     return returnValue;
 }
 
+/**
+ * Create a hidden window with an OpenGL context that is current on this thread. Returns NULL if there is no OpenGL.
+ */
+static SDL_Window *createOpenGLTestWindow(const char *title, SDL_GLContext *context)
+{
+    SDL_Window *window = SDL_CreateWindow(title, 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+
+    *context = window ? SDL_GL_CreateContext(window) : NULL;
+    if (!*context) {
+        SDLTest_Log("Can't create an OpenGL context: %s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        return NULL;
+    }
+    return window;
+}
+
+typedef struct OpenGLThreadData
+{
+    SDL_Window *window;
+    SDL_Window *spare_window;
+    SDL_GLContext context;
+    SDL_Semaphore *is_current; /* signaled when the context is current */
+    SDL_Semaphore *release;    /* the thread waits for this, then it releases the context and ends */
+    bool result;
+} OpenGLThreadData;
+
+static int SDLCALL makeCurrentThread(void *userdata)
+{
+    OpenGLThreadData *data = (OpenGLThreadData *)userdata;
+
+    data->result = SDL_GL_MakeCurrent(data->window, data->context);
+    SDL_SignalSemaphore(data->is_current);
+    SDL_WaitSemaphore(data->release);
+    /* The window may be gone, and some drivers use the current window to release the context */
+    SDL_GL_MakeCurrent(data->spare_window, data->context);
+    SDL_GL_MakeCurrent(NULL, NULL);
+    return 0;
+}
+
+/* Returns after the thread has made its window current */
+static SDL_Thread *startMakeCurrentThread(OpenGLThreadData *data)
+{
+    SDL_Thread *thread = SDL_CreateThread(makeCurrentThread, "OpenGL", data);
+
+    SDLTest_AssertCheck(thread != NULL, "Validate that the thread is not NULL");
+    if (thread) {
+        SDL_WaitSemaphore(data->is_current);
+        SDLTest_AssertCheck(data->result, "Validate that the second window can be made current on another thread");
+    }
+    return thread;
+}
+
+/**
+ * Tests destroying OpenGL windows after another thread made its own window current
+ *
+ * \sa SDL_DestroyWindow
+ * \sa SDL_GL_GetCurrentWindow
+ */
+static int SDLCALL video_destroyWindowWithOpenGLThread(void *arg)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+    OpenGLThreadData data;
+    SDL_Thread *thread;
+
+    window = createOpenGLTestWindow("video_destroyWindowWithOpenGLThread", &context);
+    if (!window) {
+        return TEST_SKIPPED;
+    }
+    SDL_zero(data);
+    data.is_current = SDL_CreateSemaphore(0);
+    data.release = SDL_CreateSemaphore(0);
+    data.spare_window = SDL_CreateWindow("video_destroyWindowWithOpenGLThread spare", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDLTest_AssertCheck(data.spare_window != NULL, "Validate that the spare window is not NULL");
+
+    /* Destroy the window that is current on a thread, while another one is current on this thread */
+    data.window = createOpenGLTestWindow("video_destroyWindowWithOpenGLThread 2", &data.context);
+    SDLTest_AssertCheck(data.window != NULL, "Validate that the second window is not NULL");
+    SDLTest_AssertCheck(SDL_GL_MakeCurrent(window, context), "Validate that the first window can be made current on the main thread");
+    thread = startMakeCurrentThread(&data);
+    SDL_DestroyWindow(data.window);
+    SDLTest_AssertPass("Call to SDL_DestroyWindow() for the second window");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentWindow() == window, "Validate that the first window is still current");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentContext() == context, "Validate that the first context is still current");
+    SDLTest_AssertCheck(SDL_GL_SwapWindow(window), "Validate that SDL_GL_SwapWindow() succeeds for the first window");
+    SDL_SignalSemaphore(data.release);
+    SDL_WaitThread(thread, NULL);
+    SDL_GL_DestroyContext(data.context);
+
+    /* Destroy the window that is current on this thread, while another one is current on a thread */
+    data.window = createOpenGLTestWindow("video_destroyWindowWithOpenGLThread 3", &data.context);
+    SDLTest_AssertCheck(data.window != NULL, "Validate that the second window is not NULL");
+    SDLTest_AssertCheck(SDL_GL_MakeCurrent(window, context), "Validate that the first window can be made current on the main thread");
+    thread = startMakeCurrentThread(&data);
+    SDL_DestroyWindow(window);
+    SDLTest_AssertPass("Call to SDL_DestroyWindow() for the first window");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentWindow() == NULL, "Validate that no window is current");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentContext() == NULL, "Validate that no context is current");
+    SDL_SignalSemaphore(data.release);
+    SDL_WaitThread(thread, NULL);
+    SDL_GL_DestroyContext(context);
+    SDL_GL_DestroyContext(data.context);
+    SDL_DestroyWindow(data.window);
+    SDL_DestroyWindow(data.spare_window);
+
+    SDL_DestroySemaphore(data.release);
+    SDL_DestroySemaphore(data.is_current);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -2893,6 +3004,10 @@ static const SDLTest_TestCaseReference videoTestDestroyUnfocusablePopup = {
     video_destroyUnfocusablePopup, "video_destroyUnfocusablePopup", "Checks that a destroyed popup can't get the keyboard focus back", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestDestroyWindowWithOpenGLThread = {
+    video_destroyWindowWithOpenGLThread, "video_destroyWindowWithOpenGLThread", "Checks destroying OpenGL windows after another thread made its own window current", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -2921,6 +3036,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestRaiseWindow,
     &videoTestMakePopupFocusable,
     &videoTestDestroyUnfocusablePopup,
+    &videoTestDestroyWindowWithOpenGLThread,
     NULL
 };
 
