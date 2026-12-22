@@ -21,6 +21,7 @@
 
 #include "events/SDL_keyboard_c.h"
 #include "video/x11/SDL_x11video.h"
+#include <X11/keysym.h>
 
 #include "regression.h"
 #include "../../testautomation_memory.h"
@@ -970,6 +971,81 @@ static void window_manager_check_with_format_8(void)
     X11_XSync(peer, False);
 }
 
+/* Changes what a key has without and with Shift */
+static void SetKeySyms(int keycode, KeySym keysym, KeySym shifted_keysym)
+{
+    KeySym keysyms[2];
+
+    keysyms[0] = keysym;
+    keysyms[1] = shifted_keysym;
+#ifdef SDL_VIDEO_DRIVER_X11_DYNAMIC
+    {
+        typedef int (*ChangeKeyboardMappingFunc)(Display *, int, int, KeySym *, int);
+        SDL_SharedObject *lib = SDL_LoadObject(SDL_VIDEO_DRIVER_X11_DYNAMIC);
+        ChangeKeyboardMappingFunc func = (ChangeKeyboardMappingFunc)SDL_LoadFunction(lib, "XChangeKeyboardMapping");
+        REQUIRE(func != NULL);
+        func(peer, keycode, 2, keysyms, 1);
+        SDL_UnloadObject(lib);
+    }
+#else
+    XChangeKeyboardMapping(peer, keycode, 2, keysyms, 1);
+#endif
+    X11_XSync(peer, False);
+}
+
+#ifdef SDL_VIDEO_DRIVER_X11_HAS_XKBLIB
+static Bool NoXkbQueryExtension(Display *display, int *opcode, int *event, int *error, int *major, int *minor)
+{
+    return False;
+}
+#endif
+
+static SDL_DYNX11FN_XGetKeyboardMapping real_XGetKeyboardMapping;
+
+/* Empty keys behind the ones that have been asked for make the result the same every time if SDL reads too far. */
+static KeySym *PaddedGetKeyboardMapping(Display *display, KeyCode first, int count, int *keysyms_per_keycode)
+{
+    KeySym *keysyms = real_XGetKeyboardMapping(display, first, count, keysyms_per_keycode);
+    KeySym *padded;
+
+    REQUIRE(keysyms != NULL);
+    padded = (KeySym *)calloc((size_t)(count + 1) * *keysyms_per_keycode, sizeof(KeySym));
+    REQUIRE(padded != NULL);
+    memcpy(padded, keysyms, (size_t)count * *keysyms_per_keycode * sizeof(KeySym));
+    X11_XFree(keysyms);
+    return padded;
+}
+
+static void last_keycode_without_xkb(void)
+{
+    int min_keycode, max_keycode;
+
+    StartPeer();
+#ifdef SDL_VIDEO_DRIVER_X11_HAS_XKBLIB
+    X11_XkbQueryExtension = NoXkbQueryExtension;
+#endif
+    real_XGetKeyboardMapping = X11_XGetKeyboardMapping;
+    X11_XGetKeyboardMapping = PaddedGetKeyboardMapping;
+
+    X11_XDisplayKeycodes(peer, &min_keycode, &max_keycode);
+    SetKeySyms(max_keycode - 1, XK_F19, NoSymbol);
+    SetKeySyms(max_keycode, XK_F20, NoSymbol);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CHECK_INT(SDL_GetVideoDevice()->internal->keyboard.key_layout[max_keycode - 1], SDL_SCANCODE_F19);
+    CHECK_INT(SDL_GetVideoDevice()->internal->keyboard.key_layout[max_keycode], SDL_SCANCODE_F20);
+
+    /* The keys have other symbols in the new layout */
+    SetKeySyms(max_keycode - 1, XK_a, NoSymbol);
+    SetKeySyms(max_keycode, XK_b, NoSymbol);
+    SDL_PumpEvents();
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_F19, SDL_KMOD_NONE, false), SDLK_A);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_F20, SDL_KMOD_NONE, false), SDLK_B);
+    SDL_Quit();
+
+    SetKeySyms(max_keycode - 1, NoSymbol, NoSymbol);
+    SetKeySyms(max_keycode, NoSymbol, NoSymbol);
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -994,6 +1070,7 @@ static const RegressionCase cases[] = {
     { "window_state_with_format_8", window_state_with_format_8 },
     { "frame_extents_with_format_8", frame_extents_with_format_8 },
     { "window_manager_check_with_format_8", window_manager_check_with_format_8 },
+    { "last_keycode_without_xkb", last_keycode_without_xkb },
     { NULL, NULL }
 };
 

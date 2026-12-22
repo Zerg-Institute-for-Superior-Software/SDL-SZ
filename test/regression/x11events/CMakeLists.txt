@@ -28,6 +28,7 @@ add_sdl_regression_test(x11events
         window_state_with_format_8
         frame_extents_with_format_8
         window_manager_check_with_format_8
+        last_keycode_without_xkb
 )
 
 # The cases change the clipboard, the keyboard layout and the settings of the X server, so they can't run at the same time

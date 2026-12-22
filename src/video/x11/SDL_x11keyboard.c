@@ -231,7 +231,7 @@ bool X11_InitKeyboard(SDL_VideoDevice *_this)
         // If XKB isn't available, initialize the legacy path.
         X11_XDisplayKeycodes(data->display, &data->keyboard.core.min_keycode, &data->keyboard.core.max_keycode);
         data->keyboard.core.keysym_map = X11_XGetKeyboardMapping(data->display, data->keyboard.core.min_keycode,
-                                                              data->keyboard.core.max_keycode - data->keyboard.core.min_keycode,
+                                                              data->keyboard.core.max_keycode - data->keyboard.core.min_keycode + 1,
                                                               &data->keyboard.core.keysyms_per_key);
     }
 
@@ -546,7 +546,7 @@ void X11_UpdateKeymap(SDL_VideoDevice *_this, bool send_event)
             }
             X11_XDisplayKeycodes(data->display, &data->keyboard.core.min_keycode, &data->keyboard.core.max_keycode);
             data->keyboard.core.keysym_map = X11_XGetKeyboardMapping(data->display, data->keyboard.core.min_keycode,
-                                                                     data->keyboard.core.max_keycode - data->keyboard.core.min_keycode,
+                                                                     data->keyboard.core.max_keycode - data->keyboard.core.min_keycode + 1,
                                                                      &data->keyboard.core.keysyms_per_key);
         }
 
