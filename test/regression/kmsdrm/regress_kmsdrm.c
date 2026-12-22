@@ -63,6 +63,69 @@ static void DoNothing(void)
 
 #include "regression.h"
 
+/* An allocator that notices when something writes behind the end of a block */
+
+typedef union BlockHeader
+{
+    size_t size;
+    Uint8 alignment[32];
+} BlockHeader;
+
+#define GUARD_SIZE  1024
+#define GUARD_VALUE 0xAB
+
+static int num_overflows;
+
+static void *SDLCALL TestMalloc(size_t size)
+{
+    BlockHeader *block = (BlockHeader *)malloc(sizeof(*block) + size + GUARD_SIZE);
+
+    if (!block) {
+        return NULL;
+    }
+    block->size = size;
+    memset((Uint8 *)(block + 1) + size, GUARD_VALUE, GUARD_SIZE);
+    return block + 1;
+}
+
+static void *SDLCALL TestCalloc(size_t nmemb, size_t size)
+{
+    void *mem = TestMalloc(nmemb * size);
+
+    if (mem) {
+        memset(mem, 0, nmemb * size);
+    }
+    return mem;
+}
+
+static void SDLCALL TestFree(void *mem)
+{
+    if (mem) {
+        BlockHeader *block = (BlockHeader *)mem - 1;
+        const Uint8 *guard = (const Uint8 *)mem + block->size;
+        int i;
+
+        for (i = 0; i < GUARD_SIZE; ++i) {
+            if (guard[i] != GUARD_VALUE) {
+                ++num_overflows;
+                break;
+            }
+        }
+        free(block);
+    }
+}
+
+static void *SDLCALL TestRealloc(void *mem, size_t size)
+{
+    void *newmem = TestMalloc(size);
+
+    if (newmem && mem) {
+        memcpy(newmem, mem, SDL_min(((BlockHeader *)mem - 1)->size, size));
+        TestFree(mem);
+    }
+    return newmem;
+}
+
 /* The driver has three ways to show a frame */
 typedef enum SwapMethod
 {
@@ -170,10 +233,67 @@ static void second_window(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void CheckCursorOfSize(int w, int h)
+{
+    SDL_Surface *surface = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Cursor *cursor;
+    int x, y;
+    int num_wrong_pixels = 0;
+
+    REQUIRE(surface != NULL);
+    for (y = 0; y < h; ++y) {
+        for (x = 0; x < w; ++x) {
+            CHECK(SDL_WriteSurfacePixel(surface, x, y, (Uint8)x, (Uint8)y, 0x55, SDL_ALPHA_OPAQUE));
+        }
+    }
+    cursor = SDL_CreateColorCursor(surface, 0, 0);
+    REQUIRE(cursor != NULL);
+    CHECK(SDL_SetCursor(cursor));
+
+    REQUIRE(fakekms.screens[0].cursor != NULL);
+    for (y = 0; y < fakekms.cursor_size; ++y) {
+        for (x = 0; x < fakekms.cursor_size; ++x) {
+            const Uint32 expected = (x < w && y < h) ? (0xFF000055 | (x << 16) | (y << 8)) : 0;
+            if (FakeKMS_GetCursorPixel(0, x, y) != expected) {
+                ++num_wrong_pixels;
+            }
+        }
+    }
+    CHECK_INT(num_wrong_pixels, 0);
+
+    SDL_DestroyCursor(cursor);
+    SDL_DestroySurface(surface);
+}
+
+/* The hardware shows the part of a cursor that it has room for. */
+static void large_cursor(void)
+{
+    SDL_Window *window;
+
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
+    Init(SWAP_DOUBLE_BUFFERED);
+    window = CreateWindow(SDL_WINDOW_OPENGL);
+
+    CheckCursorOfSize(32, 16);
+    CheckCursorOfSize(64, 64);
+    CHECK_INT(num_overflows, 0);
+
+    CheckCursorOfSize(64, 66);
+    CheckCursorOfSize(96, 64);
+    CheckCursorOfSize(96, 66);
+    CHECK_INT(num_overflows, 0);
+
+    SDL_DestroyWindow(window);
+    Quit();
+    CHECK_INT(num_overflows, 0);
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "second_window", second_window },
+        { "large_cursor", large_cursor },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

@@ -141,7 +141,7 @@ static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, S
     uint8_t *ready_buffer = NULL;
     uint8_t *src_row;
 
-    int i, rc;
+    int i, w, h, rc;
     bool result = true;
 
     if (!curdata || !dispdata->cursor_bo) {
@@ -160,10 +160,13 @@ static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, S
         goto cleanup;
     }
 
-    // Copy from the cursor buffer to a buffer that we can dump to the GBM BO.
-    for (i = 0; i < curdata->h; i++) {
+    /* Copy from the cursor buffer to a buffer that we can dump to the GBM BO.
+       The app can use a cursor that is larger than the BO, which is then cut off. */
+    w = (int)SDL_min((uint64_t)curdata->w, dispdata->cursor_w);
+    h = (int)SDL_min((uint64_t)curdata->h, dispdata->cursor_h);
+    for (i = 0; i < h; i++) {
         src_row = &((uint8_t *)curdata->buffer)[i * curdata->w * 4];
-        SDL_memcpy(ready_buffer + (i * bo_stride), src_row, (size_t)4 * curdata->w);
+        SDL_memcpy(ready_buffer + (i * bo_stride), src_row, (size_t)4 * w);
     }
 
     // Dump the cursor buffer to our GBM BO.

@@ -9,6 +9,7 @@ add_sdl_regression_test(kmsdrm
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}"
     CASES
         second_window
+        large_cursor
 )
 
 # Don't show warnings about the headers of the libraries.
