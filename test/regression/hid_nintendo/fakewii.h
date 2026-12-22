@@ -21,6 +21,8 @@ typedef struct FakeWii
     FakeHidDevice hid;
     bool classic_controller;
     SDL_AtomicInt num_status_requests;
+    SDL_AtomicInt rumble; /* What the last rumble report has set */
+    SDL_AtomicInt leds;   /* The last LED report: 0x10 - 0x80 for the LEDs, and 0x01 for rumble */
     SDL_AtomicInt report; /* The data report that the remote sends all the time, or 0 if SDL hasn't asked for one */
 } FakeWii;
 

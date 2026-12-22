@@ -735,6 +735,33 @@ static void wii_interrupted_connection(void)
     SDL_CloseGamepad(OpenGamepad(&remote.hid));
 }
 
+static void wii_player_led_hint(void)
+{
+    static FakeWii remote;
+    SDL_Gamepad *gamepad;
+
+    InitWithWiiRemote(&remote);
+    gamepad = OpenGamepad(&remote.hid);
+    CHECK(WaitForValue(&remote.leds, 0x10));
+
+    /* Only the thread that has locked the joystick may write to it */
+    SDL_LockJoysticks();
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_HIDAPI_WII_PLAYER_LED, "0");
+    /* The reports are written in order, so this one comes after all earlier ones */
+    CHECK(SDL_RumbleGamepad(gamepad, 0xFFFF, 0xFFFF, 10000));
+    CHECK(WaitForValue(&remote.rumble, 0x01));
+    CHECK_INT(SDL_GetAtomicInt(&remote.leds), 0x10);
+    SDL_UnlockJoysticks();
+
+    SDL_UpdateJoysticks();
+    CHECK(WaitForValue(&remote.leds, 0x01));
+
+    /* Without another thread in the way, this doesn't need an update */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII_PLAYER_LED, "1");
+    SDL_CloseGamepad(gamepad);
+    CHECK(WaitForValue(&remote.leds, 0x11));
+}
+
 static const RegressionCase cases[] = {
     { "reconnect_open_joystick", reconnect_open_joystick },
     { "reconnect_before_opening", reconnect_before_opening },
@@ -750,6 +777,7 @@ static const RegressionCase cases[] = {
     { "wii_change_extension", wii_change_extension },
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },
+    { "wii_player_led_hint", wii_player_led_hint },
     { NULL, NULL }
 };
 

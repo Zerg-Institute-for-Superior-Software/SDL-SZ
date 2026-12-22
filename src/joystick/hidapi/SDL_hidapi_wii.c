@@ -144,6 +144,7 @@ typedef struct
     EWiiCommunicationState m_eCommState;
     EWiiExtensionControllerType m_eExtensionControllerType;
     bool m_bPlayerLights;
+    SDL_AtomicInt m_PlayerLightsHint;
     int m_nPlayerIndex;
     bool m_bRumbleActive;
     bool m_bMotionPlusPresent;
@@ -664,15 +665,28 @@ static void UpdateSlotLED(SDL_DriverWii_Context *ctx)
     WriteOutput(ctx, data, sizeof(data), false);
 }
 
-static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+static void ApplyPlayerLEDHint(SDL_DriverWii_Context *ctx)
 {
-    SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)userdata;
-    bool bPlayerLights = SDL_GetStringBoolean(hint, true);
+    bool bPlayerLights = (SDL_GetAtomicInt(&ctx->m_PlayerLightsHint) != 0);
 
     if (bPlayerLights != ctx->m_bPlayerLights) {
         ctx->m_bPlayerLights = bPlayerLights;
 
         UpdateSlotLED(ctx);
+    }
+}
+
+static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)userdata;
+
+    SDL_SetAtomicInt(&ctx->m_PlayerLightsHint, SDL_GetStringBoolean(hint, true));
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -1563,6 +1577,8 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
     }
 
     if (joystick) {
+        ApplyPlayerLEDHint(ctx);
+
         // These checks aren't needed on the Wii U Pro Controller
         if (ctx->m_eExtensionControllerType != k_eWiiExtensionControllerType_WiiUPro) {
 

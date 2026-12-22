@@ -35,6 +35,12 @@ static void HandleWrite(FakeHidDevice *device, const Uint8 *data, int size)
     Uint8 reply[22] = { 0 };
 
     switch (data[0]) {
+    case 0x10: /* Rumble */
+        SDL_SetAtomicInt(&remote->rumble, data[1]);
+        break;
+    case 0x11: /* LEDs */
+        SDL_SetAtomicInt(&remote->leds, data[1]);
+        break;
     case 0x12: /* Data reporting mode */
         SDL_SetAtomicInt(&remote->report, (data[1] & 0x04) ? data[2] : 0);
         break;
