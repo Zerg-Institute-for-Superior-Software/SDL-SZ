@@ -288,6 +288,17 @@ static bool IsSameFile(const char *path1, const char *path2)
     return (stat1.st_ino != 0) && (stat1.st_ino == stat2.st_ino) && (stat1.st_dev == stat2.st_dev);  // zero if the platform doesn't have inode numbers.
 }
 
+bool SDL_SYS_GetDirectoryID(const char *path, Uint64 *device, Uint64 *inode)
+{
+    struct stat statbuf;
+    if (!StatPath(path, &statbuf) || (statbuf.st_ino == 0)) {
+        return false;
+    }
+    *device = (Uint64) statbuf.st_dev;
+    *inode = (Uint64) statbuf.st_ino;
+    return true;
+}
+
 bool SDL_SYS_CopyFile(const char *oldpath, const char *newpath)
 {
     char *buffer = NULL;

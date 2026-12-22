@@ -519,15 +519,52 @@ static bool GlobDirectoryGetPathInfo(const char *path, SDL_PathInfo *info, void 
     return SDL_GetPathInfo(path, info);
 }
 
+#ifdef SDL_FSOPS_POSIX
+// The directories that we are currently inside of, starting with the innermost one.
+typedef struct GlobParentDirectory
+{
+    Uint64 device;
+    Uint64 inode;
+    const struct GlobParentDirectory *next;
+} GlobParentDirectory;
+#endif
+
 static bool GlobDirectoryEnumerator(const char *path, SDL_EnumerateDirectoryCallback cb, void *cbuserdata, void *userdata)
 {
+    #ifdef SDL_FSOPS_POSIX
+    const GlobParentDirectory **parents = (const GlobParentDirectory **) userdata;
+    GlobParentDirectory current;
+    if (parents && SDL_SYS_GetDirectoryID(path, &current.device, &current.inode)) {
+        for (const GlobParentDirectory *i = *parents; i; i = i->next) {
+            if ((i->inode == current.inode) && (i->device == current.device)) {
+                return true;  // this is a link to a directory that we are inside of, following it would never end.
+            }
+        }
+
+        current.next = *parents;
+        *parents = &current;
+        const bool result = SDL_EnumerateDirectory(path, cb, cbuserdata);
+        *parents = current.next;
+        return result;
+    }
+    #endif
+
     return SDL_EnumerateDirectory(path, cb, cbuserdata);
 }
 
 char **SDL_GlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count)
 {
+    void *userdata = NULL;
+
+    #ifdef SDL_FSOPS_POSIX
+    const GlobParentDirectory *parents = NULL;
+    if (!pattern) {  // a pattern can't match anything deeper than the number of its path separators.
+        userdata = (void *) &parents;
+    }
+    #endif
+
     //SDL_Log("SDL_GlobDirectory('%s', '%s') ...", path, pattern);
-    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobDirectoryEnumerator, GlobDirectoryGetPathInfo, NULL);
+    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobDirectoryEnumerator, GlobDirectoryGetPathInfo, userdata);
 }
 
 

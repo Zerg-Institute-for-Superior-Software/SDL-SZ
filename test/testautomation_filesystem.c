@@ -258,6 +258,77 @@ static int SDLCALL filesystem_testGlobQuestionMark(void *arg)
     return TEST_COMPLETED;
 }
 
+static void CheckGlobAll(const char *path, const char **expected, int expected_count)
+{
+    int count = -1;
+    int i, j;
+    char **files = SDL_GlobDirectory(path, NULL, 0, &count);
+    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobDirectory(\"%s\", NULL) succeeded: %s", path, files ? "" : SDL_GetError());
+    if (!files) {
+        return;
+    }
+    SDLTest_AssertCheck(count == expected_count, "Verify count for \"%s\", expected %d, got %d", path, expected_count, count);
+    for (i = 0; i < expected_count; ++i) {
+        int found = 0;
+        for (j = 0; j < count; ++j) {
+            if (IsSamePath(files[j], expected[i])) {
+                ++found;
+            }
+        }
+        SDLTest_AssertCheck(found == 1, "Verify \"%s\" was found once in \"%s\", got %d", expected[i], path, found);
+    }
+    SDL_free(files);
+}
+
+/**
+ * A link to a parent directory must not be followed forever
+ */
+static int SDLCALL filesystem_testGlobLinkCycle(void *arg)
+{
+    const char *tree = FILESYSTEM_TEST_ROOT "/tree";
+    static const char *one_cycle[] = { "file.txt", "sub", "sub/file.txt", "loop" };
+    static const char *two_cycles[] = { "file.txt", "sub", "sub/file.txt", "loop", "sub/up" };
+    static const char *other_links[] = {
+        "file.txt", "sub", "sub/file.txt", "loop", "sub/up", "link1", "link1/other.txt", "link2", "link2/other.txt"
+    };
+    char **files;
+    int count = 0;
+
+    SDL_CreateDirectory(FILESYSTEM_TEST_ROOT "/tree/sub");
+    SDL_CreateDirectory(FILESYSTEM_TEST_ROOT "/other");
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/file.txt", "1", 1);
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/sub/file.txt", "1", 1);
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/other/other.txt", "1", 1);
+    if (!CreateLink(".", FILESYSTEM_TEST_ROOT "/tree/loop", true)) {
+        return TEST_SKIPPED;
+    }
+
+    CheckGlobAll(tree, one_cycle, SDL_arraysize(one_cycle));
+
+    /* Two of these links would take forever if they were followed, so stop here if one is */
+    files = SDL_GlobDirectory(tree, NULL, 0, &count);
+    SDL_free(files);
+    if (count > (int)SDL_arraysize(one_cycle)) {
+        return TEST_ABORTED;
+    }
+
+    if (CreateLink("..", FILESYSTEM_TEST_ROOT "/tree/sub/up", true)) {
+        CheckGlobAll(tree, two_cycles, SDL_arraysize(two_cycles));
+    }
+
+    /* Other links are followed, even if two of them lead to the same directory */
+    if (CreateLink("../other", FILESYSTEM_TEST_ROOT "/tree/link1", true) &&
+        CreateLink("../other", FILESYSTEM_TEST_ROOT "/tree/link2", true)) {
+        CheckGlobAll(tree, other_links, SDL_arraysize(other_links));
+    }
+
+    /* A pattern has a limited depth, so it can go through any link */
+    CheckGlob(tree, "loop/f*.txt", 0, "loop/file.txt");
+    CheckGlob(tree, "sub/up/file.txt", 0, "sub/up/file.txt");
+
+    return TEST_COMPLETED;
+}
+
 /* Counts the allocations of the current thread that haven't been freed */
 static struct
 {
@@ -361,9 +432,14 @@ static const SDLTest_TestCaseReference filesystemTestGlobQuestionMark = {
     filesystem_testGlobQuestionMark, "filesystem_testGlobQuestionMark", "Test the question mark in patterns", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestGlobLinkCycle = {
+    filesystem_testGlobLinkCycle, "filesystem_testGlobLinkCycle", "Test globbing directories with links to their parents", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
     &filesystemTestGlobCaseInsensitivePath,
+    &filesystemTestGlobLinkCycle,
     &filesystemTestGlobQuestionMark,
     &filesystemTestGlobOutOfMemory,
     NULL
