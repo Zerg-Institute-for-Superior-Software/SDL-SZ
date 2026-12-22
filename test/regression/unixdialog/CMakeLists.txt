@@ -1,0 +1,19 @@
+# Runs the file dialogs against a message bus and a desktop portal of the test itself
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT HAVE_DBUS OR NOT SDL_DIALOG)
+    return()
+endif()
+
+pkg_check_modules(PkgDBus QUIET IMPORTED_TARGET dbus-1)
+if(NOT TARGET PkgConfig::PkgDBus)
+    message(STATUS "libdbus was not found, skipping regression test unixdialog")
+    return()
+endif()
+
+add_sdl_regression_test(unixdialog
+    SOURCES regress_unixdialog.c ../dbus/testbus.c
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../dbus"
+    LIBRARIES PkgConfig::PkgDBus
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../dbus"
+    CASES
+        portal_uris
+)

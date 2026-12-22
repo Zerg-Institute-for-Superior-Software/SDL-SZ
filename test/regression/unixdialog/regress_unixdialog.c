@@ -1,0 +1,188 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* File dialogs of the public API, with a desktop portal that belongs to the test. */
+#include "testbus.h"
+
+#include "regression.h"
+
+#include "dbustest.h"
+
+#define PORTAL_NAME    "org.freedesktop.portal.Desktop"
+#define CHOOSER_NAME   "org.freedesktop.portal.FileChooser"
+#define REQUEST_NAME   "org.freedesktop.portal.Request"
+#define REQUEST_PREFIX "/org/freedesktop/portal/desktop/request/1_1/"
+
+/* What the application got from the last dialog */
+typedef struct DialogResult
+{
+    int count; /* the number of calls of the callback */
+    bool failed;
+    char error[256];
+    int num_files;
+    char files[8][256];
+} DialogResult;
+
+static DialogResult result;
+
+static void SDLCALL dialog_callback(void *userdata, const char *const *files, int filter)
+{
+    (void)userdata;
+    (void)filter;
+
+    ++result.count;
+    result.failed = !files;
+    SDL_strlcpy(result.error, SDL_GetError(), sizeof(result.error));
+    result.num_files = 0;
+    while (files && files[result.num_files]) {
+        REQUIRE(result.num_files < (int)SDL_arraysize(result.files));
+        SDL_strlcpy(result.files[result.num_files], files[result.num_files], sizeof(result.files[0]));
+        ++result.num_files;
+    }
+}
+
+/* The last dialog that the portal opened */
+static int portal_dialogs;
+static char request_path[128];
+
+static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
+{
+    DBusMessage *reply;
+
+    if (dbus_message_is_method_call(call, DBUS_INTERFACE_INTROSPECTABLE, "Introspect")) {
+        const char *xml = "<node><interface name=\"" CHOOSER_NAME "\"/></node>";
+
+        reply = dbus_message_new_method_return(call);
+        dbus_message_append_args(reply, DBUS_TYPE_STRING, &xml, DBUS_TYPE_INVALID);
+    } else if (dbus_message_is_method_call(call, CHOOSER_NAME, "OpenFile") ||
+               dbus_message_is_method_call(call, CHOOSER_NAME, "SaveFile")) {
+        const char *path = request_path, *token;
+        DBusMessageIter options, value;
+
+        REQUIRE(SDL_strcmp(dbus_message_get_signature(call), "ssa{sv}") == 0);
+        ++portal_dialogs;
+        dbus_message_iter_init(call, &options); /* the parent window */
+        dbus_message_iter_next(&options);       /* the title */
+        dbus_message_iter_next(&options);
+        REQUIRE(FindDictValue(&options, "handle_token", &value));
+        dbus_message_iter_get_basic(&value, &token);
+        SDL_snprintf(request_path, sizeof(request_path), REQUEST_PREFIX "%s", token);
+
+        reply = dbus_message_new_method_return(call);
+        dbus_message_append_args(reply, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID);
+    } else {
+        return HandleSendSignal(service, call);
+    }
+    dbus_connection_send(service, reply, NULL);
+    dbus_message_unref(reply);
+    return true;
+}
+
+static void start(void)
+{
+    REQUIRE(StartTestService(PORTAL_NAME, handle_portal_call));
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+    HookDBus();
+}
+
+static void stop(void)
+{
+    SDL_Quit();
+    StopTestService();
+}
+
+/* The user closes the last dialog with these files. The list ends with NULL. */
+static void choose_uris(const char *const *uris)
+{
+    DBusMessage *signal = dbus_message_new_signal(request_path, REQUEST_NAME, "Response");
+    const dbus_uint32_t response = 0;
+    const char *key = "uris";
+    DBusMessageIter iter, dict, entry, value, array;
+
+    dbus_message_iter_init_append(signal, &iter);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_UINT32, &response);
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
+    dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "as", &value);
+    dbus_message_iter_open_container(&value, DBUS_TYPE_ARRAY, "s", &array);
+    for (; *uris; ++uris) {
+        dbus_message_iter_append_basic(&array, DBUS_TYPE_STRING, uris);
+    }
+    dbus_message_iter_close_container(&value, &array);
+    dbus_message_iter_close_container(&entry, &value);
+    dbus_message_iter_close_container(&dict, &entry);
+    dbus_message_iter_close_container(&iter, &dict);
+    SendSignalToSDL(PORTAL_NAME, signal);
+    SDL_PumpEvents();
+}
+
+static void open_and_choose(const char *uri1, const char *uri2)
+{
+    const char *uris[3];
+
+    uris[0] = uri1;
+    uris[1] = uri2;
+    uris[2] = NULL;
+    SDL_zero(result);
+    SDL_ClearError();
+    SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, NULL, true);
+    CHECK_INT(result.count, 0);
+    choose_uris(uris);
+    CHECK_INT(result.count, 1);
+}
+
+static void portal_uris(void)
+{
+    start();
+
+    open_and_choose("file:///tmp/a%20b.txt", NULL);
+    CHECK(!result.failed);
+    REQUIRE(result.num_files == 1);
+    CHECK(SDL_strcmp(result.files[0], "/tmp/a b.txt") == 0);
+
+    open_and_choose("file:///tmp/1", "file://localhost/tmp/2");
+    CHECK(!result.failed);
+    REQUIRE(result.num_files == 2);
+    CHECK(SDL_strcmp(result.files[0], "/tmp/1") == 0);
+    CHECK(SDL_strcmp(result.files[1], "/tmp/2") == 0);
+
+    /* These can't be opened as a file */
+    open_and_choose("smb://server/share/file.txt", NULL);
+    CHECK(result.failed);
+    CHECK(SDL_strstr(result.error, "Unsupported protocol") != NULL);
+
+    open_and_choose("file://host.invalid/tmp/file.txt", NULL);
+    CHECK(result.failed);
+    CHECK(SDL_strstr(result.error, "Unsupported protocol") != NULL);
+
+    open_and_choose("file:///tmp/1", "smb://server/share/file.txt");
+    CHECK(result.failed);
+    CHECK(SDL_strstr(result.error, "Unsupported protocol") != NULL);
+
+    CHECK_INT(portal_dialogs, 5);
+    stop();
+}
+
+static const RegressionCase cases[] = {
+    { "portal_uris", portal_uris },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    if (!StartTestBus()) {
+        SKIP("dbus-daemon isn't available");
+    }
+    return RunRegressionCases(argc, argv, cases);
+}

@@ -266,7 +266,11 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
             // https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html
             // Returned paths will always start with 'file://'; SDL_URIToLocal() truncates it.
             char *decoded_uri = SDL_malloc(SDL_strlen(uri) + 1);
-            if (SDL_URIToLocal(uri, decoded_uri)) {
+            if (!decoded_uri) {
+                signal_data->callback(signal_data->userdata, NULL, -1);
+                goto done;
+            }
+            if (SDL_URIToLocal(uri, decoded_uri) > 0) {
                 path[current] = decoded_uri;
             } else {
                 SDL_free(decoded_uri);
