@@ -300,28 +300,36 @@ static bool QNX_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window * win
     SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
     screen_buffer_t  *buffer;
     SDL_VideoDisplay *display = SDL_GetVideoDisplayForWindow(window);
+    bool             result = false;
 
     if (screen_get_window_property_iv(impl->window, SCREEN_PROPERTY_BUFFER_COUNT, &buffer_count) < 0) {
         return false;
     }
     buffer = SDL_calloc(buffer_count, sizeof(screen_buffer_t));
-
-    // Get a pointer to the buffer's memory.
-    if (screen_get_window_property_pv(impl->window, SCREEN_PROPERTY_BUFFERS, (void **)buffer) < 0) {
+    if (!buffer) {
         return false;
     }
 
+    // Get a pointer to the buffer's memory.
+    if (screen_get_window_property_pv(impl->window, SCREEN_PROPERTY_BUFFERS, (void **)buffer) < 0) {
+        goto done;
+    }
+
     if (screen_get_buffer_property_pv(*buffer, SCREEN_PROPERTY_POINTER, pixels) < 0) {
-        return false;
+        goto done;
     }
 
     // Set format and pitch.
     if (screen_get_buffer_property_iv(*buffer, SCREEN_PROPERTY_STRIDE, pitch) < 0) {
-        return false;
+        goto done;
     }
 
     *format = display->desktop_mode.format;
-    return true;
+    result = true;
+
+done:
+    SDL_free(buffer);
+    return result;
 }
 
 /**
@@ -330,21 +338,28 @@ static bool QNX_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window * win
 static bool QNX_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window, const SDL_Rect *rects,
                         int numrects)
 {
-    int buffer_count, *rects_int;
+    int buffer_count, *rects_int = NULL;
     SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
     screen_buffer_t *buffer;
+    bool result = false;
 
     if (screen_get_window_property_iv(impl->window, SCREEN_PROPERTY_BUFFER_COUNT, &buffer_count) < 0) {
         return false;
     }
     buffer = SDL_calloc(buffer_count, sizeof(screen_buffer_t));
+    if (!buffer) {
+        return false;
+    }
 
     if (screen_get_window_property_pv(impl->window, SCREEN_PROPERTY_BUFFERS, (void **)buffer) < 0) {
-        return false;
+        goto done;
     }
 
     if(numrects>0){
         rects_int = SDL_calloc(4*numrects, sizeof(int));
+        if (!rects_int) {
+            goto done;
+        }
 
         for(int i = 0; i < numrects; i++){
             rects_int[4*i]   = rects[i].x;
@@ -354,13 +369,18 @@ static bool QNX_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *wind
         }
 
         if(screen_post_window(impl->window, buffer[0], numrects, rects_int, 0)) {
-            return false;
+            goto done;
         }
         if(screen_flush_context(context, 0)) {
-            return false;
+            goto done;
         }
     }
-    return true;
+    result = true;
+
+done:
+    SDL_free(rects_int);
+    SDL_free(buffer);
+    return result;
 }
 
 /**
@@ -590,6 +610,7 @@ static void QNX_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
     if (impl) {
         SDL_EGL_DestroySurface(_this, impl->egl_surface);
         screen_destroy_window(impl->window);
+        SDL_free(impl);
         window->internal = NULL;
     }
 }

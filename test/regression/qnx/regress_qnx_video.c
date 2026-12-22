@@ -66,6 +66,10 @@ struct fake_window
 static struct fake_display the_display;
 static struct fake_window *last_window;
 static bool focus_new_windows = true;
+static bool fail_get_buffers;
+static bool fail_get_stride;
+static bool fail_post;
+static bool fail_flush;
 static int last_serial;
 static int num_posts;
 static int max_buffer_width; /* There is no memory for buffers that are wider than this, 0 for no limit */
@@ -88,7 +92,7 @@ int screen_destroy_context(screen_context_t context)
 
 int screen_flush_context(screen_context_t context, int flags)
 {
-    return 0;
+    return fail_flush ? -1 : 0;
 }
 
 int screen_get_context_property_iv(screen_context_t context, int property, int *value)
@@ -200,6 +204,9 @@ int screen_get_window_property_pv(screen_window_t window, int property, void **v
         *value = &the_display;
         return 0;
     case SCREEN_PROPERTY_BUFFERS:
+        if (fail_get_buffers) {
+            return -1;
+        }
         for (i = 0; i < window->num_buffers; ++i) {
             value[i] = window->buffers[i];
         }
@@ -244,13 +251,16 @@ int screen_destroy_window_buffers(screen_window_t window)
 
 int screen_post_window(screen_window_t window, screen_buffer_t buffer, int count, const int *rects, int flags)
 {
+    if (fail_post) {
+        return -1;
+    }
     ++num_posts;
     return 0;
 }
 
 int screen_get_buffer_property_iv(screen_buffer_t buffer, int property, int *value)
 {
-    if (property != SCREEN_PROPERTY_STRIDE) {
+    if (property != SCREEN_PROPERTY_STRIDE || fail_get_stride) {
         return -1;
     }
     *value = buffer->stride;
@@ -624,6 +634,125 @@ static void test_focus_between_windows(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt num_allocations;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *memory = real_malloc(size);
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *memory = real_calloc(count, size);
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_realloc(void *memory, size_t size)
+{
+    void *result = real_realloc(memory, size);
+    if (result && !memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return result;
+}
+
+static void SDLCALL counting_free(void *memory)
+{
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    real_free(memory);
+}
+
+/* SDL_GetNumAllocations() only works if SDL was built for it */
+static void count_allocations(void)
+{
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+}
+
+/* Showing the surface doesn't use up memory, whether it works or not. */
+static void test_update_leak(void)
+{
+    const SDL_Rect rects[2] = { { 0, 0, 10, 10 }, { 20, 20, 10, 10 } };
+    SDL_Window *window;
+    int i, allocations = 0;
+
+    count_allocations();
+    init_video();
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_GetWindowSurface(window) != NULL);
+
+    for (i = 0; i < 20; ++i) {
+        if (i == 10) {
+            allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK(SDL_UpdateWindowSurface(window));
+        CHECK(SDL_UpdateWindowSurfaceRects(window, rects, 2));
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+    CHECK_INT(num_posts, 40);
+
+    for (i = 0; i < 20; ++i) {
+        if (i == 10) {
+            allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+        fail_post = true;
+        CHECK(!SDL_UpdateWindowSurface(window));
+        fail_post = false;
+        fail_flush = true;
+        CHECK(!SDL_UpdateWindowSurface(window));
+        fail_flush = false;
+        fail_get_buffers = true;
+        CHECK(!SDL_UpdateWindowSurface(window));
+        fail_get_buffers = false;
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+/* Neither do windows and their surfaces. */
+static void test_window_leak(void)
+{
+    SDL_Window *window;
+    int i, allocations = 0;
+
+    count_allocations();
+    init_video();
+    for (i = 0; i < 20; ++i) {
+        if (i == 10) {
+            allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+        window = SDL_CreateWindow("test", 320, 240, 0);
+        REQUIRE(window != NULL);
+        fail_get_buffers = true;
+        CHECK(SDL_GetWindowSurface(window) == NULL);
+        fail_get_buffers = false;
+        fail_get_stride = true;
+        CHECK(SDL_GetWindowSurface(window) == NULL);
+        fail_get_stride = false;
+        check_window_surface(window, 320, 240);
+        SDL_DestroyWindow(window);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "resize_window", test_resize_window },
     { "failed_resize", test_failed_resize },
@@ -632,6 +761,8 @@ static const RegressionCase cases[] = {
     { "focus_changes", test_focus_changes },
     { "focus_of_new_window", test_focus_of_new_window },
     { "focus_between_windows", test_focus_between_windows },
+    { "update_leak", test_update_leak },
+    { "window_leak", test_window_leak },
     { NULL, NULL }
 };
 
