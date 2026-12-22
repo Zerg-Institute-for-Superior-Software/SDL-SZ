@@ -51,6 +51,7 @@ typedef struct FakeHooks
     void (*get_device)(LPCWSTR id);  /* after the state of the device was read */
     void (*activate)(FakeEndpoint *endpoint);
     void (*get_current_padding)(FakeEndpoint *endpoint);
+    void (*get_capture_buffer)(FakeEndpoint *endpoint);
     void (*unregister)(void);
 } FakeHooks;
 

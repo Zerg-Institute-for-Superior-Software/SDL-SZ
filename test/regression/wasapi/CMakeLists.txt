@@ -13,4 +13,5 @@ add_sdl_regression_test(wasapi
         replug_with_monitors
         fatal_device_error
         quit_during_recovery
+        recording_fails_after_wait
 )

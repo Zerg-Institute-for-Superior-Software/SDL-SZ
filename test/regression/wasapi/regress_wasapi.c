@@ -642,6 +642,55 @@ static void quit_during_recovery(void)
     CheckQuitDuringRecovery(microphone, "Microphone", SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
 }
 
+/* The audio thread sees that there is recorded data, but then the device fails before it can get that. The thread
+   holds the lock of the device at this point, so it has to give up for now. */
+
+static SDL_AtomicInt lose_stream;
+static SDL_AtomicInt break_device;
+
+static void FailToGetBuffer(FakeEndpoint *endpoint)
+{
+    if (SDL_CompareAndSwapAtomicInt(&lose_stream, 1, 0)) {
+        SDL_AddAtomicInt(&endpoint->generation, 1);
+    } else if (SDL_CompareAndSwapAtomicInt(&break_device, 1, 0)) {
+        SDL_SetAtomicInt(&endpoint->error, (int)AUDCLNT_E_SERVICE_NOT_RUNNING);
+    }
+}
+
+static void recording_fails_after_wait(void)
+{
+    FakeEndpoint *microphone = FakeAddEndpoint(eCapture, L"Microphone");
+    SDL_AudioDevice *device;
+    SDL_AudioStream *stream;
+
+    fake_hooks.get_capture_buffer = FailToGetBuffer;
+    InitAudio();
+    device = FindDevice("Microphone", true);
+    stream = SDL_OpenAudioDeviceStream(device->instance_id, NULL, NULL, NULL);
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_ResumeAudioStreamDevice(stream));
+    WAIT_FOR(SDL_GetAudioStreamAvailable(stream) > 0);
+    CHECK_INT(SDL_GetAtomicInt(&microphone->started), 1);
+
+    /* The format of the device was changed, so it can be opened again */
+    SDL_SetAtomicInt(&lose_stream, 1);
+    WAIT_FOR(SDL_GetAtomicInt(&microphone->started) == 2);
+    SDL_ClearAudioStream(stream);
+    WAIT_FOR(SDL_GetAudioStreamAvailable(stream) > 0);
+    SDL_PumpEvents();
+    CHECK_INT(CountDevices(true, "Microphone"), 1);
+
+    /* The device fails for good */
+    SDL_SetAtomicInt(&break_device, 1);
+    WAIT_FOR(SDL_GetAtomicInt(&device->zombie));
+    SDL_PumpEvents();
+    CHECK_INT(CountDevices(true, "Microphone"), 0);
+    CHECK_INT(SDL_GetAtomicInt(&microphone->started), 2);
+
+    SDL_DestroyAudioStream(stream);
+    QuitAudio();
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
@@ -650,6 +699,7 @@ static const RegressionCase cases[] = {
     { "replug_with_monitors", replug_with_monitors },
     { "fatal_device_error", fatal_device_error },
     { "quit_during_recovery", quit_during_recovery },
+    { "recording_fails_after_wait", recording_fails_after_wait },
     { NULL, NULL }
 };
 

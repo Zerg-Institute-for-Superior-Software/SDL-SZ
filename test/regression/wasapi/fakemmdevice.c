@@ -173,8 +173,12 @@ static ULONG STDMETHODCALLTYPE Capture_Release(IAudioCaptureClient *iface)
 static HRESULT STDMETHODCALLTYPE Capture_GetBuffer(IAudioCaptureClient *iface, BYTE **data, UINT32 *frames, DWORD *flags, UINT64 *device_position, UINT64 *qpc_position)
 {
     FakeClient *client = CONTAINER(iface, FakeClient, capture);
-    const HRESULT result = GetClientState(client);
+    HRESULT result;
 
+    if (fake_hooks.get_capture_buffer) {
+        fake_hooks.get_capture_buffer(client->endpoint);
+    }
+    result = GetClientState(client);
     *frames = 0;
     if (FAILED(result)) {
         return result;
