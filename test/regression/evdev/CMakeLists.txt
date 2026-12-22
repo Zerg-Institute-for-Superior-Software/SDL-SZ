@@ -10,4 +10,6 @@ add_sdl_regression_test(evdev
         replace_contact
         replace_contact_during_overflow
         single_touch
+        sync_after_overflow
+        sync_single_touch_after_overflow
 )

@@ -233,6 +233,20 @@ static int GetSlots(Sint32 *data, size_t size)
     return 0;
 }
 
+/* The kernel also removes key events from the queue, but SDL only asks when it is empty. */
+static int GetKeys(Uint8 *keys, size_t size)
+{
+    REQUIRE(screen.head == screen.tail);
+    SDL_memset(keys, 0, size);
+    if (screen.pressed) {
+        unsigned long bits[BTN_TOUCH / (8 * sizeof(unsigned long)) + 1] = { 0 };
+        REQUIRE(sizeof(bits) <= size);
+        bits[BTN_TOUCH / (8 * sizeof(bits[0]))] = 1ul << (BTN_TOUCH % (8 * sizeof(bits[0])));
+        SDL_memcpy(keys, bits, sizeof(bits));
+    }
+    return 0;
+}
+
 static int FakeIoctl(int fd, unsigned long request, void *arg)
 {
     const int number = _IOC_NR(request);
@@ -257,6 +271,8 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
         return 0;
     } else if (number == _IOC_NR(EVIOCGMTSLOTS(0))) {
         return GetSlots((Sint32 *)arg, size);
+    } else if (number == _IOC_NR(EVIOCGKEY(0))) {
+        return GetKeys((Uint8 *)arg, size);
     }
     return Fail(EINVAL);
 }
@@ -297,14 +313,21 @@ static void Start(int device_class)
 /* SDL's name for a contact, because 0 isn't a valid finger */
 #define FINGER(id) ((id) + 1)
 
+/* The number of finger events in the wrong half of the screen, for tests that have a slot in each one */
+static int wrong_positions;
+
 /* Compares the fingers that were pressed and lifted since the last call, for example "down 11, up 11, ". */
-static void CheckTouches(const char *expected)
+static bool CheckTouches(const char *expected)
 {
     char touches[1024] = "";
     SDL_Event event;
 
     while (SDL_PollEvent(&event)) {
         const char *action;
+        if (event.type >= SDL_EVENT_FINGER_DOWN && event.type <= SDL_EVENT_FINGER_CANCELED &&
+            (event.tfinger.x < 0.5f) != (event.tfinger.fingerID == (SDL_FingerID)FINGER(screen.slots[0].id))) {
+            ++wrong_positions;
+        }
         switch (event.type) {
         case SDL_EVENT_FINGER_DOWN:
             action = "down";
@@ -323,7 +346,9 @@ static void CheckTouches(const char *expected)
     if (SDL_strcmp(touches, expected) != 0) {
         printf("touches are \"%s\", expected \"%s\"\n", touches, expected);
         CHECK(!"the touches are wrong");
+        return false;
     }
+    return true;
 }
 
 static SDL_Finger **GetFingers(int *count)
@@ -539,11 +564,133 @@ static void single_touch(void)
     SDL_Quit();
 }
 
+/* The contacts are in the left and in the right half. The packets are of different sizes, and some don't name the slot. */
+static void MoveContacts(int packets)
+{
+    int i;
+
+    for (i = 1; i <= packets; ++i) {
+        const int slot = (i / 3) % 2;
+        const int offset = i % 50;
+        MoveContact(slot, slot * 800 + 100 + offset, (i % 4 == 0) ? (100 + offset) : screen.slots[slot].y);
+        EndPacket();
+    }
+}
+
+/* The queue may overflow at any event, so let it happen at all of them. */
+static void sync_after_overflow(void)
+{
+    char expected[32];
+    int id = 10;
+    int packets;
+    int i;
+
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN | SDL_UDEV_DEVICE_KEYBOARD);
+    for (packets = 1; packets <= 3 * QUEUE_SIZE; ++packets) {
+        const int first = id++;
+        const int second = id++;
+        AddContact(0, first, 100, 100);
+        AddContact(1, second, 900, 100);
+        EndPacket();
+        SDL_snprintf(expected, sizeof(expected), "down %d, down %d, ", FINGER(first), FINGER(second));
+        if (!CheckTouches(expected)) {
+            return;
+        }
+
+        MoveContacts(packets);
+        if (!CheckTouches("") || !HasRightFingers()) {
+            CHECK(!"contacts that move are wrong");
+            return;
+        }
+
+        MoveContacts(packets);
+        RemoveContact(1);
+        EndPacket();
+        MoveContact(0, 160, 160);
+        EndPacket();
+        SDL_snprintf(expected, sizeof(expected), "up %d, ", FINGER(second));
+        if (!CheckTouches(expected) || !HasRightFingers()) {
+            CHECK(!"the contact that is left is wrong");
+            return;
+        }
+
+        RemoveContact(0);
+        EndPacket();
+        SDL_PumpEvents();
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    }
+    REQUIRE(screen.overflows > QUEUE_SIZE);
+    CHECK_INT(wrong_positions, 0);
+
+    /* The events of keys are still used, because nothing asks for their state */
+    QueueEvent(EV_KEY, KEY_A, 1);
+    EndPacket();
+    SDL_PumpEvents();
+    CHECK(SDL_GetKeyboardState(NULL)[SDL_SCANCODE_A]);
+    i = screen.overflows;
+    AddContact(0, id, 100, 100);
+    EndPacket();
+    MoveContacts(QUEUE_SIZE);
+    QueueEvent(EV_KEY, KEY_A, 0);
+    EndPacket();
+    REQUIRE(screen.overflows > i);
+    SDL_PumpEvents();
+    CHECK(!SDL_GetKeyboardState(NULL)[SDL_SCANCODE_A]);
+    CHECK(HasRightFingers());
+    SDL_Quit();
+}
+
+static void sync_single_touch_after_overflow(void)
+{
+    int packets;
+    int i;
+
+    screen.single_touch = true;
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN);
+    for (packets = 1; packets <= 3 * QUEUE_SIZE; ++packets) {
+        SDL_FingerID finger;
+        float x, y;
+        int count;
+
+        PressScreen(100, 100);
+        EndPacket();
+        SDL_PumpEvents();
+        finger = GetOnlyFinger(&x, &y);
+
+        for (i = 1; i <= packets; ++i) {
+            DragOnScreen(100 + i, (i % 4 == 0) ? (100 + i) : screen.y);
+            EndPacket();
+        }
+        SDL_PumpEvents();
+        CHECK(GetOnlyFinger(&x, &y) == finger);
+        CHECK_INT(SDL_lroundf(x * MAX_POS), screen.x);
+        CHECK_INT(SDL_lroundf(y * MAX_POS), screen.y);
+
+        for (i = 1; i <= packets; ++i) {
+            DragOnScreen(400 + i, screen.y);
+            EndPacket();
+        }
+        ReleaseScreen();
+        EndPacket();
+        SDL_PumpEvents();
+        SDL_free(GetFingers(&count));
+        if (count != 0) {
+            CHECK(!"the finger was not lifted");
+            return;
+        }
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    }
+    REQUIRE(screen.overflows > QUEUE_SIZE);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "lift_during_overflow", lift_during_overflow },
     { "replace_contact", replace_contact },
     { "replace_contact_during_overflow", replace_contact_during_overflow },
     { "single_touch", single_touch },
+    { "sync_after_overflow", sync_after_overflow },
+    { "sync_single_touch_after_overflow", sync_single_touch_after_overflow },
     { NULL, NULL }
 };
 
