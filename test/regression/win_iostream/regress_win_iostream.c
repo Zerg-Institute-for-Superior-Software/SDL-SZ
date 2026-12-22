@@ -147,6 +147,51 @@ static void pipe_record_reads(void)
     }
 }
 
+/* A write doesn't change what comes in from the other side */
+static void pipe_write_after_read(void)
+{
+    static const size_t write_sizes[] = { 5, 2000 };
+    static Uint8 data[2000];
+    static Uint8 buffer[3000];
+    char name[64];
+    int i;
+
+    FillPattern(data, sizeof(data));
+    SDL_snprintf(name, sizeof(name), "\\\\.\\pipe\\regress_win_iostream_%lu", (unsigned long)GetCurrentProcessId());
+    for (i = 0; i < SDL_arraysize(write_sizes); ++i) {
+        HANDLE server = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+        SDL_IOStream *io;
+        DWORD amount = 0;
+
+        REQUIRE(server != INVALID_HANDLE_VALUE);
+        io = SDL_IOFromFile(name, "r+b");
+        REQUIRE(io != NULL);
+
+        printf("writing %d bytes\n", (int)write_sizes[i]);
+        REQUIRE(WriteFile(server, data, 100, &amount, NULL) && amount == 100);
+        CHECK_INT(SDL_ReadIO(io, buffer, 10), 10);
+        REQUIRE(WriteFile(server, data + 100, 100, &amount, NULL) && amount == 100);
+
+        CHECK_INT(SDL_WriteIO(io, data, write_sizes[i]), write_sizes[i]);
+        CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_READY);
+
+        CHECK_INT(SDL_ReadIO(io, buffer + 10, 90), 90);
+        CHECK(SDL_memcmp(buffer, data, 100) == 0);
+        CHECK_INT(SDL_WriteIO(io, data, 1), 1);
+        if (regression_failures == 0) { /* or this would block */
+            CHECK_INT(SDL_ReadIO(io, buffer + 100, 100), 100);
+            CHECK(SDL_memcmp(buffer, data, 200) == 0);
+        }
+
+        /* The other side got both writes */
+        CHECK_INT(DrainPipe(server, buffer, sizeof(buffer)), write_sizes[i] + 1);
+        CHECK(SDL_memcmp(buffer, data, write_sizes[i]) == 0);
+        CHECK_INT(buffer[write_sizes[i]], data[0]);
+        CHECK(SDL_CloseIO(io));
+        CloseHandle(server);
+    }
+}
+
 static void disk_short_writes(void)
 {
     static Uint8 data[5000];
@@ -195,6 +240,7 @@ static void disk_short_writes(void)
 static const RegressionCase cases[] = {
     { "pipe_small_writes", pipe_small_writes },
     { "pipe_record_reads", pipe_record_reads },
+    { "pipe_write_after_read", pipe_write_after_read },
     { "disk_short_writes", disk_short_writes },
     { NULL, NULL }
 };

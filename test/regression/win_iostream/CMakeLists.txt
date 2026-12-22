@@ -4,6 +4,7 @@ if(WIN32)
         CASES
             pipe_small_writes
             pipe_record_reads
+            pipe_write_after_read
             disk_short_writes
     )
 endif()

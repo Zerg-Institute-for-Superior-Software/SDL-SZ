@@ -351,8 +351,8 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
         return 0;
     }
 
-    // Invalidate read-ahead buffer if it has data
-    if (iodata->left) {
+    // Invalidate read-ahead buffer if it has data. Pipes and devices have no position that reads and writes share.
+    if (iodata->left && iodata->is_disk) {
         if (!SetFilePointer(iodata->h, -(LONG)iodata->left,
                             NULL, FILE_CURRENT)) {
             *status = SDL_IO_STATUS_ERROR;
