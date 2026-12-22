@@ -6,11 +6,16 @@ endif()
 foreach(header
     AppKit.h
     Cursor.h
+    Entry.h
+    FilePanel.h
     InterfaceKit.h
     LocaleRoster.h
+    Looper.h
+    Messenger.h
     OpenGLKit.h
     Path.h
     SupportDefs.h
+    TypeConstants.h
     opengl/GLView.h
 )
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/kits/${header}" CONTENT "#include \"fakebe.h\"\n")
@@ -22,8 +27,13 @@ function(add_haiku_regression_test NAME)
         DEFINITIONS SDL_VIDEO_DRIVER_HAIKU=1
         ${ARGN}
     )
-    # Haiku's message codes are multi-character constants, and SDL_BWin.h sets a bool to NULL
-    target_compile_options(regress_haiku_${NAME} PRIVATE -Wno-multichar -Wno-conversion-null)
+    # Haiku's message codes are multi-character constants, SDL_BWin.h sets a bool to NULL and
+    # has parameters with the names of members, and SDL_haikudialog.cc has an array of variable
+    # length and expects a file name in every request to save
+    target_compile_options(regress_haiku_${NAME} PRIVATE
+        -Wno-multichar -Wno-conversion-null -Wno-shadow -Wno-vla-extension
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>
+    )
 endfunction()
 
 if(SDL_DUMMYVIDEO)
@@ -34,5 +44,16 @@ if(SDL_DUMMYVIDEO)
             "${SDL3_SOURCE_DIR}/src/video/haiku/SDL_bwindow.cc"
         CASES
             exclusive_fullscreen
+    )
+endif()
+
+if(SDL_DIALOG)
+    # This replaces the dialogs of the host in the library
+    add_haiku_regression_test(dialog
+        SOURCES
+            regress_haiku_dialog.cpp
+            "${SDL3_SOURCE_DIR}/src/dialog/haiku/SDL_haikudialog.cc"
+        CASES
+            all_files_filter
     )
 endif()

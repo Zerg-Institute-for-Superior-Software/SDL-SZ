@@ -24,6 +24,7 @@ extern "C++" {
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 
 #include <map>
@@ -55,7 +56,10 @@ enum
     B_KEY_UP = '_KYU',
     B_UNMAPPED_KEY_DOWN = '_UKD',
     B_UNMAPPED_KEY_UP = '_UKU',
-    B_LOCALE_CHANGED = '_LCC'
+    B_LOCALE_CHANGED = '_LCC',
+    B_REFS_RECEIVED = '_RRC',
+    B_SAVE_REQUESTED = '_SRQ',
+    B_CANCEL = '_CNC'
 };
 
 enum
@@ -158,6 +162,67 @@ class BRect
     }
 };
 
+/* A file, which doesn't have to exist */
+struct entry_ref
+{
+    std::string path;
+};
+
+class BPath
+{
+  public:
+    const char *Path() const { return path.c_str(); }
+
+    std::string path;
+};
+
+class BEntry
+{
+  public:
+    BEntry() {}
+    BEntry(const entry_ref *file) : ref(*file) {}
+
+    status_t SetTo(const entry_ref *file)
+    {
+        ref = *file;
+        return B_OK;
+    }
+    status_t SetTo(const char *path)
+    {
+        ref.path = path;
+        return B_OK;
+    }
+    status_t GetRef(entry_ref *file) const
+    {
+        *file = ref;
+        return B_OK;
+    }
+    status_t GetPath(BPath *path) const
+    {
+        path->path = ref.path;
+        return B_OK;
+    }
+
+  private:
+    entry_ref ref;
+};
+
+class BNode
+{
+  public:
+    BNode(bool is_directory) : directory(is_directory) {}
+
+    status_t GetStat(struct stat *info) const
+    {
+        memset(info, 0, sizeof(*info));
+        info->st_mode = directory ? S_IFDIR : S_IFREG;
+        return B_OK;
+    }
+
+  private:
+    bool directory;
+};
+
 class BMessage
 {
   public:
@@ -168,6 +233,11 @@ class BMessage
     status_t AddString(const char *name, const char *value) { return Add(strings, name, std::string(value)); }
     status_t AddInt32(const char *name, int32 value) { return Add(numbers, name, value); }
     status_t AddBool(const char *name, bool value) { return Add(numbers, name, value ? 1 : 0); }
+    status_t AddRef(const char *name, const entry_ref *file)
+    {
+        refs[name].push_back(*file);
+        return B_OK;
+    }
     status_t AddData(const char *name, type_code, const void *data, ssize_t size) { return Add(strings, name, std::string((const char *)data, size)); }
 
     status_t FindInt32(const char *name, int32 *value) const
@@ -207,6 +277,23 @@ class BMessage
         *size = (ssize_t)i->second.size();
         return B_OK;
     }
+    /* Only counts the files */
+    status_t GetInfo(const char *name, type_code *, int32 *count) const
+    {
+        const std::map<std::string, std::vector<entry_ref> >::const_iterator i = refs.find(name);
+        *count = (i == refs.end()) ? 0 : (int32)i->second.size();
+        return *count ? B_OK : B_ERROR;
+    }
+    status_t FindRef(const char *name, int32 index, entry_ref *file) const
+    {
+        int32 count;
+        if (GetInfo(name, NULL, &count) != B_OK || index >= count) {
+            return B_ERROR;
+        }
+        *file = refs.find(name)->second[index];
+        return B_OK;
+    }
+    status_t FindRef(const char *name, entry_ref *file) const { return FindRef(name, 0, file); }
 
     /* Only messages from the system have these */
     status_t FindInt8(const char *, int32, int8 *) const { return B_ERROR; }
@@ -222,6 +309,7 @@ class BMessage
 
     std::map<std::string, int32> numbers;
     std::map<std::string, std::string> strings;
+    std::map<std::string, std::vector<entry_ref> > refs;
 };
 
 class BMessageQueue
@@ -254,6 +342,8 @@ class BLooper : public BHandler
     void Unlock() {}
     bool LockLooper() { return true; }
     BMessageQueue *MessageQueue() { return &queue; }
+    int32 Run() { return 1; }
+    virtual void Quit() {}
     virtual void DispatchMessage(BMessage *message, BHandler *target) { target->MessageReceived(message); }
     status_t PostMessage(BMessage *message)
     {
@@ -268,6 +358,17 @@ class BLooper : public BHandler
 
   private:
     BMessageQueue queue;
+};
+
+class BMessenger
+{
+  public:
+    BMessenger(const BHandler *, BLooper *target) : looper(target) {}
+
+    status_t SendMessage(BMessage *message) { return looper->PostMessage(message); }
+
+  private:
+    BLooper *looper;
 };
 
 class BApplication : public BLooper
@@ -392,6 +493,80 @@ class BWindow : public BLooper
     bool hidden;
     bool minimized;
     float min_width, max_width, min_height, max_height;
+};
+
+struct stat_beos;
+
+class BRefFilter
+{
+  public:
+    virtual ~BRefFilter() {}
+    virtual bool Filter(const entry_ref *ref, BNode *node, struct stat_beos *stat, const char *mime_type) = 0;
+};
+
+enum file_panel_mode
+{
+    B_OPEN_PANEL,
+    B_SAVE_PANEL
+};
+
+enum file_panel_button
+{
+    B_CANCEL_BUTTON,
+    B_DEFAULT_BUTTON
+};
+
+enum
+{
+    B_FILE_NODE = 1,
+    B_DIRECTORY_NODE = 4
+};
+
+/* Lets the test see and choose files */
+class BFilePanel
+{
+  public:
+    BFilePanel(file_panel_mode, BMessenger *messenger, const entry_ref *, uint32, bool, BMessage *, BRefFilter *ref_filter, bool)
+        : window(new BWindow(BRect(0.0f, 0.0f, 99.0f, 99.0f), "", B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, 0)), target(messenger), filter(ref_filter), visible(false)
+    {
+        current = this;
+    }
+    ~BFilePanel()
+    {
+        window->Quit();
+        current = NULL;
+    }
+
+    BWindow *Window() const { return window; }
+    void SetButtonLabel(file_panel_button, const char *) {}
+    void Show() { visible = true; }
+
+    bool IsShown() const { return visible; }
+    bool Shows(const char *path, bool is_directory) const
+    {
+        entry_ref ref;
+        BNode node(is_directory);
+        ref.path = path;
+        return !filter || filter->Filter(&ref, &node, NULL, "application/octet-stream");
+    }
+    /* This deletes the panel */
+    void Choose(const char *path)
+    {
+        BMessage chosen(B_REFS_RECEIVED), closed(B_CANCEL);
+        entry_ref ref;
+        ref.path = path;
+        chosen.AddRef("refs", &ref);
+        target->SendMessage(&chosen);
+        target->SendMessage(&closed);
+    }
+
+    static BFilePanel *current;
+
+  private:
+    BWindow *window;
+    BMessenger *target;
+    BRefFilter *filter;
+    bool visible;
 };
 
 /* What the only screen can do, and what happened to it */

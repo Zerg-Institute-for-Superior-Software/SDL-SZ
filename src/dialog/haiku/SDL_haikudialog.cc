@@ -86,7 +86,7 @@ public:
 
         for (int i = 0; i < m_nfilters; i++) {
             for (const auto& suffix : StringSplit(m_filters[i].pattern, ";")) {
-                if (StringEndsWith(result, std::string(".") + suffix)) {
+                if (suffix == "*" || StringEndsWith(result, std::string(".") + suffix)) {
                     return true;
                 }
             }
