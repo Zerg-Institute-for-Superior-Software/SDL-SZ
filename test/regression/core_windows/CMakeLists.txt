@@ -7,3 +7,9 @@ add_sdl_regression_test(core_windows/hid
     CASES
         xinputhid_filter
 )
+
+add_sdl_regression_test(core_windows/version
+    SOURCES regress_core_windows_version.c
+    CASES
+        without_manifest
+)
