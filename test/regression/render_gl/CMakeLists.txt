@@ -26,4 +26,5 @@ add_sdl_regression_test(render_gl
         yuv_texture_on_target
         external_texture_on_target
         yuv_matrix_for_size
+        repeat_non_power_of_two
 )

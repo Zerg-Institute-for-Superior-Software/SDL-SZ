@@ -1326,6 +1326,67 @@ static void yuv_matrix_for_size(void)
     RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckUnspecifiedMatrix);
 }
 
+/* The whole output is red */
+static void CheckRedOutput(int line, SDL_Renderer *renderer)
+{
+    SDL_Surface *surface = SDL_RenderReadPixels(renderer, NULL);
+    int x, y;
+    int num_wrong = 0;
+
+    REQUIRE(surface != NULL);
+    for (y = 0; y < surface->h; ++y) {
+        for (x = 0; x < surface->w; ++x) {
+            Uint8 r, g, b, a;
+
+            REQUIRE(SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, &a));
+            if (r < 250 || g > 5 || b > 5) {
+                ++num_wrong;
+            }
+        }
+    }
+    if (num_wrong) {
+        ++regression_failures;
+        printf("%s:%d: %s: the number of pixels that aren't red is %d, expected 0\n", __FILE__, line, driver, num_wrong);
+    }
+    SDL_DestroySurface(surface);
+}
+
+static void CheckRepeatedTextures(void)
+{
+    static const int sizes[] = { 16, 24 }; /* 24 is not a power of two */
+    static const float xy[] = { 0.0f, 0.0f, 64.0f, 0.0f, 64.0f, 64.0f, 0.0f, 64.0f };
+    static const float uv[] = { 0.0f, 0.0f, 3.0f, 0.0f, 3.0f, 3.0f, 0.0f, 3.0f };
+    static const Uint8 indices[] = { 0, 1, 2, 0, 2, 3 };
+    const SDL_FColor white = { 1.0f, 1.0f, 1.0f, 1.0f };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        SDL_Texture *texture = CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA32, sizes[i], sizes[i], 0xff0000ff);
+
+        REQUIRE(SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST));
+        Clear(renderer, 0x000000);
+        CHECK(SDL_RenderTextureTiled(renderer, texture, NULL, 1.0f, NULL));
+        CheckRedOutput(__LINE__, renderer);
+
+        if (sizes[i] == 16 || SDL_GetBooleanProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_TEXTURE_WRAPPING_BOOLEAN, false)) {
+            REQUIRE(SDL_SetRenderTextureAddressMode(renderer, SDL_TEXTURE_ADDRESS_WRAP, SDL_TEXTURE_ADDRESS_WRAP));
+            Clear(renderer, 0x000000);
+            CHECK(SDL_RenderGeometryRaw(renderer, texture, xy, 2 * sizeof(float), &white, 0, uv, 2 * sizeof(float), 4, indices, 6, 1));
+            CheckRedOutput(__LINE__, renderer);
+            REQUIRE(SDL_SetRenderTextureAddressMode(renderer, SDL_TEXTURE_ADDRESS_AUTO, SDL_TEXTURE_ADDRESS_AUTO));
+        }
+        SDL_DestroyTexture(texture);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* OpenGL ES 1 textures are padded to a power of two, and the padding was repeated too */
+static void repeat_non_power_of_two(void)
+{
+    RunWithDrivers(SOFTWARE | ALL_GL, CheckRepeatedTextures);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1344,6 +1405,7 @@ int main(int argc, char *argv[])
         { "yuv_texture_on_target", yuv_texture_on_target },
         { "external_texture_on_target", external_texture_on_target },
         { "yuv_matrix_for_size", yuv_matrix_for_size },
+        { "repeat_non_power_of_two", repeat_non_power_of_two },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
