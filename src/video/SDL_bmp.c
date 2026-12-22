@@ -592,6 +592,10 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
 
 done:
     if (was_error) {
+        // SDL_ReadIO() doesn't set an error at the end of the stream
+        if (*SDL_GetError() == '\0') {
+            SDL_SetError("Error reading from datastream");
+        }
         if (src) {
             SDL_SeekIO(src, fp_offset, SDL_IO_SEEK_SET);
         }

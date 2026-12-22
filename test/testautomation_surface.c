@@ -2621,6 +2621,64 @@ static int SDLCALL surface_testSaveBMPHuge(void *arg)
 }
 
 /**
+ * Tests that loading an incomplete BMP file sets an error message
+ */
+static int SDLCALL surface_testLoadBMPTruncated(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_INDEX8
+    };
+    static Uint8 buffer[14 + 124 + 256 * 4 + 4 * 4 * 4];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        int size, file_size;
+        int loaded = 0;
+        int without_error = 0;
+        int first_without_error = 0;
+        SDL_IOStream *stream;
+        bool result;
+        SDL_Surface *surface = SDL_CreateSurface(3, 4, formats[i]);
+        SDLTest_AssertCheck(surface != NULL, "Verify %s surface is not NULL", name);
+        if (surface == NULL) {
+            return TEST_ABORTED;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            SDL_CreateSurfacePalette(surface);
+        }
+        stream = SDL_IOFromMem(buffer, sizeof(buffer));
+        result = SDL_SaveBMP_IO(surface, stream, false);
+        SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveBMP_IO, expected: true, got: %i", result);
+        file_size = (int)SDL_TellIO(stream);
+        SDL_CloseIO(stream);
+        SDL_DestroySurface(surface);
+
+        surface = SDL_LoadBMP_IO(SDL_IOFromConstMem(buffer, file_size), true);
+        SDLTest_AssertCheck(surface != NULL, "Verify that the complete %s file of %d bytes can be loaded", name, file_size);
+        SDL_DestroySurface(surface);
+
+        for (size = 1; size < file_size; ++size) {
+            SDL_ClearError();
+            surface = SDL_LoadBMP_IO(SDL_IOFromConstMem(buffer, size), true);
+            if (surface != NULL) {
+                ++loaded;
+                SDL_DestroySurface(surface);
+            } else if (*SDL_GetError() == '\0') {
+                if (without_error++ == 0) {
+                    first_without_error = size;
+                }
+            }
+        }
+        SDLTest_AssertCheck(loaded == 0, "Verify that incomplete %s files can't be loaded, got: %d loaded files", name, loaded);
+        SDLTest_AssertCheck(without_error == 0, "Verify that SDL_LoadBMP_IO sets an error for incomplete %s files, got: %d of %d files without an error, the first one has %d bytes",
+                            name, without_error, file_size - 1, first_without_error);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -3701,6 +3759,10 @@ static const SDLTest_TestCaseReference surfaceTestSaveBMPHuge = {
     surface_testSaveBMPHuge, "surface_testSaveBMPHuge", "Tests saving surfaces with 2 GB of pixels or more.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadBMPTruncated = {
+    surface_testLoadBMPTruncated, "surface_testLoadBMPTruncated", "Tests that loading an incomplete BMP file sets an error message.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3836,6 +3898,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSaveBMPOpenError,
     &surfaceTestSaveBMPImageSize,
     &surfaceTestSaveBMPHuge,
+    &surfaceTestLoadBMPTruncated,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
