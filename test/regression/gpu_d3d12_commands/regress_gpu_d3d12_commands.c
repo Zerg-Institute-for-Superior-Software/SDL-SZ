@@ -281,6 +281,33 @@ static void ReadBuffer(SDL_GPUDevice *device, SDL_GPUBuffer *buffer, void *data,
     SDL_ReleaseGPUTransferBuffer(device, transfer);
 }
 
+static void UploadToTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 level, Uint32 size, const void *data, Uint32 data_size)
+{
+    SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, data_size);
+    void *mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
+    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    SDL_GPUTextureTransferInfo source;
+    SDL_GPUTextureRegion region;
+
+    REQUIRE(mapped != NULL);
+    SDL_memcpy(mapped, data, data_size);
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+
+    SDL_zero(source);
+    source.transfer_buffer = transfer;
+    SDL_zero(region);
+    region.texture = texture;
+    region.mip_level = level;
+    region.w = size;
+    region.h = size;
+    region.d = 1;
+    SDL_UploadToGPUTexture(pass, &source, &region, false);
+    SDL_EndGPUCopyPass(pass);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
+    SDL_ReleaseGPUTransferBuffer(device, transfer);
+}
+
 static void ReadTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 level, Uint32 size, void *data, Uint32 data_size)
 {
     SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, data_size);
@@ -867,6 +894,75 @@ static void vertex_buffers_with_empty_slots(void)
     DestroyDevice(device);
 }
 
+static void CheckCopyToBuffer(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 level, Uint32 offset, Uint32 size, const Uint8 *expected, Uint32 expected_size)
+{
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 256);
+    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    SDL_GPUTextureRegion source;
+    SDL_GPUTextureCopyInfo destination;
+    Uint8 data[256];
+
+    SDL_zero(source);
+    source.texture = texture;
+    source.mip_level = level;
+    source.x = offset;
+    source.y = offset;
+    source.w = size;
+    source.h = size;
+    source.d = 1;
+    SDL_zero(destination);
+    destination.buffer = buffer;
+    SDL_CopyGPUTextureToBuffer(pass, &source, &destination, false);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    ReadBuffer(device, buffer, data, sizeof(data));
+    if (SDL_memcmp(data, expected, expected_size) != 0) {
+        printf("%u pixels at %u in level %u are wrong\n", (unsigned int)size, (unsigned int)offset, (unsigned int)level);
+        CHECK(!"the buffer has the pixels of the texture");
+    }
+    SDL_ReleaseGPUBuffer(device, buffer);
+}
+
+/* The size of the smaller mip levels isn't a multiple of the 4 pixels in a block. */
+static void copy_compressed_mips_to_buffer(void)
+{
+    static const SDL_GPUTextureFormat formats[] = { SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM };
+    SDL_GPUDevice *device = CreateDevice();
+    Uint8 data[256];
+    int pass;
+    int i;
+
+    for (i = 0; i < (int)sizeof(data); ++i) {
+        data[i] = (Uint8)(i * 7 + 3);
+    }
+
+    for (pass = 0; pass < 2; ++pass) {
+        for (i = 0; i < SDL_arraysize(formats); ++i) {
+            const Uint32 block_size = SDL_GPUTextureFormatTexelBlockSize(formats[i]);
+            SDL_GPUTexture *texture = CreateTexture(device, formats[i], SDL_GPU_TEXTUREUSAGE_SAMPLER, 12, 4);
+            Uint32 level;
+
+            for (level = 0; level < 4; ++level) {
+                const Uint32 size = 12 >> level;
+                const Uint32 blocks = (size + 3) / 4;
+                const Uint32 data_size = blocks * blocks * block_size;
+
+                UploadToTexture(device, texture, level, size, data, data_size);
+                CheckCopyToBuffer(device, texture, level, 0, size, data, data_size);
+            }
+            /* The last block of the level with 6x6 pixels */
+            CheckCopyToBuffer(device, texture, 1, 4, 2, data + 3 * block_size, block_size);
+            SDL_ReleaseGPUTexture(device, texture);
+        }
+
+        /* Without this feature, the driver copies through a buffer with aligned rows. */
+        test_renderer->UnrestrictedBufferTextureCopyPitchSupported = false;
+    }
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -879,6 +975,7 @@ static const RegressionCase cases[] = {
     { "repeated_occlusion_queries", repeated_occlusion_queries },
     { "occlusion_query_without_buffer", occlusion_query_without_buffer },
     { "vertex_buffers_with_empty_slots", vertex_buffers_with_empty_slots },
+    { "copy_compressed_mips_to_buffer", copy_compressed_mips_to_buffer },
     { NULL, NULL }
 };
 
