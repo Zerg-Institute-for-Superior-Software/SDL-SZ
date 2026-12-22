@@ -25,6 +25,7 @@ if(HAVE_MAKECONTEXT)
         ENVIRONMENT ASAN_OPTIONS=detect_stack_use_after_return=0
         CASES
             tls_keeps_values
+            tls_in_all_threads
     )
     target_sources(regress_dos_thread PRIVATE
         "${SDL3_SOURCE_DIR}/src/thread/generic/SDL_syscond.c"

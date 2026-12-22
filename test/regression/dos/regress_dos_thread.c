@@ -84,8 +84,53 @@ static void tls_keeps_values(void)
     SDL_Quit();
 }
 
+static SDL_TLSID tls_number;
+
+static int SDLCALL use_tls(void *data)
+{
+    SDL_Semaphore *semaphore = (SDL_Semaphore *)data;
+    const SDL_ThreadID id = SDL_GetCurrentThreadID();
+    char error[32];
+
+    CHECK(SDL_GetTLS(&tls_number) == NULL);
+    CHECK(SDL_SetTLS(&tls_number, (void *)(uintptr_t)id, NULL));
+    SDL_snprintf(error, sizeof(error), "error %d", (int)id);
+    SDL_SetError("%s", error);
+    SDL_WaitSemaphore(semaphore);
+    CHECK_INT((uintptr_t)SDL_GetTLS(&tls_number), id);
+    CHECK(SDL_strcmp(SDL_GetError(), error) == 0);
+    return 0;
+}
+
+static void tls_in_all_threads(void)
+{
+    SDL_Semaphore *semaphore = SDL_CreateSemaphore(0);
+    SDL_Thread *threads_created[DOS_MAX_THREADS - 1];
+    int i;
+
+    CHECK(SDL_SetTLS(&tls_number, (void *)(uintptr_t)1000, NULL));
+    for (i = 0; i < SDL_arraysize(threads_created); ++i) {
+        threads_created[i] = SDL_CreateThread(use_tls, "worker", semaphore);
+        REQUIRE(threads_created[i] != NULL);
+    }
+    DOS_Yield();
+    CHECK_INT((uintptr_t)SDL_GetTLS(&tls_number), 1000);
+
+    for (i = 0; i < SDL_arraysize(threads_created); ++i) {
+        SDL_SignalSemaphore(semaphore);
+    }
+    for (i = 0; i < SDL_arraysize(threads_created); ++i) {
+        SDL_WaitThread(threads_created[i], NULL);
+    }
+    CHECK_INT((uintptr_t)SDL_GetTLS(&tls_number), 1000);
+
+    SDL_DestroySemaphore(semaphore);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "tls_keeps_values", tls_keeps_values },
+    { "tls_in_all_threads", tls_in_all_threads },
     { NULL, NULL }
 };
 
