@@ -952,6 +952,7 @@ bool SDL_SaveBMP(SDL_Surface *surface, const char *file)
 
     SDL_IOStream *stream = SDL_IOFromFile(file, "wb");
     if (!stream) {
+        FreeBMPSaveState(&state);
         return false;
     }
 

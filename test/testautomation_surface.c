@@ -1946,6 +1946,9 @@ static void CheckIndexedPixels(SDL_Surface *surface, const Uint8 *expected, cons
 }
 
 static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
 
 static void *SDLCALL GarbageMalloc(size_t size)
 {
@@ -2004,9 +2007,6 @@ static int SDLCALL surface_testLoadBMPRLEUnsetPixels(void *arg)
         { "RLE8 bitmap", 8, BMP_RLE8, rle8_data, sizeof(rle8_data), rle8_pixels },
         { "RLE4 bitmap", 4, BMP_RLE4, rle4_data, sizeof(rle4_data), rle4_pixels },
     };
-    SDL_calloc_func original_calloc;
-    SDL_realloc_func original_realloc;
-    SDL_free_func original_free;
     int i;
 
     for (i = 0; i < SDL_arraysize(files); ++i) {
@@ -2418,6 +2418,86 @@ static int SDLCALL surface_testSaveBMPCloseIO(void *arg)
 
         SDL_DestroySurface(surface);
     }
+
+    return TEST_COMPLETED;
+}
+
+/* Memory functions that count the memory blocks this thread allocates and doesn't free */
+static SDL_ThreadID counting_thread;
+static int allocated_blocks;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *mem = original_malloc(size);
+    if (mem && SDL_GetCurrentThreadID() == counting_thread) {
+        ++allocated_blocks;
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = original_calloc(nmemb, size);
+    if (mem && SDL_GetCurrentThreadID() == counting_thread) {
+        ++allocated_blocks;
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    void *newmem = original_realloc(mem, size);
+    if (!mem && newmem && SDL_GetCurrentThreadID() == counting_thread) {
+        ++allocated_blocks;
+    }
+    return newmem;
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem && SDL_GetCurrentThreadID() == counting_thread) {
+        --allocated_blocks;
+    }
+    original_free(mem);
+}
+
+/**
+ * Tests that SDL_SaveBMP doesn't leak memory if the file can't be opened
+ */
+static int SDLCALL surface_testSaveBMPOpenError(void *arg)
+{
+    const char *filename = "nonexistent-directory/testSaveBMP.bmp";
+    SDL_Surface *surface;
+    int saved = 0;
+    int i;
+
+    /* This format has to be converted before it can be saved */
+    surface = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_RGB565);
+    SDLTest_AssertCheck(surface != NULL, "Verify surface is not NULL");
+    if (surface == NULL) {
+        return TEST_ABORTED;
+    }
+
+    /* The first call allocates memory that SDL keeps, like the error message of the thread */
+    if (SDL_SaveBMP(surface, filename)) {
+        ++saved;
+    }
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    counting_thread = SDL_GetCurrentThreadID();
+    allocated_blocks = 0;
+    SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+    for (i = 0; i < 10; ++i) {
+        if (SDL_SaveBMP(surface, filename)) {
+            ++saved;
+        }
+    }
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+
+    SDLTest_AssertCheck(saved == 0, "Verify that SDL_SaveBMP can't save to a directory that doesn't exist, got: %d successful calls", saved);
+    SDLTest_AssertCheck(allocated_blocks == 0, "Verify that no memory is left after 10 failed calls to SDL_SaveBMP, expected: 0 blocks, got: %d", allocated_blocks);
+
+    SDL_DestroySurface(surface);
 
     return TEST_COMPLETED;
 }
@@ -3491,6 +3571,10 @@ static const SDLTest_TestCaseReference surfaceTestSaveBMPCloseIO = {
     surface_testSaveBMPCloseIO, "surface_testSaveBMPCloseIO", "Tests that SDL_SaveBMP_IO closes the stream in the case of an error.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSaveBMPOpenError = {
+    surface_testSaveBMPOpenError, "surface_testSaveBMPOpenError", "Tests that SDL_SaveBMP does not leak memory if the file can not be opened.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3623,6 +3707,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadBMPRLE,
     &surfaceTestSaveBMPWriteError,
     &surfaceTestSaveBMPCloseIO,
+    &surfaceTestSaveBMPOpenError,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
