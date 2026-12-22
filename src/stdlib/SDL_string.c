@@ -1592,7 +1592,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
     }
 
     while (*fmt) {
-        if (*fmt == ' ') {
+        if (SDL_isspace((unsigned char)*fmt)) {
             while (SDL_isspace((unsigned char)*text)) {
                 ++text;
             }

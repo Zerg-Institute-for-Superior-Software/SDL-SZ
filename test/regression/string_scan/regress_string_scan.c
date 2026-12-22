@@ -544,6 +544,41 @@ static void float_and_pointer_width(void)
     CHECK(pointer == (void *)(uintptr_t)0x1234);
 }
 
+static void white_space_in_format(void)
+{
+    static const char spaces[] = " \t\n\v\f\r";
+    char word[8];
+    size_t i;
+
+    memset(word, '~', sizeof(word));
+
+    /* Each of them matches any amount of any white space, and also none */
+    for (i = 0; i < sizeof(spaces) - 1; ++i) {
+        char format[] = "a?%1[a-z]%n";
+        int length = -1;
+
+        format[1] = spaces[i];
+        CHECK_INT(scan("a \t\r\n b", format, word, &length), 1);
+        CHECK_STRING(word, "b");
+        CHECK_INT(length, 7);
+        CHECK_INT(scan("ab", format, word, &length), 1);
+        CHECK_STRING(word, "b");
+        CHECK_INT(length, 2);
+        CHECK_INT(scan("a,b", format, word, &length), 0);
+        CHECK_CHARS(word, "");
+    }
+    {
+        int a = -1, b = -1;
+
+        CHECK_INT(scan("3   4", "%d\t%d", &a, &b), 2);
+        CHECK_INT(a, 3);
+        CHECK_INT(b, 4);
+        CHECK_INT(scan("5\n6", "%d\r\n%d", &a, &b), 2);
+        CHECK_INT(a, 5);
+        CHECK_INT(b, 6);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -555,6 +590,7 @@ static const RegressionCase cases[] = {
     { "double_size", double_size },
     { "width_includes_prefix", width_includes_prefix },
     { "float_and_pointer_width", float_and_pointer_width },
+    { "white_space_in_format", white_space_in_format },
     { NULL, NULL }
 };
 
