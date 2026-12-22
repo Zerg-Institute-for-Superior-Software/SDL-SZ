@@ -62,6 +62,7 @@ static void DoNothing(void)
 #undef open
 
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 /* An allocator that notices when something writes behind the end of a block. It can also keep the freed blocks to
    notice when something writes to them later. */
@@ -1456,6 +1457,35 @@ static void displays_that_are_off(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void vulkan_surface_without_memory(void)
+{
+    SDL_Window *window;
+    int num_failures = 0;
+
+    Init(SWAP_DOUBLE_BUFFERED);
+    window = CreateWindow(SDL_WINDOW_VULKAN);
+    for (;;) {
+        bool result;
+
+        SDL_ClearError();
+        FailAllocation(num_failures);
+        result = CreateVulkanSurface(window);
+        RestoreAllocations();
+        if (result) {
+            break;
+        }
+        CHECK(*SDL_GetError() != '\0');
+        ++num_failures;
+        REQUIRE(num_failures < 100);
+    }
+    CHECK(num_failures > 0);
+    CHECK(CreateVulkanSurface(window));
+    SDL_DestroyWindow(window);
+    Quit();
+    CHECK_INT(fakekms.num_vulkan_surfaces, 0);
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1486,6 +1516,7 @@ int main(int argc, char *argv[])
         { "unusable_displays", unusable_displays },
         { "focus_after_destroyed_window", focus_after_destroyed_window },
         { "displays_that_are_off", displays_that_are_off },
+        { "vulkan_surface_without_memory", vulkan_surface_without_memory },
         { "missing_properties", missing_properties },
         { NULL, NULL }
     };

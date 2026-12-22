@@ -297,6 +297,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
     // Get the physical devices.
     physical_devices = SDL_malloc(sizeof(VkPhysicalDevice) * gpu_count);
     device_props = SDL_malloc(sizeof(VkPhysicalDeviceProperties));
+    if (!physical_devices || !device_props) {
+        goto clean;
+    }
     vkEnumeratePhysicalDevices(instance, &gpu_count, physical_devices);
 
     // Iterate on the physical devices.
@@ -332,6 +335,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
 
     // Get the props of the displays of the physical device.
     display_props = (VkDisplayPropertiesKHR *)SDL_malloc(display_count * sizeof(*display_props));
+    if (!display_props) {
+        goto clean;
+    }
     vkGetPhysicalDeviceDisplayPropertiesKHR(gpu,
                                             &display_count,
                                             display_props);
@@ -357,6 +363,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
     }
 
     mode_props = (VkDisplayModePropertiesKHR *)SDL_malloc(mode_count * sizeof(*mode_props));
+    if (!mode_props) {
+        goto clean;
+    }
     vkGetDisplayModePropertiesKHR(gpu,
                                   display,
                                   &mode_count, mode_props);
@@ -422,6 +431,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
         goto clean;
     }
     plane_props = SDL_malloc(sizeof(VkDisplayPlanePropertiesKHR) * plane_count);
+    if (!plane_props) {
+        goto clean;
+    }
     vkGetPhysicalDeviceDisplayPlanePropertiesKHR(gpu, &plane_count, plane_props);
 
     /* Iterate on the list of planes of the physical device
@@ -449,6 +461,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
 
         // Get the list of displays supported by this plane.
         supported_displays = (VkDisplayKHR *)SDL_malloc(sizeof(VkDisplayKHR) * supported_displays_count);
+        if (!supported_displays) {
+            goto clean;
+        }
         vkGetDisplayPlaneSupportedDisplaysKHR(gpu, i,
                                               &supported_displays_count, supported_displays);
 
