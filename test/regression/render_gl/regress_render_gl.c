@@ -1496,6 +1496,41 @@ static void same_clip_rect_in_viewports(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckClippedViewports);
 }
 
+static void CheckDrawAfterFailure(void)
+{
+    /* There is no conversion from YCgCo */
+    const SDL_Colorspace ycgco = SDL_DEFINE_COLORSPACE(SDL_COLOR_TYPE_YCBCR, SDL_COLOR_RANGE_FULL, SDL_COLOR_PRIMARIES_BT709, SDL_TRANSFER_CHARACTERISTICS_BT709, SDL_MATRIX_COEFFICIENTS_YCGCO, SDL_CHROMA_LOCATION_LEFT);
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12 };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *red = CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA8888, 16, 16, 0xff0000ff);
+    SDL_Texture *green = CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA8888, 16, 16, 0x00ff00ff);
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_PropertiesID props = SDL_CreateProperties();
+
+        REQUIRE(SDL_RenderTexture(renderer, red, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, formats[i]);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, ycgco);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+        CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+        SDL_DestroyProperties(props);
+
+        REQUIRE(SDL_RenderTexture(renderer, green, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0x00ff00);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* After an error, the next textures were bound to the texture unit of a chroma plane */
+static void draw_after_failed_yuv_texture(void)
+{
+    RunWithDrivers(OPENGL | OPENGLES2, CheckDrawAfterFailure);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1518,6 +1553,7 @@ int main(int argc, char *argv[])
         { "edges_of_scaled_texture", edges_of_scaled_texture },
         { "same_clip_rect_in_viewports", same_clip_rect_in_viewports },
         { "failed_texture_leaks", failed_texture_leaks },
+        { "draw_after_failed_yuv_texture", draw_after_failed_yuv_texture },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

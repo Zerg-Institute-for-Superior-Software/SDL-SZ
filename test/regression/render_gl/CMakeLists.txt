@@ -30,4 +30,5 @@ add_sdl_regression_test(render_gl
         edges_of_scaled_texture
         same_clip_rect_in_viewports
         failed_texture_leaks
+        draw_after_failed_yuv_texture
 )
