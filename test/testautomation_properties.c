@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 /* Test case functions */
 
@@ -728,6 +729,53 @@ static int SDLCALL properties_testChangedNumberAsString(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test that the cleanup callback is called once if there is not enough memory to set the property
+ */
+static int SDLCALL properties_testCleanupOutOfMemory(void *arg)
+{
+    int numbers, i, j, count;
+    bool failed;
+
+    /* The hash table has to grow for the fourth property */
+    for (numbers = 0; numbers <= 3; numbers += 3) {
+        i = 0;
+        do {
+            SDL_PropertiesID props = SDL_CreateProperties();
+            char name[16];
+            void *value;
+            bool result;
+
+            for (j = 0; j < numbers; ++j) {
+                SDL_snprintf(name, sizeof(name), "number%d", j);
+                SDL_SetNumberProperty(props, name, j);
+            }
+
+            count = 0;
+            FailAllocation(i);
+            result = SDL_SetPointerPropertyWithCleanup(props, "object", &count, cleanup, &count);
+            failed = RestoreAllocations();
+            SDLTest_AssertPass("Call to SDL_SetPointerPropertyWithCleanup() with %d other properties, allocation %d %s",
+                numbers, i, failed ? "fails" : "is not reached");
+            SDLTest_AssertCheck(result == !failed,
+                "Verify result, got %d, expected %d", result, !failed);
+            SDLTest_AssertCheck(count == (result ? 0 : 1),
+                "Verify cleanup calls, got %d, expected %d", count, result ? 0 : 1);
+            value = SDL_GetPointerProperty(props, "object", NULL);
+            SDLTest_AssertCheck(value == (result ? &count : NULL),
+                "Verify property, got %p, expected %p", value, result ? (void *)&count : NULL);
+
+            SDL_DestroyProperties(props);
+            SDLTest_AssertCheck(count == 1,
+                "Verify cleanup calls after destroying the group, got %d, expected 1", count);
+            ++i;
+        } while (failed);
+        SDLTest_AssertCheck(i > 1, "Verify that an allocation failed");
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Properties test cases */
@@ -771,6 +819,10 @@ static const SDLTest_TestCaseReference propertiesTestChangedNumberAsString = {
     properties_testChangedNumberAsString, "properties_testChangedNumberAsString", "Test reading a number as a string after it changed", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference propertiesTestCleanupOutOfMemory = {
+    properties_testCleanupOutOfMemory, "properties_testCleanupOutOfMemory", "Test the cleanup callback when setting the property fails", TEST_ENABLED
+};
+
 /* Sequence of Properties test cases */
 static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestBasic,
@@ -783,6 +835,7 @@ static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestLocking,
     &propertiesTestEnumerateAndChange,
     &propertiesTestChangedNumberAsString,
+    &propertiesTestCleanupOutOfMemory,
     NULL
 };
 

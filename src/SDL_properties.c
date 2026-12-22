@@ -440,7 +440,7 @@ bool SDL_SetPointerPropertyWithCleanup(SDL_PropertiesID props, const char *name,
                 }
                 if (!key || !property ||
                     !SDL_InsertIntoHashTable(properties->props, key, property, false)) {
-                    SDL_FreePropertyWithCleanup(key, property, NULL, true);
+                    SDL_FreePropertyWithCleanup(key, property, NULL, false); // the cleanup function is called below
                     result = false;
                 }
             }
