@@ -59,6 +59,12 @@ typedef struct
     int vsync; // 0 (Disabled), 1 (Enabled), -1 (Dynamic)
 } PS2_RenderData;
 
+typedef struct
+{
+    GSTEXTURE texture;
+    SDL_Rect locked_rect;
+} PS2_TextureData;
+
 static int vsync_sema_id = 0;
 
 // PRIVATE METHODS
@@ -141,28 +147,30 @@ static void PS2_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event
 
 static bool PS2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
 {
+    PS2_TextureData *texturedata;
     GSTEXTURE *ps2_tex;
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET) {
         return SDL_SetError("Render targets not supported by the PS2 renderer");
     }
 
-    ps2_tex = (GSTEXTURE *)SDL_calloc(1, sizeof(GSTEXTURE));
-    if (!ps2_tex) {
+    texturedata = (PS2_TextureData *)SDL_calloc(1, sizeof(*texturedata));
+    if (!texturedata) {
         return false;
     }
 
+    ps2_tex = &texturedata->texture;
     ps2_tex->Width = texture->w;
     ps2_tex->Height = texture->h;
     ps2_tex->PSM = PixelFormatToPS2PSM(texture->format);
     ps2_tex->Mem = SDL_aligned_alloc(128, gsKit_texture_size_ee(ps2_tex->Width, ps2_tex->Height, ps2_tex->PSM));
 
     if (!ps2_tex->Mem) {
-        SDL_free(ps2_tex);
+        SDL_free(texturedata);
         return false;
     }
 
-    texture->internal = ps2_tex;
+    texture->internal = texturedata;
 
     return true;
 }
@@ -170,7 +178,10 @@ static bool PS2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
 static bool PS2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                            const SDL_Rect *rect, void **pixels, int *pitch)
 {
-    GSTEXTURE *ps2_texture = (GSTEXTURE *)texture->internal;
+    PS2_TextureData *texturedata = (PS2_TextureData *)texture->internal;
+    GSTEXTURE *ps2_texture = &texturedata->texture;
+
+    SDL_copyp(&texturedata->locked_rect, rect);
 
     *pixels =
         (void *)((Uint8 *)ps2_texture->Mem + rect->y * ps2_texture->Width * SDL_BYTESPERPIXEL(texture->format) +
@@ -181,8 +192,21 @@ static bool PS2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
 static void PS2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
-    GSTEXTURE *ps2_texture = (GSTEXTURE *)texture->internal;
+    PS2_TextureData *texturedata = (PS2_TextureData *)texture->internal;
+    GSTEXTURE *ps2_texture = &texturedata->texture;
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
+    const SDL_Rect *rect = &texturedata->locked_rect;
+
+    // Convert alpha from 0-255 to the GS range 0-0x80
+    if (SDL_BYTESPERPIXEL(texture->format) == 4 && SDL_ISPIXELFORMAT_ALPHA(texture->format)) {
+        for (int y = rect->y; y < rect->y + rect->h; ++y) {
+            Uint8 *pixels = (Uint8 *)ps2_texture->Mem + (y * ps2_texture->Width + rect->x) * 4;
+            for (int x = 0; x < rect->w; ++x) {
+                Uint8 a = pixels[x * 4 + 3];
+                pixels[x * 4 + 3] = (Uint8)((a * 128 + 127) / 255);
+            }
+        }
+    }
 
     gsKit_TexManager_invalidate(data->gsGlobal, ps2_texture);
 }
@@ -197,20 +221,9 @@ static bool PS2_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
     PS2_LockTexture(renderer, texture, rect, (void **)&dst, &dpitch);
     length = rect->w * SDL_BYTESPERPIXEL(texture->format);
-    const bool has_alpha32 = (SDL_BYTESPERPIXEL(texture->format) == 4 &&
-                          SDL_ISPIXELFORMAT_ALPHA(texture->format));
 
     for (row = 0; row < rect->h; ++row) {
         SDL_memcpy(dst, src, length);
-
-        // Convert alpha from 0-255 to the GS range 0-0x80
-        if (has_alpha32) {
-            for (int x = 0; x < rect->w; ++x) {
-                Uint8 a = dst[x * 4 + 3];
-                dst[x * 4 + 3] = (Uint8)((a * 128 + 127) / 255);
-            }
-        }
-
         src += pitch;
         dst += dpitch;
     }
@@ -279,7 +292,7 @@ static bool PS2_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SD
 
     if (texture) {
         GSPRIMUVPOINT *vertices = (GSPRIMUVPOINT *) SDL_AllocateRenderVertices(renderer, count * sizeof(GSPRIMUVPOINT), 4, &cmd->data.draw.first);
-        GSTEXTURE *ps2_tex = (GSTEXTURE *) texture->internal;
+        GSTEXTURE *ps2_tex = &((PS2_TextureData *)texture->internal)->texture;
 
         if (!vertices) {
             return false;
@@ -500,7 +513,7 @@ static bool PS2_RenderGeometry(SDL_Renderer *renderer, void *vertices, SDL_Rende
 
     if (cmd->data.draw.texture) {
         const GSPRIMUVPOINT *verts = (GSPRIMUVPOINT *) ((Uint8*)vertices + cmd->data.draw.first);
-        GSTEXTURE *ps2_tex = (GSTEXTURE *)cmd->data.draw.texture->internal;
+        GSTEXTURE *ps2_tex = &((PS2_TextureData *)cmd->data.draw.texture->internal)->texture;
 
         switch (cmd->data.draw.texture_scale_mode) {
         case SDL_SCALEMODE_PIXELART:
@@ -635,22 +648,22 @@ static bool PS2_RenderPresent(SDL_Renderer *renderer)
 
 static void PS2_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
-    GSTEXTURE *ps2_texture = (GSTEXTURE *)texture->internal;
+    PS2_TextureData *texturedata = (PS2_TextureData *)texture->internal;
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
 
     if (!data) {
         return;
     }
 
-    if (!ps2_texture) {
+    if (!texturedata) {
         return;
     }
 
     // Free from vram
-    gsKit_TexManager_free(data->gsGlobal, ps2_texture);
+    gsKit_TexManager_free(data->gsGlobal, &texturedata->texture);
 
-    SDL_aligned_free(ps2_texture->Mem);
-    SDL_free(ps2_texture);
+    SDL_aligned_free(texturedata->texture.Mem);
+    SDL_free(texturedata);
     texture->internal = NULL;
 }
 

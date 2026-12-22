@@ -24,5 +24,6 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             render_target
             viewport_and_clip_rect
             queued_viewports_and_clip_rects
+            lock_texture_with_alpha
     )
 endif()

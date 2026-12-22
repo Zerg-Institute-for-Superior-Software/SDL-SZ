@@ -226,10 +226,126 @@ static void queued_viewports_and_clip_rects(void)
     SDL_Quit();
 }
 
+#define TEXTURE_SIZE 16
+
+typedef struct
+{
+    SDL_Texture *texture;
+    Uint8 pixels[TEXTURE_SIZE][TEXTURE_SIZE][4]; /* What should be in it: red, green, blue, alpha */
+} TextureModel;
+
+static void InitTexture(TextureModel *model, SDL_PixelFormat format, SDL_TextureAccess access)
+{
+    SDL_zerop(model);
+    model->texture = SDL_CreateTexture(renderer, format, access, TEXTURE_SIZE, TEXTURE_SIZE);
+    REQUIRE(model->texture != NULL);
+    CHECK(SDL_SetTextureBlendMode(model->texture, SDL_BLENDMODE_BLEND));
+    CHECK(SDL_SetTextureScaleMode(model->texture, SDL_SCALEMODE_NEAREST));
+}
+
+/* Writes an area with all kinds of alpha to memory with the format of the texture */
+static void WritePixels(TextureModel *model, const SDL_Rect *rect, int seed, void *pixels, int pitch)
+{
+    static const Uint8 alphas[] = { 255, 0, 128, 64, 1, 254, 192 };
+    int x, y;
+
+    for (y = rect->y; y < rect->y + rect->h; ++y) {
+        for (x = rect->x; x < rect->x + rect->w; ++x) {
+            Uint8 *pixel = model->pixels[y][x];
+            pixel[0] = (Uint8)(40 + seed * 8);
+            pixel[1] = (Uint8)(x * 16);
+            pixel[2] = (Uint8)(240 - y * 16);
+            pixel[3] = alphas[(x + y * 3 + seed) % SDL_arraysize(alphas)];
+            if (model->texture->format == SDL_PIXELFORMAT_ABGR1555) {
+                pixel[3] = (pixel[3] >= 128) ? 255 : 0;
+            }
+        }
+    }
+    CHECK(SDL_ConvertPixels(rect->w, rect->h, SDL_PIXELFORMAT_RGBA32, model->pixels[rect->y][rect->x], sizeof(model->pixels[0]),
+                            model->texture->format, pixels, pitch));
+}
+
+static void UpdateTexture(TextureModel *model, const SDL_Rect *rect, int seed)
+{
+    Uint8 pixels[TEXTURE_SIZE * TEXTURE_SIZE * 4];
+    const int pitch = rect->w * SDL_BYTESPERPIXEL(model->texture->format);
+
+    WritePixels(model, rect, seed, pixels, pitch);
+    CHECK(SDL_UpdateTexture(model->texture, rect, pixels, pitch));
+}
+
+static void CheckTexture(TextureModel *model, const char *name)
+{
+    static const int background[] = { 40, 80, 160 };
+    const SDL_FRect rect = { 30.0f, 20.0f, TEXTURE_SIZE, TEXTURE_SIZE };
+    int x, y, i;
+
+    Clear(40, 80, 160);
+    CHECK(SDL_RenderTexture(renderer, model->texture, NULL, &rect));
+    for (y = 0; y < TEXTURE_SIZE; ++y) {
+        for (x = 0; x < TEXTURE_SIZE; ++x) {
+            const Uint8 *pixel = model->pixels[y][x];
+            Uint32 color = 0;
+            for (i = 0; i < 3; ++i) {
+                color |= (Uint32)((pixel[i] * pixel[3] + background[i] * (255 - pixel[3])) / 255) << (i * 8);
+            }
+            expected[20 + y][30 + x] = color;
+        }
+    }
+    CheckScreen(name);
+}
+
+static void lock_texture_with_alpha(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR1555 };
+    static const SDL_Rect all = { 0, 0, TEXTURE_SIZE, TEXTURE_SIZE };
+    static const SDL_Rect part = { 3, 5, 7, 4 };
+    static const SDL_Rect other_part = { 8, 2, 8, 14 };
+    TextureModel textures[2];
+    void *pixels[2];
+    int pitches[2];
+    int i;
+
+    CreateRenderer();
+    for (i = 0; i < (int)SDL_arraysize(formats); ++i) {
+        InitTexture(&textures[0], formats[i], SDL_TEXTUREACCESS_STATIC);
+        UpdateTexture(&textures[0], &all, 1);
+        CheckTexture(&textures[0], "static texture");
+        UpdateTexture(&textures[0], &part, 2);
+        CheckTexture(&textures[0], "part of a static texture");
+        SDL_DestroyTexture(textures[0].texture);
+
+        InitTexture(&textures[0], formats[i], SDL_TEXTUREACCESS_STREAMING);
+        InitTexture(&textures[1], formats[i], SDL_TEXTUREACCESS_STREAMING);
+        CHECK(SDL_LockTexture(textures[0].texture, NULL, &pixels[0], &pitches[0]));
+        WritePixels(&textures[0], &all, 3, pixels[0], pitches[0]);
+        SDL_UnlockTexture(textures[0].texture);
+        CheckTexture(&textures[0], "locked texture");
+        UpdateTexture(&textures[1], &all, 4);
+        CheckTexture(&textures[1], "updated texture");
+
+        /* The rest of them must not change */
+        CHECK(SDL_LockTexture(textures[0].texture, &part, &pixels[0], &pitches[0]));
+        CHECK(SDL_LockTexture(textures[1].texture, &other_part, &pixels[1], &pitches[1]));
+        WritePixels(&textures[1], &other_part, 5, pixels[1], pitches[1]);
+        WritePixels(&textures[0], &part, 6, pixels[0], pitches[0]);
+        SDL_UnlockTexture(textures[0].texture);
+        SDL_UnlockTexture(textures[1].texture);
+        CheckTexture(&textures[0], "locked part");
+        CheckTexture(&textures[1], "other locked part");
+        UpdateTexture(&textures[0], &other_part, 7);
+        CheckTexture(&textures[0], "updated part");
+        SDL_DestroyTexture(textures[0].texture);
+        SDL_DestroyTexture(textures[1].texture);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "render_target", render_target },
     { "viewport_and_clip_rect", viewport_and_clip_rect },
     { "queued_viewports_and_clip_rects", queued_viewports_and_clip_rects },
+    { "lock_texture_with_alpha", lock_texture_with_alpha },
     { NULL, NULL }
 };
 
