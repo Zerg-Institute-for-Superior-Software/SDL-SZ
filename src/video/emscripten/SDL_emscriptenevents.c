@@ -1369,18 +1369,23 @@ static void Emscripten_unset_drag_event_callbacks(SDL_WindowData *data)
 
             function recursive_remove(dirpath) {
                 FS.readdir(dirpath).forEach((filename) => {
+                    if ((filename === ".") || (filename === "..")) {
+                        return;
+                    }
                     const p = `${dirpath}/${filename}`;
-                    const p_s = FS.stat(p);
-                    if (FS.isFile(p_s.mode)) {
-                        FS.unlink(p);
-                    } else if (FS.isDir(p)) {
+                    const p_s = FS.lstat(p);
+                    if (FS.isDir(p_s.mode)) {
                         recursive_remove(p);
+                    } else {
+                        FS.unlink(p);
                     }
                 });
                 FS.rmdir(dirpath);
-            }("/tmp/filedrop");
+            }
 
-            FS.rmdir("/tmp/filedrop");
+            // the app might have removed these files already, so ignore exceptions here, too.
+            try { recursive_remove("/tmp/filedrop"); } catch (e) {}
+
             target.removeEventListener("dragover", SDL3.eventHandlerDropDragover);
             SDL3.eventHandlerDropDragover = undefined;
             SDL3.eventHandlerDropDrop = undefined;

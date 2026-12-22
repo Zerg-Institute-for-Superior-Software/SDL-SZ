@@ -413,6 +413,16 @@ class DropPage extends Page {
         });
     }
 
+    destroyWindow() {
+        try {
+            this.run('Emscripten_unset_drag_event_callbacks', { 'data->canvas_id': this.canvasId });
+        } catch (e) {
+            fail(`destroying the window throws ${e}`);
+        }
+        this.heap.free(this.window);
+        this.window = 0;
+    }
+
     // The browser knows the names of the dropped files, but their content has to be read
     dropFiles(...names) {
         const files = names.map((name) => ({ name }));
@@ -467,9 +477,46 @@ async function dropCompleteAfterFiles() {
     check('number of allocations', page.heap.allocations.size, allocations);
 }
 
+async function destroyWindowAfterFileDrop() {
+    const page = new DropPage('wasm32');
+    const fs = page.globals.FS;
+    const destroy = (what) => {
+        page.destroyWindow();
+        check(`listeners after ${what}`, page.canvas.listeners.map((l) => l.type), []);
+        check(`files after ${what}`, fs.names('/tmp'), ['other.txt']);
+    };
+
+    fs.open('/tmp/other.txt');
+    page.createWindow();
+    destroy('no drop');
+
+    page.createWindow();
+    page.dropFiles('a.txt', 'b.txt');
+    page.finishReading();
+    check('files after the drop', fs.names('/tmp/filedrop'), ['0', '0/a.txt', '1', '1/b.txt']);
+    destroy('a drop');
+
+    page.takeEvents();
+    page.createWindow();
+    page.dropFiles('a.txt');
+    page.finishReading();
+    check('events of the next window', page.takeEvents(), ['file /tmp/filedrop/0/a.txt', 'complete']);
+
+    // The app can do what it likes with the files
+    fs.unlink('/tmp/filedrop/0/a.txt');
+    fs.mkdir('/tmp/filedrop/0/sub');
+    fs.open('/tmp/filedrop/0/sub/new.txt');
+    destroy('changes by the app');
+
+    page.createWindow();
+    fs.rmdir('/tmp/filedrop');
+    destroy('removal by the app');
+}
+
 const CASES = {
     close_audio_context: closeAudioContext,
     close_microphone: closeMicrophone,
+    destroy_window_after_file_drop: destroyWindowAfterFileDrop,
     drop_complete_after_files: dropCompleteAfterFiles,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
 };

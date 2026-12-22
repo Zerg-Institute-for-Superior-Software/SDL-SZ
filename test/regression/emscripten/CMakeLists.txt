@@ -36,6 +36,7 @@ add_sdl_regression_script(emscripten/javascript
     CASES
         close_audio_context
         close_microphone
+        destroy_window_after_file_drop
         drop_complete_after_files
         microphone_allowed_after_close
 )
