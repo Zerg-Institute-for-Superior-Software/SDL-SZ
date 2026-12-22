@@ -11,4 +11,6 @@ add_sdl_regression_test(x11toolkit
         no_xrandr_library
         other_video_driver
         shared_memory_failure
+        scale_becomes_fractional
+        scale_becomes_whole
 )

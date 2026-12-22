@@ -294,6 +294,44 @@ static void X11Toolkit_InitWindowPixmap(SDL_ToolkitWindowX11 *data) {
     }
 }
 
+/* Sets up what the controls are drawn to: a pixmap at a fractional scale, otherwise the back buffer or the window */
+static void X11Toolkit_InitWindowDrawable(SDL_ToolkitWindowX11 *data) {
+    data->drawable = data->window;
+#ifdef SDL_VIDEO_DRIVER_X11_XDBE
+    // Initialise a back buffer for double buffering
+    if (SDL_X11_HAVE_XDBE && data->xdbe && !data->pixmap) {
+        data->buf = X11_XdbeAllocateBackBufferName(data->display, data->window, XdbeUndefined);
+        data->drawable = data->buf;
+    }
+#endif
+
+    X11Toolkit_InitWindowPixmap(data);
+}
+
+/* data->pixmap must still have the value that it had in X11Toolkit_InitWindowDrawable() */
+static void X11Toolkit_FreeWindowDrawable(SDL_ToolkitWindowX11 *data) {
+    if (data->pixmap) {
+        X11_XFreePixmap(data->display, data->drawable);
+    }
+
+#ifndef NO_SHARED_MEMORY
+    if (data->pixmap && data->shm) {
+        X11_XShmDetach(data->display, &data->shm_info);
+        if (data->image) {
+            XDestroyImage(data->image);
+            data->image = NULL;
+        }
+        shmdt(data->shm_info.shmaddr);
+    }
+#endif
+
+#ifdef SDL_VIDEO_DRIVER_X11_XDBE
+    if (SDL_X11_HAVE_XDBE && data->xdbe && !data->pixmap) {
+        X11_XdbeDeallocateBackBufferName(data->display, data->buf);
+    }
+#endif
+}
+
 static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
 {    
     window->thai_encoding = SDL_TOOLKIT_THAI_ENCODING_X11_NONE;
@@ -431,15 +469,6 @@ static void X11Toolkit_SettingsNotify(const char *name, XSettingsAction action, 
     if (SDL_strcmp(name, SDL_XSETTINGS_GDK_WINDOW_SCALING_FACTOR) == 0 ||
         SDL_strcmp(name, SDL_XSETTINGS_GDK_UNSCALED_DPI) == 0 ||
         SDL_strcmp(name, SDL_XSETTINGS_XFT_DPI) == 0) {
-        bool dbe_already_setup = false;
-        bool pixmap_already_setup = false;
-
-        if (window->pixmap) {
-            pixmap_already_setup = true;
-        } else {
-            dbe_already_setup = true;
-        }
-
         /* set scale vars */
         window->scale = X11_GetGlobalContentScale(window->display, window->xsettings);
         window->iscale = (int)SDL_ceilf(window->scale);
@@ -463,6 +492,7 @@ static void X11Toolkit_SettingsNotify(const char *name, XSettingsAction action, 
         X11Toolkit_InitWindowFonts(window);
 
         /* set up window */
+        X11Toolkit_FreeWindowDrawable(window);
         if (window->scale != 0) {
             window->window_width = SDL_lroundf((window->window_width/window->iscale) * window->scale);
             window->window_height = SDL_lroundf((window->window_height/window->iscale) * window->scale);
@@ -472,34 +502,7 @@ static void X11Toolkit_SettingsNotify(const char *name, XSettingsAction action, 
         } else {
             window->pixmap = false;
         }
-
-        if (window->pixmap) {
-            if (!pixmap_already_setup) {
-#ifdef SDL_VIDEO_DRIVER_X11_XDBE
-                if (SDL_X11_HAVE_XDBE && window->xdbe) {
-                    X11_XdbeDeallocateBackBufferName(window->display, window->buf);
-                }
-#endif
-            }
-            X11_XFreePixmap(window->display, window->drawable);
-            X11Toolkit_InitWindowPixmap(window);
-        } else {
-            if (!dbe_already_setup) {
-                X11_XFreePixmap(window->display, window->drawable);
-#ifndef NO_SHARED_MEMORY
-                if (window->image) {
-                    XDestroyImage(window->image);
-                    window->image = NULL;
-                }
-#endif
-#ifdef SDL_VIDEO_DRIVER_X11_XDBE
-                if (SDL_X11_HAVE_XDBE && window->xdbe) {
-                    window->buf = X11_XdbeAllocateBackBufferName(window->display, window->window, XdbeUndefined);
-                    window->drawable = window->buf;
-                }
-#endif
-            }
-        }
+        X11Toolkit_InitWindowDrawable(window);
 
         /* notify controls */
         for (i = 0; i < window->controls_sz; i++) {
@@ -1456,22 +1459,14 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
 
     X11_XMapRaised(display, data->window);
 
-    data->drawable = data->window;
 #ifdef SDL_VIDEO_DRIVER_X11_XDBE
-    // Initialise a back buffer for double buffering
-    if (SDL_X11_HAVE_XDBE && !data->pixmap) {
+    if (SDL_X11_HAVE_XDBE) {
         int xdbe_major, xdbe_minor;
-        if (X11_XdbeQueryExtension(display, &xdbe_major, &xdbe_minor) != 0) {
-            data->xdbe = true;
-            data->buf = X11_XdbeAllocateBackBufferName(display, data->window, XdbeUndefined);
-            data->drawable = data->buf;
-        } else {
-            data->xdbe = false;
-        }
+        data->xdbe = (X11_XdbeQueryExtension(display, &xdbe_major, &xdbe_minor) != 0);
     }
 #endif
 
-    X11Toolkit_InitWindowPixmap(data);
+    X11Toolkit_InitWindowDrawable(data);
 
     SDL_zero(ctx_vals);
     ctx_vals.foreground = data->xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND].pixel;
@@ -1827,8 +1822,8 @@ void X11Toolkit_ResizeWindow(SDL_ToolkitWindowX11 *data, int w, int h) {
         data->window_height = SDL_lroundf((h/data->iscale) * data->scale);
         data->pixmap_width = w;
         data->pixmap_height = h;
-        X11_XFreePixmap(data->display, data->drawable);
-        X11Toolkit_InitWindowPixmap(data);
+        X11Toolkit_FreeWindowDrawable(data);
+        X11Toolkit_InitWindowDrawable(data);
     }
 
     X11_XResizeWindow(data->display, data->window, data->window_width, data->window_height);
@@ -2264,19 +2259,7 @@ void X11Toolkit_DestroyWindow(SDL_ToolkitWindowX11 *data) {
         SDL_ListClear(&data->popup_windows);
     }
 
-    if (data->pixmap) {
-        X11_XFreePixmap(data->display, data->drawable);
-    }
-
-#ifndef NO_SHARED_MEMORY
-    if (data->pixmap && data->shm) {
-        X11_XShmDetach(data->display, &data->shm_info);
-        if (!data->shm_pixmap) {
-            XDestroyImage(data->image);
-        }
-        shmdt(data->shm_info.shmaddr);
-    }
-#endif
+    X11Toolkit_FreeWindowDrawable(data);
 
 #ifdef X_HAVE_UTF8_STRING
     if (data->font_set) {
@@ -2289,12 +2272,6 @@ void X11Toolkit_DestroyWindow(SDL_ToolkitWindowX11 *data) {
         X11_XFreeFont(data->display, data->font_struct);
         data->font_struct = NULL;
     }
-
-#ifdef SDL_VIDEO_DRIVER_X11_XDBE
-    if (SDL_X11_HAVE_XDBE && data->xdbe && !data->pixmap) {
-        X11_XdbeDeallocateBackBufferName(data->display, data->buf);
-    }
-#endif
 
     if (data->xsettings) {
         xsettings_client_destroy(data->xsettings);

@@ -640,6 +640,80 @@ static void shared_memory_failure(void)
 
 #endif /* NO_SHARED_MEMORY */
 
+/* What the XSETTINGS client calls when the user changes the scale of the desktop */
+static void ChangeScale(SDL_ToolkitWindowX11 *window, const char *scale)
+{
+    SetScale(scale);
+    X11Toolkit_SettingsNotify(SDL_XSETTINGS_XFT_DPI, XSETTINGS_ACTION_CHANGED, NULL, window);
+}
+
+static void ChangeScaleTo100(SDL_ToolkitWindowX11 *window)
+{
+    ChangeScale(window, "1");
+}
+
+static void ChangeScaleTo150(SDL_ToolkitWindowX11 *window)
+{
+    ChangeScale(window, "1.5");
+}
+
+static void ChangeScaleTo175(SDL_ToolkitWindowX11 *window)
+{
+    ChangeScale(window, "1.75");
+}
+
+static void ChangeScaleTo200(SDL_ToolkitWindowX11 *window)
+{
+    ChangeScale(window, "2");
+}
+
+static void ShowBoxAndChangeScale(const char *scale, const UserStep *steps)
+{
+    static const SDL_MessageBoxButtonData button = { 0, 1, "A button that is wider than the message" };
+    SDL_MessageBoxData data;
+
+    NeedXServer();
+    SetScale(scale);
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "The message fills the upper half";
+    data.numbuttons = 1;
+    data.buttons = &button;
+    CHECK(ShowBox(&data, NULL, steps));
+
+#ifndef NO_SHARED_MEMORY
+    CHECK_INT(shm_attachments, 0);
+    CHECK_INT(shm_segments, 0);
+#endif
+}
+
+/* The box is drawn to the window or its back buffer at a whole scale, and to a pixmap otherwise */
+static void scale_becomes_fractional(void)
+{
+    static const UserStep steps[] = {
+        Repaint, CheckContent,
+        ChangeScaleTo200, Repaint, CheckContent,
+        ChangeScaleTo150, Repaint, CheckContent,
+        ChangeScaleTo175, Repaint, CheckContent,
+        NULL
+    };
+    ShowBoxAndChangeScale("1", steps);
+}
+
+static void scale_becomes_whole(void)
+{
+    static const UserStep steps[] = {
+        Repaint, CheckContent,
+        ChangeScaleTo175, Repaint, CheckContent,
+        ChangeScaleTo200, Repaint, CheckContent,
+        ChangeScaleTo150, Repaint, CheckContent,
+        ChangeScaleTo100, Repaint, CheckContent,
+        NULL
+    };
+    ShowBoxAndChangeScale("1.5", steps);
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -647,6 +721,8 @@ static const RegressionCase cases[] = {
     { "no_xrandr_library", no_xrandr_library },
     { "other_video_driver", other_video_driver },
     { "shared_memory_failure", shared_memory_failure },
+    { "scale_becomes_fractional", scale_becomes_fractional },
+    { "scale_becomes_whole", scale_becomes_whole },
     { NULL, NULL }
 };
 
