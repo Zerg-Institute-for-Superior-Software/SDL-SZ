@@ -9456,6 +9456,43 @@ static int SDLCALL surface_testFlipLargePitch(void *arg)
 }
 
 /**
+ * Tests a clipped scaled blit from a row that is more than 2 GB after the start of the surface
+ */
+static int SDLCALL surface_testBlitScaledClippedLargePitch(void *arg)
+{
+    const SDL_Rect srcrect = { 0, LARGE_PITCH_ROWS - 1, 1, 1 };
+    const SDL_Rect dstrect = { 1, 1, 2, 2 }; /* The destination ends in the middle of it */
+    Uint32 dst_pixels[2 * 2] = { 0, 0, 0, 0 };
+    SDL_Surface *src, *dst;
+    Uint8 *pixels = AllocateLargePitchPixels();
+    int i;
+
+    if (!pixels) {
+        return TEST_SKIPPED;
+    }
+    for (i = 0; i < LARGE_PITCH_ROWS; ++i) {
+        *(Uint32 *)GetLargePitchRow(pixels, i) = 0x112233 * (i + 1);
+    }
+
+    src = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, SDL_PIXELFORMAT_XRGB8888, pixels, LARGE_PITCH);
+    SDLTest_AssertCheck(src != NULL, "SDL_CreateSurfaceFrom()");
+    dst = SDL_CreateSurfaceFrom(2, 2, SDL_PIXELFORMAT_XRGB8888, dst_pixels, 2 * (int)sizeof(dst_pixels[0]));
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurfaceFrom()");
+    CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, dst, &dstrect, SDL_SCALEMODE_NEAREST));
+    SDL_DestroySurface(dst);
+    SDL_DestroySurface(src);
+    SDL_free(pixels);
+
+    for (i = 0; i < 4; ++i) {
+        const Uint32 expected = (i == 3) ? 0x112233 * LARGE_PITCH_ROWS : 0;
+        const Uint32 actual = dst_pixels[i] & 0xFFFFFF;
+        SDLTest_AssertCheck(actual == expected, "Pixel %d,%d, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32, i % 2, i / 2, expected, actual);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests filling pixels that are more than 2 GB after the start of the surface
  */
 static int SDLCALL surface_testFillLargePitch(void *arg)
@@ -12068,6 +12105,10 @@ static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedLargePitch = {
+    surface_testBlitScaledClippedLargePitch, "surface_testBlitScaledClippedLargePitch", "Tests clipped scaled blitting from surfaces with more than 2 GB.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestSavePNGLargePitch = {
     surface_testSavePNGLargePitch, "surface_testSavePNGLargePitch", "Test saving a surface with more than 2 GB between the rows as PNG.", TEST_ENABLED
 };
@@ -12305,6 +12346,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFillIndex4ClipRect,
     &surfaceTestFillIndex4View,
     &surfaceTestFlipLargePitch,
+    &surfaceTestBlitScaledClippedLargePitch,
     &surfaceTestFillLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestSharedAlternateImage,
