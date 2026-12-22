@@ -22,4 +22,5 @@ add_sdl_regression_test(wayland_events
         remove_last_clicked_seat
         remove_clipboard_seat
         remove_primary_selection_seat
+        key_after_smaller_keymap
 )

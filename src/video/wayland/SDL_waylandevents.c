@@ -444,14 +444,26 @@ void Wayland_InitCursorShapeManager(SDL_VideoData *display)
     }
 }
 
+static SDL_Keymap *GetActiveKeymap(Wayland_Seat *seat)
+{
+    if (!seat->keyboard.sdl_keymap) {
+        return NULL;
+    }
+
+    // The current layout can be one of the previous keymap until the next modifiers event.
+    if (seat->keyboard.xkb.current_layout >= seat->keyboard.xkb.num_layouts) {
+        return seat->keyboard.sdl_keymap[0];
+    }
+    return seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout];
+}
+
 static void SetKeymap(Wayland_Seat *seat)
 {
     const bool send_event = !seat->display->initializing;
+    SDL_Keymap *keymap = GetActiveKeymap(seat);
 
-    if (seat->keyboard.sdl_keymap &&
-        seat->keyboard.xkb.current_layout < seat->keyboard.xkb.num_layouts &&
-        seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout] != SDL_GetCurrentKeymap(true)) {
-        SDL_SetKeymap(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout], send_event);
+    if (keymap && keymap != SDL_GetCurrentKeymap(true)) {
+        SDL_SetKeymap(keymap, send_event);
         SDL_SetModState(seat->keyboard.pressed_modifiers | seat->keyboard.locked_modifiers);
     }
 }
@@ -2375,18 +2387,19 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *keyboard,
     HandleModifierKeys(seat, scancode, state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
     // If we have a key with unknown scancode, check if the keysym corresponds to a valid Unicode value, and assign it a reserved scancode.
-    if (scancode == SDL_SCANCODE_UNKNOWN && syms && seat->keyboard.sdl_keymap) {
+    SDL_Keymap *keymap = GetActiveKeymap(seat);
+    if (scancode == SDL_SCANCODE_UNKNOWN && syms && keymap) {
         const SDL_Keycode keycode = (SDL_Keycode)SDL_KeySymToUcs4(syms[0]);
         if (keycode != SDLK_UNKNOWN) {
             SDL_Keymod modstate = SDL_KMOD_NONE;
 
             // Check if this keycode already exists in the keymap.
-            scancode = SDL_GetKeymapScancode(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout], keycode, &modstate);
+            scancode = SDL_GetKeymapScancode(keymap, keycode, &modstate);
 
             // Make sure we have this keycode in our keymap
             if (scancode == SDL_SCANCODE_UNKNOWN && keycode < SDLK_SCANCODE_MASK) {
-                scancode = SDL_GetKeymapNextReservedScancode(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout]);
-                SDL_SetKeymapEntry(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout], scancode, modstate, keycode);
+                scancode = SDL_GetKeymapNextReservedScancode(keymap);
+                SDL_SetKeymapEntry(keymap, scancode, modstate, keycode);
             }
         }
     }
@@ -2541,8 +2554,7 @@ static void ReleaseKeyboard(Wayland_Seat *seat)
     SDL_RemoveKeyboard(seat->keyboard.sdl_id);
 
     if (seat->keyboard.sdl_keymap) {
-        if (seat->keyboard.xkb.current_layout < seat->keyboard.xkb.num_layouts &&
-            seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout] == SDL_GetCurrentKeymap(true)) {
+        if (GetActiveKeymap(seat) == SDL_GetCurrentKeymap(true)) {
             SDL_SetModState(SDL_KMOD_NONE);
         }
         for (xkb_layout_index_t i = 0; i < seat->keyboard.xkb.num_layouts; ++i) {

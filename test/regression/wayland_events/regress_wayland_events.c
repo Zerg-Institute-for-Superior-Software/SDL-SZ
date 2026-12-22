@@ -565,6 +565,105 @@ static void remove_primary_selection_seat(void)
     stop_video();
 }
 
+#define KEYMAP(keycodes, symbols) \
+    "xkb_keymap {\n" \
+    "xkb_keycodes { minimum = 8; maximum = 255; " keycodes " };\n" \
+    "xkb_types {\n" \
+    "type \"ONE_LEVEL\" { modifiers = none; level_name[1] = \"Any\"; };\n" \
+    "type \"TWO_LEVEL\" { modifiers = Shift; map[Shift] = 2; level_name[1] = \"Base\"; level_name[2] = \"Shift\"; };\n" \
+    "};\n" \
+    "xkb_compatibility { interpret Any+AnyOf(all) { action = SetMods(modifiers=modMapMods,clearLocks); }; };\n" \
+    "xkb_symbols { " symbols " };\n" \
+    "};\n"
+
+/* The codes in key events. The ones in a keymap are 8 higher. */
+#define KEY_1 2
+#define KEY_Y 21
+
+static void send_keymap(struct wl_resource *keyboard, const char *keymap)
+{
+    const uint32_t size = (uint32_t)strlen(keymap) + 1;
+    FILE *file = tmpfile();
+
+    REQUIRE(file != NULL);
+    REQUIRE(fwrite(keymap, 1, size, file) == size && fflush(file) == 0);
+    SendEvent(keyboard, "keymap", 1u, fileno(file), size);
+    fclose(file);
+}
+
+static void send_key(struct wl_resource *keyboard, uint32_t key, bool down)
+{
+    SendEvent(keyboard, "key", NextSerial(), CompositorTime(), key, down ? 1u : 0u);
+}
+
+/* Presses and releases a key, and returns the keycode that SDL reports. */
+static SDL_Keycode type_key(uint32_t key)
+{
+    SDL_Event events[2];
+
+    LockCompositor();
+    send_key(FindObject("wl_keyboard", 0), key, true);
+    send_key(FindObject("wl_keyboard", 0), key, false);
+    UnlockCompositor();
+    settle();
+    REQUIRE(SDL_PeepEvents(events, 2, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) == 2);
+    CHECK_INT(events[0].type, SDL_EVENT_KEY_DOWN);
+    CHECK_INT(events[1].type, SDL_EVENT_KEY_UP);
+    CHECK_INT(events[1].key.key, events[0].key.key);
+    return events[0].key.key;
+}
+
+/* The second layout is active when the compositor switches to a keymap that has only one. */
+static void key_after_smaller_keymap(void)
+{
+    static const char two_layouts[] = KEYMAP("<Y> = 29;",
+        "name[group1] = \"US\"; name[group2] = \"German\"; "
+        "key <Y> { type[group1] = \"ONE_LEVEL\", type[group2] = \"ONE_LEVEL\", symbols[group1] = [ y ], symbols[group2] = [ z ] };");
+    static const char one_layout[] = KEYMAP("<Y> = 29;", "name[group1] = \"German\"; key <Y> { [ z ] };");
+    /* Tools that type text use a layout without a name, with a key for every character. */
+    static const char virtual_keyboard[] = KEYMAP("<K1> = 10;", "key <K1> { [ EuroSign ] };");
+    struct wl_resource *keyboard;
+    SDL_Window *window;
+
+    AddSeat("seat0", SEAT_KEYBOARD, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    LockCompositor();
+    keyboard = FindObject("wl_keyboard", 0);
+    send_keymap(keyboard, two_layouts);
+    keyboard_enter(keyboard, get_surface(window));
+    UnlockCompositor();
+    settle();
+    CHECK_INT(type_key(KEY_Y), SDLK_Y);
+
+    LockCompositor();
+    SendEvent(keyboard, "modifiers", NextSerial(), 0u, 0u, 0u, 1u);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(type_key(KEY_Y), SDLK_Z);
+
+    LockCompositor();
+    send_keymap(keyboard, virtual_keyboard);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(type_key(KEY_1), 0x20AC);
+
+    LockCompositor();
+    send_keymap(keyboard, one_layout);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(type_key(KEY_Y), SDLK_Z);
+
+    LockCompositor();
+    SendEvent(keyboard, "modifiers", NextSerial(), 0u, 0u, 0u, 0u);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(type_key(KEY_Y), SDLK_Z);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -574,6 +673,7 @@ static const RegressionCase cases[] = {
     { "remove_last_clicked_seat", remove_last_clicked_seat },
     { "remove_clipboard_seat", remove_clipboard_seat },
     { "remove_primary_selection_seat", remove_primary_selection_seat },
+    { "key_after_smaller_keymap", key_after_smaller_keymap },
     { NULL, NULL }
 };
 
