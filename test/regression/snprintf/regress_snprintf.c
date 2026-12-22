@@ -29,6 +29,9 @@
 #include <unistd.h>
 #endif
 
+#include <float.h>
+#include <math.h>
+
 /* Prints with every buffer size up to one that is large enough. The result must always be the full
    length, the text must be cut to fit, and the bytes after the buffer must not change. */
 static void check_format(int line, const char *expected, const char *fmt, ...)
@@ -230,6 +233,29 @@ static void precision_without_terminator(void)
     CHECK_FORMAT("WAVE", "%.10ls", L"WAVE");
 }
 
+static void float_out_of_range(void)
+{
+    CHECK_FORMAT("9223372036854775808.0", "%.1f", 9223372036854775808.0);
+    CHECK_FORMAT("18446744073709549568.0", "%.1f", 18446744073709549568.0);
+
+    /* 2^64 and more */
+    CHECK_FORMAT("18446744073709551616.0", "%.1f", 18446744073709551616.0);
+    CHECK_FORMAT("-36893488147419103232.0", "%.1f", -36893488147419103232.0);
+    CHECK_FORMAT("100000000000000000000.000000", "%f", 1e20);
+    CHECK_FORMAT("179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878"
+                 "171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075"
+                 "868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026"
+                 "184124858368.000000", "%f", DBL_MAX);
+
+    CHECK_FORMAT("inf", "%f", INFINITY);
+    CHECK_FORMAT("-inf", "%.2f", -INFINITY);
+    CHECK_FORMAT("+inf", "%+g", INFINITY);
+    CHECK_FORMAT("nan", "%f", NAN);
+    CHECK_FORMAT("[   inf]", "[%6f]", INFINITY);
+    CHECK_FORMAT("[   inf]", "[%06f]", INFINITY);
+    CHECK_FORMAT("[nan   ]", "[%-6f]", NAN);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -238,6 +264,7 @@ static const RegressionCase cases[] = {
     { "left_justify_hex_case", left_justify_hex_case },
     { "width_with_precision", width_with_precision },
     { "precision_without_terminator", precision_without_terminator },
+    { "float_out_of_range", float_out_of_range },
     { NULL, NULL }
 };
 

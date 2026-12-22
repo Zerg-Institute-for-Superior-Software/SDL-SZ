@@ -8,4 +8,5 @@ add_sdl_regression_test(snprintf
         left_justify_hex_case
         width_with_precision
         precision_without_terminator
+        float_out_of_range
 )

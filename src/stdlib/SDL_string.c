@@ -2129,6 +2129,7 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     size_t length = 0;
     size_t integer_length;
     int precision = info->precision;
+    int exponent = 0;
 
     // This isn't especially accurate, but hey, it's easy. :)
     unsigned long long value;
@@ -2139,8 +2140,37 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     } else if (info->force_sign) {
         num[length++] = '+';
     }
+
+    if (SDL_isinf(arg) || SDL_isnan(arg)) {
+        SDL_strlcpy(&num[length], SDL_isnan(arg) ? "nan" : "inf", sizeof(smallnum) - length);
+        info->precision = -1;
+        info->pad_zeroes = false;
+        return SDL_PrintString(text, maxlen, info, num);
+    }
+
+    // Halving a number that is too large for the integer is exact, and it is doubled again in decimal.
+    while (arg >= 18446744073709551616.0) {
+        arg *= 0.5;
+        ++exponent;
+    }
     value = (unsigned long long)arg;
     integer_length = SDL_PrintUnsignedLongLong(&num[length], sizeof(smallnum) - length, NULL, value);
+    for (; exponent > 0; --exponent) {
+        char *digits = &num[length];
+        int carry = 0;
+        size_t i;
+
+        for (i = integer_length; i--; ) {
+            const int doubled = (digits[i] - '0') * 2 + carry;
+            digits[i] = (char)('0' + doubled % 10);
+            carry = doubled / 10;
+        }
+        if (carry) {
+            SDL_memmove(&digits[1], digits, integer_length);
+            digits[0] = '1';
+            ++integer_length;
+        }
+    }
     length += integer_length;
     arg -= value;
     if (precision < 0) {
