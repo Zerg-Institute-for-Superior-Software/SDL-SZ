@@ -102,6 +102,9 @@ static char *TestIconvString(const char *tocode, const char *fromcode, const cha
 
 #include "regression.h"
 
+/* "file" in Thai: three characters and a mark above the last one, 3 bytes each */
+#define THAI_WORD "\xE0\xB9\x84\xE0\xB8\x9F\xE0\xB8\xA5\xE0\xB9\x8C"
+
 /* 40 times U+1F3AE, 4 bytes each */
 #define EMOJI_5  "\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE\xF0\x9F\x8E\xAE"
 #define EMOJI_40 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5 EMOJI_5
@@ -840,7 +843,131 @@ static void no_font_set(void)
     CHECK(ShowBox(&data, NULL, latin1_font));
 }
 
+static void ShowMixedBox(const char *scale, const UserStep *steps)
+{
+    /* The Thai word and the text around it are separate parts of a line */
+    static const SDL_MessageBoxButtonData buttons[] = {
+        { 0, 1, "Repair and " THAI_WORD " the file" },
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, "OK" }
+    };
+    SDL_MessageBoxData data;
+
+    SDL_zero(data);
+    data.flags = SDL_MESSAGEBOX_WARNING;
+    data.title = "Test";
+    data.message = "The " THAI_WORD " is damaged\n\nThis is the longest line of the whole message, it determines how wide the box is";
+    data.numbuttons = SDL_arraysize(buttons);
+    data.buttons = buttons;
+
+    SetScale(scale);
+    CHECK(ShowBox(&data, NULL, steps));
+}
+
+static int font_size;
+
+/* A server with fonts in all sizes. The names have the height in tenths of a point. */
+static XFontSet CreateScalableFontSet(Display *display, _Xconst char *names, char ***missing, int *num_missing, char **def_string)
+{
+    const char *size = strstr(names, "--*-");
+
+    REQUIRE(size != NULL);
+    font_size = atoi(size + 4) / 140;
+    return real_XCreateFontSet(display, "fixed", missing, num_missing, def_string);
+}
+
+static int ScalableTextExtents(XFontSet font_set, _Xconst char *text, int length, XRectangle *ink, XRectangle *logical)
+{
+    logical->x = 0;
+    logical->y = (short)(-11 * font_size);
+    logical->width = (unsigned short)(6 * length * font_size);
+    logical->height = (unsigned short)(13 * font_size);
+    *ink = *logical;
+    return logical->width;
+}
+
+static XFontSetExtents *ScalableFontSetExtents(XFontSet font_set)
+{
+    static XFontSetExtents extents;
+
+    ScalableTextExtents(font_set, "M", 1, &extents.max_ink_extent, &extents.max_logical_extent);
+    return &extents;
+}
+
+/* The size of the box and the place of the text in it */
+typedef struct BoxLayout
+{
+    SDL_Rect rect;
+    int first_line_w;
+    int last_part_x; /* of the first line, which has three parts */
+    int button_text_w;
+} BoxLayout;
+
+static BoxLayout box_layout;
+
+static void RememberLayout(SDL_ToolkitWindowX11 *window)
+{
+    const SDL_ToolkitLabelControlX11 *label = (SDL_ToolkitLabelControlX11 *)window->controls[window->controls_sz - 3];
+    const SDL_ToolkitButtonControlX11 *button = (SDL_ToolkitButtonControlX11 *)window->controls[window->controls_sz - 2];
+    const SDL_ListNode *part;
+
+    RememberPosition(window);
+    box_layout.rect = box_rect;
+    REQUIRE(label->sz == 3);
+    box_layout.first_line_w = label->lines[0].rect.w;
+    for (part = label->lines[0].text; part; part = part->next) {
+        box_layout.last_part_x = ((const SDL_ToolkitTextElementX11 *)part->entry)->rect.x;
+    }
+    box_layout.button_text_w = button->text_rect.w;
+}
+
+static void CheckLayout(const BoxLayout *expected)
+{
+    CHECK_INT(box_layout.rect.w, expected->rect.w);
+    CHECK_INT(box_layout.rect.h, expected->rect.h);
+    CHECK_INT(box_layout.first_line_w, expected->first_line_w);
+    CHECK_INT(box_layout.last_part_x, expected->last_part_x);
+    CHECK_INT(box_layout.button_text_w, expected->button_text_w);
+}
+
+/* If the user changes the scale of the desktop, the box looks like one that was opened afterwards. */
+static void layout_after_scale_change(void)
+{
+    static const UserStep remember[] = { RememberLayout, NULL };
+    static const UserStep double_size[] = { ChangeScaleTo200, RememberLayout, NULL };
+    static const UserStep two_steps[] = { ChangeScaleTo175, ChangeScaleTo200, RememberLayout, NULL };
+    static const UserStep half_size[] = { ChangeScaleTo100, RememberLayout, NULL };
+    BoxLayout small, large;
+
+    NeedXServer();
+    if (!SDL_X11_HAVE_UTF8) {
+        SKIP("Xlib doesn't have the UTF-8 functions");
+    }
+    real_XCreateFontSet = X11_XCreateFontSet;
+    X11_XCreateFontSet = CreateScalableFontSet;
+    X11_Xutf8TextExtents = ScalableTextExtents;
+    X11_XExtentsOfFontSet = ScalableFontSetExtents;
+
+    ShowMixedBox("1", remember);
+    small = box_layout;
+    ShowMixedBox("2", remember);
+    large = box_layout;
+    CHECK(large.rect.w > small.rect.w);
+    CHECK_INT(large.first_line_w, small.first_line_w * 2);
+
+    ShowMixedBox("1", double_size);
+    CheckLayout(&large);
+    ShowMixedBox("1", two_steps);
+    CheckLayout(&large);
+    ShowMixedBox("2", half_size);
+    CheckLayout(&small);
+}
+
 #else
+
+static void layout_after_scale_change(void)
+{
+    SKIP("Xlib doesn't have the UTF-8 functions");
+}
 
 static void no_font_set(void)
 {
@@ -848,9 +975,6 @@ static void no_font_set(void)
 }
 
 #endif /* X_HAVE_UTF8_STRING */
-
-/* "file" in Thai: three characters and a mark above the last one, 3 bytes each */
-#define THAI_WORD "\xE0\xB9\x84\xE0\xB8\x9F\xE0\xB8\xA5\xE0\xB9\x8C"
 
 /* A font that gives every byte the same size, so that text can be measured without an X server */
 static int FixedTextExtents(XFontStruct *font, _Xconst char *text, int length, int *direction, int *ascent, int *descent, XCharStruct *overall)
@@ -1282,6 +1406,7 @@ static const RegressionCase cases[] = {
     { "scale_becomes_fractional", scale_becomes_fractional },
     { "scale_becomes_whole", scale_becomes_whole },
     { "scale_without_icon_font", scale_without_icon_font },
+    { "layout_after_scale_change", layout_after_scale_change },
     { "no_font_set", no_font_set },
     { "thai_without_libthai", thai_without_libthai },
     { "thai_without_converter", thai_without_converter },

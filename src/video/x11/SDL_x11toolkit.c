@@ -135,6 +135,7 @@ typedef struct SDL_ToolkitLabelControlX11
     bool *free_lines;
     FriBidiParType *par_types;
 #endif*/
+    char *utf8;
     SDL_ToolkitLabelControlLineX11 *lines;
     size_t sz;
 } SDL_ToolkitLabelControlX11;
@@ -2203,6 +2204,24 @@ static void X11Toolkit_OnButtonControlStateChange(SDL_ToolkitControlX11 *control
     }
 }
 
+static void X11Toolkit_MakeButtonControlText(SDL_ToolkitButtonControlX11 *control) {
+#ifdef HAVE_FRIBIDI_H
+    control->text = X11Toolkit_MakeTextElements(control->parent.window, (char *)control->data->text, SDL_strlen(control->data->text), NULL);
+#else
+    control->text = X11Toolkit_MakeTextElements(control->parent.window, (char *)control->data->text, SDL_strlen(control->data->text));
+#endif
+    X11Toolkit_ShapeTextElements(control->parent.window, control->text);
+}
+
+static void X11Toolkit_OnButtonControlScaleChange(SDL_ToolkitControlX11 *control) {
+    SDL_ToolkitButtonControlX11 *button_control;
+
+    /* The text has other measures with the new font */
+    button_control = (SDL_ToolkitButtonControlX11 *)control;
+    X11Toolkit_FreeTextElements(button_control->text);
+    X11Toolkit_MakeButtonControlText(button_control);
+}
+
 static void X11Toolkit_DestroyButtonControl(SDL_ToolkitControlX11 *control) {
     SDL_ToolkitButtonControlX11 *button_control;
 
@@ -2229,7 +2248,7 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateButtonControl(SDL_ToolkitWindowX11 *wind
     base_control->func_draw = X11Toolkit_DrawButtonControl;
     base_control->func_on_state_change = X11Toolkit_OnButtonControlStateChange;
     base_control->func_free = X11Toolkit_DestroyButtonControl;
-    base_control->func_on_scale_change = NULL;
+    base_control->func_on_scale_change = X11Toolkit_OnButtonControlScaleChange;
     base_control->state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
     base_control->selected = false;
     base_control->dynamic = true;
@@ -2244,12 +2263,7 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateButtonControl(SDL_ToolkitWindowX11 *wind
     }
     control->cb = NULL;
     control->data = data;
-#ifdef HAVE_FRIBIDI_H
-    control->text = X11Toolkit_MakeTextElements(base_control->window, (char *)control->data->text, SDL_strlen(control->data->text), NULL);
-#else 
-    control->text = X11Toolkit_MakeTextElements(base_control->window, (char *)control->data->text, SDL_strlen(control->data->text));
-#endif
-    X11Toolkit_ShapeTextElements(base_control->window, control->text);
+    X11Toolkit_MakeButtonControlText(control);
     
     base_control->do_size = true;
     X11Toolkit_CalculateButtonControl(base_control);
@@ -2368,15 +2382,59 @@ static void X11Toolkit_DrawLabelControl(SDL_ToolkitControlX11 *control) {
     }
 }
 
-static void X11Toolkit_DestroyLabelControl(SDL_ToolkitControlX11 *control) {
-    SDL_ToolkitLabelControlX11 *label_control;
+static void X11Toolkit_MakeLabelControlText(SDL_ToolkitLabelControlX11 *control) {
+    const char *utf8;
     int i;
 
-    label_control = (SDL_ToolkitLabelControlX11 *)control;
-    for (i = 0; i < label_control->sz; i++) {
-        X11Toolkit_FreeTextElements(label_control->lines[i].text);
+    utf8 = control->utf8;
+    for (i = 0; i < control->sz; i++) {
+        const char *lf = SDL_strchr(utf8, '\n');
+        const int length = lf ? (lf - utf8) : SDL_strlen(utf8);
+        int sz;
+
+        sz = length;
+        if (lf && (lf > utf8) && (lf[-1] == '\r')) {
+            sz--;
+        }
+
+#ifdef HAVE_FRIBIDI_H
+        control->lines[i].text = X11Toolkit_MakeTextElements(control->parent.window, (char *)utf8, sz, &control->lines[i].par);
+#else
+        control->lines[i].text = X11Toolkit_MakeTextElements(control->parent.window, (char *)utf8, sz);
+#endif
+        X11Toolkit_ShapeTextElements(control->parent.window, control->lines[i].text);
+
+        utf8 += length + 1;
+        if (!lf) {
+            break;
+        }
     }
+}
+
+static void X11Toolkit_FreeLabelControlText(SDL_ToolkitLabelControlX11 *control) {
+    int i;
+
+    for (i = 0; i < control->sz; i++) {
+        X11Toolkit_FreeTextElements(control->lines[i].text);
+    }
+}
+
+static void X11Toolkit_OnLabelControlScaleChange(SDL_ToolkitControlX11 *control) {
+    SDL_ToolkitLabelControlX11 *label_control;
+
+    /* The text has other measures with the new font */
+    label_control = (SDL_ToolkitLabelControlX11 *)control;
+    X11Toolkit_FreeLabelControlText(label_control);
+    X11Toolkit_MakeLabelControlText(label_control);
+}
+
+static void X11Toolkit_DestroyLabelControl(SDL_ToolkitControlX11 *control) {
+    SDL_ToolkitLabelControlX11 *label_control;
+
+    label_control = (SDL_ToolkitLabelControlX11 *)control;
+    X11Toolkit_FreeLabelControlText(label_control);
     SDL_free(label_control->lines);
+    SDL_free(label_control->utf8);
     SDL_free(label_control);
 }
 
@@ -2457,7 +2515,6 @@ static void X11Toolkit_CalculateLabelControl(SDL_ToolkitControlX11 *base_control
 SDL_ToolkitControlX11 *X11Toolkit_CreateLabelControl(SDL_ToolkitWindowX11 *window, char *utf8) {
     SDL_ToolkitLabelControlX11 *control;
     SDL_ToolkitControlX11 *base_control;
-    int i;
     
     if (!utf8) {
         return NULL;
@@ -2477,7 +2534,7 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateLabelControl(SDL_ToolkitWindowX11 *windo
     base_control->func_on_state_change = NULL;
     base_control->func_calc_size = X11Toolkit_CalculateLabelControl;
     base_control->func_free  = X11Toolkit_DestroyLabelControl;
-    base_control->func_on_scale_change = NULL;
+    base_control->func_on_scale_change = X11Toolkit_OnLabelControlScaleChange;
     base_control->state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
     base_control->selected = false;
     base_control->dynamic = false;
@@ -2486,30 +2543,14 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateLabelControl(SDL_ToolkitWindowX11 *windo
     base_control->is_default_enter = false;
     base_control->is_default_esc = false;
     
+    control->utf8 = SDL_strdup(utf8);
+    if (!control->utf8) {
+        SDL_free(control);
+        return NULL;
+    }
     control->sz = X11Toolkit_CountLinesOfText(utf8);
     control->lines = SDL_calloc(control->sz, sizeof(SDL_ToolkitLabelControlLineX11));
-    for (i = 0; i < control->sz; i++) {
-        const char *lf = SDL_strchr(utf8, '\n');
-        const int length = lf ? (lf - utf8) : SDL_strlen(utf8);
-        int sz;
-        
-        sz = length;
-        if (lf && (lf > utf8) && (lf[-1] == '\r')) {
-            sz--;
-        }
-
-#ifdef HAVE_FRIBIDI_H
-        control->lines[i].text = X11Toolkit_MakeTextElements(base_control->window, (char *)utf8, sz, &control->lines[i].par);
-#else 
-        control->lines[i].text = X11Toolkit_MakeTextElements(base_control->window, (char *)utf8, sz);
-#endif
-        X11Toolkit_ShapeTextElements(base_control->window, control->lines[i].text);
-
-        utf8 += length + 1;
-        if (!lf) {
-            break;
-        }
-    }
+    X11Toolkit_MakeLabelControlText(control);
 
     base_control->do_size = true;
     X11Toolkit_CalculateLabelControl(base_control);
