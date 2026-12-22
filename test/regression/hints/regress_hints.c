@@ -67,8 +67,45 @@ static void reset_all_updates_value_first(void)
     SDL_Quit();
 }
 
+typedef struct Remover
+{
+    int calls;
+    struct Remover *partner;
+} Remover;
+
+static void SDLCALL RemovePartner(void *userdata, const char *name, const char *old_value, const char *new_value)
+{
+    Remover *remover = (Remover *)userdata;
+    ++remover->calls;
+    if (!new_value && remover->partner) {
+        SDL_RemoveHintCallback(name, RemovePartner, remover->partner);
+        remover->partner = NULL;
+    }
+}
+
+static void reset_all_callback_removes_next(void)
+{
+    Remover removers[3];
+
+    SDL_zeroa(removers);
+    REQUIRE(SDL_SetHint(HintName(0), "1"));
+    /* The newest callback is called first */
+    for (int i = 2; i >= 0; --i) {
+        REQUIRE(SDL_AddHintCallback(HintName(0), RemovePartner, &removers[i]));
+        removers[i].calls = 0;
+    }
+    removers[0].partner = &removers[1];
+
+    SDL_ResetHints();
+    CHECK_INT(removers[0].calls, 1);
+    CHECK_INT(removers[1].calls, 0);
+    CHECK_INT(removers[2].calls, 1);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "reset_all_updates_value_first", reset_all_updates_value_first },
+    { "reset_all_callback_removes_next", reset_all_callback_removes_next },
     { NULL, NULL }
 };
 

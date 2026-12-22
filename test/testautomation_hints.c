@@ -333,6 +333,114 @@ static int SDLCALL hints_testCallbackGetHint(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a callback can remove any callback of the hint
+ */
+typedef struct HintWatcher {
+    int calls;
+    const char *trigger; /* the value that this watcher reacts to */
+    struct HintWatcher *remove;
+    const char *set;
+} HintWatcher;
+
+static void SDLCALL hints_testHintWatched(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    HintWatcher *watcher = (HintWatcher *)userdata;
+
+    ++watcher->calls;
+    if (hint && watcher->trigger && SDL_strcmp(hint, watcher->trigger) == 0) {
+        watcher->trigger = NULL;
+        if (watcher->set) {
+            SDL_SetHint(name, watcher->set);
+        }
+        if (watcher->remove) {
+            SDL_RemoveHintCallback(name, hints_testHintWatched, watcher->remove);
+        }
+    }
+}
+
+static void hints_addWatchers(const char *name, HintWatcher *watchers, int count)
+{
+    int i;
+
+    /* The newest one is called first */
+    for (i = count - 1; i >= 0; --i) {
+        SDL_AddHintCallback(name, hints_testHintWatched, &watchers[i]);
+        watchers[i].calls = 0;
+    }
+}
+
+static void hints_removeWatchers(const char *name, HintWatcher *watchers, int count)
+{
+    int i;
+
+    for (i = 0; i < count; ++i) {
+        SDL_RemoveHintCallback(name, hints_testHintWatched, &watchers[i]);
+    }
+}
+
+static int SDLCALL hints_testRemoveCallbackFromCallback(void *arg)
+{
+    const char *testHint = "SDL_AUTOMATED_TEST_WATCHED_HINT";
+    HintWatcher watchers[4];
+    int i, removed;
+
+    /* The first watcher removes each of the others and itself, all others have to be called */
+    for (removed = 0; removed < SDL_arraysize(watchers); ++removed) {
+        SDL_zeroa(watchers);
+        SDL_SetHint(testHint, "initial");
+        hints_addWatchers(testHint, watchers, SDL_arraysize(watchers));
+        watchers[0].trigger = "changed";
+        watchers[0].remove = &watchers[removed];
+
+        SDL_SetHint(testHint, "changed");
+        SDLTest_AssertPass("Call to SDL_SetHint(), the first callback removes callback %d", removed);
+        for (i = 0; i < SDL_arraysize(watchers); ++i) {
+            const int expected = (i == removed && i != 0) ? 0 : 1;
+            SDLTest_AssertCheck(watchers[i].calls == expected,
+                "Callback %d was called %d times, expected %d", i, watchers[i].calls, expected);
+        }
+        hints_removeWatchers(testHint, watchers, SDL_arraysize(watchers));
+    }
+
+    /* The same for the last change in a reset, which is to the value of the environment variable */
+    SDL_zeroa(watchers);
+    SDL_SetHint(testHint, "initial");
+    hints_addWatchers(testHint, watchers, SDL_arraysize(watchers));
+    watchers[0].trigger = "environment";
+    watchers[0].remove = &watchers[1];
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), testHint, "environment", true);
+    SDL_ResetHint(testHint);
+    SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), testHint);
+    SDLTest_AssertPass("Call to SDL_ResetHint(), the first callback removes callback 1");
+    for (i = 0; i < SDL_arraysize(watchers); ++i) {
+        const int expected = (i == 1) ? 0 : 1;
+        SDLTest_AssertCheck(watchers[i].calls == expected,
+            "Callback %d was called %d times, expected %d", i, watchers[i].calls, expected);
+    }
+    hints_removeWatchers(testHint, watchers, SDL_arraysize(watchers));
+
+    /* The first watcher sets the hint again, and the last one removes the second one during the inner change */
+    SDL_zeroa(watchers);
+    SDL_SetHint(testHint, "initial");
+    hints_addWatchers(testHint, watchers, SDL_arraysize(watchers));
+    watchers[0].trigger = "outer";
+    watchers[0].set = "inner";
+    watchers[3].trigger = "inner";
+    watchers[3].remove = &watchers[1];
+    SDL_SetHint(testHint, "outer");
+    SDLTest_AssertPass("Call to SDL_SetHint(), callback 1 is removed during a nested call");
+    for (i = 0; i < SDL_arraysize(watchers); ++i) {
+        const int expected = (i == 1) ? 1 : 2;
+        SDLTest_AssertCheck(watchers[i].calls == expected,
+            "Callback %d was called %d times, expected %d", i, watchers[i].calls, expected);
+    }
+    hints_removeWatchers(testHint, watchers, SDL_arraysize(watchers));
+    SDL_ResetHint(testHint);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Hints test cases */
@@ -348,11 +456,16 @@ static const SDLTest_TestCaseReference hintsTestCallbackGetHint = {
     hints_testCallbackGetHint, "hints_testCallbackGetHint", "Call to SDL_GetHint from a callback", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference hintsTestRemoveCallbackFromCallback = {
+    hints_testRemoveCallbackFromCallback, "hints_testRemoveCallbackFromCallback", "Call to SDL_RemoveHintCallback from a callback", TEST_ENABLED
+};
+
 /* Sequence of Hints test cases */
 static const SDLTest_TestCaseReference *hintsTests[] = {
     &hintsGetHint,
     &hintsSetHint,
     &hintsTestCallbackGetHint,
+    &hintsTestRemoveCallbackFromCallback,
     NULL
 };
 
