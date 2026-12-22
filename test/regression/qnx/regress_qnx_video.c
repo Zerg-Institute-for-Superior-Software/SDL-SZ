@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 
 #include <screen/screen.h>
+#include <sys/keycodes.h>
 
 #include "../../../src/video/SDL_sysvideo.h"
 
@@ -43,7 +44,10 @@ struct fake_session
 
 struct fake_event
 {
-    int unused;
+    int type;
+    int flags;
+    int sym;
+    int cap;
 };
 
 struct fake_buffer
@@ -64,6 +68,8 @@ struct fake_window
 };
 
 static struct fake_display the_display;
+static struct fake_event queued_events[8];
+static int num_queued_events;
 static struct fake_window *last_window;
 static bool focus_new_windows = true;
 static bool fail_get_buffers;
@@ -290,16 +296,34 @@ int screen_destroy_event(screen_event_t event)
 
 int screen_get_event(screen_context_t context, screen_event_t event, uint64_t timeout)
 {
+    memset(event, 0, sizeof(*event));
+    event->type = SCREEN_EVENT_NONE;
+    if (num_queued_events > 0) {
+        *event = queued_events[0];
+        --num_queued_events;
+        memmove(&queued_events[0], &queued_events[1], num_queued_events * sizeof(queued_events[0]));
+    }
     return 0;
 }
 
 int screen_get_event_property_iv(screen_event_t event, int property, int *value)
 {
-    if (property != SCREEN_PROPERTY_TYPE) {
+    switch (property) {
+    case SCREEN_PROPERTY_TYPE:
+        *value = event->type;
+        return 0;
+    case SCREEN_PROPERTY_FLAGS:
+        *value = event->flags;
+        return 0;
+    case SCREEN_PROPERTY_SYM:
+        *value = event->sym;
+        return 0;
+    case SCREEN_PROPERTY_KEY_CAP:
+        *value = event->cap;
+        return 0;
+    default:
         return -1;
     }
-    *value = SCREEN_EVENT_NONE;
-    return 0;
 }
 
 int screen_create_session_type(screen_session_t *session, screen_context_t context, int type)
@@ -753,6 +777,78 @@ static void test_window_leak(void)
     SDL_Quit();
 }
 
+static void press_key(int sym, int cap, bool down)
+{
+    struct fake_event *event = &queued_events[num_queued_events++];
+
+    REQUIRE(num_queued_events <= (int)SDL_arraysize(queued_events));
+    event->type = SCREEN_EVENT_KEYBOARD;
+    event->flags = KEY_SYM_VALID | KEY_CAP_VALID | (down ? KEY_DOWN : 0);
+    event->sym = sym;
+    event->cap = cap;
+}
+
+/* Presses and releases a key, checks the events for it, and returns its raw code. */
+static int check_key(int sym, int cap, SDL_Scancode scancode, const char *text)
+{
+    SDL_Event events[8];
+    int i, count, raw = -1, num_down = 0, num_up = 0, num_text = 0;
+
+    press_key(sym, cap, true);
+    press_key(sym, cap, false);
+    SDL_PumpEvents();
+    count = SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_TEXT_INPUT);
+    for (i = 0; i < count; ++i) {
+        switch (events[i].type) {
+        case SDL_EVENT_KEY_DOWN:
+            ++num_down;
+            CHECK_INT(events[i].key.scancode, scancode);
+            raw = events[i].key.raw;
+            break;
+        case SDL_EVENT_KEY_UP:
+            ++num_up;
+            CHECK_INT(events[i].key.scancode, scancode);
+            CHECK_INT(events[i].key.raw, raw);
+            break;
+        case SDL_EVENT_TEXT_INPUT:
+            ++num_text;
+            CHECK(text && SDL_strcmp(events[i].text.text, text) == 0);
+            break;
+        default:
+            break;
+        }
+    }
+    CHECK_INT(num_down, 1);
+    CHECK_INT(num_up, 1);
+    CHECK_INT(num_text, text ? 1 : 0);
+    return raw;
+}
+
+/* The raw code tells the keys apart, and doesn't depend on whether the key is pressed. */
+static void test_key_events(void)
+{
+    SDL_Window *window;
+
+    init_video();
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    SDL_PumpEvents();
+    CHECK(SDL_StartTextInput(window));
+
+    CHECK_INT(check_key(KEYCODE_A, KEYCODE_A, SDL_SCANCODE_A, "a"), KEYCODE_A);
+    CHECK_INT(check_key(KEYCODE_B, KEYCODE_B, SDL_SCANCODE_B, "b"), KEYCODE_B);
+    CHECK_INT(check_key(KEYCODE_SPACE, KEYCODE_SPACE, SDL_SCANCODE_SPACE, " "), KEYCODE_SPACE);
+
+    /* These have no text */
+    CHECK_INT(check_key(KEYCODE_UP, KEYCODE_UP, SDL_SCANCODE_UP, NULL), KEYCODE_UP);
+    CHECK_INT(check_key(KEYCODE_F1, KEYCODE_F1, SDL_SCANCODE_F1, NULL), KEYCODE_F1);
+    CHECK_INT(check_key(KEYCODE_LEFT_SHIFT, KEYCODE_LEFT_SHIFT, SDL_SCANCODE_LSHIFT, NULL), KEYCODE_LEFT_SHIFT);
+    CHECK_INT(check_key(KEYCODE_MUTE, KEYCODE_MUTE, SDL_SCANCODE_MUTE, NULL), KEYCODE_MUTE);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "resize_window", test_resize_window },
     { "failed_resize", test_failed_resize },
@@ -763,6 +859,7 @@ static const RegressionCase cases[] = {
     { "focus_between_windows", test_focus_between_windows },
     { "update_leak", test_update_leak },
     { "window_leak", test_window_leak },
+    { "key_events", test_key_events },
     { NULL, NULL }
 };
 
