@@ -1433,6 +1433,63 @@ static int SDLCALL iostrm_testMemNull(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests the status after reading at the end of a file
+ *
+ * \sa SDL_ReadIO
+ * \sa SDL_GetIOStatus
+ */
+static int SDLCALL iostrm_testFileReadAtEnd(void *arg)
+{
+    /* The size of the file, and of up to three reads. All but the last one can be done completely. */
+    static const int sizes[][4] = {
+        { 12, 100, 0, 0 },
+        { 12, 5, 100, 0 },
+        { 12, 2000, 0, 0 },
+        { 1500, 2000, 0, 0 },
+        { 1500, 1000, 501, 0 },
+        { 1500, 10, 2000, 0 },
+        { 1500, 1000, 500, 1 },
+        { 4096, 4096, 1, 0 },
+        { 4096, 2048, 1024, 1025 }
+    };
+    static Uint8 data[4096];
+    static Uint8 buffer[4096];
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(data); ++i) {
+        data[i] = (Uint8)(i % 251);
+    }
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        const int file_size = sizes[i][0];
+        int position = 0;
+        SDL_IOStream *rw;
+
+        SDLTest_AssertCheck(SDL_SaveFile(IOStreamWriteTestFilename, data, file_size), "Create a file with %d bytes", file_size);
+        rw = SDL_IOFromFile(IOStreamWriteTestFilename, "rb");
+        SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+        if (rw == NULL) {
+            return TEST_ABORTED;
+        }
+        for (j = 1; j < SDL_arraysize(sizes[i]) && sizes[i][j]; ++j) {
+            const int size = sizes[i][j];
+            const int expected = SDL_min(size, file_size - position);
+            const SDL_IOStatus expected_status = (expected < size) ? SDL_IO_STATUS_EOF : SDL_IO_STATUS_READY;
+            const int result = (int)SDL_ReadIO(rw, buffer, size);
+            const SDL_IOStatus status = SDL_GetIOStatus(rw);
+
+            SDLTest_AssertCheck(result == expected, "Verify result of reading %d bytes at %d of %d, expected: %d, got: %d", size, position, file_size, expected, result);
+            SDLTest_AssertCheck(status == expected_status, "Verify status, expected: %d, got: %d", expected_status, status);
+            SDLTest_AssertCheck(SDL_memcmp(buffer, data + position, expected) == 0, "Verify that the data is correct");
+            position += expected;
+        }
+        SDL_CloseIO(rw);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1520,6 +1577,10 @@ static const SDLTest_TestCaseReference iostrmTestMemNull = {
     iostrm_testMemNull, "iostrm_testMemNull", "Tests memory streams that have no memory at all", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestFileReadAtEnd = {
+    iostrm_testFileReadAtEnd, "iostrm_testFileReadAtEnd", "Tests the status after reading at the end of a file", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
@@ -1527,6 +1588,7 @@ static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
     &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
     &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError, &iostrmTestMemNull,
+    &iostrmTestFileReadAtEnd,
     NULL
 };
 

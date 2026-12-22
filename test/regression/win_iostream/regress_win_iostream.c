@@ -123,6 +123,10 @@ static void pipe_record_reads(void)
         DWORD written = 0;
 
         printf("the last read asks for %d bytes\n", (int)last_sizes[i]);
+        REQUIRE(WriteFile(write_end, data, 5, &written, NULL) && written == 5);
+        CHECK_INT(SDL_ReadIO(io, buffer, last_sizes[i]), 5);
+        CHECK(SDL_GetIOStatus(io) != SDL_IO_STATUS_EOF); /* the other end is still open */
+
         REQUIRE(WriteFile(write_end, data, 40, &written, NULL) && written == 40);
         CHECK_INT(SDL_ReadIO(io, buffer, 16), 16);
         CHECK_INT(SDL_GetIOStatus(io), SDL_IO_STATUS_READY);
@@ -237,11 +241,58 @@ static void disk_short_writes(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static int num_assertions;
+
+static SDL_AssertState SDLCALL CountAssertion(const SDL_AssertData *data, void *userdata)
+{
+    ++num_assertions;
+    return SDL_ASSERTION_IGNORE;
+}
+
+/* The generic backend for async I/O uses an SDL_IOStream. */
+static void async_read_at_end(void)
+{
+    static const struct { Uint64 offset, size, expected; } reads[] = {
+        { 0, 10, 10 },
+        { 0, 11, 10 },
+        { 0, 4096, 10 },
+        { 5, 100, 5 },
+        { 10, 100, 0 }
+    };
+    static Uint8 buffer[4096];
+    SDL_AsyncIOQueue *queue;
+    SDL_AsyncIO *file;
+    SDL_AsyncIOOutcome outcome;
+    int i;
+
+    SDL_SetAssertionHandler(CountAssertion, NULL);
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    queue = SDL_CreateAsyncIOQueue();
+    file = SDL_AsyncIOFromFile(TEST_FILE, "r");
+    REQUIRE(queue && file);
+
+    for (i = 0; i < SDL_arraysize(reads); ++i) {
+        printf("reading %d bytes at %d\n", (int)reads[i].size, (int)reads[i].offset);
+        REQUIRE(SDL_ReadAsyncIO(file, buffer, reads[i].offset, reads[i].size, queue, NULL));
+        while (!SDL_WaitAsyncIOResult(queue, &outcome, -1)) {
+        }
+        CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+        CHECK_INT(outcome.bytes_transferred, reads[i].expected);
+    }
+    CHECK_INT(num_assertions, 0);
+
+    REQUIRE(SDL_CloseAsyncIO(file, false, queue, NULL));
+    SDL_DestroyAsyncIOQueue(queue);
+    SDL_Quit();
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static const RegressionCase cases[] = {
     { "pipe_small_writes", pipe_small_writes },
     { "pipe_record_reads", pipe_record_reads },
     { "pipe_write_after_read", pipe_write_after_read },
     { "disk_short_writes", disk_short_writes },
+    { "async_read_at_end", async_read_at_end },
     { NULL, NULL }
 };
 

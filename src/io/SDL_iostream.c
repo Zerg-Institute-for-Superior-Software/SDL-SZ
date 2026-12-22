@@ -307,8 +307,8 @@ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, 
                 break;
             }
             return total_read;  // there may be data from the read-ahead buffer. The next read will fail then.
-        } else if (bytes == 0) {
-            *status = SDL_IO_STATUS_EOF;
+        } else if (bytes == 0 || (bytes < total_need && iodata->is_disk)) {
+            *status = SDL_IO_STATUS_EOF;  // a file has no more data now, but a pipe may get some later.
         }
         read_ahead = SDL_min(total_need, bytes);
         SDL_memcpy(ptr, iodata->data, read_ahead);
@@ -331,8 +331,8 @@ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, 
                 break;
             }
             return total_read;  // there may be data from the read-ahead buffer. The next read will fail then.
-        } else if (bytes == 0) {
-            *status = SDL_IO_STATUS_EOF;
+        } else if (bytes == 0 || (bytes < total_need && iodata->is_disk)) {
+            *status = SDL_IO_STATUS_EOF;  // a file has no more data now, but a pipe may get some later.
         }
         total_read += bytes;
     }
