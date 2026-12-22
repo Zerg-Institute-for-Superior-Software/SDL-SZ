@@ -2508,6 +2508,77 @@ static int SDLCALL surface_testBlitScaledClippedYUV(void *arg)
 }
 
 /**
+ * Tests that the alpha mod isn't used in scaled blits of bitmaps without blending, with and without a colorkey
+ */
+static int SDLCALL surface_testBlitScaledBitmapAlphaMod(void *arg)
+{
+    static const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888 };
+    const SDL_Color colors[2] = { { 200, 200, 200, 255 }, { 64, 64, 64, 255 } };
+    SDL_Surface *src = SDL_CreateSurface(16, 2, SDL_PIXELFORMAT_INDEX4MSB);
+    SDL_Palette *palette = src ? SDL_CreateSurfacePalette(src) : NULL;
+    int i, y, colorkey, blend, format;
+
+    SDLTest_AssertCheck(src && palette, "Create the source");
+    if (!src || !palette) {
+        SDL_DestroySurface(src);
+        return TEST_ABORTED;
+    }
+
+    /* The left half has the index 0, the right half has the index 1 */
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, 2));
+    for (y = 0; y < src->h; ++y) {
+        Uint8 *row = (Uint8 *)src->pixels + y * src->pitch;
+        SDL_memset(row, 0x00, 4);
+        SDL_memset(row + 4, 0x11, 4);
+    }
+    CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, 128));
+
+    for (format = 0; format < SDL_arraysize(formats); ++format) {
+        SDL_Surface *dst = SDL_CreateSurface(32, 4, formats[format]);
+        SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+        if (!dst) {
+            continue;
+        }
+
+        for (blend = 0; blend < 2; ++blend) {
+            /* The alpha mod still has to be used with blending: 64 * 128 / 255 + 100 * 127 / 255 */
+            const int expected = blend ? 82 : 64;
+            /* Without blending the alpha mod is the new alpha of the destination */
+            const int expected_alpha = (!blend && SDL_ISPIXELFORMAT_ALPHA(formats[format])) ? 128 : 255;
+
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, blend ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE));
+            for (colorkey = 0; colorkey < 2; ++colorkey) {
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (src, colorkey != 0, 0));
+                for (i = 0; i < SDL_arraysize(modes); ++i) {
+                    Uint8 r = 0, g = 0, b = 0, a = 0;
+
+                    CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, 100, 100, 100)));
+                    CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, NULL, modes[i]));
+                    CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 28, 1, &r, &g, &b, &a));
+                    SDLTest_AssertCheck(SDL_abs(r - expected) <= 1 && r == g && r == b,
+                                        "%s, blending %d, colorkey %d, scale mode %d, expected: %d, got: %d,%d,%d",
+                                        SDL_GetPixelFormatName(formats[format]), blend, colorkey, (int)modes[i], expected, r, g, b);
+                    SDLTest_AssertCheck(SDL_abs(a - expected_alpha) <= 1, "%s, blending %d, colorkey %d, scale mode %d, expected alpha: %d, got: %d",
+                                        SDL_GetPixelFormatName(formats[format]), blend, colorkey, (int)modes[i], expected_alpha, a);
+                    if (colorkey) {
+                        CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 4, 1, &r, &g, &b, NULL));
+                        SDLTest_AssertCheck(r == 100 && g == 100 && b == 100,
+                                            "%s, blending %d, scale mode %d, pixel with the colorkey, expected: 100, got: %d,%d,%d",
+                                            SDL_GetPixelFormatName(formats[format]), blend, (int)modes[i], r, g, b);
+                    }
+                }
+            }
+        }
+        SDL_DestroySurface(dst);
+    }
+
+    SDL_DestroySurface(src);
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -11665,6 +11736,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedYUV = {
     surface_testBlitScaledClippedYUV, "surface_testBlitScaledClippedYUV", "Tests clipped scaled blitting from YUV formats.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledBitmapAlphaMod = {
+    surface_testBlitScaledBitmapAlphaMod, "surface_testBlitScaledBitmapAlphaMod", "Tests alpha mod of scaled blits from bitmap formats.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitScaledLargeSourceRect = {
     surface_testBlitScaledLargeSourceRect, "surface_testBlitScaledLargeSourceRect", "Tests scaled blitting with a very large source rectangle.", TEST_ENABLED
 };
@@ -12147,6 +12222,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitScaledBitmapBlendMode,
     &surfaceTestBlitScaledClippedBitmap,
     &surfaceTestBlitScaledClippedYUV,
+    &surfaceTestBlitScaledBitmapAlphaMod,
     &surfaceTestBlitScaledLargeSourceRect,
     &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,

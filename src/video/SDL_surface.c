@@ -1244,7 +1244,7 @@ static bool SDL_GetSurfaceColorKeyRGB(SDL_Surface *surface, Uint8 *r, Uint8 *g, 
 }
 
 // Scaling formats with less than 8 bits per pixel (this includes YUV) isn't supported, convert the surface to RGBA for that
-static SDL_Surface *SDL_ConvertSurfaceForScaling(SDL_Surface *surface)
+static SDL_Surface *SDL_ConvertSurfaceForScaling(SDL_Surface *surface, SDL_PixelFormat dst_format)
 {
     SDL_BlendMode blendMode;
     Uint8 r, g, b;
@@ -1256,11 +1256,13 @@ static SDL_Surface *SDL_ConvertSurfaceForScaling(SDL_Surface *surface)
     SDL_GetSurfaceBlendMode(surface, &blendMode);
     if (SDL_GetSurfaceColorKeyRGB(surface, &r, &g, &b)) {
         // The colorkey was converted to alpha
-        if (blendMode == SDL_BLENDMODE_NONE && SDL_SurfaceIsOpaque(surface)) {
-            // Blending is the same as copying for opaque pixels, and it skips the transparent ones
+        if (blendMode == SDL_BLENDMODE_NONE && SDL_SurfaceIsOpaque(surface) &&
+            (surface->map.info.a == SDL_ALPHA_OPAQUE || !SDL_ISPIXELFORMAT_ALPHA(dst_format))) {
+            // Blending skips the transparent pixels and is the same as copying for the opaque ones, without the alpha mod
             blendMode = SDL_BLENDMODE_BLEND;
+            SDL_SetSurfaceAlphaMod(convert, SDL_ALPHA_OPAQUE);
         } else if (blendMode != SDL_BLENDMODE_BLEND && blendMode != SDL_BLENDMODE_ADD) {
-            // These modes would draw the transparent pixels
+            // These modes would draw the transparent pixels, or the alpha mod is the new alpha of the destination
             SDL_SetSurfaceColorKey(convert, true, SDL_MapSurfaceRGB(convert, r, g, b));
         }
     }
@@ -1277,7 +1279,7 @@ static bool SDL_BlitSurfaceClippedScaled(SDL_Surface *src, const SDL_Rect *srcre
 
     if (SDL_BITSPERPIXEL(src->format) < 8) {
         // Convert the whole surface, the source rectangle might not start at a byte boundary
-        SDL_Surface *tmp = SDL_ConvertSurfaceForScaling(src);
+        SDL_Surface *tmp = SDL_ConvertSurfaceForScaling(src, dst->format);
         if (!tmp) {
             return false;
         }
@@ -1459,7 +1461,7 @@ bool SDL_BlitSurfaceUncheckedScaled(SDL_Surface *src, const SDL_Rect *srcrect, S
         } else if (SDL_BITSPERPIXEL(src->format) < 8) {
             // Scaling bitmap not yet supported, convert to RGBA for blit
             bool result = false;
-            SDL_Surface *tmp = SDL_ConvertSurfaceForScaling(src);
+            SDL_Surface *tmp = SDL_ConvertSurfaceForScaling(src, dst->format);
             if (tmp) {
                 result = SDL_BlitSurfaceUncheckedScaled(tmp, srcrect, dst, dstrect, SDL_SCALEMODE_NEAREST);
                 SDL_DestroySurface(tmp);
@@ -1477,7 +1479,7 @@ bool SDL_BlitSurfaceUncheckedScaled(SDL_Surface *src, const SDL_Rect *srcrect, S
         } else if (SDL_BITSPERPIXEL(src->format) < 8) {
             // Scaling bitmap not yet supported, convert to RGBA for blit
             bool result = false;
-            SDL_Surface *tmp = SDL_ConvertSurfaceForScaling(src);
+            SDL_Surface *tmp = SDL_ConvertSurfaceForScaling(src, dst->format);
             if (tmp) {
                 result = SDL_BlitSurfaceUncheckedScaled(tmp, srcrect, dst, dstrect, scaleMode);
                 SDL_DestroySurface(tmp);
