@@ -1086,6 +1086,8 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
     data->viewportDirty = true;
 
 done:
+    // If this failed, there is no back buffer, so try it again before drawing the next frame
+    data->pixelSizeChanged = FAILED(result);
     SAFE_RELEASE(backBuffer);
     return result;
 }
@@ -2734,8 +2736,9 @@ static bool D3D11_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
     }
 
     if (rendererData->pixelSizeChanged) {
-        D3D11_UpdateForWindowSizeChange(renderer);
-        rendererData->pixelSizeChanged = false;
+        if (FAILED(D3D11_UpdateForWindowSizeChange(renderer))) {
+            return false;
+        }
     }
 
     if (rendererData->currentViewportRotation != viewportRotation) {
@@ -3044,9 +3047,11 @@ static bool D3D11_RenderPresent(SDL_Renderer *renderer)
 
     if (FAILED(result) && result != DXGI_ERROR_WAS_STILL_DRAWING) {
         /* If the device was removed either by a disconnect or a driver upgrade, we
-         * must recreate all device resources.
+         * must recreate all device resources. If the swap chain couldn't be resized
+         * after that, it reports an invalid call instead, so ask the device as well.
          */
-        if (result == DXGI_ERROR_DEVICE_REMOVED) {
+        if (result == DXGI_ERROR_DEVICE_REMOVED ||
+            FAILED(ID3D11Device_GetDeviceRemovedReason(data->d3dDevice))) {
             if (D3D11_HandleDeviceLost(renderer)) {
                 SDL_SetError("Present failed, device lost");
             } else {

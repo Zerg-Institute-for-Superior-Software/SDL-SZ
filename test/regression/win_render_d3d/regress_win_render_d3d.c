@@ -839,6 +839,22 @@ static void d3d12_failed_resize(void)
     CloseRenderer();
 }
 
+static void d3d11_resize_after_device_lost(void)
+{
+    OpenRenderer("direct3d11");
+    CheckResizeAfterDeviceLost(LoseD3D11Device);
+    CloseRenderer();
+}
+
+static void d3d11_failed_resize(void)
+{
+    static const GUID iid = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
+
+    OpenRenderer("direct3d11");
+    CheckFailedResize(SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER, &iid);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -857,6 +873,8 @@ int main(int argc, char *argv[])
         { "d3d12_read_after_failed_recovery", d3d12_read_after_failed_recovery },
         { "d3d12_resize_after_device_lost", d3d12_resize_after_device_lost },
         { "d3d12_failed_resize", d3d12_failed_resize },
+        { "d3d11_resize_after_device_lost", d3d11_resize_after_device_lost },
+        { "d3d11_failed_resize", d3d11_failed_resize },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
