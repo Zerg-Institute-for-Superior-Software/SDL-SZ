@@ -130,6 +130,7 @@ static struct pw_stream *stream;
 static SDL_AtomicInt num_properties; /* how many of them exist */
 
 static int connect_error; /* the result of the next pw_stream_connect() call */
+static bool connection_lost; /* the daemon quits right after it has accepted the connection */
 
 static SDL_ThreadID camera_thread; /* while this isn't 0, before_lock_hook is called when this thread takes the lock of the loop */
 static void (*before_lock_hook)(void);
@@ -315,6 +316,11 @@ static void SendCoreDone(const Job *job)
     spa_hook_list_call(&core.listeners, struct pw_core_events, done, 0, PW_ID_CORE, job->seq);
 }
 
+static void SendConnectionError(const Job *job)
+{
+    spa_hook_list_call(&core.listeners, struct pw_core_events, error, 0, PW_ID_CORE, 0, -EPIPE, "connection error");
+}
+
 static void SendGlobal(const Job *job)
 {
     struct spa_dict_item items[NUM_NODE_PROPS];
@@ -488,7 +494,9 @@ static int CoreSync(void *object, uint32_t id, int seq)
     Job job = { SendCoreDone, object };
 
     job.seq = ++core.seq;
-    PostJob(&job);
+    if (!connection_lost) {
+        PostJob(&job);
+    }
     return job.seq;
 }
 
@@ -512,7 +520,7 @@ void pw_context_destroy(struct pw_context *context)
 
 struct pw_core *pw_context_connect(struct pw_context *context, struct pw_properties *properties, size_t user_data_size)
 {
-    const Job job = { SendCoreInfo, &core };
+    const Job job = { connection_lost ? SendConnectionError : SendCoreInfo, &core };
 
     core.iface = SPA_INTERFACE_INIT(PW_TYPE_INTERFACE_Core, PW_VERSION_CORE, &core_methods, &core);
     spa_hook_list_init(&core.listeners);
@@ -1027,6 +1035,40 @@ static void capture(void)
     SDL_Quit();
 }
 
+static int SDLCALL InitCameraThread(void *data)
+{
+    *(bool *)data = SDL_InitSubSystem(SDL_INIT_CAMERA);
+    return 0;
+}
+
+static void daemon_quits_during_init(void)
+{
+    static bool result = true;
+    SDL_Thread *thread;
+    int i;
+
+    SDL_SetHintWithPriority(SDL_HINT_CAMERA_DRIVER, "pipewire", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    connection_lost = true;
+    thread = SDL_CreateThread(InitCameraThread, "InitCamera", &result);
+    REQUIRE(thread != NULL);
+    /* Don't pump events here, that isn't allowed while another thread sets up the cameras. */
+    for (i = 0; i < 1000 && SDL_GetThreadState(thread) != SDL_THREAD_COMPLETE; i++) {
+        SDL_Delay(5);
+    }
+    REQUIRE(SDL_GetThreadState(thread) == SDL_THREAD_COMPLETE);
+    SDL_WaitThread(thread, NULL);
+    CHECK(!result);
+
+    /* It works when the daemon is back. */
+    connection_lost = false;
+    SetupRGB(&nodes[0], "Webcam");
+    StartCameras();
+    CHECK_INT(CountCameras(), 1);
+    SDL_Quit();
+}
+
 static void failed_connect(void)
 {
     SDL_Camera *camera;
@@ -1248,6 +1290,7 @@ static void unplug_while_open(void)
 
 static const RegressionCase cases[] = {
     { "capture", capture },
+    { "daemon_quits_during_init", daemon_quits_during_init },
     { "failed_connect", failed_connect },
     { "open_second_camera", open_second_camera },
     { "open_unplugged_camera", open_unplugged_camera },

@@ -254,6 +254,7 @@ static struct
 
     bool have_1_0_5;
     bool init_complete;
+    bool init_failed;
     bool events_enabled;
 } hotplug;
 
@@ -1125,11 +1126,23 @@ static void hotplug_core_done_callback(void *object, uint32_t id, int seq)
         PIPEWIRE_pw_thread_loop_signal(hotplug.loop, false);
     }
 }
+
+// Core errors, called with thread_loop lock
+static void hotplug_core_error_callback(void *object, uint32_t id, int seq, int res, const char *message)
+{
+    // The core also reports harmless errors, -EPIPE means that the connection is lost.
+    if (id == PW_ID_CORE && res == -EPIPE) {
+        hotplug.init_failed = true;
+        PIPEWIRE_pw_thread_loop_signal(hotplug.loop, false);
+    }
+}
+
 static const struct pw_core_events hotplug_core_events =
 {
     .version = PW_VERSION_CORE_EVENTS,
     .info = hotplug_core_info_callback,
-    .done = hotplug_core_done_callback
+    .done = hotplug_core_done_callback,
+    .error = hotplug_core_error_callback
 };
 
 /* When in a container, the library version can differ from the underlying core version,
@@ -1202,10 +1215,15 @@ static bool hotplug_loop_init(void)
     }
 
     PIPEWIRE_pw_thread_loop_lock(hotplug.loop);
-    while (!hotplug.init_complete) {
+    while (!hotplug.init_complete && !hotplug.init_failed) {
         PIPEWIRE_pw_thread_loop_wait(hotplug.loop);
     }
+    const bool complete = hotplug.init_complete;
     PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
+
+    if (!complete) {
+        return SDL_SetError("Pipewire: Lost the connection during the initial enumeration");
+    }
 
     if (!pipewire_server_version_at_least(PW_REQUIRED_MAJOR, PW_REQUIRED_MINOR, PW_REQUIRED_PATCH)) {
         return SDL_SetError("Pipewire: server version is too old %d.%d.%d < %d.%d.%d",
