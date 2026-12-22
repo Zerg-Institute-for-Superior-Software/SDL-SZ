@@ -2683,7 +2683,9 @@ bool SDL_UpdateYUVTexture(SDL_Texture *texture, const SDL_Rect *rect,
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        SDL_GetRectIntersection(rect, &real_rect, &real_rect);
+        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+            return true;
+        }
     }
 
     if (real_rect.w == 0 || real_rect.h == 0) {
@@ -2743,7 +2745,9 @@ bool SDL_UpdateNVTexture(SDL_Texture *texture, const SDL_Rect *rect,
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        SDL_GetRectIntersection(rect, &real_rect, &real_rect);
+        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+            return true;
+        }
     }
 
     if (real_rect.w == 0 || real_rect.h == 0) {
@@ -2854,7 +2858,10 @@ bool SDL_LockTextureToSurface(SDL_Texture *texture, const SDL_Rect *rect, SDL_Su
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        SDL_GetRectIntersection(rect, &real_rect, &real_rect);
+        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect) &&
+            (real_rect.w < 0 || real_rect.h < 0)) {
+            return SDL_InvalidParamError("rect");
+        }
     }
 
     if (!SDL_LockTexture(texture, &real_rect, &pixels, &pitch)) {

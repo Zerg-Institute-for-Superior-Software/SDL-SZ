@@ -3443,6 +3443,149 @@ static int SDLCALL render_testUpdateNVTextureParts(void *arg)
 }
 
 /**
+ * Tests updating YUV textures with rectangles outside of the texture
+ */
+static int SDLCALL render_testUpdateYUVTextureOutside(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12 };
+    const SDL_Rect rects[] = {
+        { SDL_MAX_SINT32 - 4, 0, 8, 8 },
+        { 8, 0, 8, 8 },
+        { 0, 20, 8, 8 },
+        { 0, -20, 8, 8 },
+        { 20, 0, 8, 8 },
+        { -20, 0, 8, 8 },
+        { 20, 20, 8, 8 },
+    };
+    SDL_Renderer *software;
+    SDL_Surface *surface;
+    int i, j, k;
+
+    software = createSurfaceRenderer(YUV_PICTURE_SIZE, YUV_PICTURE_SIZE, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        YUVPicture picture, update;
+        SDL_Texture *texture;
+
+        initYUVPicture(&picture, formats[i], 8, 8, 0);
+        initYUVPicture(&update, formats[i], 8, 8, 20);
+        texture = createYUVTexture(software, SDL_TEXTUREACCESS_STATIC, &picture);
+        if (!texture) {
+            continue;
+        }
+        for (j = 0; j < SDL_arraysize(rects); ++j) {
+            for (k = 0; k < 2; ++k) {
+                const bool separate_planes = (k == 1);
+                const bool result = updateYUVTexture(texture, &rects[j], &update, 0, separate_planes);
+                const int count = compareYUVTexture(software, surface, texture, &picture);
+                SDLTest_AssertCheck(result, "Update %d,%d %dx%d of an 8x8 %s texture with %s, expected: true, got: %s",
+                                    rects[j].x, rects[j].y, rects[j].w, rects[j].h, name, separate_planes ? "separate planes" : "SDL_UpdateTexture()", result ? "true" : SDL_GetError());
+                SDLTest_AssertCheck(count == 0, "Changed pixels, expected: 0, got: %d", count);
+            }
+        }
+        SDL_DestroyTexture(texture);
+    }
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests SDL_LockTextureToSurface() with rectangles outside of the texture
+ */
+static int SDLCALL render_testLockTextureToSurfaceOutside(void *arg)
+{
+    /* The second format is not supported by the software renderer, the pixels are converted when the texture is unlocked */
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565 };
+    const SDL_Rect rects[] = {
+        { 100, 0, 16, 16 },
+        { 100, 8, 16, 16 },
+        { -60, 0, 16, 16 },
+        { 0, 100, 16, 16 },
+        { 100, 100, 16, 16 },
+    };
+    const SDL_Rect partial = { 60, 40, 16, 16 };
+    const SDL_Rect empty = { 8, 8, 0, 0 };
+    const SDL_Rect huge = { 0, 0, SDL_MAX_SINT32, SDL_MAX_SINT32 };
+    const int w = 64, h = 48;
+    SDL_Renderer *software;
+    SDL_Surface *surface, *locked;
+    int i, j, count;
+
+    software = createSurfaceRenderer(w, h, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        SDL_Texture *texture = SDL_CreateTexture(software, formats[i], SDL_TEXTUREACCESS_STREAMING, w, h);
+        SDL_Surface *image = SDL_CreateSurface(w, h, formats[i]);
+        SDLTest_AssertCheck(texture != NULL, "Create %s texture", name);
+        SDLTest_AssertCheck(image != NULL, "Create %s surface", name);
+        if (!texture || !image) {
+            SDL_DestroySurface(image);
+            continue;
+        }
+        CHECK_FUNC(SDL_FillSurfaceRect, (image, NULL, SDL_MapSurfaceRGB(image, 0xFF, 0xFF, 0xFF)))
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, image->pixels, image->pitch))
+        SDL_DestroySurface(image);
+
+        for (j = 0; j < SDL_arraysize(rects); ++j) {
+            bool ok;
+
+            locked = NULL;
+            ok = SDL_LockTextureToSurface(texture, &rects[j], &locked);
+            SDLTest_AssertCheck(!ok, "Lock %d,%d %dx%d of a %dx%d %s texture, expected: false, got: %s",
+                                rects[j].x, rects[j].y, rects[j].w, rects[j].h, w, h, name, ok ? "true" : "false");
+            if (ok) {
+                SDL_UnlockTexture(texture);
+            }
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, NULL))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            count = countPixels(surface, 0, 0, w, h, 0xFFFFFF);
+            SDLTest_AssertCheck(count == w * h, "Unchanged pixels, expected: %d, got: %d", w * h, count);
+        }
+
+        /* The part of a rectangle that is inside of the texture can be locked */
+        locked = NULL;
+        CHECK_FUNC(SDL_LockTextureToSurface, (texture, &partial, &locked))
+        if (locked) {
+            SDLTest_AssertCheck(locked->w == 4 && locked->h == 8, "Size of the locked surface, expected: 4x8, got: %dx%d", locked->w, locked->h);
+            CHECK_FUNC(SDL_FillSurfaceRect, (locked, NULL, SDL_MapSurfaceRGB(locked, 0xFF, 0x00, 0x00)))
+            SDL_UnlockTexture(texture);
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, NULL))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            count = countPixels(surface, 60, 40, 4, 8, 0xFF0000);
+            SDLTest_AssertCheck(count == 32, "Red pixels in the locked part, expected: 32, got: %d", count);
+        }
+
+        /* An empty rectangle isn't an error, and a huge one contains the texture */
+        locked = NULL;
+        CHECK_FUNC(SDL_LockTextureToSurface, (texture, &huge, &locked))
+        if (locked) {
+            SDLTest_AssertCheck(locked->w == w && locked->h == h, "Size of the locked surface, expected: %dx%d, got: %dx%d", w, h, locked->w, locked->h);
+            SDL_UnlockTexture(texture);
+        }
+        locked = NULL;
+        CHECK_FUNC(SDL_LockTextureToSurface, (texture, &empty, &locked))
+        if (locked) {
+            SDLTest_AssertCheck(locked->w == 0 && locked->h == 0, "Size of the locked surface, expected: 0x0, got: %dx%d", locked->w, locked->h);
+            SDL_UnlockTexture(texture);
+        }
+        SDL_DestroyTexture(texture);
+    }
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -3619,6 +3762,14 @@ static const SDLTest_TestCaseReference renderTestUpdateNVTextureParts = {
     render_testUpdateNVTextureParts, "render_testUpdateNVTextureParts", "Tests updating parts of NV12 textures", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestUpdateYUVTextureOutside = {
+    render_testUpdateYUVTextureOutside, "render_testUpdateYUVTextureOutside", "Tests updating YUV textures with a rectangle outside of the texture", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference renderTestLockTextureToSurfaceOutside = {
+    render_testLockTextureToSurfaceOutside, "render_testLockTextureToSurfaceOutside", "Tests SDL_LockTextureToSurface() with a rectangle outside of the texture", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -3655,6 +3806,8 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestColorspaceLinear,
     &renderTestColorspaceSRGB,
     &renderTestUpdateNVTextureParts,
+    &renderTestUpdateYUVTextureOutside,
+    &renderTestLockTextureToSurfaceOutside,
     &renderTestSoftware,
     NULL
 };
