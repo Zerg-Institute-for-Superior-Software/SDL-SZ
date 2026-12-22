@@ -8,4 +8,5 @@ add_sdl_regression_test(x11xinput2
         click_in_forgotten_window
         pen_tilt_in_degrees
         pen_motion_with_missing_axes
+        pen_proximity_window
 )

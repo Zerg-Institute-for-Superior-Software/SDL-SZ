@@ -35,7 +35,8 @@ enum
     ATOM_ABS_Y,
     ATOM_ABS_PRESSURE,
     ATOM_ABS_TILT_X,
-    ATOM_ABS_TILT_Y
+    ATOM_ABS_TILT_Y,
+    ATOM_WACOM_SERIAL_IDS
 };
 
 /* The axes of the pen, with the ranges that the wacom driver uses. The tilt is in degrees. */
@@ -91,28 +92,97 @@ static XErrorHandler FakeXSetErrorHandler(XErrorHandler handler)
     return NULL;
 }
 
+/* A property of the pen */
+typedef struct
+{
+    Atom name;
+    Atom type;
+    int format;
+    int count;
+    const void *data;
+} Property;
+
+/* The last two numbers are the tool that is near the tablet, 0 if there is none */
+static Sint32 wacom_serial_ids[] = { 0x357, 0x1234, 0x823, 0x1234, 0x823 };
+
+static Property pen_properties[] = {
+    { ATOM_WACOM_SERIAL_IDS, XA_INTEGER, 32, SDL_arraysize(wacom_serial_ids), wacom_serial_ids }
+};
+
+static Status FakeXIGetProperty(Display *display, int deviceid, Atom property, long offset, long length, Bool delete_property,
+                                Atom type, Atom *type_return, int *format_return, unsigned long *num_items_return,
+                                unsigned long *bytes_after_return, unsigned char **data)
+{
+    int i;
+
+    REQUIRE(deviceid == PEN_DEVICE);
+    REQUIRE(offset == 0);
+    for (i = 0; i < SDL_arraysize(pen_properties); ++i) {
+        const Property *p = &pen_properties[i];
+        if (p->name == property) {
+            const size_t size = SDL_min((size_t)p->count * p->format / 8, (size_t)length * 4);
+
+            *type_return = p->type;
+            *format_return = p->format;
+            *data = SDL_calloc(1, size + 1);
+            REQUIRE(*data != NULL);
+            if (type != AnyPropertyType && type != p->type) {
+                *num_items_return = 0;
+                *bytes_after_return = p->count * p->format / 8;
+            } else {
+                SDL_memcpy(*data, p->data, size);
+                *num_items_return = size / (p->format / 8);
+                *bytes_after_return = p->count * p->format / 8 - size;
+            }
+            return Success;
+        }
+    }
+    *type_return = None;
+    *format_return = 0;
+    *num_items_return = 0;
+    *bytes_after_return = 0;
+    *data = NULL;
+    return Success;
+}
+
+static int FakeXFree(void *data)
+{
+    SDL_free(data);
+    return 1;
+}
+
 static SDL_VideoDevice x11_device;
 static SDL_VideoData x11_data;
 
-/* A window that SDL knows, and the ID of one that it doesn't know */
+/* The IDs of two windows that SDL knows, and of one that it doesn't know */
 #define KNOWN_WINDOW   0x200001
+#define OTHER_WINDOW   0x200002
 #define UNKNOWN_WINDOW 0x300001
 
 static SDL_Window *window;
+static SDL_Window *other_window;
 static SDL_WindowData window_data;
-static SDL_WindowData *window_list[] = { &window_data };
+static SDL_WindowData other_window_data;
+static SDL_WindowData *window_list[] = { &window_data, &other_window_data };
+
+static SDL_Window *AddWindow(SDL_WindowData *data, Window xwindow)
+{
+    SDL_Window *result = SDL_CreateWindow("x11xinput2", 640, 480, 0);
+    REQUIRE(result != NULL);
+    data->window = result;
+    data->xwindow = xwindow;
+    data->videodata = &x11_data;
+    result->internal = data;
+    return result;
+}
 
 static void StartXInput2(void)
 {
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     REQUIRE(SDL_Init(SDL_INIT_VIDEO));
 
-    window = SDL_CreateWindow("x11xinput2", 640, 480, 0);
-    REQUIRE(window != NULL);
-    window_data.window = window;
-    window_data.xwindow = KNOWN_WINDOW;
-    window_data.videodata = &x11_data;
-    window->internal = &window_data;
+    other_window = AddWindow(&other_window_data, OTHER_WINDOW);
+    window = AddWindow(&window_data, KNOWN_WINDOW);
 
     x11_data.windowlist = window_list;
     x11_data.numwindows = SDL_arraysize(window_list);
@@ -120,11 +190,14 @@ static void StartXInput2(void)
     x11_data.atoms.pen_atom_abs_pressure = ATOM_ABS_PRESSURE;
     x11_data.atoms.pen_atom_abs_tilt_x = ATOM_ABS_TILT_X;
     x11_data.atoms.pen_atom_abs_tilt_y = ATOM_ABS_TILT_Y;
+    x11_data.atoms.pen_atom_wacom_serial_ids = ATOM_WACOM_SERIAL_IDS;
     x11_device.internal = &x11_data;
 
     X11_XIQueryDevice = FakeXIQueryDevice;
     X11_XIFreeDeviceInfo = FakeXIFreeDeviceInfo;
     X11_XSetErrorHandler = FakeXSetErrorHandler;
+    X11_XIGetProperty = FakeXIGetProperty;
+    X11_XFree = FakeXFree;
 
     xinput2_initialized = true;
     xinput2_opcode = 131;
@@ -137,6 +210,7 @@ static void QuitXInput2(void)
 {
     X11_QuitPen(&x11_device);
     window->internal = NULL;
+    other_window->internal = NULL;
     SDL_Quit();
 }
 
@@ -189,6 +263,8 @@ static X11_PenHandle *AddPen(void)
 {
     X11_PenHandle *pen = X11_MaybeAddPenByDeviceID(&x11_device, PEN_DEVICE);
     REQUIRE(pen != NULL);
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     return pen;
 }
 
@@ -231,6 +307,44 @@ static void MovePen(unsigned char mask, const double *values)
             axis_events[event.paxis.axis].value = event.paxis.value;
         }
     }
+}
+
+/* Changes if the pen is near the tablet, and returns the window ID of the event for it, or -1 if there is none */
+static int SetPenProximity(bool in)
+{
+    /* The structure for this event is smaller than the one for buttons and motion */
+    union
+    {
+        XIPropertyEvent property;
+        XIDeviceEvent device;
+    } xev;
+    SDL_Event event;
+    int result = -1;
+
+    SDL_COMPILE_TIME_ASSERT(event_smaller, sizeof(XIPropertyEvent) <= offsetof(XIDeviceEvent, event));
+
+    wacom_serial_ids[3] = in ? 0x1234 : 0;
+    wacom_serial_ids[4] = in ? 0x823 : 0;
+
+    SDL_zero(xev);
+    xev.device.event = OTHER_WINDOW;
+    xev.property.type = GenericEvent;
+    xev.property.serial = 1;
+    xev.property.extension = xinput2_opcode;
+    xev.property.evtype = XI_PropertyEvent;
+    xev.property.deviceid = PEN_DEVICE;
+    xev.property.property = ATOM_WACOM_SERIAL_IDS;
+    xev.property.what = XIPropertyModified;
+    SendXIEvent(XI_PropertyEvent, &xev);
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_PROXIMITY_IN || event.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
+            CHECK_INT(event.type, in ? SDL_EVENT_PEN_PROXIMITY_IN : SDL_EVENT_PEN_PROXIMITY_OUT);
+            CHECK_INT(result, -1);
+            result = (int)event.pproximity.windowID;
+        }
+    }
+    return result;
 }
 
 /* SDL_DestroyWindow() leaves a window alone that the application has created with Xlib. Its events still arrive. */
@@ -327,10 +441,29 @@ static void pen_motion_with_missing_axes(void)
     QuitXInput2();
 }
 
+/* A property event of a device doesn't have a window */
+static void pen_proximity_window(void)
+{
+    StartXInput2();
+    AddPen();
+
+    SDL_SetMouseFocus(window);
+    CHECK_INT(SetPenProximity(false), SDL_GetWindowID(window));
+    CHECK_INT(SetPenProximity(true), SDL_GetWindowID(window));
+
+    SDL_SetMouseFocus(NULL);
+    CHECK_INT(SetPenProximity(false), 0);
+    CHECK_INT(SetPenProximity(true), 0);
+    CHECK_INT(SetPenProximity(true), -1);
+
+    QuitXInput2();
+}
+
 static const RegressionCase cases[] = {
     { "click_in_forgotten_window", click_in_forgotten_window },
     { "pen_tilt_in_degrees", pen_tilt_in_degrees },
     { "pen_motion_with_missing_axes", pen_motion_with_missing_axes },
+    { "pen_proximity_window", pen_proximity_window },
     { NULL, NULL }
 };
 

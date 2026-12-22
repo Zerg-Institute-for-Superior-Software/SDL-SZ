@@ -639,9 +639,8 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
         const XIPropertyEvent *proev = (const XIPropertyEvent *)cookie->data;
         // Handle pen proximity enter/leave
         if (proev->what == XIPropertyModified && proev->property == videodata->atoms.pen_atom_wacom_serial_ids) {
-            const XIDeviceEvent *xev = (const XIDeviceEvent *)cookie->data;
-            SDL_WindowData *windowdata = X11_FindWindow(videodata, xev->event);
-            X11_NotifyPenProximityChange(_this, windowdata ? windowdata->window : NULL, proev->deviceid);
+            // This event has no window, but the pen moves the mouse pointer.
+            X11_NotifyPenProximityChange(_this, SDL_GetMouseFocus(), proev->deviceid);
         }
     } break;
 
