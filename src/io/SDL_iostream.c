@@ -220,7 +220,8 @@ static Sint64 SDLCALL windows_file_size(void *userdata)
     LARGE_INTEGER size;
 
     if (!GetFileSizeEx(iodata->h, &size)) {
-        return WIN_SetError("windows_file_size");
+        WIN_SetError("windows_file_size");
+        return -1;
     }
 
     return size.QuadPart;
@@ -259,7 +260,8 @@ static Sint64 SDLCALL windows_file_seek(void *userdata, Sint64 offset, SDL_IOWhe
 
     windowsoffset.QuadPart = offset;
     if (!SetFilePointerEx(iodata->h, windowsoffset, &windowsoffset, windowswhence)) {
-        return WIN_SetError("Error seeking in datastream");
+        WIN_SetError("Error seeking in datastream");
+        return -1;
     }
     return windowsoffset.QuadPart;
 }

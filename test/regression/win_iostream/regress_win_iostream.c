@@ -59,11 +59,24 @@ static BOOL WINAPI ReadFileOrHugeFile(HANDLE file, LPVOID buffer, DWORD size, LP
     return ReadFile(file, buffer, size, amount, overlapped);
 }
 
-#define ReadFile  ReadFileOrHugeFile
-#define WriteFile WriteFileWithLimit
+static bool lost_volume;
+
+static BOOL WINAPI GetFileSizeOrFail(HANDLE file, PLARGE_INTEGER size)
+{
+    if (lost_volume) {
+        SetLastError(ERROR_FILE_INVALID);
+        return FALSE;
+    }
+    return GetFileSizeEx(file, size);
+}
+
+#define ReadFile      ReadFileOrHugeFile
+#define WriteFile     WriteFileWithLimit
+#define GetFileSizeEx GetFileSizeOrFail
 #include "io/SDL_iostream.c"
 #undef ReadFile
 #undef WriteFile
+#undef GetFileSizeEx
 
 #include "regression.h"
 
@@ -413,6 +426,25 @@ static void huge_transfers(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static void unknown_size(void)
+{
+    SDL_IOStream *io;
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    io = SDL_IOFromFile(TEST_FILE, "rb");
+    REQUIRE(io != NULL);
+    CHECK_INT(SDL_GetIOSize(io), 10);
+
+    lost_volume = true;
+    SDL_ClearError();
+    CHECK_INT(SDL_GetIOSize(io), -1);
+    CHECK(*SDL_GetError() != '\0');
+    lost_volume = false;
+
+    CHECK(SDL_CloseIO(io));
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static int num_assertions;
 
 static SDL_AssertState SDLCALL CountAssertion(const SDL_AssertData *data, void *userdata)
@@ -467,6 +499,7 @@ static const RegressionCase cases[] = {
     { "async_read_at_end", async_read_at_end },
     { "write_after_read_far", write_after_read_far },
     { "huge_transfers", huge_transfers },
+    { "unknown_size", unknown_size },
     { NULL, NULL }
 };
 

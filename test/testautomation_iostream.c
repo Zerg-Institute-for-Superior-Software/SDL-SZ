@@ -1490,6 +1490,42 @@ static int SDLCALL iostrm_testFileReadAtEnd(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a failed seek is reported
+ *
+ * \sa SDL_SeekIO
+ */
+static int SDLCALL iostrm_testFileSeekFailure(void *arg)
+{
+    static const struct { Sint64 offset; SDL_IOWhence whence; } seeks[] = {
+        { -1, SDL_IO_SEEK_SET },
+        { -100, SDL_IO_SEEK_CUR },
+        { -100, SDL_IO_SEEK_END }
+    };
+    SDL_IOStream *rw;
+    Sint64 result;
+    int i;
+
+    rw = SDL_IOFromFile(IOStreamReadTestFilename, "rb");
+    SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+    if (rw == NULL) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(seeks); ++i) {
+        result = SDL_SeekIO(rw, 4, SDL_IO_SEEK_SET);
+        SDLTest_AssertCheck(result == 4, "Verify result of seeking to 4, expected: 4, got: %" SDL_PRIs64, result);
+
+        SDL_ClearError();
+        result = SDL_SeekIO(rw, seeks[i].offset, seeks[i].whence);
+        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, seeks[i].whence, result);
+        SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that the error is set, got: '%s'", SDL_GetError());
+    }
+
+    SDL_CloseIO(rw);
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1581,6 +1617,10 @@ static const SDLTest_TestCaseReference iostrmTestFileReadAtEnd = {
     iostrm_testFileReadAtEnd, "iostrm_testFileReadAtEnd", "Tests the status after reading at the end of a file", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestFileSeekFailure = {
+    iostrm_testFileSeekFailure, "iostrm_testFileSeekFailure", "Tests that a failed seek is reported", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
@@ -1588,7 +1628,7 @@ static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
     &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
     &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError, &iostrmTestMemNull,
-    &iostrmTestFileReadAtEnd,
+    &iostrmTestFileReadAtEnd, &iostrmTestFileSeekFailure,
     NULL
 };
 

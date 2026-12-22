@@ -9,5 +9,6 @@ if(WIN32)
             async_read_at_end
             write_after_read_far
             huge_transfers
+            unknown_size
     )
 endif()
