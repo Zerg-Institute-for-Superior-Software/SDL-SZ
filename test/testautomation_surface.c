@@ -10384,6 +10384,91 @@ static int SDLCALL surface_testStretchBitmap(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests SDL_StretchSurface() with rectangles that are empty, or not inside of the surfaces
+ */
+static int SDLCALL surface_testStretchRects(void *arg)
+{
+    const int max = SDL_MAX_SINT32;
+    const struct {
+        SDL_Rect src;
+        SDL_Rect dst;
+        bool ok;
+        bool drawn;
+    } tests[] = {
+        /* These are valid */
+        { { 0, 0, 8, 8 }, { 0, 0, 8, 8 }, true, true },
+        { { 4, 4, 4, 4 }, { 4, 4, 4, 4 }, true, true },
+        /* These are not inside of the surface */
+        { { 0, 0, 8, 8 }, { 1, 0, 8, 8 }, false, false },
+        { { 0, 0, 8, 8 }, { 0, 1, 8, 8 }, false, false },
+        { { 1, 0, 8, 8 }, { 0, 0, 8, 8 }, false, false },
+        { { 0, 1, 8, 8 }, { 0, 0, 8, 8 }, false, false },
+        { { 0, 0, 8, 8 }, { -1, 0, 8, 8 }, false, false },
+        /* The right or bottom edge is larger than the largest int */
+        { { 0, 0, 8, 8 }, { max - 7, 0, 8, 8 }, false, false },
+        { { 0, 0, 8, 8 }, { 0, max - 7, 8, 8 }, false, false },
+        { { max - 7, 0, 8, 8 }, { 0, 0, 8, 8 }, false, false },
+        { { 0, max - 7, 8, 8 }, { 0, 0, 8, 8 }, false, false },
+        /* These are empty, so there is nothing to do */
+        { { 0, 0, 8, 8 }, { 8, 8, 0, 0 }, true, false },
+        { { 0, 0, 8, 8 }, { 4, 4, -4, 4 }, true, false },
+        { { 8, 8, 0, 0 }, { 0, 0, 8, 8 }, true, false },
+        { { 0, 4, 8, 0 }, { 0, 0, 8, 8 }, true, false },
+        { { 4, 0, 0, 8 }, { 0, 0, 8, 8 }, true, false },
+        { { 4, 4, -4, 4 }, { 0, 0, 8, 8 }, true, false },
+        { { 4, 4, 4, -4 }, { 0, 0, 8, 8 }, true, false },
+    };
+    const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const Uint32 color = 0xFF123456, background = 0xFF000000;
+    SDL_Surface *empty;
+    GuardedSurface src, dst;
+    int i, j, x, y;
+    bool ok;
+
+    if (!CreateGuardedSurface(&src, 8, 8, SDL_PIXELFORMAT_ARGB8888) || !CreateGuardedSurface(&dst, 8, 8, SDL_PIXELFORMAT_ARGB8888)) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_FillSurfaceRect, (src.surface, NULL, color));
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        for (j = 0; j < SDL_arraysize(tests); ++j) {
+            const SDL_Rect *srcrect = &tests[j].src;
+            const SDL_Rect *dstrect = &tests[j].dst;
+            int wrong = 0;
+
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst.surface, NULL, background));
+            ok = SDL_StretchSurface(src.surface, srcrect, dst.surface, dstrect, modes[i]);
+            SDLTest_AssertCheck(ok == tests[j].ok, "Stretch %d,%d,%dx%d to %d,%d,%dx%d, expected: %d, got: %d",
+                                srcrect->x, srcrect->y, srcrect->w, srcrect->h, dstrect->x, dstrect->y, dstrect->w, dstrect->h, tests[j].ok, ok);
+            for (y = 0; y < 8; ++y) {
+                for (x = 0; x < 8; ++x) {
+                    const SDL_Point point = { x, y };
+                    const Uint32 expected = (tests[j].drawn && SDL_PointInRect(&point, dstrect)) ? color : background;
+                    if (((Uint32 *)dst.surface->pixels)[y * 8 + x] != expected) {
+                        ++wrong;
+                    }
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0, "Wrong pixels, expected: 0, got: %d", wrong);
+        }
+
+        /* An empty surface */
+        empty = SDL_CreateSurface(0, 0, SDL_PIXELFORMAT_ARGB8888);
+        SDLTest_AssertCheck(empty != NULL, "SDL_CreateSurface(0, 0)");
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst.surface, NULL, background));
+        CHECK_FUNC(SDL_StretchSurface, (empty, NULL, dst.surface, NULL, modes[i]));
+        SDLTest_AssertCheck(*(Uint32 *)dst.surface->pixels == background, "First pixel, expected: 0x%.8" SDL_PRIx32 ", got: 0x%.8" SDL_PRIx32, background, *(Uint32 *)dst.surface->pixels);
+        CHECK_FUNC(SDL_StretchSurface, (src.surface, NULL, empty, NULL, modes[i]));
+        SDL_DestroySurface(empty);
+    }
+
+    DestroyGuardedSurface(&src);
+    DestroyGuardedSurface(&dst);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -12410,6 +12495,10 @@ static const SDLTest_TestCaseReference surfaceTestStretchBitmap = {
     surface_testStretchBitmap, "surface_testStretchBitmap", "Test stretching surfaces with less than 8 bits per pixel.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestStretchRects = {
+    surface_testStretchRects, "surface_testStretchRects", "Test stretching with empty and invalid rectangles.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -12624,6 +12713,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestPremultiplyAlpha,
     &surfaceTestStretchNearestPixelSizes,
     &surfaceTestStretchBitmap,
+    &surfaceTestStretchRects,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

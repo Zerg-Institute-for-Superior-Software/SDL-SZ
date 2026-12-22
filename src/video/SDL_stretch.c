@@ -59,8 +59,8 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
     // Verify the blit rectangles
     if (srcrect) {
         if ((srcrect->x < 0) || (srcrect->y < 0) ||
-            ((srcrect->x + srcrect->w) > src->w) ||
-            ((srcrect->y + srcrect->h) > src->h)) {
+            (srcrect->w > (src->w - srcrect->x)) ||
+            (srcrect->h > (src->h - srcrect->y))) {
             return SDL_SetError("Invalid source blit rectangle");
         }
     } else {
@@ -72,8 +72,8 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
     }
     if (dstrect) {
         if ((dstrect->x < 0) || (dstrect->y < 0) ||
-            ((dstrect->x + dstrect->w) > dst->w) ||
-            ((dstrect->y + dstrect->h) > dst->h)) {
+            (dstrect->w > (dst->w - dstrect->x)) ||
+            (dstrect->h > (dst->h - dstrect->y))) {
             return SDL_SetError("Invalid destination blit rectangle");
         }
     } else {
@@ -84,7 +84,7 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
         dstrect = &full_dst;
     }
 
-    if (dstrect->w <= 0 || dstrect->h <= 0) {
+    if (srcrect->w <= 0 || srcrect->h <= 0 || dstrect->w <= 0 || dstrect->h <= 0) {
         return true;
     }
 
