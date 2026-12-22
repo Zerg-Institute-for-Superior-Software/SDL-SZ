@@ -308,6 +308,23 @@ static int SDLTest_RunTest(SDLTest_TestSuiteReference *testSuite, const SDLTest_
     return testResult;
 }
 
+/* The final result of a test with several iterations is the most severe result of them */
+static int SDLTest_GetResultSeverity(int testResult)
+{
+    switch (testResult) {
+    case TEST_RESULT_SKIPPED:
+        return 0;
+    case TEST_RESULT_PASSED:
+        return 1;
+    case TEST_RESULT_NO_ASSERT:
+        return 2;
+    case TEST_RESULT_SETUP_FAILURE:
+        return 3;
+    default:
+        return 4;
+    }
+}
+
 /* Prints summary of all suites/tests contained in the given reference */
 #if 0
 static void SDLTest_LogTestSuiteSummary(SDLTest_TestSuiteReference *testSuites)
@@ -659,7 +676,10 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
 
                     /* Loop over all iterations */
                     iterationCounter = 0;
+                    testResult = TEST_RESULT_SKIPPED;
                     while (iterationCounter < runner->user.testIterations) {
+                        int iterationResult;
+
                         iterationCounter++;
 
                         if (runner->user.execKey != 0) {
@@ -669,17 +689,21 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
                         }
 
                         SDLTest_Log("Test Iteration %i: execKey %" SDL_PRIu64, iterationCounter, execKey);
-                        testResult = SDLTest_RunTest(testSuite, testCase, execKey, forceTestRun);
+                        iterationResult = SDLTest_RunTest(testSuite, testCase, execKey, forceTestRun);
 
-                        if (testResult == TEST_RESULT_PASSED) {
+                        if (iterationResult == TEST_RESULT_PASSED) {
                             testPassedCount++;
                             totalTestPassedCount++;
-                        } else if (testResult == TEST_RESULT_SKIPPED) {
+                        } else if (iterationResult == TEST_RESULT_SKIPPED) {
                             testSkippedCount++;
                             totalTestSkippedCount++;
                         } else {
                             testFailedCount++;
                             totalTestFailedCount++;
+                        }
+
+                        if (SDLTest_GetResultSeverity(iterationResult) > SDLTest_GetResultSeverity(testResult)) {
+                            testResult = iterationResult;
                         }
                     }
 

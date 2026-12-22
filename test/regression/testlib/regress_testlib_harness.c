@@ -233,10 +233,127 @@ static void destroy_runner(void)
     SDLTest_CommonDestroyState(state);
 }
 
+/* A test that has the listed results, one per iteration */
+
+static const int *planned_result;
+static char log_text[16 * 1024];
+
+static void SDLCALL PlannedSetUp(void **arg)
+{
+    if (*planned_result == TEST_RESULT_SETUP_FAILURE) {
+        SDLTest_AssertCheck(false, "Planned failure of the setup");
+        ++planned_result;
+    }
+}
+
+static int SDLCALL PlannedTest(void *arg)
+{
+    switch (*planned_result++) {
+    case TEST_RESULT_PASSED:
+        SDLTest_AssertPass("Planned success");
+        break;
+    case TEST_RESULT_FAILED:
+        SDLTest_AssertCheck(false, "Planned failure");
+        break;
+    default:
+        break;
+    }
+    return TEST_COMPLETED;
+}
+
+static const SDLTest_TestCaseReference planned_test = { PlannedTest, "planned", "", TEST_ENABLED };
+static const SDLTest_TestCaseReference *planned_tests[] = { &planned_test, NULL };
+static SDLTest_TestSuiteReference planned_suite = { "planned_suite", PlannedSetUp, planned_tests, NULL };
+
+static void SDLCALL AppendToLogText(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+    SDL_strlcat(log_text, message, sizeof(log_text));
+    SDL_strlcat(log_text, "\n", sizeof(log_text));
+}
+
+/* Runs the planned test and returns the log */
+static const char *RunIterations(const int *results, char *iterations, int expected_result)
+{
+    SDLTest_TestSuiteReference *suites[] = { &planned_suite, NULL };
+    char *argv[] = { "harness", "--no-color", "--seed", "ABC", "--iterations", iterations, NULL };
+    SDL_LogOutputFunction function;
+    void *userdata;
+
+    planned_result = results;
+    log_text[0] = '\0';
+    SDL_GetLogOutputFunction(&function, &userdata);
+    SDL_SetLogOutputFunction(AppendToLogText, NULL);
+    CHECK_INT(RunSuites(suites, argv), expected_result);
+    SDL_SetLogOutputFunction(function, userdata);
+    CHECK_INT(planned_result - results, SDL_atoi(iterations));
+    return log_text;
+}
+
+static void final_result_of_iterations(void)
+{
+    static const int passed[] = { TEST_RESULT_PASSED, TEST_RESULT_PASSED };
+    static const int failed[] = { TEST_RESULT_FAILED };
+    static const int passed_failed[] = { TEST_RESULT_PASSED, TEST_RESULT_FAILED };
+    static const int passed_failed_passed[] = { TEST_RESULT_PASSED, TEST_RESULT_FAILED, TEST_RESULT_PASSED };
+    static const int failed_no_assert[] = { TEST_RESULT_FAILED, TEST_RESULT_NO_ASSERT };
+    static const int no_assert_failed[] = { TEST_RESULT_NO_ASSERT, TEST_RESULT_FAILED };
+    static const int no_assert_passed[] = { TEST_RESULT_NO_ASSERT, TEST_RESULT_PASSED };
+    static const int passed_no_assert[] = { TEST_RESULT_PASSED, TEST_RESULT_NO_ASSERT };
+    static const int setup_failure_passed[] = { TEST_RESULT_SETUP_FAILURE, TEST_RESULT_PASSED };
+    static const int passed_setup_failure[] = { TEST_RESULT_PASSED, TEST_RESULT_SETUP_FAILURE };
+    static const int setup_failure_failed[] = { TEST_RESULT_SETUP_FAILURE, TEST_RESULT_FAILED };
+    static const struct
+    {
+        const int *results;
+        char *iterations;
+    } failures[] = {
+        { failed, "1" },
+        { passed_failed, "2" },
+        { passed_failed_passed, "3" },
+        { failed_no_assert, "2" },
+        { no_assert_failed, "2" },
+        { setup_failure_failed, "2" }
+    };
+    const char *test_passed = ">>> Test 'planned': Passed";
+    const char *test_failed = ">>> Test 'planned': Failed";
+    const char *test_no_assert = ">>> Test 'planned': No Asserts";
+    const char *repro = "--seed ABC --filter planned";
+    const char *log;
+    size_t i;
+
+    log = RunIterations(passed, "2", 0);
+    CHECK(strstr(log, test_passed) != NULL);
+    CHECK(strstr(log, test_failed) == NULL);
+    CHECK(strstr(log, repro) == NULL);
+
+    /* A test that failed once has failed, and there is one line about how to repeat it */
+    for (i = 0; i < SDL_arraysize(failures); ++i) {
+        printf("failure %d\n", (int)i);
+        log = RunIterations(failures[i].results, failures[i].iterations, 1);
+        CHECK(strstr(log, test_failed) != NULL);
+        CHECK(strstr(log, test_passed) == NULL);
+        log = strstr(log, repro);
+        CHECK(log != NULL && strstr(log + 1, repro) == NULL);
+    }
+
+    log = RunIterations(no_assert_passed, "2", 1);
+    CHECK(strstr(log, test_no_assert) != NULL);
+    CHECK(strstr(log, test_passed) == NULL);
+    log = RunIterations(passed_no_assert, "2", 1);
+    CHECK(strstr(log, test_no_assert) != NULL);
+    CHECK(strstr(log, test_passed) == NULL);
+
+    log = RunIterations(setup_failure_passed, "2", 1);
+    CHECK(strstr(log, test_passed) == NULL);
+    log = RunIterations(passed_setup_failure, "2", 1);
+    CHECK(strstr(log, test_passed) == NULL);
+}
+
 static const RegressionCase cases[] = {
     { "random_order_of_one_suite", random_order_of_one_suite },
     { "random_order_of_empty_suite", random_order_of_empty_suite },
     { "destroy_runner", destroy_runner },
+    { "final_result_of_iterations", final_result_of_iterations },
     { NULL, NULL }
 };
 
