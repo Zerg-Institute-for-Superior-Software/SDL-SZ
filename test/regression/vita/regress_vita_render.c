@@ -16,6 +16,8 @@
 
 #include "fakegxm.h"
 
+#include "../../../src/video/SDL_surface_c.h"
+
 #include "../regression.h"
 
 #define SCREEN_W 960
@@ -354,10 +356,82 @@ static void too_many_vertices_to_clip(void)
     quit();
 }
 
+/* A picture that is different in every square of 16x16 pixels */
+static void draw_squares(SDL_Renderer *renderer, Uint8 blue)
+{
+    int i;
+
+    CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, blue, 255));
+    CHECK(SDL_RenderClear(renderer));
+    CHECK(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD));
+    for (i = 0; i < SCREEN_W / 16; ++i) {
+        const SDL_FRect column = { i * 16.0f, 0.0f, 16.0f, SCREEN_H };
+
+        CHECK(SDL_SetRenderDrawColor(renderer, (Uint8)(i * 4), 0, 0, 255));
+        CHECK(SDL_RenderFillRect(renderer, &column));
+    }
+    for (i = 0; i < SCREEN_H / 16; ++i) {
+        const SDL_FRect row = { 0.0f, i * 16.0f, SCREEN_W, 16.0f };
+
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, (Uint8)(i * 7), 0, 255));
+        CHECK(SDL_RenderFillRect(renderer, &row));
+    }
+}
+
+static void check_read_pixels(SDL_Renderer *renderer, const SDL_Rect *rect, Uint8 blue)
+{
+    SDL_Surface *surface = SDL_RenderReadPixels(renderer, rect);
+    const int left = rect ? rect->x : 0;
+    const int top = rect ? rect->y : 0;
+    int num_wrong = 0;
+    int x, y;
+
+    REQUIRE(surface != NULL);
+    CHECK_INT(surface->w, rect ? rect->w : SCREEN_W);
+    CHECK_INT(surface->h, rect ? rect->h : SCREEN_H);
+    for (y = 0; y < surface->h; ++y) {
+        for (x = 0; x < surface->w; ++x) {
+            const int expected_r = (left + x) / 16 * 4;
+            const int expected_g = (top + y) / 16 * 7;
+            Uint8 r, g, b, a;
+
+            REQUIRE(SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, &a));
+            if (r != expected_r || g != expected_g || b != blue || a != 255) {
+                if (num_wrong++ == 0) {
+                    printf("The pixel at %d,%d of the surface is %d,%d,%d,%d, expected %d,%d,%d,255\n", x, y, r, g, b, a, expected_r, expected_g, blue);
+                }
+            }
+        }
+    }
+    CHECK_INT(num_wrong, 0);
+    SDL_DestroySurface(surface);
+}
+
+static void read_pixels_of_rect(void)
+{
+    static const SDL_Rect rects[] = { { 0, 0, 100, 50 }, { 0, 500, 100, 44 }, { 33, 50, 200, 70 }, { 700, 1, 1, 1 } };
+    SDL_Renderer *renderer = create_renderer();
+    int i;
+
+    /* All buffers have the same picture */
+    for (i = 0; i < 4; ++i) {
+        draw_squares(renderer, 99);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    printf("everything\n");
+    check_read_pixels(renderer, NULL, 99);
+    for (i = 0; i < (int)SDL_arraysize(rects); ++i) {
+        printf("%d,%d %dx%d\n", rects[i].x, rects[i].y, rects[i].w, rects[i].h);
+        check_read_pixels(renderer, &rects[i], 99);
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
     { "nv12_partial_update", nv12_partial_update },
+    { "read_pixels_of_rect", read_pixels_of_rect },
     { "too_many_vertices", too_many_vertices },
     { "too_many_vertices_to_clip", too_many_vertices_to_clip },
     { NULL, NULL }

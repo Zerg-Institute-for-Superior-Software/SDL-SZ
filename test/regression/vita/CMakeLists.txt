@@ -91,6 +91,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             blend_modes
             many_vertices
             nv12_partial_update
+            read_pixels_of_rect
             too_many_vertices
             too_many_vertices_to_clip
     )

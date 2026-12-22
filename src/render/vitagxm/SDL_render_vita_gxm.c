@@ -1183,7 +1183,7 @@ void read_pixels(int x, int y, size_t width, size_t height, void *data)
 
     for (i = 0; i < height; i++) {
         for (j = 0; j < width; j++) {
-            out32[(height - (i + 1)) * width + j] = in32[j];
+            out32[i * width + j] = in32[j];
         }
         in32 += pParam.pitch;
     }
@@ -1205,19 +1205,7 @@ static SDL_Surface *VITA_GXM_RenderReadPixels(SDL_Renderer *renderer, const SDL_
         return NULL;
     }
 
-    int y = rect->y;
-    if (!renderer->target) {
-        int w, h;
-        SDL_GetRenderOutputSize(renderer, &w, &h);
-        y = (h - y) - rect->h;
-    }
-
-    read_pixels(rect->x, y, rect->w, rect->h, surface->pixels);
-
-    // Flip the rows to be top-down if necessary
-    if (!renderer->target) {
-        SDL_FlipSurface(surface, SDL_FLIP_VERTICAL);
-    }
+    read_pixels(rect->x, rect->y, rect->w, rect->h, surface->pixels);
     return surface;
 }
 
