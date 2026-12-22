@@ -20,6 +20,15 @@ int main(int argc, char *argv[])
 {
     const char *mode = (argc > 1) ? argv[1] : "";
 
+    /* Prints the other arguments */
+    if (strcmp(mode, "print") == 0) {
+        int i;
+        for (i = 2; i < argc; ++i) {
+            printf("[%s]\n", argv[i]);
+        }
+        return 0;
+    }
+
     /* Says that it is running and stays for a while */
     if (strcmp(mode, "sleep") == 0) {
         printf("ready\n");

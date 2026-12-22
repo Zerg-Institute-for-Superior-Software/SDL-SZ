@@ -10,4 +10,5 @@ add_sdl_regression_test(win_process
     DEPENDS regress_win_process_child
     CASES
         stop_console_child
+        backslashes_before_quote
 )

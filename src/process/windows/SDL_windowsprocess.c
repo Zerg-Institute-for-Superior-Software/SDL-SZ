@@ -95,6 +95,15 @@ static bool is_batch_file_path(const char *path) {
     return false;
 }
 
+/* only escape backslashes in a run that precedes a double quote (including the enclosing double quote) */
+static bool escape_backslash(const char *a, bool quotes)
+{
+    while (*a == '\\') {
+        a++;
+    }
+    return *a == '"' || (quotes && *a == '\0');
+}
+
 static bool join_arguments(const char * const *args, LPWSTR *args_out)
 {
     size_t len;
@@ -119,8 +128,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                 len += 2;
                 break;
             case '\\':
-                /* only escape backslashes that precede a double quote (including the enclosing double quote) */
-                len += (a[1] == '"' || (quotes && a[1] == '\0')) ? 2 : 1;
+                len += escape_backslash(a, quotes) ? 2 : 1;
                 break;
             case ' ':
             case '^':
@@ -169,7 +177,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                 break;
             case '\\':
                 result[i_out++] = *a;
-                if (a[1] == '"' || (quotes && a[1] == '\0')) {
+                if (escape_backslash(a, quotes)) {
                     result[i_out++] = *a;
                 }
                 break;

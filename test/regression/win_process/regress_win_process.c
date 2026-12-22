@@ -64,6 +64,52 @@ static bool WaitForExit(SDL_Process *process, Uint64 timeout)
     return true;
 }
 
+/* Starts a process and checks everything that it prints. */
+static void CheckProcessOutput(const char * const *args, const char *expected)
+{
+    SDL_Process *process = SDL_CreateProcess(args, true);
+    char *output;
+
+    if (!process) {
+        printf("couldn't start %s: %s\n", args[0], SDL_GetError());
+        CHECK(process != NULL);
+        return;
+    }
+    output = (char *)SDL_ReadProcess(process, NULL, NULL);
+    if (!output || SDL_strcmp(output, expected) != 0) {
+        printf("output:\n%s\nexpected:\n%s\n", output ? output : "(none)", expected);
+        CHECK(!"the output is as expected");
+    }
+    SDL_free(output);
+    SDL_DestroyProcess(process);
+}
+
+static void backslashes_before_quote(void)
+{
+    static const char * const arguments[] = {
+        /* one backslash, and backslashes that need no escaping */
+        "C:\\My Games\\",
+        "a\\\"b",
+        "\\\\server\\share\\\\",
+        "\\\\server\\my share",
+        /* two or more backslashes before the closing quote or a quote in the argument */
+        "C:\\My Games\\\\",
+        "\\\\server\\my share\\\\\\",
+        "a\\\\\"b",
+        "a\\\\\\\"b c\\\\\\\\",
+        "{\"path\":\"C:\\\\Games\\\\\"}",
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(arguments); ++i) {
+        const char *args[] = { GetChildPath(), "print", arguments[i], "next", NULL };
+        char expected[128];
+
+        SDL_snprintf(expected, sizeof(expected), "[%s]\r\n[next]\r\n", arguments[i]);
+        CheckProcessOutput(args, expected);
+    }
+}
+
 /* A console event goes to every process of a console, so this part runs in a console of its own. */
 static int StopConsoleChild(void)
 {
@@ -118,6 +164,7 @@ static void stop_console_child(void)
 
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
+    { "backslashes_before_quote", backslashes_before_quote },
     { NULL, NULL }
 };
 
