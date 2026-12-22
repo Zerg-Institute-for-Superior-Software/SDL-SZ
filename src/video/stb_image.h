@@ -4224,7 +4224,7 @@ static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
       }
    }
 
-   if (z->s->img_n == 3) {
+   if (z->s->img_n >= 3) {
       // NV12: U and V are interleaved, each subsampled by 2
       const int nv12_hs = 2;
       const int nv12_vs = 2;
@@ -4292,6 +4292,11 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
          if (is_rgb) {
              stbi__cleanup_jpeg(z);
              return stbi__errpuc("rgbtonv12", "Can't convert RGB to NV12");
+         }
+
+         if (z->s->img_n == 4 && (z->app14_color_transform == 0 || z->app14_color_transform == 2)) {
+             stbi__cleanup_jpeg(z);
+             return stbi__errpuc("cmyktonv12", "Can't convert CMYK to NV12");
          }
 
          output = output_jpeg_nv12(z, nv12);

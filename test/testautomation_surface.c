@@ -5111,9 +5111,9 @@ static int SDLCALL surface_testLoadBMPTruncated(void *arg)
 typedef struct {
     int width;
     int height;
-    int num_components;     /* 1 for grayscale, 3 for YCbCr */
-    int h[3];               /* The sampling factors, a component with the largest ones has the full size of the image */
-    int v[3];
+    int num_components;     /* 1 for grayscale, 3 for YCbCr, 4 with another component that isn't a color */
+    int h[4];               /* The sampling factors, a component with the largest ones has the full size of the image */
+    int v[4];
 } JPEGLayout;
 
 static void GetJPEGSubsampling(const JPEGLayout *layout, int component, int *hs, int *vs)
@@ -5173,7 +5173,7 @@ static int WriteJPEG(const JPEGLayout *layout, Uint8 *buffer, int buffer_size)
 {
     SDL_IOStream *stream = SDL_IOFromMem(buffer, buffer_size);
     JPEGBitWriter writer;
-    int dc[3] = { 0, 0, 0 };
+    int dc[4] = { 0, 0, 0, 0 };
     int max_h = 1, max_v = 1;
     int i, x, y, mcu_x, mcu_y;
     int size;
@@ -5557,6 +5557,80 @@ static int SDLCALL surface_testConvertMJPGSubsampling(void *arg)
                 CheckMJPGConversion(&layout, formats[k], 0);
             }
         }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Helper that adds an Adobe marker with a color transform to a JPEG file, returns the new size
+ */
+static int AddAdobeMarker(Uint8 *buffer, int size, Uint8 transform)
+{
+    static const Uint8 marker[] = {
+        0xFF, 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0
+    };
+
+    /* It's right after the start of the image */
+    SDL_memmove(buffer + 2 + sizeof(marker) + 1, buffer + 2, size - 2);
+    SDL_memcpy(buffer + 2, marker, sizeof(marker));
+    buffer[2 + sizeof(marker)] = transform;
+    return size + (int)sizeof(marker) + 1;
+}
+
+/**
+ * Tests that MJPG images with other colors than YCbCr aren't converted to YUV formats with wrong colors
+ */
+static int SDLCALL surface_testConvertMJPGColorTransform(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YUY2
+    };
+    static const JPEGLayout ycbcr = { 16, 16, 3, { 1, 1, 1 }, { 1, 1, 1 } };
+    static const JPEGLayout four_components = { 16, 16, 4, { 1, 1, 1, 1 }, { 1, 1, 1, 1 } };
+    static const struct {
+        const char *name;
+        const JPEGLayout *layout;
+        Uint8 transform;
+        bool converted;
+    } images[] = {
+        { "RGB", &ycbcr, 0, false },
+        { "YCbCr", &ycbcr, 1, true },
+        { "CMYK", &four_components, 0, false },
+        { "YCCK", &four_components, 2, false }
+    };
+    static Uint8 pixels[16 * 16 * 4];
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(images); ++i) {
+        const int size = AddAdobeMarker(jpeg_buffer, WriteJPEG(images[i].layout, jpeg_buffer, sizeof(jpeg_buffer) - 64), images[i].transform);
+        bool result;
+
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            SDL_ClearError();
+            result = SDL_ConvertPixelsAndColorspace(16, 16, SDL_PIXELFORMAT_MJPG, SDL_COLORSPACE_JPEG, 0, jpeg_buffer, size,
+                                                    formats[j], SDL_COLORSPACE_JPEG, 0, pixels, (formats[j] == SDL_PIXELFORMAT_YUY2) ? 32 : 16);
+            SDLTest_AssertCheck(result == images[i].converted, "Convert a JPEG with %s colors to %s, expected: %d, got: %d", images[i].name,
+                                SDL_GetPixelFormatName(formats[j]), images[i].converted, result);
+            SDLTest_AssertCheck(result || *SDL_GetError(), "Verify that there is an error message, got: '%s'", SDL_GetError());
+        }
+
+        /* All of them can be converted to RGB */
+        result = SDL_ConvertPixels(16, 16, SDL_PIXELFORMAT_MJPG, jpeg_buffer, size, SDL_PIXELFORMAT_RGB24, pixels, 16 * 3);
+        SDLTest_AssertCheck(result == true, "Convert a JPEG with %s colors to RGB24, expected: true, got: %i, %s", images[i].name, result, SDL_GetError());
+        if (images[i].layout == &four_components && images[i].transform == 0) {
+            /* The four components are stored inverted, so the colors are multiplied by the last one */
+            const int r = GetJPEGBlock(0, 0, 0) * GetJPEGBlock(3, 0, 0) / 255;
+            const int g = GetJPEGBlock(1, 0, 0) * GetJPEGBlock(3, 0, 0) / 255;
+            const int b = GetJPEGBlock(2, 0, 0) * GetJPEGBlock(3, 0, 0) / 255;
+            SDLTest_AssertCheck(SDL_abs(pixels[0] - r) <= 2 && SDL_abs(pixels[1] - g) <= 2 && SDL_abs(pixels[2] - b) <= 2,
+                                "Verify first pixel, expected: %d,%d,%d, got: %d,%d,%d", r, g, b, pixels[0], pixels[1], pixels[2]);
+        }
+    }
+
+    /* Without the marker the first three components are YCbCr and the last one is ignored, like in a conversion to RGB */
+    for (j = 0; j < SDL_arraysize(formats); ++j) {
+        CheckMJPGConversion(&four_components, formats[j], 0);
     }
 
     return TEST_COMPLETED;
@@ -13172,6 +13246,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertMJPGSubsampling = {
     surface_testConvertMJPGSubsampling, "surface_testConvertMJPGSubsampling", "Tests converting MJPG images with all kinds of chroma subsampling.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertMJPGColorTransform = {
+    surface_testConvertMJPGColorTransform, "surface_testConvertMJPGColorTransform", "Tests converting MJPG images that don't have YCbCr colors.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertMJPGOddPitch = {
     surface_testConvertMJPGOddPitch, "surface_testConvertMJPGOddPitch", "Tests converting MJPG images to planar formats with an odd pitch.", TEST_ENABLED
 };
@@ -13793,6 +13871,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertMJPGToPacked,
     &surfaceTestConvertMJPGWidth,
     &surfaceTestConvertMJPGSubsampling,
+    &surfaceTestConvertMJPGColorTransform,
     &surfaceTestConvertMJPGOddPitch,
     &surfaceTestLoadJPGReadError,
     &surfaceTestLoadJPGProgressive,
