@@ -805,8 +805,8 @@ int SDL_memcmp(const void *s1, const void *s2, size_t len)
 #elif defined(HAVE_MEMCMP)
     return memcmp(s1, s2, len);
 #else
-    char *s1p = (char *)s1;
-    char *s2p = (char *)s2;
+    const Uint8 *s1p = (const Uint8 *)s1;
+    const Uint8 *s2p = (const Uint8 *)s2;
     while (len--) {
         if (*s1p != *s2p) {
             return *s1p - *s2p;
