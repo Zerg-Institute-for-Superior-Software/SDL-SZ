@@ -33,6 +33,7 @@ static SDL_AudioDevice *recording_devices[2];
 
 static int num_open_devices;
 static int hardware_channels;  /* if not zero, the hardware can't do anything else */
+static int hardware_sample_frames;  /* if not zero, OpenDevice reports this as a format change, like WASAPI */
 
 /* The hardware records the same buffer every time, with a different value in every channel */
 static int RecordedSample(int frame, int channel)
@@ -48,6 +49,10 @@ static bool FAKE_OpenDevice(SDL_AudioDevice *device)
     if (hardware_channels) {
         device->spec.channels = hardware_channels;
         SDL_UpdatedAudioDeviceFormat(device);
+    }
+    if (hardware_sample_frames) {
+        const SDL_AudioSpec spec = device->spec;
+        REQUIRE(SDL_AudioDeviceFormatChangedAlreadyLocked(device, &spec, hardware_sample_frames));
     }
     if (!device->recording) {
         device->hidden->buffer = (Uint8 *)SDL_malloc(device->buffer_size + GUARD_SIZE);
@@ -427,6 +432,115 @@ static void device_channel_count(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt num_allocations;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *mem = real_malloc(size);
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = real_calloc(nmemb, size);
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingRealloc(void *old_mem, size_t size)
+{
+    void *mem = real_realloc(old_mem, size);
+    if (mem && !old_mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    real_free(mem);
+}
+
+/* Opens and closes a device, and returns how many allocations there are after that */
+static int CountAllocationsAfterOpening(bool recording, const SDL_AudioSpec *spec)
+{
+    SDL_AudioDevice *device = recording ? recording_devices[0] : playback_devices[0];
+    SDL_AudioStream *stream;
+
+    playback_id = SDL_OpenAudioDevice(device->instance_id, spec);
+    REQUIRE(playback_id);
+    CHECK_INT(device->sample_frames, hardware_sample_frames);
+    if (recording) {
+        CHECK(SDL_SetAudioDeviceGain(playback_id, 0.5f));
+        stream = SDL_CreateAudioStream(spec, spec);
+        REQUIRE(stream && SDL_BindAudioStream(playback_id, stream));
+        SDL_RecordingAudioThreadIterate(device);
+        CheckRecording(stream, 2, 0.5f);
+    } else {
+        CHECK(SDL_SetAudioPostmixCallback(playback_id, HalveSamples, NULL));  /* this needs mixing */
+        CreateSound(&music);
+        stream = music.stream;
+        REQUIRE(SDL_BindAudioStream(playback_id, stream));
+        SDL_PlaybackAudioThreadIterate(device);
+        if (spec->format != SDL_AUDIO_S16) {
+            /* if this changes to S16 now, SDL needs a buffer that it didn't need before */
+            const SDL_AudioSpec s16 = { SDL_AUDIO_S16, 2, 48000 };
+            CHECK(SDL_AudioDeviceFormatChanged(device, &s16, device->sample_frames));
+            SDL_memset(device->hidden->buffer + device->buffer_size, GUARD_BYTE, GUARD_SIZE);
+            SDL_PlaybackAudioThreadIterate(device);
+        }
+        CheckPlayback(device, 500, 1500);
+    }
+    SDL_DestroyAudioStream(stream);
+    SDL_CloseAudioDevice(playback_id);
+
+    SDL_PumpEvents();  /* this frees the pending events of the device */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    return SDL_GetAtomicInt(&num_allocations);
+}
+
+/* WASAPI only knows the format and the buffer size of the hardware after it opened the device, and reports
+   them as a format change. SDL allocates the buffers of the device after that. */
+static void format_change_while_opening(void)
+{
+    static const SDL_AudioFormat formats[] = { SDL_AUDIO_S16, SDL_AUDIO_F32 };
+    size_t i;
+    int recording;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+    StartAudio();
+    hardware_sample_frames = 480;
+
+    for (i = 0; i < SDL_arraysize(formats); i++) {
+        for (recording = 0; recording < 2; recording++) {
+            const SDL_AudioSpec spec = { formats[i], 2, 48000 };
+            int before;
+
+            printf("%s %s\n", SDL_GetAudioFormatName(spec.format), recording ? "recording" : "playback");
+            CountAllocationsAfterOpening(recording != 0, &spec);  /* the first time, SDL also allocates things that it keeps */
+            before = SDL_GetAtomicInt(&num_allocations);
+            CHECK_INT(CountAllocationsAfterOpening(recording != 0, &spec), before);
+        }
+    }
+
+    hardware_sample_frames = 0;
+    SDL_Quit();
+    CHECK(SDL_SetMemoryFunctions(real_malloc, real_calloc, real_realloc, real_free));
+}
+
 static void recording_gain(void)
 {
     static const SDL_AudioFormat formats[] = { SDL_AUDIO_S16, SDL_AUDIO_F32 };
@@ -498,6 +612,7 @@ static const RegressionCase cases[] = {
     { "playback_change_in_callback", playback_change_in_callback },
     { "playback_postmix_change_in_callback", playback_postmix_change_in_callback },
     { "device_channel_count", device_channel_count },
+    { "format_change_while_opening", format_change_while_opening },
     { "recording_gain", recording_gain },
     { "recording_shared_device", recording_shared_device },
     { NULL, NULL }

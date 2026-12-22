@@ -2760,7 +2760,7 @@ bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SD
     if (!needs_mix_buffer) {
         SDL_aligned_free(device->mix_buffer);
         device->mix_buffer = NULL;
-    } else if (reallocate_work_buffer || !device->mix_buffer) {
+    } else if (device->work_buffer && (reallocate_work_buffer || !device->mix_buffer)) {  // without a work_buffer, the device is still opening and will allocate this later.
         SDL_aligned_free(device->mix_buffer);
         device->mix_buffer = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
         if (!device->mix_buffer) {
