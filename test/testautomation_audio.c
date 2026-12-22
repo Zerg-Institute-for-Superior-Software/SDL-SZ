@@ -3374,6 +3374,56 @@ static int SDLCALL audio_loadIMAADPCMDropFrameInHeader(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that MS ADPCM blocks can only use coefficients that are in the file
+ *
+ * \sa SDL_LoadWAV_IO
+ */
+static int SDLCALL audio_loadMSADPCMCoefficientIndex(void *arg)
+{
+    /* bPredictor, iDelta (16), iSamp1 (1000), iSamp2 (500), and nibbles that don't change the prediction */
+    Uint8 data[7 + 8] = { 0, 16, 0, 0xe8, 0x03, 0xf4, 0x01, 0, 0, 0, 0, 0, 0, 0, 0 };
+    int index;
+
+    for (index = 5; index <= 8; ++index) {
+        /* there are 7 pairs, so the last index is 6 */
+        const bool expected = (index < 7);
+        audio_Wave wave;
+        SDL_AudioSpec spec;
+        Uint8 *output = NULL;
+        Uint32 output_len = 0;
+        bool result;
+
+        data[0] = (Uint8)index;
+        SDL_zero(wave);
+        wave.format = WAVE_FORMAT_MS_ADPCM;
+        wave.channels = 1;
+        wave.block_align = sizeof(data);
+        wave.bits = 4;
+        wave.extension = audio_ms_adpcm_extension;
+        wave.num_extension = SDL_arraysize(audio_ms_adpcm_extension);
+        wave.data = data;
+        wave.data_len = sizeof(data);
+
+        result = SDL_LoadWAV_IO(audio_openWave(&wave), true, &spec, &output, &output_len);
+        SDLTest_AssertCheck(result == expected, "Loading a block with coefficient index %d of 7 should %s", index, expected ? "succeed" : "fail");
+        if (expected) {
+            const int coeff1 = (Sint16)audio_ms_adpcm_extension[2 + index * 2];
+            const int coeff2 = (Sint16)audio_ms_adpcm_extension[2 + index * 2 + 1];
+            const int sample = (1000 * coeff1 + 500 * coeff2) / 256;
+            SDLTest_AssertCheck(output_len == 18 * sizeof(Sint16), "It should have 18 samples, got %d bytes", (int)output_len);
+            if (output_len == 18 * sizeof(Sint16)) {
+                SDLTest_AssertCheck(((const Sint16 *)output)[2] == sample, "The first sample after the header should be %d, got %d", sample, ((const Sint16 *)output)[2]);
+            }
+        } else {
+            SDLTest_AssertCheck(output == NULL && output_len == 0, "Nothing should be returned, got %d bytes", (int)output_len);
+        }
+        SDL_free(output);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3543,6 +3593,10 @@ static const SDLTest_TestCaseReference audioTestLoadIMAADPCMDropFrameInHeader = 
     audio_loadIMAADPCMDropFrameInHeader, "audio_loadIMAADPCMDropFrameInHeader", "Load IMA ADPCM files that end in the header of a block.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadMSADPCMCoefficientIndex = {
+    audio_loadMSADPCMCoefficientIndex, "audio_loadMSADPCMCoefficientIndex", "Load MS ADPCM files with valid and invalid coefficient indices.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3567,6 +3621,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadPCMSmallBlockAlign,
     &audioTestLoadTruncatedWave,
     &audioTestLoadIMAADPCMDropFrameInHeader,
+    &audioTestLoadMSADPCMCoefficientIndex,
     NULL
 };
 

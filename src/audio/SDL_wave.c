@@ -541,7 +541,7 @@ static bool MS_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
 
         // Load the coefficient pair into the channel state.
         coeffindex = state->block.data[o];
-        if (coeffindex > ddata->coeffcount) {
+        if (coeffindex >= ddata->coeffcount) {
             return SDL_SetError("Invalid MS ADPCM coefficient index in block header");
         }
         cstate[c].coeff1 = ddata->coeff[coeffindex * 2];
