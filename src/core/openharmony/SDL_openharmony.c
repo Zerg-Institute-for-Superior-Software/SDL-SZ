@@ -337,10 +337,9 @@ SDL_DisplayOrientation SDL_GetOpenHarmonyDeviceCurrentOrientation(void)
 
 typedef AbilityRuntime_ErrorCode (*GetOHPathFn)(char* buffer, int32_t bufferSize, int32_t* writeLength);
 
-static const char *GetOpenHarmonyPath(GetOHPathFn getpathfn)
+static const char *GetOpenHarmonyPath(char **cached_path, GetOHPathFn getpathfn)
 {
-    static char *files_path = NULL;
-    if (!files_path) {
+    if (!*cached_path) {
         char *path = NULL;
         int32_t writelen = 0;
         size_t slen = 128;
@@ -363,23 +362,25 @@ static const char *GetOpenHarmonyPath(GetOHPathFn getpathfn)
             slen *= 2;  // try again with a bigger buffer.
         }
 
-        files_path = (char *) SDL_realloc(path, SDL_strlen(path) + 1);  // shrink it down.
-        if (!files_path) {
-            files_path = path;  // oh well, _don't_ shrink it down...
+        *cached_path = (char *) SDL_realloc(path, SDL_strlen(path) + 1);  // shrink it down.
+        if (!*cached_path) {
+            *cached_path = path;  // oh well, _don't_ shrink it down...
         }
     }
 
-    return files_path;
+    return *cached_path;
 }
 
 const char *SDL_GetOpenHarmonyInternalStoragePath(void)
 {
-    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetFilesDir);
+    static char *files_path = NULL;
+    return GetOpenHarmonyPath(&files_path, OH_AbilityRuntime_ApplicationContextGetFilesDir);
 }
 
 const char *SDL_GetOpenHarmonyInternalCachePath(void)
 {
-    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetCacheDir);
+    static char *cache_path = NULL;
+    return GetOpenHarmonyPath(&cache_path, OH_AbilityRuntime_ApplicationContextGetCacheDir);
 }
 
 
