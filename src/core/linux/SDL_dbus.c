@@ -1208,11 +1208,11 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
     DBusMessageIter reply_iter, struct_iter, dict_iter, children_iter;
     DBusMessageIter entry_iter, variant_iter;
     DBusMessageIter args;
+    SDL_DBusMenuItem *parent;
     const char *key;
     const char *val;
     dbus_int32_t parent_id;
     dbus_int32_t recursion_depth;
-    dbus_int32_t root_id;
     dbus_uint32_t revision;
 
     ctx->message_iter_init(msg, &args);
@@ -1231,6 +1231,19 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
         recursion_depth = 100;
     }
 
+    parent = NULL;
+    if (parent_id) {
+        parent = MenuGetItemById(menu, parent_id);
+        if (!parent) {
+            DBusMessage *error;
+
+            error = ctx->message_new_error(msg, "com.canonical.dbusmenu.Error", "Item not found");
+            ctx->connection_send(conn, error, NULL);
+            ctx->message_unref(error);
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    }
+
     reply = ctx->message_new_method_return(msg);
     ctx->message_iter_init_append(reply, &reply_iter);
 
@@ -1244,18 +1257,21 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
 
     ctx->message_iter_open_container(&reply_iter, DBUS_TYPE_STRUCT, NULL, &struct_iter);
 
-    root_id = 0;
-    ctx->message_iter_append_basic(&struct_iter, DBUS_TYPE_INT32, &root_id);
+    ctx->message_iter_append_basic(&struct_iter, DBUS_TYPE_INT32, &parent_id);
 
-    key = "children-display";
-    val = "submenu";
     ctx->message_iter_open_container(&struct_iter, DBUS_TYPE_ARRAY, "{sv}", &dict_iter);
-    ctx->message_iter_open_container(&dict_iter, DBUS_TYPE_DICT_ENTRY, NULL, &entry_iter);
-    ctx->message_iter_append_basic(&entry_iter, DBUS_TYPE_STRING, &key);
-    ctx->message_iter_open_container(&entry_iter, DBUS_TYPE_VARIANT, "s", &variant_iter);
-    ctx->message_iter_append_basic(&variant_iter, DBUS_TYPE_STRING, &val);
-    ctx->message_iter_close_container(&entry_iter, &variant_iter);
-    ctx->message_iter_close_container(&dict_iter, &entry_iter);
+    if (parent) {
+        MenuAppendItemProperties(ctx, parent, &dict_iter);
+    } else {
+        key = "children-display";
+        val = "submenu";
+        ctx->message_iter_open_container(&dict_iter, DBUS_TYPE_DICT_ENTRY, NULL, &entry_iter);
+        ctx->message_iter_append_basic(&entry_iter, DBUS_TYPE_STRING, &key);
+        ctx->message_iter_open_container(&entry_iter, DBUS_TYPE_VARIANT, "s", &variant_iter);
+        ctx->message_iter_append_basic(&variant_iter, DBUS_TYPE_STRING, &val);
+        ctx->message_iter_close_container(&entry_iter, &variant_iter);
+        ctx->message_iter_close_container(&dict_iter, &entry_iter);
+    }
     ctx->message_iter_close_container(&struct_iter, &dict_iter);
 
     ctx->message_iter_open_container(&struct_iter, DBUS_TYPE_ARRAY, "v", &children_iter);
@@ -1298,13 +1314,11 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
             ctx->message_iter_close_container(&children_iter, &cvariant_iter);
             cursor = cursor->next;
         }
-    } else if (parent_id) {
-        SDL_DBusMenuItem *parent;
+    } else if (parent) {
         SDL_MenuItem *parent_item;
 
-        parent = MenuGetItemById(menu, parent_id);
         parent_item = (SDL_MenuItem *)parent;
-        if (parent_item && parent_item->sub_menu) {
+        if (parent_item->sub_menu) {
             SDL_ListNode *cursor;
 
             cursor = parent_item->sub_menu;

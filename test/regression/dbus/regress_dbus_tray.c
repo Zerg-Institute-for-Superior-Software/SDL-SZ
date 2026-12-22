@@ -866,6 +866,62 @@ static void entry_list_memory(void)
     destroy_tray(tray);
 }
 
+static void layout_of_one_item(void)
+{
+    static const struct
+    {
+        const char *label;
+        const char *children;
+        const char *children_display;
+    } tests[] = {
+        { "Open", "", "" },
+        { "Recent", "First More ", "submenu" },
+        { "First", "", "" },
+        { "More", "Second ", "submenu" },
+        { "Second", "", "" },
+        { "Fullscreen", "", "" }
+    };
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayMenu *submenu;
+    Layout all, layout;
+    int i;
+
+    add_entry(menu, "Open", SDL_TRAYENTRY_BUTTON);
+    submenu = SDL_CreateTraySubmenu(add_entry(menu, "Recent", SDL_TRAYENTRY_SUBMENU));
+    REQUIRE(submenu != NULL);
+    add_entry(submenu, "First", SDL_TRAYENTRY_BUTTON);
+    submenu = SDL_CreateTraySubmenu(add_entry(submenu, "More", SDL_TRAYENTRY_SUBMENU));
+    REQUIRE(submenu != NULL);
+    add_entry(submenu, "Second", SDL_TRAYENTRY_BUTTON);
+    SDL_SetTrayEntryChecked(add_entry(menu, "Fullscreen", SDL_TRAYENTRY_CHECKBOX), true);
+
+    REQUIRE(get_layout(0, &all));
+    CHECK_INT(all.items[0].id, 0);
+    CHECK(SDL_strcmp(all.items[0].children_display, "submenu") == 0);
+    check_children(&all, 0, "Open Recent Fullscreen ");
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        const LayoutItem *item = &all.items[find_item(&all, tests[i].label)];
+
+        printf("%s\n", tests[i].label);
+        REQUIRE(get_layout(item->id, &layout));
+        CHECK_INT(layout.revision, all.revision);
+        CHECK_INT(layout.items[0].id, item->id);
+        CHECK(SDL_strcmp(layout.items[0].label, tests[i].label) == 0);
+        CHECK(SDL_strcmp(layout.items[0].type, item->type) == 0);
+        CHECK(SDL_strcmp(layout.items[0].children_display, tests[i].children_display) == 0);
+        CHECK_INT(layout.items[0].enabled, item->enabled);
+        CHECK_INT(layout.items[0].toggle_state, item->toggle_state);
+        check_children(&layout, 0, tests[i].children);
+    }
+
+    /* An item that doesn't exist */
+    CHECK(!get_layout(1000, &layout));
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -880,6 +936,7 @@ static const RegressionCase cases[] = {
     { "click_entry", click_entry },
     { "initial_entry_state", initial_entry_state },
     { "entry_list_memory", entry_list_memory },
+    { "layout_of_one_item", layout_of_one_item },
     { NULL, NULL }
 };
 
