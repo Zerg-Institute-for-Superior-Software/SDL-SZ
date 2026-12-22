@@ -3,4 +3,5 @@ add_sdl_regression_test(stdlib_fallback
     CASES
         memcmp_unsigned_bytes
         strchr_high_bytes
+        round_to_nearest
 )
