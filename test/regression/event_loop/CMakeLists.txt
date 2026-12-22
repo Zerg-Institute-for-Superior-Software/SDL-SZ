@@ -2,6 +2,7 @@ add_sdl_regression_test(event_loop
     SOURCES regress_event_loop.c
     CASES
         notification_action_id
+        register_all_events
         wait_window_destroyed_by_callback
         wait_video_quit_by_callback
         wait_video_quit_in_wait

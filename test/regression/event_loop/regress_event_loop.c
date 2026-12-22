@@ -72,6 +72,17 @@ static void notification_action_id(void)
     SDL_Quit();
 }
 
+/* This isn't in testautomation, because it leaves no user events for other tests. */
+static void register_all_events(void)
+{
+    const int num_events = SDL_EVENT_LAST - SDL_EVENT_USER + 1;
+
+    CHECK_INT(SDL_RegisterEvents(num_events - 1), SDL_EVENT_USER);
+    CHECK_INT(SDL_RegisterEvents(2), 0);
+    CHECK_INT(SDL_RegisterEvents(1), SDL_EVENT_LAST);
+    CHECK_INT(SDL_RegisterEvents(1), 0);
+}
+
 /* The dummy video driver can't wait for events. This adds a wait that calls on_wait() instead of
    blocking, where a test does what happens in the meantime. */
 static SDL_VideoDevice *video;
@@ -492,6 +503,7 @@ static void drop_begin_disabled(void)
 
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
+    { "register_all_events", register_all_events },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
     { "wait_video_quit_by_callback", wait_video_quit_by_callback },
     { "wait_video_quit_in_wait", wait_video_quit_in_wait },

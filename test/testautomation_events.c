@@ -539,6 +539,38 @@ static int SDLCALL events_hasEventsAfterWait(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Registers more user events than there are left. This must not use up the ones that are left.
+ *
+ * \sa SDL_RegisterEvents
+ *
+ */
+static int SDLCALL events_registerTooManyEvents(void *arg)
+{
+    const Uint32 first = SDL_RegisterEvents(1);
+    Uint32 result;
+    int too_many[3];
+    int i;
+
+    SDLTest_AssertCheck(first >= SDL_EVENT_USER && first < SDL_EVENT_LAST, "Check result of SDL_RegisterEvents(1), expected: a user event, got: 0x%" SDL_PRIx32, first);
+    if (first < SDL_EVENT_USER || first >= SDL_EVENT_LAST) {
+        return TEST_ABORTED;
+    }
+
+    too_many[0] = (int)(SDL_EVENT_LAST - first) + 1;
+    too_many[1] = SDL_EVENT_LAST - SDL_EVENT_USER + 2;
+    too_many[2] = SDL_MAX_SINT32;
+    for (i = 0; i < SDL_arraysize(too_many); ++i) {
+        result = SDL_RegisterEvents(too_many[i]);
+        SDLTest_AssertCheck(result == 0, "Check result of SDL_RegisterEvents(%d), expected: 0, got: 0x%" SDL_PRIx32, too_many[i], result);
+    }
+
+    result = SDL_RegisterEvents(1);
+    SDLTest_AssertCheck(result == first + 1, "Check result of SDL_RegisterEvents(1) after that, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32, first + 1, result);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Events test cases */
@@ -570,6 +602,10 @@ static const SDLTest_TestCaseReference eventsTest_hasEventsAfterWait = {
     events_hasEventsAfterWait, "events_hasEventsAfterWait", "Checks that the end of a poll cycle does not count as an event", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference eventsTest_registerTooManyEvents = {
+    events_registerTooManyEvents, "events_registerTooManyEvents", "Registers more user events than there are left", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference eventsTest_mainThreadCallbacks = {
     events_mainThreadCallbacks, "events_mainThreadCallbacks", "Run callbacks on the main thread", TEST_ENABLED
 };
@@ -583,6 +619,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_removeEventWatchInFilter,
     &eventsTest_readdEventWatchInWatch,
     &eventsTest_hasEventsAfterWait,
+    &eventsTest_registerTooManyEvents,
     &eventsTest_mainThreadCallbacks,
     NULL
 };

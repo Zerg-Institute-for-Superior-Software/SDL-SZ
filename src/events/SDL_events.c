@@ -2104,10 +2104,17 @@ Uint32 SDL_RegisterEvents(int numevents)
     Uint32 event_base = 0;
 
     if (numevents > 0) {
-        int value = SDL_AddAtomicInt(&SDL_userevents, numevents);
-        if (value >= 0 && value <= (SDL_EVENT_LAST - SDL_EVENT_USER)) {
-            event_base = (Uint32)(SDL_EVENT_USER + value);
-        }
+        const int max_userevents = SDL_EVENT_LAST - SDL_EVENT_USER + 1;
+        int value;
+
+        do {
+            value = SDL_GetAtomicInt(&SDL_userevents);
+            if (numevents > max_userevents - value) {
+                return 0;
+            }
+        } while (!SDL_CompareAndSwapAtomicInt(&SDL_userevents, value, value + numevents));
+
+        event_base = (Uint32)(SDL_EVENT_USER + value);
     }
     return event_base;
 }
