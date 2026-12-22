@@ -1011,7 +1011,7 @@ static void drop_dispatch_handler(void *data)
                     SDL_free(buffer);
                     drop_handled = true;
                 }
-            } else if (MIMEDataListHasType(&offer->mimes, drop->text_mime_type)) {
+            } else if (drop->text_mime_type && MIMEDataListHasType(&offer->mimes, drop->text_mime_type)) {
                 void *buffer = ReceiveDataOffer(offer, drop->text_mime_type, &length);
                 if (buffer) {
                     char *saveptr = NULL;

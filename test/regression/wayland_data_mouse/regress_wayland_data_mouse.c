@@ -14,6 +14,7 @@
 
 #include "SDL_internal.h"
 
+#include <unistd.h>
 #include <wayland-client.h>
 
 #include "compositor.h"
@@ -91,6 +92,18 @@ static struct wl_resource *create_offer(const char *mime_type)
     SendEvent(FindObject("wl_data_device", 0), "data_offer", offer);
     SendEvent(offer, "offer", mime_type);
     return offer;
+}
+
+/* What the other client sends for a type. It sends nothing for other types. */
+static const char *offered_type;
+static const char *offered_data;
+static size_t offered_size;
+
+static void send_offered_data(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(request, "receive") == 0 && offered_type && strcmp(args[0].s, offered_type) == 0) {
+        REQUIRE(write(args[1].h, offered_data, offered_size) == (ssize_t)offered_size);
+    }
 }
 
 /* The user drags something from another client into the window. */
@@ -252,9 +265,61 @@ static void destroy_window_during_drag(void)
     stop_video();
 }
 
+/* Files from another client, which the desktop portal can't provide. There is no portal in this test. */
+static void drop_without_file_portal(void)
+{
+    static const char uri[] = "file:///tmp/file.txt\r\n";
+    static const char portal_type[] = "application/vnd.portal.filetransfer";
+    struct wl_resource *offer;
+    SDL_Window *window;
+
+#ifndef HAVE_DBUS_DBUS_H
+    SKIP("SDL was built without D-Bus");
+#endif
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240, 0);
+    SetRequestHook(send_offered_data);
+
+    /* The other client has only the key for the portal, or not even that */
+    drag_enter(window, portal_type);
+    drag_drop();
+    CHECK_INT(finish_drop(window), 0);
+
+    LockCompositor();
+    offered_type = portal_type;
+    offered_data = "key";
+    offered_size = 4;
+    UnlockCompositor();
+    drag_enter(window, portal_type);
+    drag_drop();
+    CHECK_INT(finish_drop(window), 0);
+
+    /* It has names of files too */
+    LockCompositor();
+    offered_type = "text/uri-list";
+    offered_data = uri;
+    offered_size = sizeof(uri) - 1;
+    offer = create_offer(portal_type);
+    SendEvent(offer, "offer", "text/uri-list");
+    SendEvent(FindObject("wl_data_device", 0), "enter", NextSerial(), get_surface(window), 10.0, 20.0, offer);
+    UnlockCompositor();
+    settle();
+    drag_drop();
+    CHECK_INT(finish_drop(window), 1);
+
+    settle();
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
+    { "drop_without_file_portal", drop_without_file_portal },
     { NULL, NULL }
 };
 

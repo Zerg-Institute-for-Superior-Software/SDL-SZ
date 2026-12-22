@@ -17,4 +17,5 @@ add_sdl_regression_test(wayland_data_mouse
     CASES
         declined_drag_after_drag
         destroy_window_during_drag
+        drop_without_file_portal
 )
