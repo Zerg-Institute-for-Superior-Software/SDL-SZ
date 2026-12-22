@@ -27,17 +27,37 @@ static struct
 {
     /* Set these to change the behavior of the runtime */
     const char *missing_function; /* one that the library doesn't have */
+    const char *layers[4];        /* the API layers that are installed */
+    Uint32 num_layers;
     int64_t swapchain_formats[4];
     Uint32 num_swapchain_formats;
 
     /* What the runtime has seen */
     int libraries_loaded;
+    char enabled_layers[4][XR_MAX_API_LAYER_NAME_SIZE]; /* for the last instance */
+    Uint32 num_enabled_layers;
     FakeObject *swapchain_images[3];
 } fake_xr;
 
 static XRAPI_ATTR XrResult XRAPI_CALL fake_xrEnumerateApiLayerProperties(uint32_t capacity, uint32_t *count, XrApiLayerProperties *properties)
 {
-    *count = 0;
+    Uint32 i;
+
+    *count = fake_xr.num_layers;
+    if (capacity == 0) {
+        return XR_SUCCESS;
+    }
+    if (capacity < fake_xr.num_layers) {
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    }
+    for (i = 0; i < capacity; ++i) {
+        if (properties[i].type != XR_TYPE_API_LAYER_PROPERTIES || properties[i].next != NULL) {
+            return XR_ERROR_VALIDATION_FAILURE;
+        }
+    }
+    for (i = 0; i < fake_xr.num_layers; ++i) {
+        SDL_strlcpy(properties[i].layerName, fake_xr.layers[i], sizeof(properties[i].layerName));
+    }
     return XR_SUCCESS;
 }
 
@@ -52,6 +72,12 @@ static XRAPI_ATTR XrResult XRAPI_CALL fake_xrEnumerateInstanceExtensionPropertie
 
 static XRAPI_ATTR XrResult XRAPI_CALL fake_xrCreateInstance(const XrInstanceCreateInfo *info, XrInstance *instance)
 {
+    Uint32 i;
+
+    fake_xr.num_enabled_layers = info->enabledApiLayerCount;
+    for (i = 0; i < info->enabledApiLayerCount && i < SDL_arraysize(fake_xr.enabled_layers); ++i) {
+        SDL_strlcpy(fake_xr.enabled_layers[i], info->enabledApiLayerNames[i], sizeof(fake_xr.enabled_layers[i]));
+    }
     *instance = (XrInstance)(uintptr_t)&fake_xr;
     return XR_SUCCESS;
 }

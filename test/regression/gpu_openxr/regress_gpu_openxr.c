@@ -23,7 +23,7 @@
 static XrInstance xr_instance;
 static XrSystemId xr_system;
 
-static SDL_GPUDevice *CreateXRDevice(bool debug_mode)
+static SDL_GPUDevice *CreateXRDevice(bool debug_mode, const char *extra_layer)
 {
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_GPUDevice *device;
@@ -34,6 +34,10 @@ static SDL_GPUDevice *CreateXRDevice(bool debug_mode)
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_ENABLE_BOOLEAN, true);
     SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_INSTANCE_POINTER, &xr_instance);
     SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_SYSTEM_ID_POINTER, &xr_system);
+    if (extra_layer) {
+        SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_LAYER_NAMES_POINTER, (void *)&extra_layer);
+        SDL_SetNumberProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_LAYER_COUNT_NUMBER, 1);
+    }
     device = SDL_CreateGPUDeviceWithProperties(props);
     SDL_DestroyProperties(props);
     return device;
@@ -60,7 +64,7 @@ static void library_without_functions(void)
         CHECK(SDL_strstr(SDL_GetError(), functions[i]) != NULL);
         CHECK_INT(fake_xr.libraries_loaded, 0);
         CHECK(SDL_OpenXR_GetXrGetInstanceProcAddr() == NULL);
-        CHECK(CreateXRDevice(true) == NULL);
+        CHECK(CreateXRDevice(true, NULL) == NULL);
         CHECK_INT(fake_xr.libraries_loaded, 0);
     }
 
@@ -76,10 +80,47 @@ static void library_without_functions(void)
     CHECK_INT(fake_xr.libraries_loaded, 0);
     CHECK(SDL_OpenXR_GetXrGetInstanceProcAddr() == NULL);
 
-    device = CreateXRDevice(true);
+    device = CreateXRDevice(true, NULL);
     REQUIRE(device != NULL);
     CHECK(FakeLast(VK_OBJECT_TYPE_DEVICE) != NULL);
     SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+#define VALIDATION_LAYER "XR_APILAYER_LUNARG_core_validation"
+#define OTHER_LAYER      "XR_APILAYER_TEST_other"
+
+/* Creates a device and checks which API layers it enables */
+static void CheckLayers(bool debug_mode, const char *extra_layer, const char *first, const char *second)
+{
+    SDL_GPUDevice *device = CreateXRDevice(debug_mode, extra_layer);
+
+    REQUIRE(device != NULL);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake_xr.num_enabled_layers, (first ? 1 : 0) + (second ? 1 : 0));
+    CHECK(!first || SDL_strcmp(fake_xr.enabled_layers[0], first) == 0);
+    CHECK(!second || SDL_strcmp(fake_xr.enabled_layers[1], second) == 0);
+}
+
+/* The validation layer is enabled in debug mode if it's installed */
+static void validation_layer(void)
+{
+    FakeVulkan_Init();
+
+    CheckLayers(true, NULL, NULL, NULL);
+
+    fake_xr.layers[fake_xr.num_layers++] = OTHER_LAYER;
+    CheckLayers(true, NULL, NULL, NULL);
+    CheckLayers(true, OTHER_LAYER, OTHER_LAYER, NULL);
+
+    fake_xr.layers[fake_xr.num_layers++] = VALIDATION_LAYER;
+    CheckLayers(true, NULL, VALIDATION_LAYER, NULL);
+    CheckLayers(true, OTHER_LAYER, OTHER_LAYER, VALIDATION_LAYER);
+    CheckLayers(false, NULL, NULL, NULL);
+    CheckLayers(false, OTHER_LAYER, OTHER_LAYER, NULL);
+
     CHECK(fake.objects == NULL);
     CHECK_INT(fake.num_errors, 0);
     SDL_Quit();
@@ -92,10 +133,16 @@ static void library_without_functions(void)
     SKIP("SDL was built without OpenXR");
 }
 
+static void validation_layer(void)
+{
+    SKIP("SDL was built without OpenXR");
+}
+
 #endif /* HAVE_GPU_OPENXR */
 
 static const RegressionCase cases[] = {
     { "library_without_functions", library_without_functions },
+    { "validation_layer", validation_layer },
     { NULL, NULL }
 };
 

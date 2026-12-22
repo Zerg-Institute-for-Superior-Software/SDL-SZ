@@ -5,4 +5,5 @@ add_sdl_regression_test(gpu_openxr
         "${CMAKE_CURRENT_SOURCE_DIR}/../gpu_vulkan_no_alloca"
     CASES
         library_without_functions
+        validation_layer
 )
