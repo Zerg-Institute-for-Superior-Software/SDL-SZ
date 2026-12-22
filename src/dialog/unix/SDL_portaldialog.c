@@ -340,6 +340,7 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     struct stat statbuf;
     bool open_folders = false;
     bool save_file_existing = false;
+    DBusMessage *msg = NULL, *reply = NULL;
 
     switch (type) {
     case SDL_FILEDIALOG_OPENFILE:
@@ -398,7 +399,6 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
 
     SDL_DBusContext *dbus = SDL_DBus_GetContext();
     DBusError error;
-    DBusMessage *msg;
     DBusMessageIter params, options;
     const char *signal_id = NULL;
     char *handle_str, *filter;
@@ -512,7 +512,7 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     }
     dbus->message_iter_close_container(&params, &options);
 
-    DBusMessage *reply = dbus->connection_send_with_reply_and_block(dbus->session_conn, msg, DBUS_TIMEOUT_INFINITE, &error);
+    reply = dbus->connection_send_with_reply_and_block(dbus->session_conn, msg, DBUS_TIMEOUT_INFINITE, &error);
     if (dbus->error_is_set(&error)) {
         SDL_SetError("Failed to open dialog via DBus, %s: %s", error.name, error.message);
         dbus->error_free(&error);
@@ -532,16 +532,14 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     if (!signal_id) {
         SDL_SetError("Invalid response received by DBus");
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
-
-    dbus->message_unref(msg);
 
     filter_len = SDL_strlen(SIGNAL_FILTER) + SDL_strlen(signal_id) + 2;
     filter = SDL_malloc(sizeof(char) * filter_len);
     if (!filter) {
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
 
     SDL_snprintf(filter, filter_len, SIGNAL_FILTER"%s'", signal_id);
@@ -558,7 +556,7 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     SignalCallback *data = SDL_malloc(sizeof(SignalCallback));
     if (!data) {
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
     data->callback = callback;
     data->userdata = userdata;
@@ -566,7 +564,7 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     if (!data->path) {
         SDL_free(data);
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
 
     /* TODO: This should be registered before opening the portal, or the filter will not catch
@@ -576,10 +574,13 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
                                 &DBus_MessageFilter, data, NULL);
     dbus->connection_flush(dbus->session_conn);
 
-incorrect_type:
-    dbus->message_unref(reply);
-
 cleanup:
+    if (reply) {
+        dbus->message_unref(reply);
+    }
+    if (msg) {
+        dbus->message_unref(msg);
+    }
     SDL_free(location_folder);
 }
 

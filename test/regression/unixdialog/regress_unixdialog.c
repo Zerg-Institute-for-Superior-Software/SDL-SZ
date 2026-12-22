@@ -50,6 +50,16 @@ static void SDLCALL dialog_callback(void *userdata, const char *const *files, in
     }
 }
 
+/* What the portal answers to the request for a dialog */
+typedef enum ReplyType
+{
+    REPLY_OK,
+    REPLY_ERROR,
+    REPLY_WITHOUT_PATH
+} ReplyType;
+
+static ReplyType reply_type; /* not changed during a request */
+
 /* The last dialog that the portal opened */
 static int portal_dialogs;
 static char request_path[128];
@@ -108,8 +118,14 @@ static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
             copy_bytes(&value, existing_file, sizeof(existing_file));
         }
 
-        reply = dbus_message_new_method_return(call);
-        dbus_message_append_args(reply, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID);
+        if (reply_type == REPLY_ERROR) {
+            reply = dbus_message_new_error(call, "org.freedesktop.portal.Error.Failed", "There is no file chooser");
+        } else {
+            reply = dbus_message_new_method_return(call);
+            if (reply_type == REPLY_OK) {
+                dbus_message_append_args(reply, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID);
+            }
+        }
     } else {
         return HandleSendSignal(service, call);
     }
@@ -134,6 +150,17 @@ static dbus_bool_t count_removed_filter(DBusConnection *connection, DBusHandleMe
     return TRUE;
 }
 
+static bool refuse_match_rules;
+
+static void add_match(DBusConnection *connection, const char *rule, DBusError *error)
+{
+    if (refuse_match_rules) {
+        dbus_set_error_const(error, DBUS_ERROR_LIMITS_EXCEEDED, "There are too many match rules");
+    } else {
+        dbus_bus_add_match(connection, rule, error);
+    }
+}
+
 static void start(void)
 {
     REQUIRE(StartTestService(PORTAL_NAME, handle_portal_call));
@@ -142,10 +169,12 @@ static void start(void)
     HookDBus();
     test_dbus->connection_add_filter = count_added_filter;
     test_dbus->connection_remove_filter = count_removed_filter;
+    test_dbus->bus_add_match = add_match;
 }
 
 static void stop(void)
 {
+    CHECK_INT(held_messages, 0);
     SDL_Quit();
     StopTestService();
 }
@@ -327,6 +356,39 @@ static void portal_response_without_uris(void)
     stop();
 }
 
+static void check_dialog_fails(const char *error)
+{
+    SDL_zero(result);
+    SDL_ClearError();
+    SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, "/tmp/", false);
+    CHECK_INT(result.count, 1);
+    CHECK(result.failed);
+    CHECK(SDL_strstr(result.error, error) != NULL);
+    CHECK_INT(filter_count, 0);
+    CHECK_INT(held_messages, 0);
+}
+
+static void portal_request_fails(void)
+{
+    start();
+
+    reply_type = REPLY_ERROR;
+    check_dialog_fails("There is no file chooser");
+    reply_type = REPLY_WITHOUT_PATH;
+    check_dialog_fails("Invalid response");
+    reply_type = REPLY_OK;
+    refuse_match_rules = true;
+    check_dialog_fails("There are too many match rules");
+    refuse_match_rules = false;
+
+    /* The next dialog isn't affected */
+    open_and_choose("file:///tmp/1", NULL);
+    CHECK_INT(result.num_files, 1);
+    CHECK_INT(portal_dialogs, 4);
+
+    stop();
+}
+
 /* File names can have any bytes, but strings of D-Bus have to be UTF-8 */
 static void portal_save_name(void)
 {
@@ -406,6 +468,7 @@ static void portal_save_name(void)
 static const RegressionCase cases[] = {
     { "portal_uris", portal_uris },
     { "portal_response_without_uris", portal_response_without_uris },
+    { "portal_request_fails", portal_request_fails },
     { "portal_save_name", portal_save_name },
     { NULL, NULL }
 };
