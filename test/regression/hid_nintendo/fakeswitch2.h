@@ -25,6 +25,11 @@ typedef struct FakeSwitch2
     FakeHidDevice hid;
     Uint8 command[16]; /* The start of the last command */
     Uint8 player_lights;
+    Uint8 report_format; /* The format of the input reports that SDL has asked for */
+
+    /* What the next input report says */
+    int samples; /* The number of motion samples since the last report. There are 800 per second. */
+    float angle; /* How far the controller is turned around the X axis of SDL_SENSOR_GYRO, in radians */
 } FakeSwitch2;
 
 /* Product IDs */
@@ -32,6 +37,9 @@ typedef struct FakeSwitch2
 
 /* Plugs in a new controller */
 extern void FakeSwitch2_Plug(FakeSwitch2 *controller, Uint16 product_id);
+
+/* Sends an input report */
+extern void FakeSwitch2_SendReport(FakeSwitch2 *controller);
 
 #endif /* HAVE_LIBUSB */
 

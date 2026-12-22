@@ -1634,6 +1634,10 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             case 30:
                 sample = motion_data[0] | ((motion_data[1] & 0xF) << 8);
                 delta = (motion_data[1] >> 4) | (motion_data[2] << 4);
+                if (delta == 0) {
+                    // There is no new sample since the last report
+                    break;
+                }
                 if (sample < (ctx->sensor_ticks & 0xFFF)) {
                     ctx->sensor_ticks &= ~0xFFF;
                     ctx->sensor_ticks += sample + 0x1000;
@@ -1682,9 +1686,9 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
                 gyro_data[0] = SDL_atan2f(2 * (diff_quat[0] * diff_quat[3] + diff_quat[1] * diff_quat[2]), 1 - 2 * (diff_quat[2] * diff_quat[2] + diff_quat[3] * diff_quat[3]));
                 gyro_data[1] = -SDL_atan2f(2 * (diff_quat[0] * diff_quat[1] + diff_quat[2] * diff_quat[3]), 1 - 2 * (diff_quat[1] * diff_quat[1] + diff_quat[2] * diff_quat[2]));
                 gyro_data[2] = SDL_asinf(2 * (diff_quat[0] * diff_quat[2] - diff_quat[1] * diff_quat[3]));
-                gyro_data[0] *= 800 / delta;
-                gyro_data[1] *= 800 / delta;
-                gyro_data[2] *= 800 / delta;
+                gyro_data[0] *= 800.0f / delta;
+                gyro_data[1] *= 800.0f / delta;
+                gyro_data[2] *= 800.0f / delta;
                 memcpy(ctx->last_quat, quat_data, sizeof(ctx->last_quat));
                 sensor_timestamp_ns = ctx->sensor_ticks * 1250000;
                 sensor_data_ok = true;

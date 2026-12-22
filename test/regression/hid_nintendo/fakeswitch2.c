@@ -82,6 +82,8 @@ static int LIBUSB_CALL FakeLibUSB_bulk_transfer(libusb_device_handle *handle, un
         SDL_memcpy(controller->command, data, SDL_min(length, (int)sizeof(controller->command)));
         if (controller->command[0] == 0x09 && controller->command[3] == 0x07) {
             controller->player_lights = controller->command[8];
+        } else if (controller->command[0] == 0x03 && controller->command[3] == 0x0A) {
+            controller->report_format = controller->command[8];
         }
     } else {
         /* Without calibration data the driver uses the whole range of the sticks and no bias for the sensors */
@@ -130,6 +132,40 @@ void FakeSwitch2_Plug(FakeSwitch2 *controller, Uint16 product_id)
         SDL_abort();
     }
     FakeHid_Plug(&controller->hid);
+}
+
+/* The rotation is a quaternion that is scaled so that its largest part is 1. This is the
+ * first one here, because the angles are small. The others have 25 bits for -1 to 1. */
+static void SetMotion(const FakeSwitch2 *controller, Uint8 *motion)
+{
+    const Uint32 y = 0xFFFFFF;
+    const Uint32 z = 0xFFFFFF;
+    const Uint32 x = (Uint32)((SDL_tan(controller->angle / 2.0) + 1.0) / 2.0 * 0x1FFFFFF);
+
+    motion[0] = 30; /* The size of the rest */
+    motion[2] = (Uint8)(controller->samples << 4);
+    motion[3] = (Uint8)(controller->samples >> 4);
+    motion[5] = 3; /* Which part is the largest */
+    motion[6] = (Uint8)(y << 1);
+    motion[7] = (Uint8)(y >> 7);
+    motion[8] = (Uint8)(y >> 15);
+    motion[9] = (Uint8)(y >> 23);
+    motion[10] = (Uint8)z;
+    motion[11] = (Uint8)(z >> 8);
+    motion[12] = (Uint8)(z >> 16);
+    motion[13] = (Uint8)((z >> 24) | (x << 7));
+    motion[14] = (Uint8)(x >> 1);
+    motion[15] = (Uint8)(x >> 9);
+    motion[16] = (Uint8)(x >> 17);
+}
+
+void FakeSwitch2_SendReport(FakeSwitch2 *controller)
+{
+    Uint8 report[64] = { 0 };
+
+    report[0] = controller->report_format;
+    SetMotion(controller, &report[15]);
+    FakeHid_QueuePacket(&controller->hid, report, sizeof(report));
 }
 
 #endif /* HAVE_LIBUSB */

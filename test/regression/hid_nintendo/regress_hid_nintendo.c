@@ -625,6 +625,47 @@ static void switch2_player_led_hint(void)
     SDL_CloseGamepad(gamepad);
 }
 
+/* Turns the controller around the X axis with 1 radian per second and returns the speed that SDL has for that */
+static float TurnController(FakeSwitch2 *controller, int samples, SDL_Gamepad *gamepad)
+{
+    float gyro[3] = { 0.0f, 0.0f, 0.0f };
+
+    controller->samples = samples;
+    controller->angle += samples / 800.0f;
+    FakeSwitch2_SendReport(controller);
+    SDL_UpdateGamepads();
+    CHECK(SDL_GetGamepadSensorData(gamepad, SDL_SENSOR_GYRO, gyro, SDL_arraysize(gyro)));
+    CHECK(SDL_fabsf(gyro[1]) < 0.001f);
+    CHECK(SDL_fabsf(gyro[2]) < 0.001f);
+    return gyro[0];
+}
+
+static void switch2_gyro_speed(void)
+{
+    /* A report can also come without a new sample */
+    static const int samples[] = { 4, 3, 7, 0, 3, 0, 0, 1, 3 };
+    static FakeSwitch2 pro;
+    SDL_Gamepad *gamepad;
+    int i;
+
+    FakeSwitch2_Plug(&pro, FAKESWITCH2_PRO);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+
+    TurnController(&pro, 3, gamepad); /* There is no speed before the second report */
+    for (i = 0; i < SDL_arraysize(samples); ++i) {
+        const float speed = TurnController(&pro, samples[i], gamepad);
+        const bool speed_is_1 = SDL_fabsf(speed - 1.0f) < 0.001f;
+        if (!speed_is_1) {
+            SDL_Log("The speed after %d samples is %f", samples[i], speed);
+        }
+        CHECK(speed_is_1);
+    }
+
+    SDL_CloseGamepad(gamepad);
+}
+
 #define SWITCH2_CASE(name) { #name, name }
 #else
 static void NoLibUSB(void)
@@ -774,6 +815,7 @@ static const RegressionCase cases[] = {
     { "switch_home_led_hint", switch_home_led_hint },
     { "switch_unplug_while_opening", switch_unplug_while_opening },
     SWITCH2_CASE(switch2_player_led_hint),
+    SWITCH2_CASE(switch2_gyro_speed),
     { "wii_change_extension", wii_change_extension },
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },
