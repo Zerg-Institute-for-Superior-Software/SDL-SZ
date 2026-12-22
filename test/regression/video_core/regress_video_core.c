@@ -35,6 +35,9 @@ static Monitor monitors[2];
 /* Whether the native window is fullscreen */
 static bool native_fullscreen;
 
+/* Lets the driver fail to change the mode of a monitor */
+static bool refuse_modes;
+
 /* Lets the driver fail to make a window fullscreen */
 static bool refuse_fullscreen;
 
@@ -86,6 +89,9 @@ static bool TEST_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *displa
     Monitor *monitor = FindMonitor(display);
 
     REQUIRE(monitor != NULL);
+    if (refuse_modes) {
+        return SDL_SetError("refused");
+    }
     monitor->w = mode->w;
     monitor->h = mode->h;
     return true;
@@ -280,10 +286,34 @@ static void fullscreen_refused_by_driver(void)
     SDL_Quit();
 }
 
+/* The driver can't change the mode of the monitor for a window. */
+static void fullscreen_mode_refused_by_driver(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 0, 640, 480));
+    refuse_modes = true;
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK(SDL_strcmp(SDL_GetError(), "refused") == 0);
+    refuse_modes = false;
+    CHECK(!IsFullscreen(window));
+    CHECK(!native_fullscreen);
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+
+    /* The monitor still shows the desktop, so a new mode is the user's choice */
+    ReportDesktopSize(0, 800, 600);
+    CHECK_INT(GetDesktopWidth(0), 800);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
     { "fullscreen_refused_by_driver", fullscreen_refused_by_driver },
+    { "fullscreen_mode_refused_by_driver", fullscreen_mode_refused_by_driver },
     { NULL, NULL }
 };
 

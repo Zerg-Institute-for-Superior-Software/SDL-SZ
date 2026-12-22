@@ -2052,6 +2052,7 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
         display->fullscreen_active = window->fullscreen_exclusive;
 
         if (!SDL_SetDisplayModeForDisplay(display, mode)) {
+            display->fullscreen_active = false;
             goto error;
         }
         if (commit) {
