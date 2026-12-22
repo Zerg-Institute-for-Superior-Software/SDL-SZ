@@ -5225,7 +5225,7 @@ static void VULKAN_DestroyDevice(
     SDL_DestroyHashTable(renderer->computePipelineResourceLayoutHashTable);
     SDL_DestroyHashTable(renderer->descriptorSetLayoutHashTable);
 
-    for (Uint32 i = 0; i < VK_MAX_MEMORY_TYPES; i += 1) {
+    for (Uint32 i = 0; renderer->memoryAllocator && i < VK_MAX_MEMORY_TYPES; i += 1) {
         allocator = &renderer->memoryAllocator->subAllocators[i];
 
         for (Sint32 j = allocator->allocationCount - 1; j >= 0; j -= 1) {
@@ -12372,6 +12372,10 @@ static Uint8 VULKAN_INTERNAL_CheckInstanceExtensions(
         NULL);
     availableExtensions = SDL_malloc(
         extensionCount * sizeof(VkExtensionProperties));
+    if (!availableExtensions) {
+        *firstUnsupportedExtensionIndex = -1;
+        return 0;
+    }
     vkEnumerateInstanceExtensionProperties(
         NULL,
         &extensionCount,
@@ -12450,6 +12454,9 @@ static Uint8 VULKAN_INTERNAL_CheckDeviceExtensions(
         NULL);
     availableExtensions = (VkExtensionProperties *)SDL_malloc(
         extensionCount * sizeof(VkExtensionProperties));
+    if (!availableExtensions) {
+        return 0;
+    }
     renderer->vkEnumerateDeviceExtensionProperties(
         physicalDevice,
         NULL,
@@ -12490,6 +12497,9 @@ static Uint8 VULKAN_INTERNAL_CheckValidationLayers(
     vkEnumerateInstanceLayerProperties(&layerCount, NULL);
     availableLayers = (VkLayerProperties *)SDL_malloc(
         layerCount * sizeof(VkLayerProperties));
+    if (!availableLayers) {
+        return 0;
+    }
     vkEnumerateInstanceLayerProperties(&layerCount, availableLayers);
 
     for (i = 0; i < validationLayersLength; i += 1) {
@@ -13038,6 +13048,11 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
             &renderer->supportsColorspace,
             &renderer->supportsPhysicalDeviceProperties2,
             &firstUnsupportedExtensionIndex)) {
+        if (firstUnsupportedExtensionIndex < 0) {
+            // Out of memory
+            SDL_stack_free((char *)instanceExtensionNames);
+            return false;
+        }
         if (renderer->debugMode) {
             SDL_LogError(SDL_LOG_CATEGORY_GPU,
                          "Required Vulkan instance extension '%s' not supported",
@@ -14027,16 +14042,17 @@ static bool VULKAN_PrepareDriver(SDL_VideoDevice *_this, SDL_PropertiesID props)
             renderer->vkDestroyInstance(renderer->instance, NULL);
         }
 
-#ifdef HAVE_GPU_OPENXR
-        if (instancePfns) {
-            instancePfns->xrDestroyInstance(xrInstance);
-            SDL_free(instancePfns);
-            SDL_OpenXR_UnloadLibrary();
-        }
-#endif // HAVE_GPU_OPENXR
-
         SDL_free(renderer);
     }
+
+#ifdef HAVE_GPU_OPENXR
+    if (instancePfns) {
+        instancePfns->xrDestroyInstance(xrInstance);
+        SDL_free(instancePfns);
+        SDL_OpenXR_UnloadLibrary();
+    }
+#endif // HAVE_GPU_OPENXR
+
     SDL_Vulkan_UnloadLibrary();
 
     return result;
@@ -14304,6 +14320,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     VulkanFeatures features;
 
     SDL_GPUDevice *result;
+    bool outOfMemory = false;
     Uint32 i;
 
     bool verboseLogs = SDL_GetBooleanProperty(
@@ -14507,8 +14524,12 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         }
     }
 
-    if (!VULKAN_INTERNAL_CreateLogicalDevice(renderer, &features)) {
+    // FIXME: just move this into this function
+    result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
+
+    if (!result || !VULKAN_INTERNAL_CreateLogicalDevice(renderer, &features)) {
         SET_STRING_ERROR("Failed to create logical device!");
+        SDL_free(result);
         renderer->vkDestroyInstance(renderer->instance, NULL);
         SDL_DestroyProperties(renderer->props);
 #ifdef HAVE_GPU_OPENXR
@@ -14523,8 +14544,6 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         return NULL;
     }
 
-    // FIXME: just move this into this function
-    result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
     ASSIGN_DRIVER(VULKAN)
 
     result->driverData = (SDL_GPURenderer *)renderer;
@@ -14563,10 +14582,10 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
 
     // Memory Allocator
 
-    renderer->memoryAllocator = (VulkanMemoryAllocator *)SDL_malloc(
-        sizeof(VulkanMemoryAllocator));
+    renderer->memoryAllocator = (VulkanMemoryAllocator *)SDL_calloc(
+        1, sizeof(VulkanMemoryAllocator));
 
-    for (i = 0; i < VK_MAX_MEMORY_TYPES; i += 1) {
+    for (i = 0; renderer->memoryAllocator && i < VK_MAX_MEMORY_TYPES; i += 1) {
         renderer->memoryAllocator->subAllocators[i].memoryTypeIndex = i;
         renderer->memoryAllocator->subAllocators[i].allocations = NULL;
         renderer->memoryAllocator->subAllocators[i].allocationCount = 0;
@@ -14574,6 +14593,10 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
             sizeof(VulkanMemoryFreeRegion *) * 4);
         renderer->memoryAllocator->subAllocators[i].sortedFreeRegionCount = 0;
         renderer->memoryAllocator->subAllocators[i].sortedFreeRegionCapacity = 4;
+
+        if (!renderer->memoryAllocator->subAllocators[i].sortedFreeRegions) {
+            outOfMemory = true;
+        }
     }
 
     // Create uniform buffer pool
@@ -14582,26 +14605,6 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     renderer->uniformBufferPoolCapacity = 32;
     renderer->uniformBufferPool = SDL_malloc(
         renderer->uniformBufferPoolCapacity * sizeof(VulkanUniformBuffer *));
-
-    for (i = 0; i < renderer->uniformBufferPoolCapacity; i += 1) {
-        renderer->uniformBufferPool[i] = VULKAN_INTERNAL_CreateUniformBuffer(
-            renderer,
-            UNIFORM_BUFFER_SIZE);
-
-        if (renderer->uniformBufferPool[i] == NULL) {
-#ifdef HAVE_GPU_OPENXR
-            if (xr) {
-                renderer->xr->xrDestroyInstance(*xrInstance);
-                SDL_OpenXR_UnloadLibrary();
-                SDL_free(renderer->xr);
-            }
-#endif // HAVE_GPU_OPENXR
-            VULKAN_DestroyDevice(result);
-            return NULL;
-        }
-
-        renderer->uniformBufferPoolCount += 1;
-    }
 
     renderer->descriptorSetCachePoolCapacity = 8;
     renderer->descriptorSetCachePoolCount = 0;
@@ -14730,6 +14733,67 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     renderer->allocationsToDefragCapacity = 4;
     renderer->allocationsToDefrag = SDL_malloc(
         renderer->allocationsToDefragCapacity * sizeof(VulkanMemoryAllocation *));
+
+    if (!renderer->claimedWindows ||
+        !renderer->allocatorLock ||
+        !renderer->disposeLock ||
+        !renderer->submitLock ||
+        !renderer->acquireCommandBufferLock ||
+        !renderer->acquireUniformBufferLock ||
+        !renderer->renderPassFetchLock ||
+        !renderer->framebufferFetchLock ||
+        !renderer->graphicsPipelineLayoutFetchLock ||
+        !renderer->computePipelineLayoutFetchLock ||
+        !renderer->descriptorSetLayoutFetchLock ||
+        !renderer->windowLock ||
+        !renderer->submittedCommandBuffers ||
+        !renderer->memoryAllocator ||
+        !renderer->uniformBufferPool ||
+        !renderer->descriptorSetCachePool ||
+        !renderer->commandPoolHashTable ||
+        !renderer->renderPassHashTable ||
+        !renderer->framebufferHashTable ||
+        !renderer->graphicsPipelineResourceLayoutHashTable ||
+        !renderer->computePipelineResourceLayoutHashTable ||
+        !renderer->descriptorSetLayoutHashTable ||
+        !renderer->fencePool.lock ||
+        !renderer->fencePool.availableFences ||
+        !renderer->texturesToDestroy ||
+        !renderer->buffersToDestroy ||
+        !renderer->samplersToDestroy ||
+        !renderer->graphicsPipelinesToDestroy ||
+        !renderer->computePipelinesToDestroy ||
+        !renderer->shadersToDestroy ||
+        !renderer->framebuffersToDestroy ||
+        !renderer->allocationsToDefrag) {
+        outOfMemory = true;
+    }
+
+    // Fill the uniform buffer pool
+    while (!outOfMemory && renderer->uniformBufferPoolCount < renderer->uniformBufferPoolCapacity) {
+        VulkanUniformBuffer *uniformBuffer = VULKAN_INTERNAL_CreateUniformBuffer(
+            renderer,
+            UNIFORM_BUFFER_SIZE);
+
+        if (uniformBuffer) {
+            renderer->uniformBufferPool[renderer->uniformBufferPoolCount] = uniformBuffer;
+            renderer->uniformBufferPoolCount += 1;
+        } else {
+            outOfMemory = true;
+        }
+    }
+
+    if (outOfMemory) {
+#ifdef HAVE_GPU_OPENXR
+        if (xr) {
+            renderer->xr->xrDestroyInstance(*xrInstance);
+            SDL_OpenXR_UnloadLibrary();
+            SDL_free(renderer->xr);
+        }
+#endif // HAVE_GPU_OPENXR
+        VULKAN_DestroyDevice(result);
+        return NULL;
+    }
 
     return result;
 }

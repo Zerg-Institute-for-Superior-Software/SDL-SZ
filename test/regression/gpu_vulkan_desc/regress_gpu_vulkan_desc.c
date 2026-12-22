@@ -1182,6 +1182,30 @@ static void out_of_memory_buffers(void)
     UninstallFailingAllocator();
 }
 
+static void CreateAndDestroyDevice(SDL_GPUDevice *unused)
+{
+    SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+
+    (void)unused;
+    allocations_left = -1;
+    CHECK(device != NULL || allocation_failed);
+    if (device) {
+        CreateBuffers(device);
+        SDL_DestroyGPUDevice(device);
+    }
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.libraries_loaded, 0);
+}
+
+static void out_of_memory_device(void)
+{
+    InstallFailingAllocator();
+    FakeVulkan_Init();
+    RunOutOfMemory(CreateAndDestroyDevice, NULL);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1199,6 +1223,7 @@ static const RegressionCase cases[] = {
     { "no_uniform_buffer_for_data", no_uniform_buffer_for_data },
     { "no_uniform_buffer_for_pipeline", no_uniform_buffer_for_pipeline },
     { "out_of_memory_buffers", out_of_memory_buffers },
+    { "out_of_memory_device", out_of_memory_device },
     { NULL, NULL }
 };
 
