@@ -1,0 +1,216 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Tests of the ALSA driver with the audio subsystem on top, against the library in fakealsa.c.
+   SDL_audio.c is included to get it into the list of drivers, whatever the library was built with. */
+
+#include "SDL_internal.h"
+
+#undef SDL_AUDIO_DRIVER_ALSA
+#undef SDL_AUDIO_DRIVER_ALSA_DYNAMIC
+#define SDL_AUDIO_DRIVER_ALSA 1
+
+/* Nothing looks for new sound cards except the tests, see ScanCards(). */
+#undef HAVE_LIBUDEV_H
+#define SDL_ALSA_HOTPLUG_THREAD 0
+
+#include "audio/SDL_audio.c"
+#include "audio/alsa/SDL_alsa_audio.c"
+
+#include "checkedmemory.h"
+#include "fakealsa.h"
+#include "regression.h"
+
+/* Waits for something that the audio thread does. Usually this takes a few milliseconds. */
+#define WAIT_FOR(cond)                                          \
+    do {                                                        \
+        int wait_i;                                             \
+        for (wait_i = 0; wait_i < 1000 && !(cond); wait_i++) {  \
+            SDL_PumpEvents();                                   \
+            SDL_Delay(5);                                       \
+        }                                                       \
+    } while (0)
+
+/* A system with a sound card that can play and record in stereo */
+static void SetupCards(void)
+{
+    static const FakeALSACard card = { "PCH", "Built-in", 1, 1, 1 };
+
+    fakealsa.cards[0] = card;
+    fakealsa.channel_counts = 1 << 2;
+}
+
+static void InitAudio(void)
+{
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "alsa", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS));
+}
+
+static void QuitAudio(void)
+{
+    SDL_Quit();
+    CHECK_INT(fakealsa.num_open_pcms, 0);
+    CHECK_INT(fakealsa.num_open_ctls, 0);
+    CHECK_INT(fakealsa.num_errors, 0);
+    CHECK_INT(checked_memory.num_double_frees, 0);
+    CHECK_INT(checked_memory.num_overflows, 0);
+}
+
+static SDL_AudioStream *BindStream(SDL_AudioDeviceID devid, int channels)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, 48000 };
+    SDL_AudioStream *stream = SDL_CreateAudioStream(&spec, &spec);
+
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_BindAudioStream(devid, stream));
+    return stream;
+}
+
+/* Plays a buffer full of copies of one frame, and gets that frame as it arrives at the hardware. */
+static bool PlayFrame(SDL_AudioDeviceID devid, SDL_AudioStream *stream, const float *frame, int channels, float *played)
+{
+    SDL_AudioSpec spec;
+    int sample_frames, i;
+
+    REQUIRE(SDL_GetAudioDeviceFormat(devid, &spec, &sample_frames));
+    FakeALSA_GetPlayedFrame(played, true);
+    for (i = 0; i < sample_frames; i++) {
+        REQUIRE(SDL_PutAudioStreamData(stream, frame, channels * (int)sizeof(float)));
+    }
+    WAIT_FOR(FakeALSA_GetPlayedFrame(played, false));
+    return FakeALSA_GetPlayedFrame(played, false);
+}
+
+/* The same for recording: `recorded` is the frame that the app gets if the hardware records `frame`. */
+static bool RecordFrame(SDL_AudioDeviceID devid, SDL_AudioStream *stream, const float *frame, int channels, float *recorded)
+{
+    const int frame_size = channels * (int)sizeof(float);
+    SDL_AudioSpec spec;
+    int sample_frames, i;
+    float *data;
+
+    REQUIRE(SDL_GetAudioDeviceFormat(devid, &spec, &sample_frames));
+    REQUIRE(spec.channels == channels);
+    data = (float *)malloc(sample_frames * frame_size);
+    REQUIRE(data != NULL);
+    for (i = 0; i < sample_frames; i++) {
+        memcpy(data + i * channels, frame, frame_size);
+    }
+
+    WAIT_FOR(FakeALSA_GetState() == SND_PCM_STATE_RUNNING);
+    if (!FakeALSA_Record(data, sample_frames)) {
+        free(data);
+        return false; /* it isn't running */
+    }
+    free(data);
+    WAIT_FOR(SDL_GetAudioStreamAvailable(stream) >= sample_frames * frame_size);
+    CHECK_INT(SDL_GetAudioStreamAvailable(stream), sample_frames * frame_size);
+    if (SDL_GetAudioStreamData(stream, recorded, frame_size) != frame_size) {
+        return false;
+    }
+    SDL_ClearAudioStream(stream);
+    return true;
+}
+
+static bool FramesEqual(const float *a, const float *b, int channels)
+{
+    int i;
+
+    for (i = 0; i < channels; i++) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void suspend(void)
+{
+    static const SDL_AudioSpec spec = { SDL_AUDIO_F32, 2, 48000 };
+    static const float frame[2] = { 0.25f, -0.5f };
+    int i;
+
+    SetupCards();
+    InitAudio();
+
+    /* The driver may be able to continue on its own. It is the same as with an overrun if it can't. */
+    for (i = 0; i < 3; i++) {
+        float result[FAKEALSA_MAX_CHANNELS] = { 0.0f };
+        SDL_AudioDeviceID devid = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec);
+        SDL_AudioStream *stream;
+
+        REQUIRE(devid != 0);
+        stream = BindStream(devid, 2);
+        REQUIRE(RecordFrame(devid, stream, frame, 2, result));
+        CHECK(FramesEqual(result, frame, 2));
+
+        printf("recording, %s\n", (i == 0) ? "overrun" : (i == 1) ? "suspend with resume" : "suspend without resume");
+        fakealsa.can_resume = (i == 1);
+        if (i == 0) {
+            FakeALSA_Overrun();
+        } else {
+            FakeALSA_Suspend();
+        }
+        SDL_zeroa(result);
+        CHECK(RecordFrame(devid, stream, frame, 2, result));
+        CHECK(FramesEqual(result, frame, 2));
+
+        SDL_DestroyAudioStream(stream);
+        SDL_CloseAudioDevice(devid);
+    }
+
+    /* Playback starts again when there is something to play. */
+    for (i = 0; i < 2; i++) {
+        float result[FAKEALSA_MAX_CHANNELS] = { 0.0f };
+        SDL_AudioDeviceID devid = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+        SDL_AudioStream *stream;
+
+        REQUIRE(devid != 0);
+        stream = BindStream(devid, 2);
+        REQUIRE(PlayFrame(devid, stream, frame, 2, result));
+        CHECK(FramesEqual(result, frame, 2));
+
+        printf("playback, suspend %s resume\n", i ? "with" : "without");
+        fakealsa.can_resume = (i == 1);
+        FakeALSA_Suspend();
+        SDL_zeroa(result);
+        CHECK(PlayFrame(devid, stream, frame, 2, result));
+        CHECK(FramesEqual(result, frame, 2));
+
+        SDL_DestroyAudioStream(stream);
+        SDL_CloseAudioDevice(devid);
+    }
+
+    QuitAudio();
+}
+
+static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void *userdata)
+{
+    printf("%s:%d: assertion failed: %s\n", data->filename, data->linenum, data->condition);
+    fflush(stdout);
+    ++regression_failures;
+    return SDL_ASSERTION_IGNORE;
+}
+
+static const RegressionCase cases[] = {
+    { "suspend", suspend },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    if (!InstallCheckedMemory()) {
+        return 1;
+    }
+    SDL_SetAssertionHandler(AssertionFailed, NULL);
+    return RunRegressionCases(argc, argv, cases);
+}

@@ -377,8 +377,8 @@ static int RecoverALSADevice(snd_pcm_t *pcm, int errnum)
     const int status = ALSA_snd_pcm_recover(pcm, errnum, 0);  // !!! FIXME: third parameter is non-zero to prevent libasound from printing error messages. Should we do that?
     if (status == 0) {
         const snd_pcm_state_t postrecovery = ALSA_snd_pcm_state(pcm);
-        if ((prerecovery == SND_PCM_STATE_XRUN) && (postrecovery == SND_PCM_STATE_PREPARED)) {
-            ALSA_snd_pcm_start(pcm);  // restart the device if it stopped due to an overrun or underrun.
+        if (((prerecovery == SND_PCM_STATE_XRUN) || (prerecovery == SND_PCM_STATE_SUSPENDED)) && (postrecovery == SND_PCM_STATE_PREPARED)) {
+            ALSA_snd_pcm_start(pcm);  // restart the device if it stopped due to an overrun or underrun, or because the system was suspended.
         }
     }
     return status;
