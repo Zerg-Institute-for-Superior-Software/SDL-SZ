@@ -9310,6 +9310,88 @@ static int SDLCALL surface_testScaleLinearColorkey(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests YUV conversions of surfaces that have no pixels, or none until they are locked
+ */
+static int SDLCALL surface_testConvertYUVNoPixels(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_XRGB8888
+    };
+    SDL_Surface *surface, *target, *before, *after, *dst;
+    int i, j;
+
+    /* The first blit encodes a surface with RLE, and this must not change the result of a conversion */
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        surface = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_XRGB8888);
+        target = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_XRGB8888);
+        SDLTest_AssertCheck(surface != NULL && target != NULL, "SDL_CreateSurface()");
+        if (surface && target) {
+            CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 0x00406080));
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 0x00ff00ff));
+            CHECK_FUNC(SDL_SetSurfaceRLE, (surface, true));
+            before = SDL_ConvertSurface(surface, formats[i]);
+            if (before) {
+                CHECK_FUNC(SDL_BlitSurface, (surface, NULL, target, NULL));
+                if (!SDL_MUSTLOCK(surface)) {
+                    SDLTest_Log("This surface isn't RLE encoded");
+                }
+                after = SDL_ConvertSurface(surface, formats[i]);
+                SDLTest_AssertCheck(after != NULL, "Convert an RLE encoded surface to %s", SDL_GetPixelFormatName(formats[i]));
+                if (after) {
+                    SDLTest_AssertCheck(SDL_memcmp(before->pixels, after->pixels, 4 * SDL_BYTESPERPIXEL(formats[i])) == 0, "The first row has to be the same as before the blit");
+                    SDL_DestroySurface(after);
+                }
+                SDL_DestroySurface(before);
+            } else {
+                SDLTest_Log("Can't convert to %s: %s", SDL_GetPixelFormatName(formats[i]), SDL_GetError());
+            }
+        }
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(target);
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        surface = SDL_CreateSurfaceFrom(4, 4, formats[i], NULL, 0);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(%s) without pixels", SDL_GetPixelFormatName(formats[i]));
+        if (!surface) {
+            continue;
+        }
+        for (j = 0; j <= SDL_arraysize(formats); ++j) {
+            const SDL_PixelFormat format = (j < SDL_arraysize(formats)) ? formats[j] : formats[i];
+
+            /* Duplicate the surface at the end */
+            dst = (j < SDL_arraysize(formats)) ? SDL_ConvertSurface(surface, format) : SDL_DuplicateSurface(surface);
+            SDLTest_AssertCheck(dst != NULL, "%s %s to %s without pixels", (j < SDL_arraysize(formats)) ? "Convert" : "Duplicate",
+                                SDL_GetPixelFormatName(formats[i]), SDL_GetPixelFormatName(format));
+            if (dst) {
+                SDLTest_AssertCheck(dst->w == 4 && dst->h == 4 && dst->format == format && !dst->pixels, "Expected: 4x4 %s without pixels, got: %dx%d %s %s pixels",
+                                    SDL_GetPixelFormatName(format), dst->w, dst->h, SDL_GetPixelFormatName(dst->format), dst->pixels ? "with" : "without");
+                SDL_DestroySurface(dst);
+            }
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    /* The pitch of a MJPG surface is the size of the compressed data */
+    for (i = 0; i < 2; ++i) {
+        surface = SDL_CreateSurfaceFrom(4, 4, SDL_PIXELFORMAT_MJPG, NULL, i ? 100 : 0);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(SDL_PIXELFORMAT_MJPG) without pixels");
+        if (surface) {
+            dst = SDL_DuplicateSurface(surface);
+            SDLTest_AssertCheck(dst != NULL, "Duplicate a MJPG surface without pixels");
+            if (dst) {
+                SDLTest_AssertCheck(dst->w == 4 && dst->h == 4 && dst->format == SDL_PIXELFORMAT_MJPG && !dst->pixels, "Expected: 4x4 MJPG without pixels, got: %dx%d %s %s pixels",
+                                    dst->w, dst->h, SDL_GetPixelFormatName(dst->format), dst->pixels ? "with" : "without");
+                SDL_DestroySurface(dst);
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9863,6 +9945,10 @@ static const SDLTest_TestCaseReference surfaceTestScaleLinearColorkey = {
     surface_testScaleLinearColorkey, "surface_testScaleLinearColorkey", "Test linear scaling of surfaces with a colorkey.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertYUVNoPixels = {
+    surface_testConvertYUVNoPixels, "surface_testConvertYUVNoPixels", "Test YUV conversions of surfaces without pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9984,6 +10070,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertLargePalette,
     &surfaceTestConvertWhitePoint,
     &surfaceTestScaleLinearColorkey,
+    &surfaceTestConvertYUVNoPixels,
     &surfaceTest16BitTo32Bit,
     NULL
 };

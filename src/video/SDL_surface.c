@@ -2150,17 +2150,28 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     if (SDL_ISPIXELFORMAT_FOURCC(format) || SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         if (surface->format == SDL_PIXELFORMAT_MJPG && format == SDL_PIXELFORMAT_MJPG) {
             // Just do a straight pixel copy of the JPEG image
-            size_t size = (size_t)surface->pitch;
-            convert->pixels = SDL_malloc(size);
-            if (!convert->pixels) {
+            if (surface->pixels) {
+                size_t size = (size_t)surface->pitch;
+                convert->pixels = SDL_malloc(size);
+                if (!convert->pixels) {
+                    goto error;
+                }
+                convert->flags &= ~SDL_SURFACE_PREALLOCATED;
+                convert->pitch = surface->pitch;
+                SDL_memcpy(convert->pixels, surface->pixels, size);
+            }
+
+        } else {
+            // The pixels of an RLE encoded surface are restored when it's locked
+            if (!SDL_LockSurface(surface)) {
                 goto error;
             }
-            convert->flags &= ~SDL_SURFACE_PREALLOCATED;
-            convert->pitch = surface->pitch;
-            SDL_memcpy(convert->pixels, surface->pixels, size);
-
-        } else if (!SDL_ConvertPixelsAndColorspace(surface->w, surface->h, surface->format, src_colorspace, src_properties, surface->pixels, surface->pitch, convert->format, colorspace, props, convert->pixels, convert->pitch)) {
-            goto error;
+            result = (!surface->pixels ||
+                      SDL_ConvertPixelsAndColorspace(surface->w, surface->h, surface->format, src_colorspace, src_properties, surface->pixels, surface->pitch, convert->format, colorspace, props, convert->pixels, convert->pitch));
+            SDL_UnlockSurface(surface);
+            if (!result) {
+                goto error;
+            }
         }
 
         // Save the original copy flags
