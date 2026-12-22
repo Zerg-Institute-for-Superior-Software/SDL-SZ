@@ -665,6 +665,19 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
     int chg_first = SDL_clamp(call_data->chg_first, 0, data->preedit_length);
     int chg_length = SDL_clamp(call_data->chg_length, 0, data->preedit_length - chg_first);
 
+    XIMText *text = call_data->text;
+    if (text && !text->string.multi_byte) {
+        if (text->feedback && text->length > 0) {
+            // Only the highlighting of the existing text changes
+            const int count = SDL_min(text->length, data->preedit_length - chg_first);
+            if (count > 0) {
+                SDL_memcpy(&data->preedit_feedback[chg_first], text->feedback, count * sizeof(*data->preedit_feedback));
+            }
+            chg_length = 0;
+        }
+        text = NULL;
+    }
+
     const char *start = data->preedit_text;
     if (chg_length > 0) {
         // Delete text in range
@@ -686,15 +699,12 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
         data->preedit_length -= chg_length;
     }
 
-    XIMText *text = call_data->text;
     if (text) {
         // Insert text in range
         SDL_assert(!text->encoding_is_wchar);
 
         // The text length isn't calculated as directed by the spec, recalculate it now
-        if (text->string.multi_byte) {
-            text->length = SDL_utf8strlen(text->string.multi_byte);
-        }
+        text->length = SDL_utf8strlen(text->string.multi_byte);
 
         size_t string_size = SDL_strlen(text->string.multi_byte);
         size_t size = string_size + 1;
@@ -723,7 +733,11 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
             if (pre_size > 0) {
                 SDL_memcpy(&feedback[0], data->preedit_feedback, pre_size * sizeof(*feedback));
             }
-            SDL_memcpy(&feedback[pre_size], text->feedback, text->length * sizeof(*feedback));
+            if (text->feedback) {
+                SDL_memcpy(&feedback[pre_size], text->feedback, text->length * sizeof(*feedback));
+            } else {
+                SDL_memset(&feedback[pre_size], 0, text->length * sizeof(*feedback));
+            }
             if (post_size > 0) {
                 SDL_memcpy(&feedback[pre_size + text->length], &data->preedit_feedback[pre_size], post_size * sizeof(*feedback));
             }
