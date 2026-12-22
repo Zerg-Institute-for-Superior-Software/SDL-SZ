@@ -844,6 +844,116 @@ static void switch_to_known_palette(void)
     RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckSwitchedPalette);
 }
 
+typedef struct
+{
+    SDL_PixelFormat format;
+    const char *opengl_property;
+    const char *opengles2_property;
+    int size;
+    GLint internalformat;
+    GLenum gl_format;
+    Uint8 pixel[3];
+} WrappedPlane;
+
+/* The planes have other formats than the ones that SDL would choose, so an upload without pixels replaces them */
+static const WrappedPlane wrapped_planes[] = {
+    { SDL_PIXELFORMAT_RGBX32, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER, 16, GL_RGB, GL_RGB, { 255, 0, 0 } },
+    { SDL_PIXELFORMAT_IYUV, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER, 16, GL_R8, GL_RED, { 81 } },
+    { SDL_PIXELFORMAT_IYUV, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_U_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_U_NUMBER, 8, GL_R8, GL_RED, { 90 } },
+    { SDL_PIXELFORMAT_IYUV, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_V_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_V_NUMBER, 8, GL_R8, GL_RED, { 240 } },
+    { SDL_PIXELFORMAT_I444, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER, 16, GL_R8, GL_RED, { 81 } },
+    { SDL_PIXELFORMAT_I444, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_U_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_U_NUMBER, 16, GL_R8, GL_RED, { 90 } },
+    { SDL_PIXELFORMAT_I444, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_V_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_V_NUMBER, 16, GL_R8, GL_RED, { 240 } },
+    { SDL_PIXELFORMAT_NV12, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER, 16, GL_R8, GL_RED, { 81 } },
+    { SDL_PIXELFORMAT_NV12, SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_UV_NUMBER, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_UV_NUMBER, 8, GL_RG8, GL_RG, { 90, 240 } }
+};
+
+static void (APIENTRY *AppGenTextures)(GLsizei n, GLuint *textures);
+static void (APIENTRY *AppBindTexture)(GLenum target, GLuint texture);
+static void (APIENTRY *AppPixelStorei)(GLenum pname, GLint param);
+static void (APIENTRY *AppTexImage2D)(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const GLvoid *pixels);
+static GLenum (APIENTRY *AppGetError)(void);
+
+static void LoadAppFunctions(void)
+{
+    AppGenTextures = (void (APIENTRY *)(GLsizei, GLuint *))SDL_GL_GetProcAddress("glGenTextures");
+    AppBindTexture = (void (APIENTRY *)(GLenum, GLuint))SDL_GL_GetProcAddress("glBindTexture");
+    AppPixelStorei = (void (APIENTRY *)(GLenum, GLint))SDL_GL_GetProcAddress("glPixelStorei");
+    AppTexImage2D = (void (APIENTRY *)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const GLvoid *))SDL_GL_GetProcAddress("glTexImage2D");
+    AppGetError = (GLenum (APIENTRY *)(void))SDL_GL_GetProcAddress("glGetError");
+    REQUIRE(AppGenTextures && AppBindTexture && AppPixelStorei && AppTexImage2D && AppGetError);
+}
+
+/* Creates a texture like an application or a video decoder does */
+static GLuint CreateAppTexture(const WrappedPlane *plane)
+{
+    const int channels = (plane->gl_format == GL_RGB) ? 3 : (plane->gl_format == GL_RG) ? 2 : 1;
+    Uint8 pixels[16 * 16 * 3];
+    GLuint texture = 0;
+    int i;
+
+    for (i = 0; i < plane->size * plane->size * channels; ++i) {
+        pixels[i] = plane->pixel[i % channels];
+    }
+    while (AppGetError() != GL_NO_ERROR) {
+    }
+    AppGenTextures(1, &texture);
+    AppBindTexture(GL_TEXTURE_2D, texture);
+    AppPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    AppTexImage2D(GL_TEXTURE_2D, 0, plane->internalformat, plane->size, plane->size, 0, plane->gl_format, GL_UNSIGNED_BYTE, pixels);
+    return (AppGetError() == GL_NO_ERROR) ? texture : 0;
+}
+
+static void CheckWrappedTextures(void)
+{
+    const bool opengl = (SDL_strcmp(driver, "opengl") == 0);
+    SDL_Renderer *renderer;
+    int i = 0;
+
+    REQUIRE(SDL_SetHint("SDL_RENDER_OPENGL_NV12_RG_SHADER", "1"));
+    renderer = CreateRenderer();
+    LoadAppFunctions();
+
+    while (i < SDL_arraysize(wrapped_planes)) {
+        const SDL_PixelFormat format = wrapped_planes[i].format;
+        SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_Texture *texture;
+        bool supported = true;
+
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+        for (; i < SDL_arraysize(wrapped_planes) && wrapped_planes[i].format == format; ++i) {
+            const GLuint plane = CreateAppTexture(&wrapped_planes[i]);
+            if (!plane) {
+                supported = false;
+            }
+            SDL_SetNumberProperty(props, opengl ? wrapped_planes[i].opengl_property : wrapped_planes[i].opengles2_property, plane);
+        }
+        if (supported) {
+            texture = SDL_CreateTextureWithProperties(renderer, props);
+            REQUIRE(texture != NULL);
+            Clear(renderer, 0x000000);
+            REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+            if (!CHECK_PIXEL(renderer, 5, 5, 0xff0000)) {
+                printf("    for %s\n", SDL_GetPixelFormatName(format));
+            }
+            SDL_DestroyTexture(texture);
+        } else {
+            printf("%s: no texture for %s\n", driver, SDL_GetPixelFormatName(format));
+        }
+        SDL_DestroyProperties(props);
+    }
+    DestroyRenderer(renderer);
+    SDL_ResetHint("SDL_RENDER_OPENGL_NV12_RG_SHADER");
+}
+
+/* A texture of the application was cleared when SDL wrapped it */
+static void wrap_existing_texture(void)
+{
+    RunWithDrivers(OPENGL | OPENGLES2, CheckWrappedTextures);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -855,6 +965,7 @@ int main(int argc, char *argv[])
         { "draw_with_two_renderers", draw_with_two_renderers },
         { "vsync_of_two_renderers", vsync_of_two_renderers },
         { "switch_to_known_palette", switch_to_known_palette },
+        { "wrap_existing_texture", wrap_existing_texture },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
