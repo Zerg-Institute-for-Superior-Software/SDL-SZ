@@ -4942,6 +4942,91 @@ static int SDLCALL render_testBlendTrianglesLowAlphaFormats(void *arg)
 }
 
 /**
+ * Helper: Create a 4x4 texture with a different color for each texel, see getGridColor()
+ */
+static SDL_Texture *createGridTexture(SDL_Renderer *target)
+{
+    SDL_Texture *texture = NULL;
+    SDL_Surface *image = SDL_CreateSurface(4, 4, RENDER_COMPARE_FORMAT);
+    int x, y;
+
+    SDLTest_AssertCheck(image != NULL, "Verify SDL_CreateSurface() result");
+    for (y = 0; y < 4; ++y) {
+        for (x = 0; x < 4; ++x) {
+            CHECK_FUNC(SDL_WriteSurfacePixel, (image, x, y, (Uint8)(x * 80), (Uint8)(y * 80), 128, 255))
+        }
+    }
+    texture = SDL_CreateTextureFromSurface(target, image);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureFromSurface() result");
+    SDL_DestroySurface(image);
+    CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_NEAREST))
+    return texture;
+}
+
+/**
+ * Helper: Get the color of a texel of createGridTexture() for positions of any size, if the texture is repeated
+ */
+static Uint32 getGridColor(int x, int y)
+{
+    return ((Uint32)((x & 3) * 80) << 16) | ((Uint32)((y & 3) * 80) << 8) | 128;
+}
+
+/**
+ * Tests that textures are repeated in the same way for positive and negative texture coordinates
+ */
+static int SDLCALL render_testUVWrappingNegative(void *arg)
+{
+    /* The coordinates of the top left texel, the texture is drawn once from there */
+    static const int offsets[] = { 0, 4, 2, -1, -2, -3, -4, -5, -8, -10 };
+    /* The centers of some pixels are exactly at the start of a texel with a size of 6 pixels */
+    static const int sizes[] = { 32, 6 };
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(32, 32, &surface);
+    SDL_Texture *texture;
+    int i, j, x, y;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = createGridTexture(software);
+    CHECK_FUNC(SDL_SetRenderTextureAddressMode, (software, SDL_TEXTURE_ADDRESS_WRAP, SDL_TEXTURE_ADDRESS_WRAP))
+
+    for (i = 0; i < SDL_arraysize(offsets); ++i) {
+        for (j = 0; j < 3 * SDL_arraysize(sizes); ++j) {
+            const int size = sizes[j / 3];
+            const int offset_x = (j % 3 != 1) ? offsets[i] : 0;
+            const int offset_y = (j % 3 != 0) ? offsets[i] : 0;
+            const float min_u = offset_x / 4.0f;
+            const float min_v = offset_y / 4.0f;
+            SDL_Vertex vertices[4];
+            int wrong = 0;
+
+            setRectangle(vertices, 0.0f, 0.0f, (float)size, (float)size, min_u, min_v, min_u + 1.0f, min_v + 1.0f);
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            for (y = 0; y < size; ++y) {
+                for (x = 0; x < size; ++x) {
+                    /* The texel at the center of the pixel */
+                    const int texel_x = offset_x + (2 * x + 1) * 2 / size;
+                    const int texel_y = offset_y + (2 * y + 1) * 2 / size;
+                    if (countPixels(surface, x, y, 1, 1, getGridColor(texel_x, texel_y)) != 1) {
+                        ++wrong;
+                    }
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0, "Validate a texture that starts at texel %d,%d with a size of %d pixels, expected: 0 wrong pixels, got: %d", offset_x, offset_y, size, wrong);
+        }
+    }
+
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -5198,6 +5283,10 @@ static const SDLTest_TestCaseReference renderTestBlendTrianglesLowAlphaFormats =
     render_testBlendTrianglesLowAlphaFormats, "render_testBlendTrianglesLowAlphaFormats", "Tests triangles with blend modes on formats with few bits of alpha", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestUVWrappingNegative = {
+    render_testUVWrappingNegative, "render_testUVWrappingNegative", "Tests geometry UV wrapping with negative texture coordinates", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5254,6 +5343,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestBlend16BitFormats,
     &renderTestBlendLines16BitFormats,
     &renderTestBlendTrianglesLowAlphaFormats,
+    &renderTestUVWrappingNegative,
     &renderTestSoftware,
     NULL
 };

@@ -181,6 +181,12 @@ static int get_weight_shift(Sint64 area, Sint64 range)
     return shift;
 }
 
+// The texel at a position that is multiplied with the area, positions can be negative
+static SDL_INLINE int get_texel(Sint64 pos, Sint64 area)
+{
+    return (int)((pos >= 0) ? (pos / area) : -((area - 1 - pos) / area));
+}
+
 /* Triangle rendering, using Barycentric coordinates (w0, w1, w2)
  *
  * The cross product isn't computed from scratch at each iteration,
@@ -202,32 +208,32 @@ static int get_weight_shift(Sint64 area, Sint64 range)
                     Uint8 *dptr = (Uint8 *)dst_ptr + x * dstbpp;
 
 // Use 64 bits precision to prevent overflow when interpolating color / texture with wide triangles
-#define TRIANGLE_GET_TEXTCOORD                                                                            \
-    int srcx = (int)(((w0 >> weight_shift) * s2s0_x + (w1 >> weight_shift) * s2s1_x + s2_x_area) / area); \
-    int srcy = (int)(((w0 >> weight_shift) * s2s0_y + (w1 >> weight_shift) * s2s1_y + s2_y_area) / area); \
-    if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_CLAMP) {                                            \
-        if (srcx < 0) {                                                                                   \
-            srcx = 0;                                                                                     \
-        } else if (srcx >= src_surface->w) {                                                              \
-            srcx = src_surface->w - 1;                                                                    \
-        }                                                                                                 \
-    } else if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_WRAP) {                                      \
-        srcx %= src_surface->w;                                                                           \
-        if (srcx < 0) {                                                                                   \
-            srcx += (src_surface->w - 1);                                                                 \
-        }                                                                                                 \
-    }                                                                                                     \
-    if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_CLAMP) {                                            \
-        if (srcy < 0) {                                                                                   \
-            srcy = 0;                                                                                     \
-        } else if (srcy >= src_surface->h) {                                                              \
-            srcy = src_surface->h - 1;                                                                    \
-        }                                                                                                 \
-    } else if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_WRAP) {                                      \
-        srcy %= src_surface->h;                                                                           \
-        if (srcy < 0) {                                                                                   \
-            srcy += (src_surface->h - 1);                                                                 \
-        }                                                                                                 \
+#define TRIANGLE_GET_TEXTCOORD                                                                             \
+    int srcx = get_texel((w0 >> weight_shift) * s2s0_x + (w1 >> weight_shift) * s2s1_x + s2_x_area, area); \
+    int srcy = get_texel((w0 >> weight_shift) * s2s0_y + (w1 >> weight_shift) * s2s1_y + s2_y_area, area); \
+    if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_CLAMP) {                                             \
+        if (srcx < 0) {                                                                                    \
+            srcx = 0;                                                                                      \
+        } else if (srcx >= src_surface->w) {                                                               \
+            srcx = src_surface->w - 1;                                                                     \
+        }                                                                                                  \
+    } else if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_WRAP) {                                       \
+        srcx %= src_surface->w;                                                                            \
+        if (srcx < 0) {                                                                                    \
+            srcx += src_surface->w;                                                                        \
+        }                                                                                                  \
+    }                                                                                                      \
+    if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_CLAMP) {                                             \
+        if (srcy < 0) {                                                                                    \
+            srcy = 0;                                                                                      \
+        } else if (srcy >= src_surface->h) {                                                               \
+            srcy = src_surface->h - 1;                                                                     \
+        }                                                                                                  \
+    } else if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_WRAP) {                                       \
+        srcy %= src_surface->h;                                                                            \
+        if (srcy < 0) {                                                                                    \
+            srcy += src_surface->h;                                                                        \
+        }                                                                                                  \
     }
 
 #define TRIANGLE_GET_MAPPED_COLOR                                                                                        \
