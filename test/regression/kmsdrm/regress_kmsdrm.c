@@ -796,6 +796,36 @@ static void frames_on_other_vt(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void fence_of_failed_swap(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+    int num_syncs;
+    int i;
+
+    Init(SWAP_FENCED);
+    window = CreateWindow(SDL_WINDOW_OPENGL);
+    context = CreateContext(window);
+    CHECK(ShowFrame(window, 0));
+    CHECK(ShowFrame(window, 0));
+    num_syncs = fakekms.num_egl_syncs;
+
+    fakekms.failing_swaps = 5;
+    for (i = 0; i < 5; ++i) {
+        CHECK(!SDL_GL_SwapWindow(window));
+        CHECK(strstr(SDL_GetError(), "EGL_BAD_ALLOC") != NULL);
+        CHECK_INT(fakekms.num_egl_syncs, num_syncs);
+    }
+    CHECK(ShowFrame(window, 0));
+    CHECK_INT(fakekms.num_egl_syncs, num_syncs);
+
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    CHECK_INT(fakekms.num_egl_syncs, 0);
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -810,6 +840,7 @@ int main(int argc, char *argv[])
         { "current_window_stays_current", current_window_stays_current },
         { "failed_frames", failed_frames },
         { "frames_on_other_vt", frames_on_other_vt },
+        { "fence_of_failed_swap", fence_of_failed_swap },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

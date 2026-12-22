@@ -19,6 +19,7 @@ add_sdl_regression_test(kmsdrm
         current_window_stays_current
         failed_frames
         frames_on_other_vt
+        fence_of_failed_swap
 )
 
 # Don't show warnings about the headers of the libraries.

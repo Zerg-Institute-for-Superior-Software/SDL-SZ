@@ -164,7 +164,9 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
     /* we request a pageflip at the KMS level and it completes.       */
     /******************************************************************/
     if (! _this->egl_data->eglSwapBuffers(_this->egl_data->egl_display, windata->egl_surface)) {
-        return SDL_EGL_SetError("Failed to swap EGL buffers", "eglSwapBuffers");
+        SDL_EGL_SetError("Failed to swap EGL buffers", "eglSwapBuffers");
+        _this->egl_data->eglDestroySyncKHR(_this->egl_data->egl_display, dispdata->gpu_fence);
+        return false;
     }
 
     /******************************************************************/
