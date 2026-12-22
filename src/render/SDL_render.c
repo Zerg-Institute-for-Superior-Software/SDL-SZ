@@ -2981,6 +2981,21 @@ void SDL_UnlockTexture(SDL_Texture *texture)
     }
 }
 
+static bool SetRenderTargetInternal(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    renderer->target = texture;
+    if (texture) {
+        renderer->view = &texture->view;
+        renderer->current_colorspace = texture->colorspace;
+    } else {
+        renderer->view = &renderer->main_view;
+        renderer->current_colorspace = renderer->output_colorspace;
+    }
+    UpdateColorScale(renderer);
+
+    return renderer->SetRenderTarget(renderer, texture);
+}
+
 bool SDL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     CHECK_RENDERER_MAGIC(renderer, false);
@@ -3011,17 +3026,13 @@ bool SDL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 
     SDL_LockMutex(renderer->target_mutex);
 
-    renderer->target = texture;
-    if (texture) {
-        renderer->view = &texture->view;
-        renderer->current_colorspace = texture->colorspace;
-    } else {
-        renderer->view = &renderer->main_view;
-        renderer->current_colorspace = renderer->output_colorspace;
-    }
-    UpdateColorScale(renderer);
-
-    if (!renderer->SetRenderTarget(renderer, texture)) {
+    SDL_Texture *previous_target = renderer->target;
+    if (!SetRenderTargetInternal(renderer, texture)) {
+        // Go back to the previous target, or to the window if that isn't available either.
+        // The previous target may be about to be destroyed if the window was requested.
+        if (texture && !SetRenderTargetInternal(renderer, previous_target) && previous_target) {
+            SetRenderTargetInternal(renderer, NULL);
+        }
         SDL_UnlockMutex(renderer->target_mutex);
         return false;
     }

@@ -330,12 +330,116 @@ static void destroy_current_gpu_state(void)
     DestroyRenderer(renderer);
 }
 
+static bool (*RealSetRenderTarget)(SDL_Renderer *renderer, SDL_Texture *texture);
+static const SDL_Texture *unavailable_textures[2];
+static bool unavailable_window;
+
+/* This fails like the direct3d renderer, which doesn't have any target after a failure */
+static bool FakeSetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    if (texture ? (texture == unavailable_textures[0] || texture == unavailable_textures[1]) : unavailable_window) {
+        RealSetRenderTarget(renderer, NULL);
+        return SDL_SetError("Texture is not currently available");
+    }
+    return RealSetRenderTarget(renderer, texture);
+}
+
+static SDL_Texture *CreateTarget(SDL_Renderer *renderer, int size)
+{
+    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET, size, size);
+
+    REQUIRE(texture != NULL);
+    REQUIRE(!texture->native);
+    return texture;
+}
+
+/* Checks that drawing is done to the target, or to the window if it's NULL */
+static void CheckRenderTarget(SDL_Renderer *renderer, SDL_Texture *target, Uint8 red)
+{
+    const int size = target ? target->w : OUTPUT_SIZE;
+    SDL_Rect viewport = { 0, 0, 0, 0 };
+    SDL_Surface *pixels;
+    Uint8 r = 0, g = 0, b = 0;
+
+    CHECK(SDL_GetRenderTarget(renderer) == target);
+    CHECK(renderer->view == (target ? &target->view : &renderer->main_view));
+    CHECK_INT(renderer->current_colorspace, target ? target->colorspace : renderer->output_colorspace);
+    CHECK(renderer->color_scale == 1.0f);
+    CHECK(SDL_GetRenderViewport(renderer, &viewport));
+    CHECK_INT(viewport.w, size);
+
+    REQUIRE(SDL_SetRenderDrawColor(renderer, red, 0, 0, 255));
+    CHECK(SDL_RenderFillRect(renderer, NULL));
+    pixels = SDL_RenderReadPixels(renderer, NULL);
+    REQUIRE(pixels != NULL);
+    CHECK_INT(pixels->w, size);
+    CHECK(SDL_ReadSurfacePixel(pixels, pixels->w - 1, pixels->h - 1, &r, &g, &b, NULL));
+    CHECK_INT(r, red);
+    SDL_DestroySurface(pixels);
+    CHECK(SDL_RenderPresent(renderer) == !target);
+}
+
+/* The texture was the render target although the renderer couldn't set it */
+static void failed_render_target(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *lost = CreateTarget(renderer, 8);
+    SDL_Texture *target = CreateTarget(renderer, 16);
+
+    RealSetRenderTarget = renderer->SetRenderTarget;
+    renderer->SetRenderTarget = FakeSetRenderTarget;
+    unavailable_textures[0] = lost;
+    lost->colorspace = SDL_COLORSPACE_SRGB_LINEAR;
+    lost->SDR_white_point = 2.0f;
+
+    /* The window is still the target, and the texture isn't accepted the second time */
+    CheckRenderTarget(renderer, NULL, 10);
+    CHECK(!SDL_SetRenderTarget(renderer, lost));
+    CheckRenderTarget(renderer, NULL, 20);
+    CHECK(!SDL_SetRenderTarget(renderer, lost));
+    CHECK(!SDL_SetRenderTarget(renderer, lost));
+    CheckRenderTarget(renderer, NULL, 30);
+
+    /* The same with another texture as the target, and a draw command that has to be done before */
+    CHECK(SDL_SetRenderTarget(renderer, target));
+    CheckRenderTarget(renderer, target, 40);
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+    CHECK(!SDL_SetRenderTarget(renderer, lost));
+    CheckRenderTarget(renderer, target, 50);
+
+    /* The window is the target if the other texture isn't available anymore */
+    unavailable_textures[1] = target;
+    CHECK(!SDL_SetRenderTarget(renderer, lost));
+    CheckRenderTarget(renderer, NULL, 60);
+    unavailable_textures[1] = NULL;
+
+    /* A destroyed texture is never the target */
+    CHECK(SDL_SetRenderTarget(renderer, target));
+    CheckRenderTarget(renderer, target, 70);
+    unavailable_window = true;
+    SDL_DestroyTexture(target);
+    unavailable_window = false;
+    CheckRenderTarget(renderer, NULL, 80);
+
+    /* It can be used once it is available */
+    unavailable_textures[0] = NULL;
+    lost->colorspace = SDL_COLORSPACE_SRGB;
+    lost->SDR_white_point = 1.0f;
+    CHECK(SDL_SetRenderTarget(renderer, lost));
+    CheckRenderTarget(renderer, lost, 90);
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+    CheckRenderTarget(renderer, NULL, 100);
+
+    DestroyRenderer(renderer);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "vsync_of_window_surface", vsync_of_window_surface },
         { "uniforms_without_memory", uniforms_without_memory },
         { "destroy_current_gpu_state", destroy_current_gpu_state },
+        { "failed_render_target", failed_render_target },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
