@@ -5008,13 +5008,12 @@ static void D3D12_INTERNAL_WriteGPUDescriptors(
     D3D12_CPU_DESCRIPTOR_HANDLE gpuHeapCpuHandle;
 
     /* Descriptor overflow, acquire new heaps */
-    if (commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex >= commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {
+    if (commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex + resourceHandleCount > commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {
         D3D12_INTERNAL_SetGPUDescriptorHeaps(commandBuffer);
     }
 
     heap = commandBuffer->gpuDescriptorHeaps[heapType];
 
-    // FIXME: need to error on overflow
     gpuHeapCpuHandle.ptr = heap->descriptorHeapCPUStart.ptr + (heap->currentDescriptorIndex * heap->descriptorSize);
     gpuBaseDescriptor->ptr = heap->descriptorHeapGPUStart.ptr + (heap->currentDescriptorIndex * heap->descriptorSize);
 

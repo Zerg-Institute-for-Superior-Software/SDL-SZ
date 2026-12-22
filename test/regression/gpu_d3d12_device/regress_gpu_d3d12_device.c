@@ -30,9 +30,62 @@ static HRESULT ResetCommandAllocator(ID3D12CommandAllocator *allocator)
 #undef ID3D12CommandAllocator_Reset
 #define ID3D12CommandAllocator_Reset(allocator) ResetCommandAllocator(allocator)
 
+/* Follows which descriptor heaps the shaders can see. D3D12 trusts the driver to use them correctly and doesn't report errors. */
+typedef struct DescriptorHeapRange
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu_start;
+    UINT count;
+} DescriptorHeapRange;
+
+static struct
+{
+    DescriptorHeapRange heaps[2]; /* one for views and one for samplers */
+    int writes_outside;
+} descriptor_check;
+
+static void SetDescriptorHeaps(ID3D12GraphicsCommandList *commands, UINT count, ID3D12DescriptorHeap *const *heaps)
+{
+    UINT i;
+
+    for (i = 0; i < count; ++i) {
+        D3D12_DESCRIPTOR_HEAP_DESC desc;
+        DescriptorHeapRange *range;
+
+        D3D_CALL_RET(heaps[i], GetDesc, &desc);
+        range = &descriptor_check.heaps[desc.Type];
+        range->count = desc.NumDescriptors;
+        D3D_CALL_RET(heaps[i], GetCPUDescriptorHandleForHeapStart, &range->cpu_start);
+    }
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(commands, count, heaps);
+}
+
+static void CopyDescriptor(ID3D12Device *device, D3D12_CPU_DESCRIPTOR_HANDLE destination, D3D12_CPU_DESCRIPTOR_HANDLE source, D3D12_DESCRIPTOR_HEAP_TYPE type)
+{
+    const DescriptorHeapRange *range = &descriptor_check.heaps[type];
+    const SIZE_T size = (SIZE_T)range->count * ID3D12Device_GetDescriptorHandleIncrementSize(device, type);
+
+    if (destination.ptr < range->cpu_start.ptr || destination.ptr - range->cpu_start.ptr >= size) {
+        ++descriptor_check.writes_outside;
+    } else {
+        ID3D12Device_CopyDescriptorsSimple(device, 1, destination, source, type);
+    }
+}
+
+#undef ID3D12GraphicsCommandList_SetDescriptorHeaps
+#define ID3D12GraphicsCommandList_SetDescriptorHeaps(commands, count, heaps) SetDescriptorHeaps(commands, count, heaps)
+#undef ID3D12Device_CopyDescriptorsSimple
+#define ID3D12Device_CopyDescriptorsSimple(device, count, destination, source, type) CopyDescriptor(device, destination, source, type)
+
 #include "gpu/d3d12/SDL_gpu_d3d12.c"
 
 #include "regression.h"
+
+/* Draws a triangle that covers the whole viewport. */
+static const char fullscreen_vertex_source[] =
+    "float4 main(uint id : SV_VertexID) : SV_Position\n"
+    "{\n"
+    "    return float4((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0, 0.0, 1.0);\n"
+    "}\n";
 
 typedef struct ShaderResources
 {
@@ -278,23 +331,22 @@ static void FillTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 l
     SDL_ReleaseGPUTransferBuffer(device, transfer);
 }
 
-/* Returns the first pixel in a slice of a mip level. */
-static Uint32 ReadTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 level, Uint32 slice)
+/* Reads a square of pixels in the corner of a slice of a mip level. */
+static void ReadPixels(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 level, Uint32 slice, Uint32 size, Uint32 *pixels)
 {
-    SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, sizeof(Uint32));
+    SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, size * size * sizeof(Uint32));
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
     SDL_GPUTextureTransferInfo destination;
     SDL_GPUTextureRegion region;
-    const Uint32 *mapped;
-    Uint32 color;
+    const void *mapped;
 
     SDL_zero(region);
     region.texture = texture;
     region.mip_level = level;
     SetTextureRegionSlice(&region, slice);
-    region.w = 1;
-    region.h = 1;
+    region.w = size;
+    region.h = size;
     region.d = 1;
     SDL_zero(destination);
     destination.transfer_buffer = transfer;
@@ -303,11 +355,19 @@ static Uint32 ReadTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32
     REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
     REQUIRE(SDL_WaitForGPUIdle(device));
 
-    mapped = (const Uint32 *)SDL_MapGPUTransferBuffer(device, transfer, false);
+    mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
     REQUIRE(mapped != NULL);
-    color = *mapped;
+    SDL_memcpy(pixels, mapped, size * size * sizeof(Uint32));
     SDL_UnmapGPUTransferBuffer(device, transfer);
     SDL_ReleaseGPUTransferBuffer(device, transfer);
+}
+
+/* Returns the first pixel in a slice of a mip level. */
+static Uint32 ReadTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, Uint32 level, Uint32 slice)
+{
+    Uint32 color = 0;
+
+    ReadPixels(device, texture, level, slice, 1, &color);
     return color;
 }
 
@@ -1143,6 +1203,99 @@ static void release_during_copy_pass(void)
     DestroyDevice(device);
 }
 
+/* The descriptors of a draw must not be written past the end of a heap if its size is not a multiple of their number. */
+static void full_descriptor_heap(void)
+{
+    static const char fragment_source[] =
+        "Texture2D<float4> image[3] : register(t0, space2);\n"
+        "SamplerState image_sampler[3] : register(s0, space2);\n"
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return float4(image[0].SampleLevel(image_sampler[0], float2(1.25, 0.25), 0).r,\n"
+        "                  image[1].SampleLevel(image_sampler[1], float2(1.25, 0.25), 0).r,\n"
+        "                  image[2].SampleLevel(image_sampler[2], float2(1.25, 0.25), 0).r, 1.0);\n"
+        "}\n";
+    enum
+    {
+        SIZE = 40,
+        NUM_DRAWS = SIZE * SIZE
+    };
+    const ShaderResources no_resources = { 0, 0, 0, 0, 0, 0 };
+    const ShaderResources fragment_resources = { 3, 0, 0, 0, 0, 0 };
+    static Uint32 pixels[NUM_DRAWS];
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUGraphicsPipeline *pipeline = CreatePipeline(device, fullscreen_vertex_source, no_resources, fragment_source, fragment_resources);
+    SDL_GPUTexture *image = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER, 2, 1, 1);
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, SIZE, 1, 1);
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUSampler *samplers[2];
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+    int wrong_pixels = 0;
+    int i, j;
+
+    REQUIRE(pipeline != NULL);
+
+    /* The coordinate in the shader is at the black pixel if the image is repeated, and next to a white one if not. */
+    FillTexture(device, image, 0, 0, 2, 0xFFFFFFFF);
+    FillTexture(device, image, 0, 0, 1, 0xFF000000);
+    for (i = 0; i < 2; ++i) {
+        SDL_zero(sampler_info);
+        sampler_info.address_mode_u = (i == 0) ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT : SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        samplers[i] = SDL_CreateGPUSampler(device, &sampler_info);
+        REQUIRE(samplers[i] != NULL);
+    }
+
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    pass = SDL_BeginGPURenderPass(commands, &target_info, 1, NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    for (i = 0; i < NUM_DRAWS; ++i) {
+        SDL_GPUTextureSamplerBinding bindings[3];
+        SDL_GPUViewport viewport;
+
+        SDL_zero(viewport);
+        viewport.x = (float)(i % SIZE);
+        viewport.y = (float)(i / SIZE);
+        viewport.w = 1.0f;
+        viewport.h = 1.0f;
+        viewport.max_depth = 1.0f;
+        SDL_SetGPUViewport(pass, &viewport);
+
+        for (j = 0; j < 3; ++j) {
+            bindings[j].texture = image;
+            bindings[j].sampler = samplers[(i >> j) & 1];
+        }
+        SDL_BindGPUFragmentSamplers(pass, 0, bindings, 3);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    }
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    ReadPixels(device, target, 0, 0, SIZE, pixels);
+    for (i = 0; i < NUM_DRAWS; ++i) {
+        const Uint32 expected = 0xFF000000 | ((i & 1) ? 0x0000FF : 0) | ((i & 2) ? 0x00FF00 : 0) | ((i & 4) ? 0xFF0000 : 0);
+        if (pixels[i] != expected) {
+            ++wrong_pixels;
+        }
+    }
+    CHECK_INT(wrong_pixels, 0);
+    CHECK_INT(descriptor_check.writes_outside, 0);
+
+    for (i = 0; i < 2; ++i) {
+        SDL_ReleaseGPUSampler(device, samplers[i]);
+    }
+    SDL_ReleaseGPUTexture(device, image);
+    SDL_ReleaseGPUTexture(device, target);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -1153,6 +1306,7 @@ static const RegressionCase cases[] = {
     { "release_during_render_pass", release_during_render_pass },
     { "release_during_compute_pass", release_during_compute_pass },
     { "release_during_copy_pass", release_during_copy_pass },
+    { "full_descriptor_heap", full_descriptor_heap },
     { NULL, NULL }
 };
 
