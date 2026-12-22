@@ -196,6 +196,28 @@ static bool SendGameSirModeSwitch(SDL_HIDAPI_Device *device)
     return false;
 }
 
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+// SDL_hid.h can't be included together with hidsdi.h
+extern char *WIN_GetContainerIDFromInterfacePath(const char *path);
+
+// Several controllers of the same model may be connected, this tells if an interface belongs to this one
+static bool IsSameController(SDL_HIDAPI_Device *device, const char *container_id, const char *path)
+{
+    if (container_id) {
+        char *path_container_id = WIN_GetContainerIDFromInterfacePath(path);
+        bool same = (path_container_id && SDL_strcmp(path_container_id, container_id) == 0);
+        SDL_free(path_container_id);
+        return same;
+    }
+
+    // Without a container ID we can only recognize the interface that we already have
+    if (device->interface_number == 1 || device->interface_number == -1) {
+        return (SDL_strcmp(path, device->path) == 0);
+    }
+    return true;
+}
+#endif
+
 /* ========================================================================= */
 /*  Win32 HID helper                                                         */
 /* ========================================================================= */
@@ -215,7 +237,7 @@ static bool SendGameSirModeSwitch(SDL_HIDAPI_Device *device)
 #pragma comment(lib, "hid.lib")
 #endif
 
-static char *FindHIDInterfacePath(Uint16 vid, Uint16 pid, int collection_index)
+static char *FindHIDInterfacePath(SDL_HIDAPI_Device *device, const char *container_id, int collection_index)
 {
     GUID hidGuid;
     HidD_GetHidGuid(&hidGuid);
@@ -275,8 +297,8 @@ static char *FindHIDInterfacePath(Uint16 vid, Uint16 pid, int collection_index)
         attributes.Size = sizeof(attributes);
 
         if (!HidD_GetAttributes(hDevice, &attributes) ||
-            attributes.VendorID != vid ||
-            attributes.ProductID != pid) {
+            attributes.VendorID != device->vendor_id ||
+            attributes.ProductID != device->product_id) {
             CloseHandle(hDevice);
             SDL_free(deviceDetail);
             continue;
@@ -303,7 +325,8 @@ static char *FindHIDInterfacePath(Uint16 vid, Uint16 pid, int collection_index)
             char col_str[16];
             SDL_snprintf(col_str, sizeof(col_str), "col%02d", collection_index);
 
-            if (SDL_strcasestr(deviceDetail->DevicePath, col_str)) {
+            if (SDL_strcasestr(deviceDetail->DevicePath, col_str) &&
+                IsSameController(device, container_id, deviceDetail->DevicePath)) {
                 char *result = SDL_strdup(deviceDetail->DevicePath);
                 HidD_FreePreparsedData(preparsedData);
                 CloseHandle(hDevice);
@@ -329,11 +352,19 @@ static SDL_hid_device *GetOutputHandle(SDL_HIDAPI_Device *device)
     Uint16 vendor_id = device->vendor_id;
     Uint16 product_id = device->product_id;
     SDL_hid_device *output_handle = NULL;
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+    char *container_id = WIN_GetContainerIDFromInterfacePath(device->path);
+#endif
     struct SDL_hid_device_info *devs = SDL_hid_enumerate(vendor_id, product_id);
     for (struct SDL_hid_device_info *info = devs; info && !output_handle; info = info->next) {
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+        if (!IsSameController(device, container_id, info->path)) {
+            continue;
+        }
+#endif
         if (info->interface_number == 0) {
 #if defined(SDL_PLATFORM_WIN32) && !defined(SDL_PLATFORM_GDK)
-            char *col02_path = FindHIDInterfacePath(vendor_id, product_id, 2);
+            char *col02_path = FindHIDInterfacePath(device, container_id, 2);
             if (col02_path) {
                 output_handle = SDL_hid_open_path(col02_path);
                 SDL_free(col02_path);
@@ -350,6 +381,9 @@ static SDL_hid_device *GetOutputHandle(SDL_HIDAPI_Device *device)
         }
     }
     SDL_hid_free_enumeration(devs);
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+    SDL_free(container_id);
+#endif
 
     return output_handle;
 }
