@@ -409,7 +409,9 @@ void Wayland_CancelJob(Wayland_JobThreadContext *context, Wayland_JobID id)
             } else if (job->status == JOB_STATUS_RUNNING) {
                 // The job is running; wait for completion.
                 job->status = JOB_STATUS_SIGNAL_PENDING;
-                SDL_WaitCondition(context->cond, context->completion_lock);
+                while (job->status != JOB_STATUS_SIGNALED) {
+                    SDL_WaitCondition(context->cond, context->completion_lock);
+                }
             }
             SDL_UnlockMutex(context->completion_lock);
             break;

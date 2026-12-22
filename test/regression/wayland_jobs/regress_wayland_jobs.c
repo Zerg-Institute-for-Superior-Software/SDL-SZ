@@ -15,7 +15,7 @@
 #include "SDL_internal.h"
 
 static void after_unlock(SDL_Mutex *mutex);
-static void before_wait(SDL_Mutex *mutex);
+static bool before_wait(SDL_Mutex *mutex);
 
 static void unlock_mutex(SDL_Mutex *mutex)
 {
@@ -25,8 +25,9 @@ static void unlock_mutex(SDL_Mutex *mutex)
 
 static void wait_condition(SDL_Condition *cond, SDL_Mutex *mutex)
 {
-    before_wait(mutex);
-    SDL_WaitCondition(cond, mutex);
+    if (before_wait(mutex)) {
+        SDL_WaitCondition(cond, mutex);
+    }
 }
 
 #undef SDL_UnlockMutex
@@ -45,6 +46,7 @@ static SDL_ThreadID test_thread;
 static SDL_Semaphore *job_taken;     /* The job thread has taken a job out of the queue, and waits for job_may_start */
 static SDL_Semaphore *job_may_start;
 static bool stop_after_taking_job;
+static bool wake_up_early;
 
 static void after_unlock(SDL_Mutex *mutex)
 {
@@ -55,12 +57,17 @@ static void after_unlock(SDL_Mutex *mutex)
     }
 }
 
-static void before_wait(SDL_Mutex *mutex)
+static bool before_wait(SDL_Mutex *mutex)
 {
     /* The job thread only waits for jobs. It can do that before the test has got the context. */
     if (SDL_GetCurrentThreadID() == test_thread && mutex == context->completion_lock) {
+        if (wake_up_early) {
+            wake_up_early = false;
+            return false;
+        }
         SDL_SignalSemaphore(job_may_start);
     }
+    return true;
 }
 
 static void SDLCALL count_run(void *userdata)
@@ -71,6 +78,13 @@ static void SDLCALL count_run(void *userdata)
 static void SDLCALL block(void *userdata)
 {
     SDL_WaitSemaphore((SDL_Semaphore *)userdata);
+}
+
+static void SDLCALL count_run_later(void *userdata)
+{
+    SDL_SignalSemaphore(job_taken);
+    SDL_WaitSemaphore(job_may_start);
+    count_run(userdata);
 }
 
 static void start_jobs(void)
@@ -124,8 +138,26 @@ static void cancel_starting_job(void)
     SDL_DestroySemaphore(blocker);
 }
 
+/* The system may wake up a thread that waits for a condition variable without a reason. */
+static void early_wakeup(void)
+{
+    SDL_AtomicInt runs = { 0 };
+    Wayland_JobID id;
+
+    start_jobs();
+    CHECK(Wayland_AddJob(context, count_run_later, &runs, &id));
+    SDL_WaitSemaphore(job_taken);
+    wake_up_early = true;
+    Wayland_CancelJob(context, id);
+    CHECK(!wake_up_early);
+    CHECK_INT(SDL_GetAtomicInt(&runs), 1);
+    SDL_SignalSemaphore(job_may_start);
+    stop_jobs();
+}
+
 static const RegressionCase cases[] = {
     { "cancel_starting_job", cancel_starting_job },
+    { "early_wakeup", early_wakeup },
     { NULL, NULL }
 };
 

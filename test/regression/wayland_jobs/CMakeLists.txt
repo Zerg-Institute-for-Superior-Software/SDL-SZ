@@ -7,6 +7,7 @@ add_sdl_regression_test(wayland_jobs
     SOURCES regress_wayland_jobs.c
     CASES
         cancel_starting_job
+        early_wakeup
 )
 
 # Don't show warnings about the generated headers.
