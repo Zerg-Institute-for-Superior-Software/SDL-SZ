@@ -706,6 +706,31 @@ static void white_space_is_text(void)
     CHECK_INT(size_length, 2);
 }
 
+static void base_after_plus_sign(void)
+{
+    static const struct
+    {
+        const char *text;
+        int value;
+    } numbers[] = {
+        { "+0x10", 16 }, { "-0x10", -16 }, { "0x10", 16 }, { "+0X1f", 31 },
+        { "+010", 8 }, { "-010", -8 }, { "010", 8 },
+        { "+10", 10 }, { "-10", -10 }, { "10", 10 }, { "+0", 0 }
+    };
+    size_t i;
+
+    /* "%i" finds the base like SDL_strtol() does with base 0 */
+    for (i = 0; i < SDL_arraysize(numbers); ++i) {
+        const char *text = numbers[i].text;
+        int value = -1, length = -1;
+
+        CHECK_INT(scan(text, "%i%n", &value, &length), 1);
+        CHECK_INT(value, numbers[i].value);
+        CHECK_INT(length, strlen(text));
+        CHECK_INT(SDL_strtol(text, NULL, 0), numbers[i].value);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -721,6 +746,7 @@ static const RegressionCase cases[] = {
     { "unknown_conversion", unknown_conversion },
     { "bracket_in_set", bracket_in_set },
     { "white_space_is_text", white_space_is_text },
+    { "base_after_plus_sign", base_after_plus_sign },
     { NULL, NULL }
 };
 
