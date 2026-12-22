@@ -88,7 +88,13 @@ bool FakeHid_NextWrite(FakeHidWrite *write)
 static int fake_libusb_device;
 static int fake_libusb_handle;
 
+static Uint8 num_libusb_interfaces = 1;
 static int num_config_descriptors;
+
+void FakeLibUSB_SetNumInterfaces(Uint8 num_interfaces)
+{
+    num_libusb_interfaces = num_interfaces;
+}
 
 int FakeLibUSB_CountConfigDescriptors(void)
 {
@@ -115,7 +121,7 @@ static int LIBUSB_CALL FakeLibUSB_get_active_config_descriptor(libusb_device *de
     if (!*config) {
         return LIBUSB_ERROR_NO_MEM;
     }
-    (*config)->bNumInterfaces = 1;
+    (*config)->bNumInterfaces = num_libusb_interfaces;
     (*config)->interface = &interface;
     ++num_config_descriptors;
     return 0;

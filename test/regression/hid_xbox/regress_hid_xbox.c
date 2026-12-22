@@ -966,6 +966,25 @@ static void xbox360_config_descriptor(void)
 #endif
 }
 
+static void xbox360_without_interfaces(void)
+{
+#ifdef HAVE_LIBUSB
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(0x045e, 0x028e, 0xff, 93, 1);
+    FakeLibUSB_SetNumInterfaces(0);
+    InitJoysticks();
+
+    /* What the driver would find in the array of interfaces doesn't belong to it */
+    joystick = SDL_OpenJoystick(FindJoystick());
+    REQUIRE(joystick != NULL);
+    CHECK_INT(SDL_GetJoystickType(joystick), SDL_JOYSTICK_TYPE_GAMEPAD);
+    CHECK_INT(FakeLibUSB_CountConfigDescriptors(), 0);
+#else
+    SKIP("SDL was built without libusb");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
@@ -990,6 +1009,7 @@ static const RegressionCase cases[] = {
     { "gip_no_hello_after_reset", gip_no_hello_after_reset },
     { "gip_accessory_without_metadata", gip_accessory_without_metadata },
     { "xbox360_config_descriptor", xbox360_config_descriptor },
+    { "xbox360_without_interfaces", xbox360_without_interfaces },
     { NULL, NULL }
 };
 

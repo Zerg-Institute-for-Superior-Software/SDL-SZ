@@ -105,7 +105,7 @@ static void FetchXInputCapabilities(SDL_HIDAPI_Device *device)
         struct libusb_config_descriptor *conf_desc = NULL;
         const struct libusb_interface_descriptor *intf_desc;
         libusb_ctx->get_active_config_descriptor(dev, &conf_desc);
-        if (conf_desc == NULL || conf_desc->bNumInterfaces < device->interface_number) {
+        if (conf_desc == NULL || conf_desc->bNumInterfaces <= device->interface_number) {
             libusb_ctx->free_config_descriptor(conf_desc);
             SDL_QuitLibUSB();
             return;

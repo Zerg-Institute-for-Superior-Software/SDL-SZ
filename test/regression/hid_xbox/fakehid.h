@@ -41,6 +41,9 @@ extern bool FakeHid_NextWrite(FakeHidWrite *write);
 #ifdef HAVE_LIBUSB
 /* The device also has a libusb handle. Its interface 0 describes the guitar of an Xbox 360. */
 
+/* Changes the number of interfaces in the configuration descriptor, which is 1 at the start */
+extern void FakeLibUSB_SetNumInterfaces(Uint8 num_interfaces);
+
 /* The number of configuration descriptors that haven't been freed */
 extern int FakeLibUSB_CountConfigDescriptors(void);
 #endif
