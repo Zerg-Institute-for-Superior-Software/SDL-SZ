@@ -4571,6 +4571,66 @@ static int SDLCALL render_testSoftwareLostWindowSurface(void *arg)
 }
 
 /**
+ * Tests that a texture stays the render target if the software renderer gets another surface or window
+ */
+static int SDLCALL render_testSoftwareSetOutputWithTarget(void *arg)
+{
+    SDL_Surface *first, *second;
+    SDL_Window *other_window;
+    SDL_Renderer *software = createSurfaceRenderer(64, 48, &first);
+    SDL_Texture *texture;
+    int count;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    second = SDL_CreateSurface(64, 48, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(second != NULL, "Verify SDL_CreateSurface() result");
+    other_window = SDL_CreateWindow("software renderer", 64, 48, SDL_WINDOW_HIDDEN);
+    SDLTest_AssertCheck(other_window != NULL, "Verify SDL_CreateWindow() result");
+    texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 32, 32);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+
+    /* Use the second surface */
+    CHECK_FUNC(SDL_SetRenderTarget, (software, texture))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, second))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    checkTargetPixel(software, 10, 10, 255, 0, 0, "the target");
+    count = countPixels(second, 0, 0, 64, 48, 0x000000);
+    SDLTest_AssertCheck(count == 64 * 48, "Validate the number of black pixels in the new surface, expected: %d, got: %d", 64 * 48, count);
+    checkOutputSize(software, 64, 48, "a renderer with a new surface");
+    CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+    CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, NULL))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    count = countPixels(second, 0, 0, 64, 48, 0xFF0000);
+    SDLTest_AssertCheck(count == 64 * 48, "Validate the number of red pixels in the new surface, expected: %d, got: %d", 64 * 48, count);
+    count = countPixels(first, 0, 0, 64, 48, 0x000000);
+    SDLTest_AssertCheck(count == 64 * 48, "Validate the number of black pixels in the old surface, expected: %d, got: %d", 64 * 48, count);
+
+    /* Use the window */
+    CHECK_FUNC(SDL_SetRenderTarget, (software, texture))
+    CHECK_FUNC(SDL_SetSoftwareRendererWindow, (software, other_window))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    checkTargetPixel(software, 10, 10, 0, 255, 0, "the target");
+    CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, NULL))
+    checkTargetPixel(software, 10, 10, 0, 255, 0, "the window");
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroyWindow(other_window);
+    SDL_DestroySurface(first);
+    SDL_DestroySurface(second);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4807,6 +4867,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareLostWindowSurface = {
     render_testSoftwareLostWindowSurface, "render_testSoftwareLostWindowSurface", "Tests the software renderer when there is no memory for the window surface", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareSetOutputWithTarget = {
+    render_testSoftwareSetOutputWithTarget, "render_testSoftwareSetOutputWithTarget", "Tests setting the output of the software renderer with a render target", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4858,6 +4922,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareOutputSize,
     &renderTestSoftwareResizeWithTarget,
     &renderTestSoftwareLostWindowSurface,
+    &renderTestSoftwareSetOutputWithTarget,
     &renderTestSoftware,
     NULL
 };

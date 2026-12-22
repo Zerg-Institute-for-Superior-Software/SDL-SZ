@@ -53,7 +53,7 @@ typedef struct
     SDL_Surface *output; // The application's surface, if we're holding a reference to one
 } SW_RenderData;
 
-static void SW_SetOutputSurface(SW_RenderData *data, SDL_Surface *surface)
+static void SW_SetOutputSurface(SDL_Renderer *renderer, SW_RenderData *data, SDL_Surface *surface)
 {
     SDL_Surface *previous = data->output;
 
@@ -65,8 +65,10 @@ static void SW_SetOutputSurface(SW_RenderData *data, SDL_Surface *surface)
     } else {
         data->output = NULL;
     }
-    data->surface = surface;
     data->window = surface;
+    if (!renderer->target) {
+        data->surface = surface;
+    }
 
     SDL_DestroySurface(previous);
 }
@@ -1207,8 +1209,8 @@ bool SW_UpdateRendererSurface(SDL_Renderer *renderer, SDL_Surface *surface)
         }
     }
 
-    if (data->surface != surface) {
-        SW_SetOutputSurface(data, surface);
+    if (data->window != surface) {
+        SW_SetOutputSurface(renderer, data, surface);
 
         if (surface) {
             renderer->num_texture_formats = 0;
@@ -1245,7 +1247,7 @@ bool SW_CreateRendererForSurface(SDL_Renderer *renderer, SDL_Surface *surface, S
     if (!data) {
         return false;
     }
-    SW_SetOutputSurface(data, surface);
+    SW_SetOutputSurface(renderer, data, surface);
 
     renderer->WindowEvent = SW_WindowEvent;
     renderer->GetOutputSize = SW_GetOutputSize;
