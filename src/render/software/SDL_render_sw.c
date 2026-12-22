@@ -101,19 +101,26 @@ static void SW_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event)
 static bool SW_GetOutputSize(SDL_Renderer *renderer, int *w, int *h)
 {
     SW_RenderData *data = (SW_RenderData *)renderer->internal;
+    SDL_Window *window = renderer->window;
+    SDL_Surface *surface = data->window;
 
-    if (data->surface) {
+    if (window) {
+        // The window surface can go away at any time
+        surface = window->surface_valid ? window->surface : NULL;
+    }
+
+    if (surface) {
         if (w) {
-            *w = data->surface->w;
+            *w = surface->w;
         }
         if (h) {
-            *h = data->surface->h;
+            *h = surface->h;
         }
         return true;
     }
 
-    if (renderer->window) {
-        SDL_GetWindowSizeInPixels(renderer->window, w, h);
+    if (window) {
+        SDL_GetWindowSizeInPixels(window, w, h);
         return true;
     }
 

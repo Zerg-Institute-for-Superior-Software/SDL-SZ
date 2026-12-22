@@ -4355,6 +4355,96 @@ static int SDLCALL render_testGeometryHugeTriangles(void *arg)
 }
 
 /**
+ * Helper: Create a hidden window that can be resized, with a software renderer
+ */
+static SDL_Renderer *createWindowRenderer(int w, int h, SDL_Window **target_window)
+{
+    SDL_Renderer *result = NULL;
+
+    *target_window = SDL_CreateWindow("software renderer", w, h, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+    SDLTest_AssertCheck(*target_window != NULL, "Verify SDL_CreateWindow() result: %s", *target_window ? "success" : SDL_GetError());
+    if (*target_window) {
+        result = SDL_CreateRenderer(*target_window, SDL_SOFTWARE_RENDERER);
+        SDLTest_AssertCheck(result != NULL, "Verify SDL_CreateRenderer() result: %s", result ? "success" : SDL_GetError());
+        if (!result) {
+            SDL_DestroyWindow(*target_window);
+            *target_window = NULL;
+        }
+    }
+    return result;
+}
+
+/**
+ * Helper: Check the output size of a renderer
+ */
+static void checkOutputSize(SDL_Renderer *target, int expected_w, int expected_h, const char *what)
+{
+    int w = -1, h = -1;
+
+    CHECK_FUNC(SDL_GetRenderOutputSize, (target, &w, &h))
+    SDLTest_AssertCheck(w == expected_w && h == expected_h, "Validate the output size of %s, expected: %dx%d, got: %dx%d",
+                        what, expected_w, expected_h, w, h);
+}
+
+/**
+ * Tests that the output size of the software renderer is the size of the window or surface, and not of the render target
+ */
+static int SDLCALL render_testSoftwareOutputSize(void *arg)
+{
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        SDL_Window *software_window = NULL;
+        SDL_Surface *surface = NULL;
+        SDL_Renderer *software;
+        SDL_Texture *texture;
+        int w = 64, h = 48, current_w = -1, current_h = -1;
+
+        if (i == 0) {
+            software = createSurfaceRenderer(w, h, &surface);
+        } else {
+            software = createWindowRenderer(w, h, &software_window);
+        }
+        if (!software) {
+            return TEST_ABORTED;
+        }
+        if (software_window) {
+            CHECK_FUNC(SDL_GetWindowSizeInPixels, (software_window, &w, &h))
+        }
+        checkOutputSize(software, w, h, "a renderer without a target");
+
+        texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 16, 8);
+        SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+        CHECK_FUNC(SDL_SetRenderTarget, (software, texture))
+        checkOutputSize(software, w, h, "a renderer with a target");
+        CHECK_FUNC(SDL_GetCurrentRenderOutputSize, (software, &current_w, &current_h))
+        SDLTest_AssertCheck(current_w == 16 && current_h == 8, "Validate the current output size, expected: 16x8, got: %dx%d", current_w, current_h);
+
+        if (software_window) {
+            /* The size has to be right even if there is no window surface at the moment */
+            CHECK_FUNC(SDL_SetWindowSize, (software_window, 100, 80))
+            CHECK_FUNC(SDL_SyncWindow, (software_window))
+            SDL_PumpEvents();
+            CHECK_FUNC(SDL_GetWindowSizeInPixels, (software_window, &w, &h))
+            checkOutputSize(software, w, h, "a renderer with a target after its window was resized");
+            CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+            checkOutputSize(software, w, h, "a renderer after its window was resized");
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            checkOutputSize(software, w, h, "a renderer that has drawn to its window");
+            CHECK_FUNC(SDL_DestroyWindowSurface, (software_window))
+            checkOutputSize(software, w, h, "a renderer without a window surface");
+        }
+
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+        SDL_DestroyWindow(software_window);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4579,6 +4669,10 @@ static const SDLTest_TestCaseReference renderTestGeometryHugeTriangles = {
     render_testGeometryHugeTriangles, "render_testGeometryHugeTriangles", "Tests triangles with vertices far away from the target", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareOutputSize = {
+    render_testSoftwareOutputSize, "render_testSoftwareOutputSize", "Tests the output size of the software renderer with a render target", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4627,6 +4721,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestScaledPaletteTextureAtEdge,
     &renderTestGeometryLargeTriangles,
     &renderTestGeometryHugeTriangles,
+    &renderTestSoftwareOutputSize,
     &renderTestSoftware,
     NULL
 };
