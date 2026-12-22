@@ -3,6 +3,7 @@ if(WIN32)
         SOURCES regress_win_clipboard.c
         CASES
             dibv5_color_masks
+            bmp_truncated_header
     )
     # Like in the library, or some compilers warn about its typedefs
     target_include_directories(regress_win_clipboard SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")

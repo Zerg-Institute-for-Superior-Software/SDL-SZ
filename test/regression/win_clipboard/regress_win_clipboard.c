@@ -204,8 +204,89 @@ static void dibv5_color_masks(void)
     }
 }
 
+/* Allocates memory that ends where an unreadable page starts */
+static Uint8 *AllocateGuarded(size_t size)
+{
+    const size_t page = 4096;
+    DWORD old_protection;
+    Uint8 *memory = (Uint8 *)VirtualAlloc(NULL, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+
+    REQUIRE(memory != NULL && size <= page);
+    REQUIRE(VirtualProtect(memory + page, page, PAGE_NOACCESS, &old_protection));
+    return memory + page - size;
+}
+
+static void FreeGuarded(Uint8 *memory)
+{
+    VirtualFree((void *)((uintptr_t)memory & ~(uintptr_t)4095), 0, MEM_RELEASE);
+}
+
+/* The start of a BMP file with 1x1 pixels in 24-bit format */
+static void InitHeaders(BITMAPFILEHEADER *file_header, BITMAPINFOHEADER *header)
+{
+    SDL_zerop(file_header);
+    file_header->bfType = 0x4D42;
+    file_header->bfSize = sizeof(*file_header) + sizeof(*header) + 4;
+    file_header->bfOffBits = sizeof(*file_header) + sizeof(*header);
+    SDL_zerop(header);
+    header->biSize = sizeof(*header);
+    header->biWidth = 1;
+    header->biHeight = 1;
+    header->biPlanes = 1;
+    header->biBitCount = 24;
+    header->biCompression = BI_RGB;
+    header->biSizeImage = 4;
+}
+
+static void bmp_truncated_header(void)
+{
+    static const DWORD small_header_sizes[] = { 0, 12 /* BITMAPCOREHEADER */, 39 };
+    BITMAPFILEHEADER file_header;
+    BITMAPINFOHEADER header;
+    Uint8 file[sizeof(file_header) + sizeof(header) + 4];
+    HANDLE hMem;
+    UINT format;
+    size_t size;
+    int i;
+
+    InitHeaders(&file_header, &header);
+    SDL_zeroa(file);
+    SDL_memcpy(file, &file_header, sizeof(file_header));
+    SDL_memcpy(file + sizeof(file_header), &header, sizeof(header));
+
+    for (size = sizeof(file); size > 0; --size) {
+        Uint8 *truncated = AllocateGuarded(size);
+
+        SDL_memcpy(truncated, file, size);
+        SDL_ClearError();
+        hMem = WIN_ConvertBMPtoDIB(truncated, size, &format);
+        if (size == sizeof(file)) {
+            CHECK(hMem != NULL);
+            CHECK_INT(format, CF_DIB);
+            CHECK_INT(GlobalSize(hMem), sizeof(header) + 4);
+        } else {
+            CHECK(hMem == NULL);
+            CHECK(SDL_strcmp(SDL_GetError(), "Invalid BMP data") == 0);
+        }
+        GlobalFree(hMem);
+        FreeGuarded(truncated);
+    }
+
+    /* The file is large enough here, but the header isn't one that the clipboard formats have */
+    for (i = 0; i < (int)SDL_arraysize(small_header_sizes); ++i) {
+        header.biSize = small_header_sizes[i];
+        SDL_memcpy(file + sizeof(file_header), &header, sizeof(header));
+        SDL_ClearError();
+        hMem = WIN_ConvertBMPtoDIB(file, sizeof(file), &format);
+        CHECK(hMem == NULL);
+        CHECK(SDL_strcmp(SDL_GetError(), "Invalid BMP data") == 0);
+        GlobalFree(hMem);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "dibv5_color_masks", dibv5_color_masks },
+    { "bmp_truncated_header", bmp_truncated_header },
     { NULL, NULL }
 };
 
