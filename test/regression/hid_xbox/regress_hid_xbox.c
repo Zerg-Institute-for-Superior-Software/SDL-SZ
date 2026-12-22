@@ -77,6 +77,18 @@ static void SendGIPPacket(Uint8 type, unsigned int flags, Uint64 length, Uint64 
     FakeHid_QueuePacket(packet, header + size);
 }
 
+/* Sends a GIP message in one packet, with any encoding of its length */
+static void SendGIPWithLength(Uint8 type, const Uint8 *length, int length_size, const Uint8 *data, int size)
+{
+    Uint8 packet[64] = { type, 0, 1 };
+
+    REQUIRE(3 + length_size + size <= (int)sizeof(packet));
+    SDL_memcpy(&packet[3], length, length_size);
+    SDL_memcpy(&packet[3 + length_size], data, size);
+    FakeHid_QueuePacket(packet, 3 + length_size + size);
+    SDL_UpdateJoysticks();
+}
+
 /* Sends a complete GIP message, the way a controller does it */
 static void SendGIP(Uint8 type, unsigned int flags, const Uint8 *data, int size)
 {
@@ -863,6 +875,28 @@ static void gip_chatpad_rollover(void)
     SDL_DestroyWindow(window);
 }
 
+static void gip_overlong_length(void)
+{
+    static const Uint8 south_down[32] = { 0x10 };
+    /* The last byte is the 65th bit of the number */
+    static const Uint8 length_65_bits[] = { 0x8e, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02 };
+    /* The last byte would mean 32 if its shift by 133 bits wrapped around */
+    static const Uint8 length_134_bits[] = {
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01
+    };
+    /* 14 with more zeros than necessary */
+    static const Uint8 length_padded[] = { 0x8e, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00 };
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+
+    SendGIPWithLength(GIP_LL_INPUT_REPORT, length_65_bits, sizeof(length_65_bits), south_down, 14);
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SendGIPWithLength(GIP_LL_INPUT_REPORT, length_134_bits, sizeof(length_134_bits), south_down, 32);
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SendGIPWithLength(GIP_LL_INPUT_REPORT, length_padded, sizeof(length_padded), south_down, 14);
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -1102,6 +1136,7 @@ static const RegressionCase cases[] = {
     { "xbox360_config_descriptor", xbox360_config_descriptor },
     { "xbox360_without_interfaces", xbox360_without_interfaces },
     { "gip_chatpad_rollover", gip_chatpad_rollover },
+    { "gip_overlong_length", gip_overlong_length },
     { NULL, NULL }
 };
 

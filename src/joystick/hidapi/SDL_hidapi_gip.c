@@ -585,7 +585,12 @@ static int GIP_DecodeLength(Uint64 *length, const Uint8 *bytes, int num_bytes)
 
     for (offset = 0; offset < num_bytes; offset++) {
         Uint8 byte = bytes[offset];
-        *length |= (byte & 0x7full) << (offset * 7);
+        if (offset < 9) {
+            *length |= (byte & 0x7full) << (offset * 7);
+        } else if (byte & 0x7f) {
+            /* Too large for any message */
+            *length = SDL_MAX_UINT64;
+        }
         if (!(byte & 0x80)) {
             offset++;
             break;
