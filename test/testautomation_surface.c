@@ -4985,6 +4985,83 @@ static int SDLCALL surface_testRLEHugeSurface(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Blits a surface with one row without RLE, with RLE, and with RLE and without its first pixel. The results have to be the same. */
+static void CheckBlitWithRLE(SDL_Surface *src, SDL_Surface *dst, SDL_Color background, const SDL_Color *expected, int tolerance, const char *description)
+{
+    const char *variants[] = { "without RLE", "with RLE", "with RLE and clipping" };
+    int i, x;
+
+    for (i = 0; i < SDL_arraysize(variants); ++i) {
+        SDL_Rect rect = { 0, 0, src->w, 1 };
+        if (i == 2) {
+            ++rect.x;
+            --rect.w;
+        }
+
+        for (x = 0; x < dst->w; ++x) {
+            CHECK_FUNC(SDL_WriteSurfacePixel, (dst, x, 0, background.r, background.g, background.b, background.a));
+        }
+        CHECK_FUNC(SDL_SetSurfaceRLE, (src, (i > 0)));
+        CHECK_FUNC(SDL_BlitSurface, (src, &rect, dst, &rect));
+
+        for (x = 0; x < dst->w; ++x) {
+            const SDL_Color color = (x < rect.x) ? background : expected[x];
+            const int alpha = SDL_ISPIXELFORMAT_ALPHA(dst->format) ? color.a : 0xFF;
+            Uint8 r, g, b, a;
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, 0, &r, &g, &b, &a));
+            SDLTest_AssertCheck(SDL_abs(r - color.r) <= tolerance && SDL_abs(g - color.g) <= tolerance && SDL_abs(b - color.b) <= tolerance && SDL_abs(a - alpha) <= tolerance,
+                                "%s to %s, %s, %s, pixel %d, expected: 0x%.2x,0x%.2x,0x%.2x,0x%.2x, got: 0x%.2x,0x%.2x,0x%.2x,0x%.2x",
+                                SDL_GetPixelFormatName(src->format), SDL_GetPixelFormatName(dst->format), description, variants[i], x,
+                                color.r, color.g, color.b, alpha, r, g, b, a);
+        }
+    }
+}
+
+/**
+ * Tests blitting surfaces with a palette and a colorkey with and without RLE
+ */
+static int SDLCALL surface_testRLEColorkeyIndexed(void *arg)
+{
+    const SDL_Color colors[4] = {
+        { 0x11, 0x22, 0x33, 0xff }, { 0x44, 0x55, 0x66, 0xff }, { 0x77, 0x88, 0x99, 0xff }, { 0xaa, 0xbb, 0xcc, 0xff }
+    };
+    const Uint8 image[6] = { 0, 1, 1, 2, 0, 1 };
+    const int background = 3;
+    SDL_Surface *src, *dst;
+    SDL_Palette *palette;
+    int key, x;
+
+    src = SDL_CreateSurface(SDL_arraysize(image), 1, SDL_PIXELFORMAT_INDEX8);
+    dst = SDL_CreateSurface(SDL_arraysize(image), 1, SDL_PIXELFORMAT_INDEX8);
+    palette = SDL_CreatePalette(SDL_arraysize(colors));
+    SDLTest_AssertCheck(src != NULL && dst != NULL && palette != NULL, "Create two surfaces and a palette");
+    if (!src || !dst || !palette) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+    CHECK_FUNC(SDL_SetSurfacePalette, (src, palette));
+    CHECK_FUNC(SDL_SetSurfacePalette, (dst, palette));
+    SDL_memcpy(src->pixels, image, sizeof(image));
+
+    for (key = 0; key < 3; ++key) {
+        char description[32];
+        SDL_Color expected[6];
+
+        for (x = 0; x < SDL_arraysize(image); ++x) {
+            expected[x] = colors[(image[x] == key) ? background : image[x]];
+        }
+        (void)SDL_snprintf(description, sizeof(description), "colorkey %d", key);
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, key));
+        CheckBlitWithRLE(src, dst, colors[background], expected, 0, description);
+    }
+
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(dst);
+    SDL_DestroyPalette(palette);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
@@ -5769,6 +5846,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEHugeSurface = {
     surface_testRLEHugeSurface, "surface_testRLEHugeSurface", "Test the size of the RLE data for very large surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEColorkeyIndexed = {
+    surface_testRLEColorkeyIndexed, "surface_testRLEColorkeyIndexed", "Test blitting surfaces with a palette, a colorkey and RLE.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -5861,6 +5942,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFillRLE,
     &surfaceTestRLEAlphaMod10Bit,
     &surfaceTestRLEHugeSurface,
+    &surfaceTestRLEColorkeyIndexed,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,
