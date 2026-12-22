@@ -1597,6 +1597,157 @@ static int SDLCALL audio_putPlanarDataTooLarge(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    SDL_AudioStream *stream;
+    SDL_AudioSpec output_spec;
+    int num_calls;
+} audio_FormatChanger;
+
+/* The input of the tests below is mono S16 with this value. */
+#define AUDIO_CHANGER_SAMPLE 8192
+
+static void audio_changeOutputFormat(audio_FormatChanger *changer)
+{
+    if (changer->num_calls++ == 0) {
+        const bool result = SDL_SetAudioStreamFormat(changer->stream, NULL, &changer->output_spec);
+        SDLTest_AssertCheck(result == true, "Changing the output format in the callback should succeed");
+    }
+}
+
+static void SDLCALL audio_changeFormatOnGet(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    audio_changeOutputFormat((audio_FormatChanger *)userdata);
+}
+
+static void SDLCALL audio_changeFormatOnComplete(void *userdata, const void *buf, int len)
+{
+    audio_changeOutputFormat((audio_FormatChanger *)userdata);
+}
+
+/**
+ * Reads from a stream while a callback changes its output format. The data starts in the old format, and goes
+ * on in the new one after the first `old_frames` frames.
+ */
+static void audio_readWhileFormatChanges(audio_FormatChanger *changer, const SDL_AudioSpec *old_spec, int old_frames, int len)
+{
+    static float buffer[2048];
+    Uint8 *output = (Uint8 *)buffer;
+    const int old_len = old_frames * SDL_AUDIO_FRAMESIZE(*old_spec);
+    const int new_framesize = SDL_AUDIO_FRAMESIZE(changer->output_spec);
+    const int expected_len = old_len + (len - old_len) / new_framesize * new_framesize;
+    int num_wrong = 0;
+    int pos = 0;
+    int result;
+    int i;
+
+    SDLTest_AssertCheck(len < (int)sizeof(buffer), "The test should use a large enough buffer");
+    SDL_memset(output, 0xEE, sizeof(buffer));
+    result = SDL_GetAudioStreamData(changer->stream, output, len);
+    SDLTest_AssertCheck(changer->num_calls > 0, "The callback should run");
+    SDLTest_AssertCheck(result == expected_len, "Asked for %d bytes, SDL_GetAudioStreamData() should return %d, got %d", len, expected_len, result);
+
+    while (pos < expected_len) {
+        const SDL_AudioSpec *spec = (pos < old_len) ? old_spec : &changer->output_spec;
+        bool ok;
+        if (spec->format == SDL_AUDIO_F32) {
+            float value;
+            SDL_memcpy(&value, output + pos, sizeof(value));
+            ok = (SDL_fabsf(value - AUDIO_CHANGER_SAMPLE / 32768.0f) < 0.0001f);
+        } else {
+            Sint16 value;
+            SDL_memcpy(&value, output + pos, sizeof(value));
+            ok = (SDL_abs(value - AUDIO_CHANGER_SAMPLE) <= 1);
+        }
+        if (!ok && num_wrong++ == 0) {
+            SDLTest_LogError("The sample at offset %d is wrong", pos);
+        }
+        pos += SDL_AUDIO_BYTESIZE(spec->format);
+    }
+    SDLTest_AssertCheck(num_wrong == 0, "All samples should have the right value and format, %d are wrong", num_wrong);
+
+    for (i = (int)sizeof(buffer); i > len && output[i - 1] == 0xEE; --i) {
+    }
+    SDLTest_AssertCheck(i == len, "Nothing should be written after %d bytes, but data goes up to %d", len, i);
+}
+
+/**
+ * Check that reading from a stream respects the size of the buffer if a callback changes the output format
+ *
+ * \sa SDL_GetAudioStreamData
+ * \sa SDL_SetAudioStreamGetCallback
+ * \sa SDL_PutAudioStreamDataNoCopy
+ */
+static int SDLCALL audio_changeFormatInCallback(void *arg)
+{
+    static const struct
+    {
+        SDL_AudioSpec before;
+        SDL_AudioSpec after;
+        int len;
+    } tests[] = {
+        { { SDL_AUDIO_S16, 1, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 1024 }, /* larger frames */
+        { { SDL_AUDIO_S16, 1, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 1022 }, /* not a multiple of the new size */
+        { { SDL_AUDIO_F32, 2, 48000 }, { SDL_AUDIO_S16, 1, 48000 }, 1024 }, /* smaller frames */
+        { { SDL_AUDIO_S16, 1, 48000 }, { SDL_AUDIO_F32, 2, 48000 }, 4 } /* less than a frame in the new format */
+    };
+    const SDL_AudioSpec input_spec = { SDL_AUDIO_S16, 1, 48000 };
+    Sint16 input[2048];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(input); ++i) {
+        input[i] = AUDIO_CHANGER_SAMPLE;
+    }
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        audio_FormatChanger changer;
+        bool result;
+
+        SDLTest_Log("Change from %s, %d channels to %s, %d channels in a get callback", SDL_GetAudioFormatName(tests[i].before.format),
+                    tests[i].before.channels, SDL_GetAudioFormatName(tests[i].after.format), tests[i].after.channels);
+        changer.stream = SDL_CreateAudioStream(&input_spec, &tests[i].before);
+        SDLTest_AssertCheck(changer.stream != NULL, "SDL_CreateAudioStream() should succeed");
+        changer.output_spec = tests[i].after;
+        changer.num_calls = 0;
+        SDL_SetAudioStreamGetCallback(changer.stream, audio_changeFormatOnGet, &changer);
+        result = SDL_PutAudioStreamData(changer.stream, input, sizeof(input));
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamData() should succeed");
+        audio_readWhileFormatChanges(&changer, &tests[i].before, 0, tests[i].len);
+        SDL_DestroyAudioStream(changer.stream);
+    }
+
+    /* The callback for the first buffer is called when all of it was read. Without a flush after it, the stream
+       takes the data from both buffers at once, so all of it is in the old format. */
+    for (i = 0; i < 2 * (SDL_arraysize(tests) - 1); ++i) {
+        const bool flush = (i % 2) == 0;
+        const int first_frames = 100;
+        const SDL_AudioSpec *before = &tests[i / 2].before;
+        const SDL_AudioSpec *after = &tests[i / 2].after;
+        const int len = tests[i / 2].len;
+        audio_FormatChanger changer;
+        bool result;
+
+        SDLTest_Log("Change from %s, %d channels to %s, %d channels in a completion callback, %s flush", SDL_GetAudioFormatName(before->format),
+                    before->channels, SDL_GetAudioFormatName(after->format), after->channels, flush ? "with" : "without");
+        changer.stream = SDL_CreateAudioStream(&input_spec, before);
+        SDLTest_AssertCheck(changer.stream != NULL, "SDL_CreateAudioStream() should succeed");
+        changer.output_spec = *after;
+        changer.num_calls = 0;
+        result = SDL_PutAudioStreamDataNoCopy(changer.stream, input, first_frames * sizeof(*input), audio_changeFormatOnComplete, &changer);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed");
+        if (flush) {
+            result = SDL_FlushAudioStream(changer.stream);
+            SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+        }
+        result = SDL_PutAudioStreamData(changer.stream, input, sizeof(input));
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamData() should succeed");
+        audio_readWhileFormatChanges(&changer, before, flush ? first_frames : (len / SDL_AUDIO_FRAMESIZE(*before)), len);
+        SDL_DestroyAudioStream(changer.stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * The tests below need a device that takes and delivers data on every machine.
  */
@@ -3912,6 +4063,10 @@ static const SDLTest_TestCaseReference audioTestPutPlanarDataTooLarge = {
     audio_putPlanarDataTooLarge, "audio_putPlanarDataTooLarge", "Put more planar data than an int can count.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestChangeFormatInCallback = {
+    audio_changeFormatInCallback, "audio_changeFormatInCallback", "Change the output format of a stream in its callbacks.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4033,6 +4188,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest17, &audioTest18,
     &audioTestResampleHugeRate,
     &audioTestPutPlanarDataTooLarge,
+    &audioTestChangeFormatInCallback,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

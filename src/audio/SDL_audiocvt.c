@@ -1376,13 +1376,10 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
     }
 
     const float gain = stream->gain * extra_gain;
-    const int dst_frame_size = SDL_AUDIO_FRAMESIZE(stream->dst_spec);
-
-    len -= len % dst_frame_size;  // chop off any fractional sample frame.
 
     // give the callback a chance to fill in more stream data if it wants.
     if (stream->get_callback) {
-        Sint64 total_request = len / dst_frame_size;  // start with sample frames desired
+        Sint64 total_request = len / SDL_AUDIO_FRAMESIZE(stream->dst_spec);  // start with sample frames desired
         Sint64 additional_request = total_request;
 
         Sint64 resample_offset = 0;
@@ -1409,6 +1406,12 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
     int total = 0;
 
     while (total < len) {
+        // The get callback, and the completion callback of any track, might have changed the output format.
+        const int dst_frame_size = SDL_AUDIO_FRAMESIZE(stream->dst_spec);
+        if ((len - total) < dst_frame_size) {
+            break;  // no room for another sample frame.
+        }
+
         // Audio is processed a track at a time.
         SDL_AudioSpec input_spec;
         int *input_chmap;
