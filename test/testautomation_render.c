@@ -4852,6 +4852,95 @@ static int SDLCALL render_testBlendLines16BitFormats(void *arg)
     return result;
 }
 
+/* This is one triangle, because the renderer draws two triangles that are a rectangle as a rectangle */
+static bool drawBlendedGeometry(SDL_Renderer *target, SDL_Texture *texture)
+{
+    SDL_Vertex vertices[3];
+    SDL_FColor color;
+    int i;
+
+    if (!SDL_GetRenderDrawColorFloat(target, &color.r, &color.g, &color.b, &color.a)) {
+        return false;
+    }
+    SDL_zeroa(vertices);
+    vertices[0].position.x = 4.0f;
+    vertices[0].position.y = 4.0f;
+    vertices[1].position.x = 30.0f;
+    vertices[1].position.y = 16.0f;
+    vertices[2].position.x = 4.0f;
+    vertices[2].position.y = 28.0f;
+    for (i = 0; i < SDL_arraysize(vertices); ++i) {
+        vertices[i].color = color;
+    }
+    return SDL_RenderGeometry(target, texture, vertices, 3, NULL, 0);
+}
+
+static bool SDLCALL drawBlendedTriangle(SDL_Renderer *target)
+{
+    return drawBlendedGeometry(target, NULL);
+}
+
+static bool SDLCALL drawBlendedTexturedTriangle(SDL_Renderer *target)
+{
+    SDL_Texture *texture = createPixelTexture(target, SDL_PIXELFORMAT_ARGB8888, 255, 255, 255, 255);
+    SDL_BlendMode mode = SDL_BLENDMODE_INVALID;
+    const bool drawn = SDL_GetRenderDrawBlendMode(target, &mode) &&
+                       SDL_SetTextureBlendMode(texture, mode) &&
+                       drawBlendedGeometry(target, texture);
+    SDL_DestroyTexture(texture);
+    return drawn;
+}
+
+/**
+ * Tests triangles with blend modes on formats with few bits of alpha
+ */
+static int SDLCALL render_testBlendTrianglesLowAlphaFormats(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB1555, SDL_PIXELFORMAT_ARGB4444,
+        SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_XBGR2101010, SDL_PIXELFORMAT_ARGB2101010, SDL_PIXELFORMAT_ABGR2101010
+    };
+    int i, j;
+    int status = checkBlendingOn16BitFormats(drawBlendedTriangle, "a triangle");
+    if (status == TEST_COMPLETED) {
+        status = checkBlendingOn16BitFormats(drawBlendedTexturedTriangle, "a triangle with a texture");
+    }
+
+    /* Triangles have to look like rectangles, also if the surface has the default colorspace of its format */
+    for (i = 0; i < SDL_arraysize(formats) && status == TEST_COMPLETED; ++i) {
+        SDL_Surface *surface = SDL_CreateSurface(32, 32, formats[i]);
+        SDL_Renderer *software = SDL_CreateSoftwareRenderer(surface);
+        const int step = SDL_ISPIXELFORMAT_10BIT(formats[i]) ? 1 : (255 / ((1 << SDL_GetPixelFormatDetails(formats[i])->Rbits) - 1));
+        Uint8 colors[2][4];
+
+        SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result");
+        if (!software) {
+            SDL_DestroySurface(surface);
+            return TEST_ABORTED;
+        }
+        for (j = 0; j < 2; ++j) {
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 64, 128, 192, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, SDL_BLENDMODE_BLEND))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 160, 80, 240, 100))
+            if (j == 0) {
+                CHECK_FUNC(drawBlendedRect, (software))
+            } else {
+                CHECK_FUNC(drawBlendedTriangle, (software))
+            }
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 16, 16, &colors[j][0], &colors[j][1], &colors[j][2], &colors[j][3]))
+        }
+        SDLTest_AssertCheck(SDL_abs(colors[0][0] - colors[1][0]) <= step && SDL_abs(colors[0][1] - colors[1][1]) <= step &&
+                            SDL_abs(colors[0][2] - colors[1][2]) <= step && colors[0][3] == colors[1][3],
+                            "Validate a triangle on %s, expected the color of a rectangle: %d,%d,%d,%d, got: %d,%d,%d,%d", SDL_GetPixelFormatName(formats[i]),
+                            colors[0][0], colors[0][1], colors[0][2], colors[0][3], colors[1][0], colors[1][1], colors[1][2], colors[1][3]);
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+    return status;
+}
+
 /**
  * Tests software renderer functionality
  */
@@ -5105,6 +5194,10 @@ static const SDLTest_TestCaseReference renderTestBlendLines16BitFormats = {
     render_testBlendLines16BitFormats, "render_testBlendLines16BitFormats", "Tests lines with blend modes on 16-bit formats", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestBlendTrianglesLowAlphaFormats = {
+    render_testBlendTrianglesLowAlphaFormats, "render_testBlendTrianglesLowAlphaFormats", "Tests triangles with blend modes on formats with few bits of alpha", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5160,6 +5253,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestRotatedBlendModeNone,
     &renderTestBlend16BitFormats,
     &renderTestBlendLines16BitFormats,
+    &renderTestBlendTrianglesLowAlphaFormats,
     &renderTestSoftware,
     NULL
 };

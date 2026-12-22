@@ -313,8 +313,8 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
     if (blend != SDL_BLENDMODE_NONE) {
         SDL_PixelFormat format = dst->format;
 
-        // need an alpha format
-        if (!SDL_ISPIXELFORMAT_ALPHA(format)) {
+        // need a format that can store the alpha of the colors
+        if (dst->fmt->Abits < 8) {
             format = SDL_PIXELFORMAT_ARGB8888;
         }
 
@@ -324,6 +324,9 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
             result = false;
             goto end;
         }
+
+        // The colors are already in the colorspace of the destination
+        SDL_SetSurfaceColorspace(tmp, SDL_GetSurfaceColorspace(dst));
 
         if (blend == SDL_BLENDMODE_MOD) {
             Uint32 c = SDL_MapSurfaceRGBA(tmp, 255, 255, 255, 255);
