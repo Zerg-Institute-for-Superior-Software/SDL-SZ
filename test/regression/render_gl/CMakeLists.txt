@@ -21,4 +21,5 @@ add_sdl_regression_test(render_gl
         switch_to_known_palette
         wrap_existing_texture
         same_clip_rect_on_target
+        new_texture_in_old_memory
 )

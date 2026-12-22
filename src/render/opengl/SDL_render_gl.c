@@ -1711,8 +1711,8 @@ static void GL_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 
     if (renderdata->drawstate.texture == texture) {
         renderdata->drawstate.texture = NULL;
-        renderdata->drawstate.shader_params = NULL;
     }
+    renderdata->drawstate.shader_params = NULL; // may point into the data of this texture, even if it's not bound anymore
     if (renderdata->drawstate.target == texture) {
         renderdata->drawstate.target = NULL;
     }

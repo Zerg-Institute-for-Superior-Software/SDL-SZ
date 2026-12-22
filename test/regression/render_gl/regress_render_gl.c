@@ -995,6 +995,152 @@ static void same_clip_rect_on_target(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckClippedTarget);
 }
 
+/* Memory of the same size is reused immediately, like many allocators do */
+#define MAX_REUSED_BLOCKS 256
+
+static struct
+{
+    void *mem;
+    size_t size;
+    bool free;
+} reused_blocks[MAX_REUSED_BLOCKS];
+static int num_reused_blocks;
+static SDL_calloc_func reused_calloc;
+static SDL_realloc_func reused_realloc;
+static SDL_free_func reused_free;
+
+static void *SDLCALL ReusingCalloc(size_t nmemb, size_t size)
+{
+    void *mem;
+    int i;
+
+    for (i = 0; i < num_reused_blocks; ++i) {
+        if (reused_blocks[i].free && reused_blocks[i].size == nmemb * size) {
+            reused_blocks[i].free = false;
+            SDL_memset(reused_blocks[i].mem, 0, nmemb * size);
+            return reused_blocks[i].mem;
+        }
+    }
+    mem = reused_calloc(nmemb, size);
+    if (mem && num_reused_blocks < SDL_arraysize(reused_blocks)) {
+        reused_blocks[num_reused_blocks].mem = mem;
+        reused_blocks[num_reused_blocks].size = nmemb * size;
+        ++num_reused_blocks;
+    }
+    return mem;
+}
+
+static void *SDLCALL ReusingRealloc(void *mem, size_t size)
+{
+    int i;
+
+    /* The old address may be used for a block with another size after this */
+    for (i = 0; mem && i < num_reused_blocks; ++i) {
+        if (reused_blocks[i].mem == mem) {
+            reused_blocks[i] = reused_blocks[--num_reused_blocks];
+            break;
+        }
+    }
+    return reused_realloc(mem, size);
+}
+
+static void SDLCALL ReusingFree(void *mem)
+{
+    int i;
+
+    for (i = 0; mem && i < num_reused_blocks; ++i) {
+        if (reused_blocks[i].mem == mem) {
+            reused_blocks[i].free = true;
+            return;
+        }
+    }
+    reused_free(mem);
+}
+
+/* Every column has its own color */
+static SDL_Texture *CreateStripes(SDL_Renderer *renderer, SDL_PixelFormat format, SDL_Palette *palette, SDL_ScaleMode scale_mode, int size)
+{
+    SDL_Texture *texture = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STATIC, size, size);
+    SDL_Surface *surface = SDL_CreateSurface(size, size, format);
+    int x, y;
+
+    REQUIRE(texture != NULL);
+    REQUIRE(surface != NULL);
+    REQUIRE(!palette || SDL_SetSurfacePalette(surface, palette));
+    REQUIRE(!palette || SDL_SetTexturePalette(texture, palette));
+    for (y = 0; y < size; ++y) {
+        for (x = 0; x < size; ++x) {
+            const Uint8 value = (Uint8)(x * 255 / (size - 1));
+            REQUIRE(SDL_WriteSurfacePixel(surface, x, y, value, value, value, 255));
+        }
+    }
+    REQUIRE(SDL_UpdateTexture(texture, NULL, surface->pixels, surface->pitch));
+    REQUIRE(SDL_SetTextureScaleMode(texture, scale_mode));
+    SDL_DestroySurface(surface);
+    return texture;
+}
+
+static void CheckStripes(SDL_PixelFormat format, SDL_ScaleMode scale_mode)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Palette *palette = NULL;
+    SDL_Texture *texture;
+    void *old_data;
+    int x;
+
+    if (format == SDL_PIXELFORMAT_INDEX8) {
+        SDL_Color colors[256];
+        for (x = 0; x < SDL_arraysize(colors); ++x) {
+            colors[x].r = colors[x].g = colors[x].b = (Uint8)x;
+            colors[x].a = 255;
+        }
+        palette = SDL_CreatePalette(256);
+        REQUIRE(palette != NULL);
+        REQUIRE(SDL_SetPaletteColors(palette, colors, 0, SDL_arraysize(colors)));
+    }
+
+    /* Draw a small texture, use another one, and destroy the small one */
+    texture = CreateStripes(renderer, format, palette, scale_mode, 4);
+    old_data = texture->internal;
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    REQUIRE(SDL_RenderPresent(renderer));
+    CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA32, 8, 8, 0);
+    SDL_DestroyTexture(texture);
+
+    /* The new one gets its memory */
+    texture = CreateStripes(renderer, format, palette, scale_mode, OUTPUT_SIZE);
+    CHECK(texture->internal == old_data);
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    for (x = 0; x < OUTPUT_SIZE; x += 9) {
+        const Uint32 value = x * 255 / (OUTPUT_SIZE - 1);
+        if (!CHECK_PIXEL(renderer, x, 5, (value << 16) | (value << 8) | value)) {
+            printf("    for %s\n", SDL_GetPixelFormatName(format));
+            break;
+        }
+    }
+    DestroyRenderer(renderer);
+    SDL_DestroyPalette(palette);
+}
+
+static void CheckNewTexture(void)
+{
+    CheckStripes(SDL_PIXELFORMAT_RGBA32, SDL_SCALEMODE_PIXELART);
+    CheckStripes(SDL_PIXELFORMAT_RGBX32, SDL_SCALEMODE_PIXELART);
+    CheckStripes(SDL_PIXELFORMAT_INDEX8, SDL_SCALEMODE_LINEAR);
+    CheckStripes(SDL_PIXELFORMAT_INDEX8, SDL_SCALEMODE_PIXELART);
+}
+
+/* A new texture was drawn with the size of a destroyed one if it had the same address */
+static void new_texture_in_old_memory(void)
+{
+    SDL_malloc_func malloc_func;
+
+    SDL_GetMemoryFunctions(&malloc_func, &reused_calloc, &reused_realloc, &reused_free);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, ReusingCalloc, ReusingRealloc, ReusingFree));
+    RunWithDrivers(OPENGL | OPENGLES2, CheckNewTexture);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, reused_calloc, reused_realloc, reused_free));
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1008,6 +1154,7 @@ int main(int argc, char *argv[])
         { "switch_to_known_palette", switch_to_known_palette },
         { "wrap_existing_texture", wrap_existing_texture },
         { "same_clip_rect_on_target", same_clip_rect_on_target },
+        { "new_texture_in_old_memory", new_texture_in_old_memory },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
