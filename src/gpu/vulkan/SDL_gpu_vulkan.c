@@ -3181,9 +3181,12 @@ static void VULKAN_INTERNAL_DestroyTexture(
     for (Uint32 subresourceIndex = 0; subresourceIndex < texture->subresourceCount; subresourceIndex += 1) {
         if (texture->subresources[subresourceIndex].renderTargetViews != NULL) {
             for (Uint32 depthIndex = 0; depthIndex < texture->depth; depthIndex += 1) {
-                VULKAN_INTERNAL_RemoveFramebuffersContainingView(
-                    renderer,
-                    texture->subresources[subresourceIndex].renderTargetViews[depthIndex]);
+                // Views are missing if the texture could not be created completely
+                if (texture->subresources[subresourceIndex].renderTargetViews[depthIndex] != VK_NULL_HANDLE) {
+                    VULKAN_INTERNAL_RemoveFramebuffersContainingView(
+                        renderer,
+                        texture->subresources[subresourceIndex].renderTargetViews[depthIndex]);
+                }
             }
 
             for (Uint32 depthIndex = 0; depthIndex < texture->depth; depthIndex += 1) {
@@ -6087,8 +6090,9 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
                 createinfo->num_levels);
 
             if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
-                texture->subresources[subresourceIndex].renderTargetViews = SDL_malloc(
-                    depth * sizeof(VkImageView));
+                texture->subresources[subresourceIndex].renderTargetViews = SDL_calloc(
+                    depth,
+                    sizeof(VkImageView));
 
                 if (depth > 1) {
                     for (Uint32 k = 0; k < depth; k += 1) {

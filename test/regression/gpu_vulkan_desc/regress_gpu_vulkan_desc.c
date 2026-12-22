@@ -726,6 +726,62 @@ static void failed_descriptor_set_layout(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+
+/* Memory from malloc() can have any contents, and often looks like valid pointers */
+static void *SDLCALL FilledMalloc(size_t size)
+{
+    void *memory = original_malloc(size);
+    if (memory) {
+        SDL_memset(memory, 0xa5, size);
+    }
+    return memory;
+}
+
+/* The views of the depth slices are created one after another. If one fails, only the ones before it exist. */
+static void failed_3d_color_target(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+    int i;
+
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(FilledMalloc, original_calloc, original_realloc, original_free));
+    device = CreateDevice();
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_3D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 4;
+    info.num_levels = 1;
+
+    fake.failing_function = "vkCreateImageView";
+    for (i = 0; i < 4; ++i) {
+        fake.failing_after = i;
+        CHECK(SDL_CreateGPUTexture(device, &info) == NULL);
+        CHECK_INT(fake.num_errors, 0);
+        CHECK(FakeLast(VK_OBJECT_TYPE_IMAGE_VIEW) == NULL);
+        CHECK(FakeLast(VK_OBJECT_TYPE_IMAGE) == NULL);
+    }
+    fake.failing_function = NULL;
+
+    texture = SDL_CreateGPUTexture(device, &info);
+    CHECK(texture != NULL);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(FakeLast(VK_OBJECT_TYPE_IMAGE_VIEW) == NULL);
+    SDL_Quit();
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -736,6 +792,7 @@ static const RegressionCase cases[] = {
     { "choose_between_two_gpus", choose_between_two_gpus },
     { "failed_graphics_pipeline", failed_graphics_pipeline },
     { "failed_descriptor_set_layout", failed_descriptor_set_layout },
+    { "failed_3d_color_target", failed_3d_color_target },
     { NULL, NULL }
 };
 
