@@ -412,6 +412,37 @@ static bool scale_mat(const Uint32 *src, int src_w, int src_h, int src_pitch, Ui
     return true;
 }
 
+// All other functions read two pixels of a row, so they need a source with at least two columns
+static bool scale_mat_one_column(const Uint32 *src, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
+{
+    Sint64 fp_sum_h;
+    int fp_step_h, left_pad_h, right_pad_h;
+    int i;
+
+    get_scaler_datas(src_h, dst_h, &fp_sum_h, &fp_step_h, &left_pad_h, &right_pad_h);
+
+    for (i = 0; i < dst_h; i++) {
+        Uint32 color;
+
+        if (i < left_pad_h) {
+            color = *src;
+        } else if (i > dst_h - 1 - right_pad_h) {
+            color = *(const Uint32 *)((const Uint8 *)src + (size_t)(src_h - 1) * src_pitch);
+        } else {
+            const Uint32 *src_h0 = (const Uint32 *)((const Uint8 *)src + (size_t)SRC_INDEX(fp_sum_h) * src_pitch);
+            const Uint32 *src_h1 = (const Uint32 *)((const Uint8 *)src_h0 + src_pitch);
+            const int frac_h0 = FRAC(fp_sum_h);
+
+            INTERPOL(src_h0, src_h1, frac_h0, FRAC_ONE - frac_h0, &color);
+        }
+        fp_sum_h += fp_step_h;
+
+        SDL_memset4(dst, color, dst_w);
+        dst = (Uint32 *)((Uint8 *)dst + dst_pitch);
+    }
+    return true;
+}
+
 #ifdef SDL_SSE2_INTRINSICS
 
 static SDL_INLINE int hasSSE2(void)
@@ -854,6 +885,10 @@ bool SDL_StretchSurfaceUncheckedLinear(SDL_Surface *s, const SDL_Rect *srcrect, 
     int dst_pitch = d->pitch;
     Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + srcrect->x * 4 + srcrect->y * src_pitch);
     Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + dstrect->x * 4 + dstrect->y * dst_pitch);
+
+    if (src_w == 1) {
+        return scale_mat_one_column(src, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
+    }
 
 #ifdef SDL_NEON_INTRINSICS
     if (!result && hasNEON()) {
