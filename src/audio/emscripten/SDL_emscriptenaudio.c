@@ -183,7 +183,14 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
 
     // limit to native freq
     device->spec.freq = MAIN_THREAD_EM_ASM_INT({ return Module['SDL3'].audioContext.sampleRate; });
-    device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq) * 2;  // double the buffer size, some browsers need more, and we'll just have to live with the latency.
+
+    // double the buffer size, some browsers need more, and we'll just have to live with the latency.
+    // The size of a ScriptProcessorNode has to be a power of two from 256 to 16384.
+    const int wanted_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
+    device->sample_frames = 256;
+    while ((device->sample_frames < 16384) && ((device->sample_frames / 2) < wanted_frames)) {
+        device->sample_frames *= 2;
+    }
 
     SDL_UpdatedAudioDeviceFormat(device);
 

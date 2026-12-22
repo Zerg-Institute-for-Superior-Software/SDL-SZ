@@ -11,6 +11,16 @@ function(add_emscripten_regression_test NAME)
     )
 endfunction()
 
+if(SDL_DUMMYAUDIO)
+    add_emscripten_regression_test(audio
+        DEFINITIONS
+            SDL_AUDIO_DRIVER_EMSCRIPTEN=1
+            EMSCRIPTENAUDIO_bootstrap=DUMMYAUDIO_bootstrap
+        CASES
+            sample_frames_hint
+    )
+endif()
+
 add_emscripten_regression_test(power
     CASES
         percentage

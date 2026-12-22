@@ -25,6 +25,8 @@ int fake_em_asm(const char *code, ...);
 #define MAIN_THREAD_EM_ASM(code, ...)     ((void)fake_em_asm(#code, ##__VA_ARGS__))
 #define MAIN_THREAD_EM_ASM_INT(code, ...) fake_em_asm(#code, ##__VA_ARGS__)
 
+#define EM_JS_DEPS(tag, deps) struct fake_em_js_deps_##tag
+
 int emscripten_has_asyncify(void);
 void emscripten_sleep(unsigned int ms);
 void emscripten_set_window_title(const char *title);
