@@ -404,7 +404,7 @@ static bool VITA_GXM_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
         // skip Y plane
         Uint8 *Dpixels = (Uint8 *)gxm_texture_get_datap(vita_texture->tex) + (vita_texture->pitch * vita_texture->h);
-        UVdst = Dpixels + (UVrect.y * uv_pitch) + UVrect.x;
+        UVdst = Dpixels + (UVrect.y * uv_pitch) + UVrect.x * 2;
 
         length = UVrect.w * 2;
 
@@ -537,7 +537,7 @@ static bool VITA_GXM_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *textur
         // skip Y plane
         Uint8 *pixels = (Uint8 *)gxm_texture_get_datap(vita_texture->tex) + (vita_texture->pitch * vita_texture->h);
 
-        UVdst = pixels + (UVrect.y * uv_pitch) + UVrect.x;
+        UVdst = pixels + (UVrect.y * uv_pitch) + UVrect.x * 2;
 
         length = UVrect.w * 2;
 

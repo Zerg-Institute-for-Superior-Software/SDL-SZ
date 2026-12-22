@@ -8,16 +8,15 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 foreach(header
+    psp2/appmgr.h
     psp2/apputil.h
     psp2/audioin.h
     psp2/audioout.h
     psp2/ctrl.h
-    psp2/display.h
     psp2/hid.h
     psp2/ime_dialog.h
     psp2/libime.h
     psp2/kernel/error.h
-    psp2/kernel/processmgr.h
     psp2/kernel/threadmgr.h
     psp2/message_dialog.h
     psp2/motion.h
@@ -28,6 +27,17 @@ foreach(header
     psp2/types.h
 )
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vitasdk/${header}" CONTENT "#include \"fakevita.h\"\n")
+endforeach()
+
+foreach(header
+    psp2/common_dialog.h
+    psp2/display.h
+    psp2/gxm.h
+    psp2/kernel/clib.h
+    psp2/kernel/processmgr.h
+    psp2/kernel/sysmem.h
+)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vitasdk/${header}" CONTENT "#include \"fakegxm.h\"\n")
 endforeach()
 
 foreach(header
@@ -65,6 +75,23 @@ if(SDL_DUMMYAUDIO)
         CASES
             surround_sound
     )
+endif()
+
+if(SDL_RENDER AND SDL_DUMMYVIDEO)
+    add_vita_regression_test(render
+        SOURCES
+            fakegxm.c
+            regress_vita_render.c
+            "${SDL3_SOURCE_DIR}/src/render/SDL_render.c"
+            "${SDL3_SOURCE_DIR}/src/render/vitagxm/SDL_render_vita_gxm.c"
+            "${SDL3_SOURCE_DIR}/src/render/vitagxm/SDL_render_vita_gxm_memory.c"
+            "${SDL3_SOURCE_DIR}/src/render/vitagxm/SDL_render_vita_gxm_tools.c"
+        DEFINITIONS SDL_VIDEO_RENDER_VITA_GXM=1
+        CASES
+            nv12_partial_update
+    )
+    # The renderer casts pointers to unsigned int and back, fakegxm.c gives it memory where that works
+    target_compile_options(regress_vita_render PRIVATE -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast)
 endif()
 
 add_vita_regression_test(semaphore
