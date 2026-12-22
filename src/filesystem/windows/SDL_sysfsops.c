@@ -187,11 +187,11 @@ bool SDL_SYS_CreateDirectory(const char *path)
 
     DWORD rc = CreateDirectoryW(wpath, NULL);
     if (!rc && (GetLastError() == ERROR_ALREADY_EXISTS)) {
-        WIN32_FILE_ATTRIBUTE_DATA winstat;
-        if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat)) {
-            if (winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                rc = 1;  // exists and is already a directory: cool.
-            }
+        SDL_PathInfo info;
+        if (SDL_SYS_GetPathInfo(path, &info) && (info.type == SDL_PATHTYPE_DIRECTORY)) {
+            rc = 1;  // exists and is already a directory: cool.
+        } else {
+            SetLastError(ERROR_ALREADY_EXISTS);
         }
     }
 

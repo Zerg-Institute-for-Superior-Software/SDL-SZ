@@ -220,24 +220,35 @@ static void path_info_symlink(void)
     CHECK(SDL_RemovePath("regress_loop"));
 }
 
-/* Unlike symbolic links, these can be created by everyone */
-static void path_info_junction(void)
+/* Creates a junction that leads to the new folder 'target'. Unlike symbolic links, everyone can do that. */
+static bool CreateJunction(const char *name, const char *target)
 {
+    char command[128];
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_Process *process;
-    SDL_PathInfo info;
     int exit_code = -1;
 
-    SDL_RemovePath("regress_junction");
-    REQUIRE(SDL_CreateDirectory("regress_junction_target"));
-    SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_CMDLINE_STRING, "cmd.exe /d /c mklink /j regress_junction regress_junction_target");
+    SDL_RemovePath(name);
+    REQUIRE(SDL_CreateDirectory(target));
+    SDL_snprintf(command, sizeof(command), "cmd.exe /d /c mklink /j %s %s", name, target);
+    SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_CMDLINE_STRING, command);
     process = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     REQUIRE(process != NULL);
     REQUIRE(SDL_WaitProcess(process, true, &exit_code));
     SDL_DestroyProcess(process);
     if (exit_code != 0) {
-        SDL_RemovePath("regress_junction_target");
+        SDL_RemovePath(target);
+        return false;
+    }
+    return true;
+}
+
+static void path_info_junction(void)
+{
+    SDL_PathInfo info;
+
+    if (!CreateJunction("regress_junction", "regress_junction_target")) {
         SKIP("can't create a junction here");
     }
 
@@ -248,6 +259,33 @@ static void path_info_junction(void)
     CHECK(!SDL_GetPathInfo("regress_junction", &info));
 
     CHECK(SDL_RemovePath("regress_junction"));
+}
+
+static void create_directory_junction(void)
+{
+    /* A file isn't a directory */
+    REQUIRE(SDL_SaveFile("regress_file", "0123456789", 10));
+    CHECK(!SDL_CreateDirectory("regress_file"));
+    CHECK(SDL_RemovePath("regress_file"));
+
+    if (!CreateJunction("regress_dir_junction", "regress_dir_junction_target")) {
+        SKIP("can't create a junction here");
+    }
+
+    CHECK(SDL_CreateDirectory("regress_dir_junction_target"));
+    CHECK(SDL_CreateDirectory("regress_dir_junction"));
+    CHECK(SDL_CreateDirectory("regress_dir_junction/child"));
+    CHECK(SDL_GetPathInfo("regress_dir_junction_target/child", NULL));
+    CHECK(SDL_RemovePath("regress_dir_junction_target/child"));
+
+    /* There is no directory anymore, and it can't be created */
+    CHECK(SDL_RemovePath("regress_dir_junction_target"));
+    SDL_ClearError();
+    CHECK(!SDL_CreateDirectory("regress_dir_junction"));
+    printf("error: %s\n", SDL_GetError());
+    CHECK(*SDL_GetError() != '\0');
+
+    CHECK(SDL_RemovePath("regress_dir_junction"));
 }
 
 /* Counts the blocks of COM task memory that are in use */
@@ -370,6 +408,7 @@ static const RegressionCase cases[] = {
     { "enumerate_root", enumerate_root },
     { "path_info_symlink", path_info_symlink },
     { "path_info_junction", path_info_junction },
+    { "create_directory_junction", create_directory_junction },
     { "user_folder_leak", user_folder_leak },
     { NULL, NULL }
 };
