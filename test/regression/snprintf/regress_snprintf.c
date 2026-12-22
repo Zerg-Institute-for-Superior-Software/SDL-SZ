@@ -149,11 +149,29 @@ static void precision_leading_zero(void)
     CHECK_FORMAT("id=0000045e name=pad", "id=%.08x name=%s", 0x45eu, "pad");
 }
 
+static void left_justify_hex_case(void)
+{
+    /* Six characters and the null terminator fit exactly, the rest belongs to someone else */
+    char text[] = "???????OtherText";
+
+    CHECK_INT(SDL_snprintf(text, 7, "%-6X", 0xabcu), 6);
+    CHECK(memcmp(text, "ABC   \0OtherText", sizeof(text)) == 0);
+
+    memset(text, '?', 7);
+    CHECK_INT(SDL_snprintf(text, 7, "%-6x", 0xabcu), 6);
+    CHECK(memcmp(text, "abc   \0OtherText", sizeof(text)) == 0);
+
+    memset(text, '?', 7);
+    CHECK_INT(SDL_snprintf(text, 7, "%6X", 0xabcu), 6);
+    CHECK(memcmp(text, "   ABC\0OtherText", sizeof(text)) == 0);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
     { "char_truncated", char_truncated },
     { "precision_leading_zero", precision_leading_zero },
+    { "left_justify_hex_case", left_justify_hex_case },
     { NULL, NULL }
 };
 

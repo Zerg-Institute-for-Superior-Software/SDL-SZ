@@ -2000,6 +2000,12 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
 
     if (maxlen > 0) {
         SDL_strlcpy(text, string, maxlen);
+        // The padding overwrites the null terminator, so this has to be done first.
+        if (info && info->force_case == SDL_CASE_LOWER) {
+            SDL_strlwr(text);
+        } else if (info && info->force_case == SDL_CASE_UPPER) {
+            SDL_strupr(text);
+        }
     }
     length += sz;
 
@@ -2017,13 +2023,6 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
                 text[slen] = '\0';
             }
             length -= (sz - slen);
-        }
-        if (maxlen > 1) {
-            if (info->force_case == SDL_CASE_LOWER) {
-                SDL_strlwr(text);
-            } else if (info->force_case == SDL_CASE_UPPER) {
-                SDL_strupr(text);
-            }
         }
     }
     return length;
