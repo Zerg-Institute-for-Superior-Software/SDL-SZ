@@ -989,7 +989,7 @@ static void shift_while_dead_key_repeats(void)
 
 /* The requests that confine and warp the pointer, in surface coordinates */
 static SDL_Rect last_region, confine_region;
-static int confine_requests, warp_requests;
+static int confine_requests, lock_requests, warp_requests;
 static double warp_x, warp_y;
 static bool warp_pending;
 
@@ -1003,6 +1003,8 @@ static void watch_pointer_constraints(struct wl_resource *resource, const char *
     } else if (strcmp(request, "confine_pointer") == 0) {
         confine_region = last_region;
         ++confine_requests;
+    } else if (strcmp(request, "lock_pointer") == 0) {
+        ++lock_requests;
     } else if (strcmp(request, "set_cursor_position_hint") == 0) {
         warp_x = wl_fixed_to_double(args[0].f);
         warp_y = wl_fixed_to_double(args[1].f);
@@ -1047,6 +1049,7 @@ static void set_mouse_rect(SDL_Window *window, double x, double y, const SDL_Rec
 
     LockCompositor();
     confine_requests = 0;
+    lock_requests = 0;
     warp_requests = 0;
     SetRequestHook(watch_pointer_constraints);
     UnlockCompositor();
@@ -1169,6 +1172,30 @@ static void mouse_rect_in_fractional_window(void)
     stop_video();
 }
 
+/* A slider lets the pointer move along a line. */
+static void mouse_rect_with_one_row_or_column(void)
+{
+    static const SDL_Rect row = { 20, 30, 100, 1 };
+    static const SDL_Rect column = { 20, 30, 1, 100 };
+    static const SDL_Rect pixel = { 20, 30, 1, 1 };
+    SDL_Window *window = start_with_pointer_constraints();
+
+    set_mouse_rect(window, 20.0, 30.0, &row);
+    check_confine_region(20, 30, 100, 1);
+    CHECK_INT(lock_requests, 0);
+
+    set_mouse_rect(window, 20.0, 30.0, &column);
+    check_confine_region(20, 30, 1, 100);
+    CHECK_INT(lock_requests, 0);
+
+    /* There is nowhere to go here, so the pointer is locked to stop it from moving within the pixel. */
+    set_mouse_rect(window, 20.0, 30.0, &pixel);
+    CHECK_INT(confine_requests, 0);
+    CHECK_INT(lock_requests, 1);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -1187,6 +1214,7 @@ static const RegressionCase cases[] = {
     { "mouse_rect_in_emulated_mode", mouse_rect_in_emulated_mode },
     { "mouse_rect_in_high_dpi_window", mouse_rect_in_high_dpi_window },
     { "mouse_rect_in_fractional_window", mouse_rect_in_fractional_window },
+    { "mouse_rect_with_one_row_or_column", mouse_rect_with_one_row_or_column },
     { NULL, NULL }
 };
 
