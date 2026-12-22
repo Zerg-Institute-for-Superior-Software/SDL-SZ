@@ -93,6 +93,42 @@ static void open_fails(void)
     CHECK_INT(checked_memory.num_overflows, 0);
 }
 
+static void open_without_memory(void)
+{
+    static const SDL_AudioDeviceID devids[] = { SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_DEVICE_DEFAULT_RECORDING };
+    int i, j;
+
+    SetupServer();
+    InitAudio();
+
+    for (i = 0; i < SDL_arraysize(devids); i++) {
+        bool failed = true;
+
+        for (j = 0; failed; j++) {
+            SDL_AudioDeviceID devid;
+
+            FailAllocation(j);
+            devid = SDL_OpenAudioDevice(devids[i], NULL);
+            failed = RestoreAllocations();
+            if (devid) {
+                CHECK_INT(FakeJack_Process(), 1);
+                SDL_CloseAudioDevice(devid);
+            } else {
+                CHECK(failed);
+            }
+            CHECK_INT(fakejack.num_clients, 0);
+            CHECK_INT(fakejack.num_ports, 0);
+            CHECK_INT(fakejack.num_blocks, 0);
+        }
+        CHECK(j > 1);
+    }
+
+    SDL_Quit();
+    CHECK_INT(GetNumCheckedBlocks(), 0);
+    CHECK_INT(checked_memory.num_double_frees, 0);
+    CHECK_INT(checked_memory.num_overflows, 0);
+}
+
 /* The data for a channel is a ramp of its own, with values that don't get rounded. */
 static float GetSample(int channel, int frame)
 {
@@ -251,6 +287,7 @@ static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void 
 
 static const RegressionCase cases[] = {
     { "open_fails", open_fails },
+    { "open_without_memory", open_without_memory },
     { "buffer_size_changes", buffer_size_changes },
     { "buffer_size_changes_without_memory", buffer_size_changes_without_memory },
     { NULL, NULL }

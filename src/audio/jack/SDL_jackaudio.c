@@ -333,6 +333,10 @@ static bool JACK_OpenDevice(SDL_AudioDevice *device)
 
     // Filter out non-audio ports
     device->hidden->audio_ports = audio_ports = SDL_calloc(ports, sizeof(*audio_ports));
+    if (!audio_ports) {
+        return false;
+    }
+
     for (i = 0; i < ports; i++) {
         const jack_port_t *dport = JACK_jack_port_by_name(client, devports[i]);
         const char *type = JACK_jack_port_type(dport);

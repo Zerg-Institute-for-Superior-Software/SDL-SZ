@@ -8,6 +8,7 @@ add_sdl_regression_test(jack
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}"
     CASES
         open_fails
+        open_without_memory
         buffer_size_changes
         buffer_size_changes_without_memory
 )
