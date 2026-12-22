@@ -5423,6 +5423,9 @@ static void VULKAN_DestroyDevice(
 
     SDL_DestroyProperties(renderer->props);
 
+#ifdef HAVE_GPU_OPENXR
+    SDL_free(renderer->xr);
+#endif
     SDL_free(renderer);
     SDL_free(device);
     SDL_Vulkan_UnloadLibrary();
@@ -15268,7 +15271,6 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         if (xr) {
             renderer->xr->xrDestroyInstance(*xrInstance);
             SDL_OpenXR_UnloadLibrary();
-            SDL_free(renderer->xr);
         }
 #endif // HAVE_GPU_OPENXR
         VULKAN_DestroyDevice(result);

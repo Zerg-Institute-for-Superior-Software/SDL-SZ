@@ -227,9 +227,47 @@ static void xr_swapchain_formats(void)
     SDL_Quit();
 }
 
+/* Returns the number of blocks that are left after a device was created and destroyed */
+static int CreateAndDestroyDevice(bool xr, bool should_work)
+{
+    SDL_GPUDevice *device;
+
+    StartTracking();
+    device = xr ? CreateXRDevice() : SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    CHECK((device != NULL) == should_work);
+    SDL_DestroyGPUDevice(device);
+    return StopTracking();
+}
+
+static void xr_device_memory(void)
+{
+    int expected;
+
+    FakeVulkan_Init();
+
+    /* Some memory stays for the next device, and an environment variable is replaced every time */
+    CreateAndDestroyDevice(false, true);
+    expected = CreateAndDestroyDevice(false, true);
+    CHECK_INT(CreateAndDestroyDevice(true, true), expected);
+
+    fake.failing_function = "vkCreateBuffer"; /* the last step of creating a device */
+    CreateAndDestroyDevice(false, false);
+    expected = CreateAndDestroyDevice(false, false);
+    CHECK_INT(CreateAndDestroyDevice(true, false), expected);
+
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 #else
 
 static void xr_swapchain_formats(void)
+{
+    SKIP("SDL was built without OpenXR");
+}
+
+static void xr_device_memory(void)
 {
     SKIP("SDL was built without OpenXR");
 }
@@ -239,6 +277,7 @@ static void xr_swapchain_formats(void)
 static const RegressionCase cases[] = {
     { "failed_wait_for_fences", failed_wait_for_fences },
     { "xr_swapchain_formats", xr_swapchain_formats },
+    { "xr_device_memory", xr_device_memory },
     { NULL, NULL }
 };
 
