@@ -416,6 +416,23 @@ static void large_float(void)
     CHECK_FLOAT("2^100", number, 1267650600228229401496703205376.0);
 }
 
+static void double_size(void)
+{
+    double number = -7.0;
+    float small_numbers[2] = { -7.0f, 99.0f };
+    int integer = -1;
+
+    CHECK_INT(scan("2.75", "%lf", &number), 1);
+    CHECK_FLOAT("2.75", number, 2.75);
+    CHECK_INT(scan("-0.125,4", "%lf,%d", &number, &integer), 2);
+    CHECK_FLOAT("-0.125", number, -0.125);
+    CHECK_INT(integer, 4);
+
+    CHECK_INT(scan("2.75", "%f", &small_numbers[0]), 1);
+    CHECK_FLOAT("2.75", small_numbers[0], 2.75);
+    CHECK_FLOAT("the next float", small_numbers[1], 99.0);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -424,6 +441,7 @@ static const RegressionCase cases[] = {
     { "digits_beyond_base", digits_beyond_base },
     { "leading_decimal_point", leading_decimal_point },
     { "large_float", large_float },
+    { "double_size", double_size },
     { NULL, NULL }
 };
 

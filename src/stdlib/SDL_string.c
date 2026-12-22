@@ -1822,8 +1822,13 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     advance = SDL_ScanFloat(text, &value);
                     text += advance;
                     if (advance && !suppress) {
-                        float *valuep = va_arg(ap, float *);
-                        *valuep = (float)value;
+                        if (inttype == DO_LONG) {
+                            double *valuep = va_arg(ap, double *);
+                            *valuep = value;
+                        } else {
+                            float *valuep = va_arg(ap, float *);
+                            *valuep = (float)value;
+                        }
                         ++result;
                     }
                 }
