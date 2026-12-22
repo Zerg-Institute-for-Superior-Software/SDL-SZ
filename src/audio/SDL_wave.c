@@ -943,10 +943,7 @@ static bool IMA_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
         step = (Sint16)state->block.data[o + 2];
         cstate[c] = (Sint8)(step > 0x80 ? step - 0x100 : step);
 
-        // Reserved byte in block header, should be 0.
-        if (state->block.data[o + 3] != 0) {
-            /* Uh oh, corrupt data?  Buggy code? */;
-        }
+        // The last byte is reserved and should be 0. It can be missing in a truncated file.
     }
 
     state->block.pos += state->blockheadersize;
@@ -973,7 +970,7 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
 
     size_t blockpos = state->block.pos;
     size_t blocksize = state->block.size;
-    size_t blockleft = blocksize - blockpos;
+    size_t blockleft = blocksize > blockpos ? blocksize - blockpos : 0;
 
     size_t outpos = state->output.pos;
 
@@ -1093,7 +1090,7 @@ static bool IMA_ADPCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_le
 
     // Decode block by block. A truncated block will stop the decoding.
     bytesleft = state.input.size - state.input.pos;
-    while (state.framesleft > 0 && bytesleft >= state.blockheadersize) {
+    while (state.framesleft > 0 && bytesleft >= state.blockheadersize - 1) {
         state.block.data = state.input.data + state.input.pos;
         state.block.size = bytesleft < state.blocksize ? bytesleft : state.blocksize;
         state.block.pos = 0;

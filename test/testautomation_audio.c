@@ -2083,7 +2083,7 @@ static int SDLCALL audio_closedDeviceFormat(void *arg)
 #define AUDIO_GUARD_SIZE 16
 
 /* Memory functions that clear the blocks that this thread frees, as if they were used for something else right away,
-   and that notice when something is written behind a block */
+   that fill new blocks, and that notice when something is written behind a block */
 static struct
 {
     SDL_malloc_func malloc_func;
@@ -2132,6 +2132,9 @@ static void audio_trackBlock(void *old_mem, void *mem, size_t size)
 static void *SDLCALL audio_trackingMalloc(size_t size)
 {
     void *mem = audio_memory.malloc_func(size + AUDIO_GUARD_SIZE);
+    if (mem) {
+        SDL_memset(mem, 0xCD, size);
+    }
     audio_trackBlock(NULL, mem, size);
     return mem;
 }
@@ -3337,6 +3340,40 @@ static int SDLCALL audio_loadTruncatedWave(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a truncated IMA ADPCM file can end in the header of a block
+ *
+ * \sa SDL_LoadWAV_IO
+ * \sa SDL_HINT_WAVE_TRUNCATION
+ */
+static int SDLCALL audio_loadIMAADPCMDropFrameInHeader(void *arg)
+{
+    const Uint16 block_frames = 9;
+    int channels, missing;
+
+    SDL_SetHint(SDL_HINT_WAVE_TRUNCATION, "dropframe");
+    for (channels = 1; channels <= 3; ++channels) {
+        for (missing = 0; missing <= 2; ++missing) {
+            /* Only the last byte of the header is reserved, so the first sample frame is complete without it. */
+            const int frames = block_frames + (missing <= 1 ? 1 : 0);
+            const int block_align = 2 * channels * 4;
+            Uint8 data[2 * 2 * 3 * 4];
+            Sint16 expected[(9 + 1) * 3];
+            audio_Wave wave;
+            char what[128];
+
+            audio_initIMAADPCM(&wave, channels, 1, &block_frames, data, 2 * block_align);
+            audio_decodeIMAADPCM(&wave, frames, expected);
+            wave.data_len = block_align + channels * 4 - missing;
+            SDL_snprintf(what, sizeof(what), "A file with %d channels and %d missing bytes in the last header", channels, missing);
+            audio_checkWave16(&wave, expected, frames, what);
+        }
+    }
+    SDL_ResetHint(SDL_HINT_WAVE_TRUNCATION);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3502,6 +3539,10 @@ static const SDLTest_TestCaseReference audioTestLoadTruncatedWave = {
     audio_loadTruncatedWave, "audio_loadTruncatedWave", "Load a truncated WAVE file with all truncation hints.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadIMAADPCMDropFrameInHeader = {
+    audio_loadIMAADPCMDropFrameInHeader, "audio_loadIMAADPCMDropFrameInHeader", "Load IMA ADPCM files that end in the header of a block.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3525,6 +3566,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadIMAADPCMDropFrame,
     &audioTestLoadPCMSmallBlockAlign,
     &audioTestLoadTruncatedWave,
+    &audioTestLoadIMAADPCMDropFrameInHeader,
     NULL
 };
 
