@@ -237,6 +237,9 @@ struct SDL_AudioStream
     bool simplified;  // true if created via SDL_OpenAudioDeviceStream
 
     SDL_LogicalAudioDevice *bound_device;
+    int device_channels;  // the number of channels in device_chmap, zero if that wasn't set since the stream was bound.
+    int *device_chmap;  // the channel map that SDL chose for the device's end of the stream. If the current one is different, it's from the app.
+    int device_chmap_storage[SDL_MAX_CHANNELMAP_CHANNELS];
     SDL_AudioStream *next_binding;
     SDL_AudioStream *prev_binding;
 

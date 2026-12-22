@@ -5,6 +5,7 @@ add_sdl_regression_test(audio_thread
         playback_change_in_callback
         playback_postmix_change_in_callback
         playback_channel_map
+        playback_channel_map_new_hardware
         device_channel_count
         format_change_while_opening
         recording_gain

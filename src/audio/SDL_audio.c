@@ -257,6 +257,31 @@ static bool AudioDeviceCanUseSimpleCopy(SDL_AudioDevice *device)
     );
 }
 
+// set the device's channel map on the device's end of a bound stream, unless the app has set its own there.
+// should hold device->lock and stream->lock before calling, and the format of the stream should be up to date.
+static void UpdateAudioStreamDeviceChannelMap(SDL_AudioDevice *device, SDL_AudioStream *stream)
+{
+    const int channels = device->spec.channels;
+    const SDL_AudioSpec *streamspec = device->recording ? &stream->src_spec : &stream->dst_spec;
+    int **streamchmap = device->recording ? &stream->src_chmap : &stream->dst_chmap;
+
+    if (stream->device_channels != channels) {
+        SDL_free(*streamchmap);  // this has the wrong size, or it's from before the stream was bound.
+        *streamchmap = NULL;
+    } else if (!SDL_AudioChannelMapsEqual(channels, *streamchmap, stream->device_chmap)) {
+        return;
+    }
+
+    SetAudioStreamChannelMap(stream, streamspec, streamchmap, device->chmap, channels, -1);  // this should be fast for normal cases, though!
+
+    stream->device_channels = channels;
+    stream->device_chmap = NULL;
+    if (*streamchmap) {
+        stream->device_chmap = stream->device_chmap_storage;
+        SDL_memcpy(stream->device_chmap, *streamchmap, sizeof (*stream->device_chmap) * channels);
+    }
+}
+
 // should hold device->lock before calling.
 static void UpdateAudioStreamFormatsPhysical(SDL_AudioDevice *device)
 {
@@ -290,10 +315,9 @@ static void UpdateAudioStreamFormatsPhysical(SDL_AudioDevice *device)
             // set the proper end of the stream to the device's format.
             // SDL_SetAudioStreamFormat does a ton of validation just to memcpy an audiospec.
             SDL_AudioSpec *streamspec = recording ? &stream->src_spec : &stream->dst_spec;
-            int **streamchmap = recording ? &stream->src_chmap : &stream->dst_chmap;
             SDL_LockMutex(stream->lock);
             SDL_copyp(streamspec, &spec);
-            SetAudioStreamChannelMap(stream, streamspec, streamchmap, device->chmap, device->spec.channels, -1);  // this should be fast for normal cases, though!
+            UpdateAudioStreamDeviceChannelMap(device, stream);
             SDL_UnlockMutex(stream->lock);
         }
     }
@@ -2281,6 +2305,7 @@ bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *stre
                 }
 
                 stream->bound_device = logdev;
+                stream->device_channels = 0;
                 stream->prev_binding = NULL;
                 stream->next_binding = logdev->bound_streams;
                 if (logdev->bound_streams) {

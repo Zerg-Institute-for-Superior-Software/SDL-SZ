@@ -443,6 +443,52 @@ static void playback_channel_map(void)
     hardware_map = NULL;
 }
 
+/* When the hardware changes its channel layout, streams must follow it, but keep a channel map that the app has set */
+static void playback_channel_map_new_hardware(void)
+{
+    static const int swapped[] = { 1, 0 };
+    static const int right_only[] = { 1, 1 };
+    const SDL_AudioSpec s16 = { SDL_AUDIO_S16, 2, 48000 };
+    const SDL_AudioSpec f32 = { SDL_AUDIO_F32, 2, 48000 };
+    int with_map;
+
+    for (with_map = 0; with_map < 2; with_map++) {
+        const int left = with_map ? 3000 : 1000;
+        const int right = 3000;
+
+        printf("%s\n", with_map ? "map { 1, 1 }" : "no map");
+        StartAudio();
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s16);
+        REQUIRE(playback_id);
+        CreateSound(&music);
+        REQUIRE(SDL_BindAudioStream(playback_id, music.stream));
+        if (with_map) {
+            CHECK(SDL_SetAudioStreamOutputChannelMap(music.stream, right_only, 2));
+        }
+        SDL_PlaybackAudioThreadIterate(playback_devices[0]);
+        CheckPlayback(playback_devices[0], left, right);
+
+        /* a better format is needed, and with that the hardware uses another layout */
+        hardware_map = swapped;
+        second_id = SDL_OpenAudioDevice(playback_devices[0]->instance_id, &f32);
+        REQUIRE(second_id);
+        CHECK_INT(playback_devices[0]->spec.format, SDL_AUDIO_F32);
+        SDL_PlaybackAudioThreadIterate(playback_devices[0]);
+        CheckPlayback(playback_devices[0], right, left);
+
+        /* move to a new default device, which has the normal layout */
+        hardware_map = NULL;
+        SDL_DefaultAudioDeviceChanged(playback_devices[1]);
+        SDL_PlaybackAudioThreadIterate(playback_devices[1]);
+        CheckPlayback(playback_devices[1], left, right);
+
+        SDL_CloseAudioDevice(second_id);
+        SDL_CloseAudioDevice(playback_id);
+        SDL_DestroyAudioStream(music.stream);
+        SDL_Quit();
+    }
+}
+
 /* SDL converts between at most 8 channels, but there is hardware with more */
 static void device_channel_count(void)
 {
@@ -740,6 +786,7 @@ static const RegressionCase cases[] = {
     { "playback_change_in_callback", playback_change_in_callback },
     { "playback_postmix_change_in_callback", playback_postmix_change_in_callback },
     { "playback_channel_map", playback_channel_map },
+    { "playback_channel_map_new_hardware", playback_channel_map_new_hardware },
     { "device_channel_count", device_channel_count },
     { "format_change_while_opening", format_change_while_opening },
     { "recording_gain", recording_gain },

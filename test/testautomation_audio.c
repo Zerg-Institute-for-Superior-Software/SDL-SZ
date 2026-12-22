@@ -1894,6 +1894,141 @@ static int SDLCALL audio_recordingChannelMapSwap(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Checks the channel map at the device's end of a stream. `expected` is NULL for the default.
+ */
+static void audio_checkDeviceChannelMap(SDL_AudioStream *stream, bool recording, const int *expected, int channels, const char *when)
+{
+    int count = 0;
+    int *map = recording ? SDL_GetAudioStreamInputChannelMap(stream, &count) : SDL_GetAudioStreamOutputChannelMap(stream, &count);
+
+    SDLTest_AssertCheck(count == channels, "The stream should have %d channels %s, got %d", channels, when, count);
+    SDLTest_AssertCheck((map != NULL) == (expected != NULL), "The stream should %s a channel map %s", expected ? "have" : "not have", when);
+    if (map && expected && count == channels) {
+        const bool equal = (SDL_memcmp(map, expected, channels * sizeof(*map)) == 0);
+        SDLTest_AssertCheck(equal, "The channel map should be the same %s", when);
+    }
+    SDL_free(map);
+}
+
+static bool audio_setDeviceChannelMap(SDL_AudioStream *stream, bool recording, const int *map, int channels)
+{
+    return recording ? SDL_SetAudioStreamInputChannelMap(stream, map, channels) : SDL_SetAudioStreamOutputChannelMap(stream, map, channels);
+}
+
+/**
+ * Check that a stream keeps its channel map while other things change on the device that it is bound to
+ *
+ * \sa SDL_SetAudioStreamInputChannelMap
+ * \sa SDL_SetAudioStreamOutputChannelMap
+ */
+static int SDLCALL audio_boundStreamChannelMap(void *arg)
+{
+    static const SDL_AudioDeviceID devices[] = { SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_DEVICE_DEFAULT_RECORDING };
+    const SDL_AudioSpec stereo = { SDL_AUDIO_S16, 2, 22050 };
+    int i, pass;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        const bool recording = (devices[i] == SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
+
+        for (pass = 0; pass < 2; ++pass) {
+            SDL_AudioDeviceID device, other_device;
+            SDL_AudioStream *stream, *other_stream;
+            const int *expected;
+            SDL_AudioSpec spec;
+            SDL_AtomicInt calls;
+            int reversed[8];
+            int channels;
+            int ch;
+            bool result;
+
+            SDL_SetAtomicInt(&calls, 0);
+            device = SDL_OpenAudioDevice(devices[i], &stereo);
+            SDLTest_AssertCheck(device != 0, "SDL_OpenAudioDevice() should succeed: %s", device ? "ok" : SDL_GetError());
+
+            /* the test program may have the playback device open already, so take the format that it has */
+            SDL_zero(spec);
+            result = SDL_GetAudioDeviceFormat(device, &spec, NULL);
+            SDLTest_AssertCheck(result == true, "SDL_GetAudioDeviceFormat() should succeed");
+            channels = spec.channels;
+            SDLTest_AssertCheck(channels >= 2 && channels <= 8, "The device should have 2 to 8 channels, got %d", channels);
+            if (channels < 2 || channels > 8) {
+                SDL_CloseAudioDevice(device);
+                return TEST_ABORTED;
+            }
+            for (ch = 0; ch < channels; ++ch) {
+                reversed[ch] = channels - 1 - ch;
+            }
+            expected = (pass == 0) ? reversed : NULL;
+            SDLTest_Log("%s device with %d channels, %s", recording ? "Recording" : "Playback", channels, expected ? "reversed" : "no channel map");
+
+            stream = SDL_CreateAudioStream(&stereo, &stereo);
+            other_stream = SDL_CreateAudioStream(&stereo, &stereo);
+            result = SDL_BindAudioStream(device, stream);
+            SDLTest_AssertCheck(result == true, "SDL_BindAudioStream() should succeed");
+            result = audio_setDeviceChannelMap(stream, recording, reversed, channels);
+            SDLTest_AssertCheck(result == true, "Setting the channel map of a bound stream should succeed");
+            if (!expected) {
+                result = audio_setDeviceChannelMap(stream, recording, NULL, channels);
+                SDLTest_AssertCheck(result == true, "Removing the channel map of a bound stream should succeed");
+            }
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after setting it");
+
+            result = SDL_SetAudioDeviceGain(device, 0.5f);
+            SDLTest_AssertCheck(result == true, "SDL_SetAudioDeviceGain() should succeed");
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after changing the gain of the device");
+
+            result = SDL_SetAudioPostmixCallback(device, audio_countingPostmix, &calls);
+            SDLTest_AssertCheck(result == true, "SDL_SetAudioPostmixCallback() should succeed");
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after setting a postmix callback");
+
+            result = SDL_BindAudioStream(device, other_stream);
+            SDLTest_AssertCheck(result == true, "SDL_BindAudioStream() should succeed");
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after binding another stream");
+            audio_checkDeviceChannelMap(other_stream, recording, NULL, channels, "when only the other one may have it");
+            result = audio_setDeviceChannelMap(other_stream, recording, reversed, channels);
+            SDLTest_AssertCheck(result == true, "Setting the channel map of a bound stream should succeed");
+            SDL_UnbindAudioStream(other_stream);
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after unbinding the other stream");
+            result = SDL_BindAudioStream(device, other_stream);
+            SDLTest_AssertCheck(result == true, "SDL_BindAudioStream() should succeed");
+            audio_checkDeviceChannelMap(other_stream, recording, NULL, channels, "after it was bound again");
+            SDL_UnbindAudioStream(other_stream);
+
+            other_device = SDL_OpenAudioDevice(devices[i], &spec);
+            SDLTest_AssertCheck(other_device != 0, "SDL_OpenAudioDevice() should succeed: %s", other_device ? "ok" : SDL_GetError());
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after opening the device again");
+            SDL_CloseAudioDevice(other_device);
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after closing the second one");
+
+            spec.freq += 1000;
+            other_device = SDL_OpenAudioDevice(devices[i], &spec);
+            SDLTest_AssertCheck(other_device != 0, "SDL_OpenAudioDevice() should succeed: %s", other_device ? "ok" : SDL_GetError());
+            audio_checkDeviceChannelMap(stream, recording, expected, channels, "after opening the device with a higher sample rate");
+            SDL_CloseAudioDevice(other_device);
+
+            if (channels < 8) {
+                /* the map doesn't fit anymore */
+                ++spec.channels;
+                other_device = SDL_OpenAudioDevice(devices[i], &spec);
+                SDLTest_AssertCheck(other_device != 0, "SDL_OpenAudioDevice() should succeed: %s", other_device ? "ok" : SDL_GetError());
+                audio_checkDeviceChannelMap(stream, recording, NULL, channels + 1, "after opening the device with more channels");
+                SDL_CloseAudioDevice(other_device);
+            }
+
+            SDL_CloseAudioDevice(device);
+            SDL_DestroyAudioStream(stream);
+            SDL_DestroyAudioStream(other_stream);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2003,6 +2138,10 @@ static const SDLTest_TestCaseReference audioTestRecordingChannelMapSwap = {
     audio_recordingChannelMapSwap, "audio_recordingChannelMapSwap", "Record with an input channel map that swaps channels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestBoundStreamChannelMap = {
+    audio_boundStreamChannelMap, "audio_boundStreamChannelMap", "Change devices that have a stream with a channel map.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2013,6 +2152,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
+    &audioTestBoundStreamChannelMap,
     NULL
 };
 
