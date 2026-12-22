@@ -14,8 +14,40 @@
 #ifndef fake_3ds_h_
 #define fake_3ds_h_
 
+#include <SDL3/SDL.h>
+
 #include <stdio.h>
 #include <stdlib.h>
+
+typedef Sint16 s16;
+typedef Sint32 Result;
+
+#define R_FAILED(result) ((result) < 0)
+
+/* The user's input */
+
+typedef struct
+{
+    s16 x, y, z;
+} accelVector;
+
+typedef struct
+{
+    s16 x, z, y;
+} angularRate;
+
+extern accelVector fake_acceleration;
+extern angularRate fake_rotation;
+
+static inline Result hidInit(void) { return 0; }
+static inline void hidExit(void) {}
+static inline Result HIDUSER_EnableAccelerometer(void) { return 0; }
+static inline Result HIDUSER_DisableAccelerometer(void) { return 0; }
+static inline Result HIDUSER_EnableGyroscope(void) { return 0; }
+static inline Result HIDUSER_DisableGyroscope(void) { return 0; }
+
+#define hidAccelRead(vector) (*(vector) = fake_acceleration)
+#define hidGyroRead(rate)    (*(rate) = fake_rotation)
 
 /* Locks. There is only one real thread, so waiting for a lock would never end. */
 

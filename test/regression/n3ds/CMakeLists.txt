@@ -21,3 +21,14 @@ add_n3ds_regression_test(mutex
     CASES
         try_lock
 )
+
+if(SDL_SENSOR)
+    add_n3ds_regression_test(sensor
+        SOURCES regress_n3ds_sensor.c
+        DEFINITIONS
+            SDL_SENSOR_N3DS=1
+            SDL_N3DS_SensorDriver=SDL_DUMMY_SensorDriver
+        CASES
+            data
+    )
+endif()
