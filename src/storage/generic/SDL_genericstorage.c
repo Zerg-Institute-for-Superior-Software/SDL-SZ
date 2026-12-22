@@ -148,7 +148,9 @@ static bool GENERIC_WriteStorageFile(void *userdata, const char *path, const voi
             } else {
                 SDL_SetError("Resulting file length did not exactly match the source length");
             }
-            SDL_CloseIO(stream);
+            if (!SDL_CloseIO(stream)) {
+                result = false;  // this writes the data that is still buffered, so it can fail, too.
+            }
         }
         SDL_free(fullpath);
     }
