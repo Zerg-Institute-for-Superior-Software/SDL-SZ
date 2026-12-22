@@ -1110,6 +1110,130 @@ static void default_change_during_callback(void)
     }
 }
 
+static SDL_Semaphore *post_open_started;
+static SDL_Semaphore *post_open_continues;
+
+static void WaitInPostOpen(void)
+{
+    SDL_SignalSemaphore(post_open_started);
+    SDL_WaitSemaphore(post_open_continues);
+}
+
+static void SDLCALL PauseDefaultInCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    REQUIRE(IsDeviceFree(speakers));  /* or the next line would wait forever */
+    CHECK(SDL_PauseAudioDevice(playback_id));
+    ++*(int *)userdata;
+}
+
+/* The default device changes, and the new one has to be opened, or opened again with a better format. While it starts, its callbacks
+   can run already, and can use the old device. Other threads can use both. */
+static void default_change_opens_device(void)
+{
+    const SDL_AudioSpec low = { SDL_AUDIO_S16, 1, 22050 };
+    const SDL_AudioSpec high = { SDL_AUDIO_F32, 2, 48000 };
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        const bool has_other_user = (i < 2);
+        const bool close_old = (i == 1 || i == 3);
+        SDL_AudioStream *music;
+        int num_callbacks = 0;
+
+        printf("test #%d\n", i);
+        StartAudio();
+        post_open_started = SDL_CreateSemaphore(0);
+        post_open_continues = SDL_CreateSemaphore(0);
+        helper_waits = SDL_CreateSemaphore(0);
+        REQUIRE(post_open_started && post_open_continues && helper_waits);
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &high);
+        music = SDL_CreateAudioStream(&high, &high);
+        REQUIRE(playback_id && music && SDL_BindAudioStream(playback_id, music));
+        if (has_other_user) {
+            headphones_id = SDL_OpenAudioDevice(headphones->instance_id, &low);
+            effect = CreateStream();
+            REQUIRE(headphones_id && SDL_BindAudioStream(headphones_id, effect));
+            REQUIRE(SDL_SetAudioStreamGetCallback(effect, PauseDefaultInCallback, &num_callbacks));
+        }
+
+        hardware.on_next_post_open = WaitInPostOpen;
+        StartHelper(&second_helper, ChangeDefaultToHeadphones);
+        REQUIRE(SDL_WaitSemaphoreTimeout(post_open_started, TIMEOUT_MS));
+        REQUIRE(IsDeviceFree(speakers));
+
+        if (close_old) {
+            SDL_CloseAudioDevice(playback_id);  /* then there is nothing to move anymore */
+            SDL_SignalSemaphore(post_open_continues);
+        } else if (has_other_user) {
+            SDL_PlaybackAudioThreadIterate(headphones);
+            CHECK_INT(num_callbacks, 1);
+            SDL_SignalSemaphore(post_open_continues);
+        } else {
+            /* the thread has to wait for the old device, and somebody else opens and closes the new one before it goes on */
+            SDL_AudioDeviceID id;
+            SDL_LockMutex(speakers->lock);
+            while (SDL_TryWaitSemaphore(helper_waits)) {
+                /* these signals are from before */
+            }
+            watched_mutex = speakers->lock;
+            SDL_SignalSemaphore(post_open_continues);
+            REQUIRE(SDL_WaitSemaphoreTimeout(helper_waits, TIMEOUT_MS));
+            id = SDL_OpenAudioDevice(headphones->instance_id, NULL);
+            REQUIRE(id != 0);
+            SDL_CloseAudioDevice(id);
+            CHECK(headphones->hidden == NULL);
+            SDL_UnlockMutex(speakers->lock);
+        }
+        FinishWaitingHelper(&second_helper);
+
+        CHECK(speakers->hidden == NULL);
+        CHECK_INT(SDL_GetAudioStreamDevice(music), close_old ? 0 : playback_id);
+        if (!close_old) {
+            SDL_AudioSpec spec;
+            CheckHardware(playback_id, headphones);
+            CHECK(SDL_GetAudioDeviceFormat(playback_id, &spec, NULL));
+            CHECK_INT(spec.format, SDL_AUDIO_F32);
+            CHECK_INT(spec.freq, 48000);
+            CHECK(SDL_AudioDevicePaused(playback_id) == has_other_user);  /* by the callback */
+            SDL_CloseAudioDevice(playback_id);
+        }
+        if (has_other_user) {
+            CheckHardware(headphones_id, headphones);
+            SDL_CloseAudioDevice(headphones_id);
+            DestroyEffect();
+        }
+        CHECK(headphones->hidden == NULL);
+        CHECK_INT(hardware.num_open, 0);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(headphones));
+        CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), 1);
+        CHECK_INT(SDL_GetAtomicInt(&headphones->refcount), 2);  /* it exists, and is the default */
+
+        SDL_DestroyAudioStream(music);
+        SDL_Quit();
+        SDL_DestroySemaphore(post_open_started);
+        SDL_DestroySemaphore(post_open_continues);
+    }
+
+    /* If the new device is lost already, it can't be opened. The app's device still moves there, and waits for the next change. */
+    hardware.num_destroyed = 0;
+    StartAudio();
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    REQUIRE(playback_id);
+    RefPhysicalAudioDevice(headphones);
+    SDL_AudioDeviceDisconnected(headphones);
+    StartHelper(&second_helper, ChangeDefaultToHeadphones);
+    FinishHelper(&second_helper);
+    UnrefPhysicalAudioDevice(headphones);
+    CHECK_INT(hardware.num_destroyed, 0);
+    CHECK_INT(hardware.num_open, 0);
+    CHECK(SDL_strcmp(SDL_GetAudioDeviceName(playback_id), "Headphones") == 0);
+    SDL_DefaultAudioDeviceChanged(speakers);
+    CheckHardware(playback_id, speakers);
+    CHECK_INT(hardware.num_destroyed, 1);
+    SDL_Quit();
+}
+
 static Helper open_helper;
 static SDL_Semaphore *open_helper_wakeup;
 static SDL_AudioDeviceID id_to_open;
@@ -1792,6 +1916,7 @@ static const RegressionCase cases[] = {
     { "leave_device_during_reopen", leave_device_during_reopen },
     { "default_change_during_post_open", default_change_during_post_open },
     { "default_change_during_callback", default_change_during_callback },
+    { "default_change_opens_device", default_change_opens_device },
     { "default_change_before_open", default_change_before_open },
     { "unplug_during_post_open", unplug_during_post_open },
     { "use_in_callback_during_post_open", use_in_callback_during_post_open },

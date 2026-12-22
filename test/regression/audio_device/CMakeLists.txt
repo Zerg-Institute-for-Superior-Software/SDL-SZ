@@ -17,6 +17,7 @@ add_sdl_regression_test(audio_device
         leave_device_during_reopen
         default_change_during_post_open
         default_change_during_callback
+        default_change_opens_device
         default_change_before_open
         unplug_during_post_open
         use_in_callback_during_post_open

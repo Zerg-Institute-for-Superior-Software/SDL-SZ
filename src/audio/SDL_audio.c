@@ -2811,11 +2811,17 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
             }
         }
 
-        if (needs_migration) {
+        bool ready = !needs_migration;
+        while (!ready) {
             // New default physical device not been opened yet? Open at the OS level...
-            if (!OpenPhysicalAudioDevice(new_default_device, &spec)) {
-                needs_migration = false;  // uhoh, just leave everything on the old default, nothing to be done.
-            }
+            // This has to release the new device and lock it again. An audio callback might have it then, and want the old one, so we can't hold that.
+            SDL_UnlockMutex(current_default_device->lock);
+            needs_migration = OpenPhysicalAudioDevice(new_default_device, &spec);  // if this fails, uhoh, just leave everything on the old default, nothing to be done.
+            SDL_UnlockMutex(new_default_device->lock);
+            LockPhysicalAudioDevicePair(new_default_device, current_default_device);
+
+            // do it again if another thread has used the new device in the meantime, and closed it.
+            ready = !needs_migration || new_default_device->currently_opened || SDL_GetAtomicInt(&new_default_device->zombie);
         }
 
         if (needs_migration) {
@@ -2873,6 +2879,7 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
             UpdateAudioStreamFormatsPhysical(new_default_device);
 
             CloseUnusedPhysicalAudioDevice(current_default_device);  // nothing left on the current physical device? Close it.
+            CloseUnusedPhysicalAudioDevice(new_default_device);  // the logical devices might have been closed while we opened this.
         }
 
         ReleaseAudioDevice(current_default_device);
