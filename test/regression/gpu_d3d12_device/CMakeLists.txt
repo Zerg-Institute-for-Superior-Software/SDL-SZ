@@ -20,4 +20,5 @@ add_sdl_regression_test(gpu_d3d12_device
         vertex_buffer_descriptions_in_any_order
         destroy_device_with_window_claimed_twice
         failed_texture_creation
+        serialized_root_signature_released
 )

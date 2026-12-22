@@ -2890,6 +2890,7 @@ static D3D12GraphicsRootSignature *D3D12_INTERNAL_CreateGraphicsRootSignature(
         ID3D10Blob_GetBufferSize(serializedRootSignature),
         D3D_GUID(D3D_IID_ID3D12RootSignature),
         (void **)&rootSignature);
+    ID3D10Blob_Release(serializedRootSignature);
 
     if (FAILED(res)) {
         if (errorBlob) {
@@ -3122,6 +3123,7 @@ static D3D12ComputeRootSignature *D3D12_INTERNAL_CreateComputeRootSignature(
         ID3D10Blob_GetBufferSize(serializedRootSignature),
         D3D_GUID(D3D_IID_ID3D12RootSignature),
         (void **)&rootSignature);
+    ID3D10Blob_Release(serializedRootSignature);
 
     if (FAILED(res)) {
         if (errorBlob) {

@@ -41,6 +41,20 @@ static HRESULT CreateCommittedResource(ID3D12Device *device, const D3D12_HEAP_PR
     return ID3D12Device_CreateCommittedResource(device, properties, flags, desc, state, clear_value, riid, resource);
 }
 
+/* Returned instead of creating root signatures if this is a failure */
+static HRESULT root_signature_creation_error = S_OK;
+
+static HRESULT CreateRootSignature(ID3D12Device *device, UINT node_mask, const void *data, SIZE_T size, REFIID riid, void **signature)
+{
+    if (FAILED(root_signature_creation_error)) {
+        return root_signature_creation_error;
+    }
+    return ID3D12Device_CreateRootSignature(device, node_mask, data, size, riid, signature);
+}
+
+#undef ID3D12Device_CreateRootSignature
+#define ID3D12Device_CreateRootSignature(device, node_mask, data, size, riid, signature) \
+    CreateRootSignature(device, node_mask, data, size, riid, signature)
 #undef ID3D12Device_CreateCommittedResource
 #define ID3D12Device_CreateCommittedResource(device, properties, flags, desc, state, clear_value, riid, resource) \
     CreateCommittedResource(device, properties, flags, desc, state, clear_value, riid, resource)
@@ -848,7 +862,7 @@ static void render_to_3d_texture_with_mips(void)
     DestroyDevice(device);
 }
 
-static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const char *source, ShaderResources resources)
+static SDL_GPUComputePipeline *TryCreateComputePipeline(SDL_GPUDevice *device, const char *source, ShaderResources resources)
 {
     ID3DBlob *code = CompileShader(source, "cs_5_1");
     SDL_GPUComputePipelineCreateInfo info;
@@ -870,6 +884,13 @@ static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, cons
     info.threadcount_z = 1;
     pipeline = SDL_CreateGPUComputePipeline(device, &info);
     ID3D10Blob_Release(code);
+    return pipeline;
+}
+
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const char *source, ShaderResources resources)
+{
+    SDL_GPUComputePipeline *pipeline = TryCreateComputePipeline(device, source, resources);
+
     REQUIRE(pipeline != NULL);
     return pipeline;
 }
@@ -1775,6 +1796,67 @@ static void failed_texture_creation(void)
     DestroyDevice(device);
 }
 
+/* The serialized root signature of the last pipeline. The test has its own reference to it. */
+static ID3DBlob *serialized_signature;
+static PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_root_signature;
+
+static HRESULT WINAPI SerializeRootSignature(const D3D12_ROOT_SIGNATURE_DESC *desc, D3D_ROOT_SIGNATURE_VERSION version, ID3DBlob **blob, ID3DBlob **error_blob)
+{
+    HRESULT result = serialize_root_signature(desc, version, blob, error_blob);
+
+    REQUIRE(SUCCEEDED(result));
+    serialized_signature = *blob;
+    ID3D10Blob_AddRef(serialized_signature);
+    return result;
+}
+
+static void CheckSerializedSignature(void)
+{
+    REQUIRE(serialized_signature != NULL);
+    CHECK_INT(ID3D10Blob_Release(serialized_signature), 0);
+    serialized_signature = NULL;
+}
+
+/* The root signature is serialized to create it, which is only needed until D3D12 has read it. */
+static void serialized_root_signature_released(void)
+{
+    static const char fragment_source[] =
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return 1.0;\n"
+        "}\n";
+    static const char compute_source[] =
+        "[numthreads(1, 1, 1)]\n"
+        "void main()\n"
+        "{\n"
+        "}\n";
+    const ShaderResources no_resources = { 0, 0, 0, 0, 0, 0 };
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_GPUGraphicsPipeline *graphics_pipeline;
+    SDL_GPUComputePipeline *compute_pipeline;
+
+    serialize_root_signature = renderer->pD3D12SerializeRootSignature;
+    renderer->pD3D12SerializeRootSignature = SerializeRootSignature;
+
+    graphics_pipeline = CreatePipeline(device, fullscreen_vertex_source, no_resources, fragment_source, no_resources);
+    CHECK(graphics_pipeline != NULL);
+    CheckSerializedSignature();
+    compute_pipeline = CreateComputePipeline(device, compute_source, no_resources);
+    CheckSerializedSignature();
+    SDL_ReleaseGPUGraphicsPipeline(device, graphics_pipeline);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+
+    root_signature_creation_error = E_OUTOFMEMORY;
+    CHECK(CreatePipeline(device, fullscreen_vertex_source, no_resources, fragment_source, no_resources) == NULL);
+    CheckSerializedSignature();
+    CHECK(TryCreateComputePipeline(device, compute_source, no_resources) == NULL);
+    CheckSerializedSignature();
+    root_signature_creation_error = S_OK;
+
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -1791,6 +1873,7 @@ static const RegressionCase cases[] = {
     { "vertex_buffer_descriptions_in_any_order", vertex_buffer_descriptions_in_any_order },
     { "destroy_device_with_window_claimed_twice", destroy_device_with_window_claimed_twice },
     { "failed_texture_creation", failed_texture_creation },
+    { "serialized_root_signature_released", serialized_root_signature_released },
     { NULL, NULL }
 };
 
