@@ -22,6 +22,7 @@
 #include "video/x11/SDL_x11video.h"
 
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 static Display *peer;
 static Window peer_window;
@@ -46,6 +47,10 @@ static bool drag_finished_accepted;
 static Atom owner_targets[4];           /* the types that it has the data in */
 static int owner_num_targets;
 static int owner_targets_format = 32;
+
+/* What the peer got when it asked SDL for a selection */
+static int paste_count;
+static Atom paste_property;             /* None if SDL refused */
 
 static void DestroyPeerWindow(void)
 {
@@ -87,6 +92,9 @@ static void HandlePeerEvent(const XEvent *event)
 {
     if (event->type == SelectionRequest) {
         AnswerRequest(&event->xselectionrequest);
+    } else if (event->type == SelectionNotify) {
+        ++paste_count;
+        paste_property = event->xselection.property;
     } else if (event->type == ClientMessage) {
         if (event->xclient.message_type == PeerAtom("XdndStatus")) {
             ++drag_status_count;
@@ -552,6 +560,43 @@ static void clipboard_targets_that_are_no_atoms(void)
     SDL_Quit();
 }
 
+/* Asks SDL for what it has copied. The answer is in a property of the peer window. */
+static void PeerPaste(Atom selection, const char *target)
+{
+    paste_count = 0;
+    paste_property = None;
+    X11_XDeleteProperty(peer, peer_window, PeerAtom("PASTED"));
+    X11_XConvertSelection(peer, selection, PeerAtom(target), PeerAtom("PASTED"), peer_window, CurrentTime);
+    X11_XSync(peer, False);
+    SDL_PumpEvents();
+}
+
+static void clipboard_targets_out_of_memory(void)
+{
+    int refused = 0;
+    int i;
+    bool failed = true;
+
+    StartPeer();
+    CreateWindow();
+    CHECK(SDL_SetClipboardText("text"));
+    SDL_PumpEvents();
+
+    for (i = 0; failed; ++i) {
+        REQUIRE(i < 100);
+        FailAllocation(i);
+        PeerPaste(PeerAtom("CLIPBOARD"), "TARGETS");
+        failed = RestoreAllocations();
+        CHECK_INT(paste_count, 1);
+        if (paste_property == None) {
+            ++refused;
+        }
+    }
+    CHECK_INT(refused, 1);
+    CHECK(paste_property == PeerAtom("PASTED"));
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -564,6 +609,7 @@ static const RegressionCase cases[] = {
     { "drag_dropped_without_usable_type", drag_dropped_without_usable_type },
     { "clipboard_targets_with_format_8", clipboard_targets_with_format_8 },
     { "clipboard_targets_that_are_no_atoms", clipboard_targets_that_are_no_atoms },
+    { "clipboard_targets_out_of_memory", clipboard_targets_out_of_memory },
     { NULL, NULL }
 };
 

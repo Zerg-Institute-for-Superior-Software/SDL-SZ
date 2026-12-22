@@ -892,18 +892,20 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
         if (req->target == XA_TARGETS) {
             Atom *supportedFormats;
             supportedFormats = SDL_malloc((clipboard->mime_count + 1) * sizeof(Atom));
-            supportedFormats[0] = XA_TARGETS;
-            mime_formats = 1;
-            for (i = 0; i < clipboard->mime_count; ++i) {
-                supportedFormats[mime_formats++] = X11_XInternAtom(display, clipboard->mime_types[i], False);
+            if (supportedFormats) {
+                supportedFormats[0] = XA_TARGETS;
+                mime_formats = 1;
+                for (i = 0; i < clipboard->mime_count; ++i) {
+                    supportedFormats[mime_formats++] = X11_XInternAtom(display, clipboard->mime_types[i], False);
+                }
+                X11_XChangeProperty(display, req->requestor, req->property,
+                                    XA_ATOM, 32, PropModeReplace,
+                                    (unsigned char *)supportedFormats,
+                                    mime_formats);
+                sevent.xselection.property = req->property;
+                sevent.xselection.target = XA_TARGETS;
+                SDL_free(supportedFormats);
             }
-            X11_XChangeProperty(display, req->requestor, req->property,
-                                XA_ATOM, 32, PropModeReplace,
-                                (unsigned char *)supportedFormats,
-                                mime_formats);
-            sevent.xselection.property = req->property;
-            sevent.xselection.target = XA_TARGETS;
-            SDL_free(supportedFormats);
         } else {
             if (clipboard->callback) {
                 for (i = 0; i < clipboard->mime_count; ++i) {
