@@ -2719,6 +2719,75 @@ static int SDLCALL video_makePopupFocusable(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that nothing uses a popup menu anymore after it was made unfocusable and destroyed
+ *
+ * \sa SDL_DestroyWindow
+ * \sa SDL_SetWindowFocusable
+ */
+static int SDLCALL video_destroyUnfocusablePopup(void *arg)
+{
+    const bool is_x11 = (SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0);
+    SDL_Window *parent;
+    SDL_Window *other = NULL;
+    SDL_Window *popup;
+    SDL_Window *second_popup = NULL;
+    bool result;
+    int returnValue = TEST_COMPLETED;
+    int i;
+
+    parent = createVideoSuiteTestWindow("video_destroyUnfocusablePopup");
+    if (!parent) {
+        return TEST_ABORTED;
+    }
+
+    /* This popup takes the keyboard focus from its parent */
+    popup = SDL_CreatePopupWindow(parent, 10, 10, 50, 50, SDL_WINDOW_POPUP_MENU);
+    if (!popup) {
+        SDLTest_Log("Skipping test: SDL_CreatePopupWindow() failed: %s", SDL_GetError());
+        returnValue = TEST_SKIPPED;
+        goto cleanup;
+    }
+    second_popup = SDL_CreatePopupWindow(parent, 70, 10, 50, 50, SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE);
+    SDLTest_AssertCheck(second_popup != NULL, "Validate that the second popup is not NULL");
+
+    /* Move the keyboard focus to another window of the application */
+    other = createVideoSuiteTestWindow("video_destroyUnfocusablePopup 2");
+    SDL_RaiseWindow(other);
+    for (i = 0; i < 100 && SDL_GetKeyboardFocus() != other; ++i) {
+        SDL_PumpEvents();
+        SDL_Delay(10);
+    }
+    if (SDL_GetKeyboardFocus() != other) {
+        SDLTest_Log("Skipping test: can't move the keyboard focus to another window");
+        returnValue = TEST_SKIPPED;
+        goto cleanup;
+    }
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_INPUT_FOCUS) == 0, "Validate that the popup lost the keyboard focus");
+
+    result = SDL_SetWindowFocusable(popup, false);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(popup, false)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    destroyVideoSuiteTestWindow(popup);
+    popup = NULL;
+
+    /* This looks for the popup of the parent that has the focus */
+    result = SDL_SetWindowFocusable(second_popup, true);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(second_popup, true)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    if (is_x11) {
+        SDLTest_AssertCheck(SDL_GetKeyboardFocus() == second_popup, "Validate that the second popup has the keyboard focus");
+    }
+
+cleanup:
+    destroyVideoSuiteTestWindow(popup);
+    destroyVideoSuiteTestWindow(second_popup);
+    destroyVideoSuiteTestWindow(other);
+    destroyVideoSuiteTestWindow(parent);
+
+    return returnValue;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -2820,6 +2889,10 @@ static const SDLTest_TestCaseReference videoTestMakePopupFocusable = {
     video_makePopupFocusable, "video_makePopupFocusable", "Checks giving the keyboard focus to a popup that was created without it", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestDestroyUnfocusablePopup = {
+    video_destroyUnfocusablePopup, "video_destroyUnfocusablePopup", "Checks that a destroyed popup can't get the keyboard focus back", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -2847,6 +2920,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestGetWindowSurfaceRetry,
     &videoTestRaiseWindow,
     &videoTestMakePopupFocusable,
+    &videoTestDestroyUnfocusablePopup,
     NULL
 };
 

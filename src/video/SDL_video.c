@@ -4748,6 +4748,16 @@ void SDL_DestroyWindow(SDL_Window *window)
         SDL_SetMouseFocus(NULL);
     }
 
+    // Make sure the toplevel parent of a popup doesn't give the focus back to it later
+    if (SDL_WINDOW_IS_POPUP(window)) {
+        SDL_Window *toplevel_parent;
+        for (toplevel_parent = window->parent; SDL_WINDOW_IS_POPUP(toplevel_parent); toplevel_parent = toplevel_parent->parent) {
+        }
+        if (toplevel_parent->keyboard_focus == window) {
+            SDL_ShouldRelinquishPopupFocus(window, &toplevel_parent->keyboard_focus);
+        }
+    }
+
     // Make no context current if this is the current context window
     if (window->flags & SDL_WINDOW_OPENGL) {
         if (_this->current_glwin == window) {
