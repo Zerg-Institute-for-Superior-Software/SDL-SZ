@@ -102,6 +102,7 @@ static bool HIDAPI_DriverXBOX360BB_OpenJoystick(SDL_HIDAPI_Device *device, SDL_J
 
     for (i = 0; i < MAX_CONTROLLERS; ++i) {
         if (joystick->instance_id == ctx->joysticks[i]) {
+            SDL_zero(ctx->last_state[i]);
             joystick->nbuttons = SDL_GAMEPAD_NUM_XBOX360BB_BUTTONS;
             joystick->nhats = 1;
             joystick->connection_state = SDL_JOYSTICK_CONNECTION_WIRELESS;
@@ -122,6 +123,9 @@ static void HIDAPI_DriverXBOX360BB_HandleStatePacket(SDL_DriverXbox360BB_Context
         return;
     }
     joystick = SDL_GetJoystickFromID(ctx->joysticks[i]);
+    if (!joystick) {
+        return;
+    }
     ctx->last_packet[i] = timestamp;
 
     if (ctx->last_state[i][3] != data[3]) {

@@ -12,4 +12,5 @@ add_sdl_regression_test(hid_xbox
         gip_unfinished_messages
         xboxone_cut_off_header
         bigbutton_wrong_controller
+        bigbutton_unopened_controller
 )

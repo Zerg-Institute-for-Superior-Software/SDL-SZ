@@ -470,6 +470,41 @@ static void bigbutton_wrong_controller(void)
     CHECK(down);
 }
 
+static void bigbutton_unopened_controller(void)
+{
+    SDL_Joystick *joystick = OpenBigButtonController();
+    bool down = false;
+    int i;
+
+    /* As above, a try fails if it takes 120 ms */
+    for (i = 0; i < 20 && !down; ++i) {
+        /* The driver adds all four controllers, but the application has only opened the first one */
+        QueueBigButtonPacket(0, 0x10);
+        QueueBigButtonPacket(1, 0x20);
+        SDL_UpdateJoysticks();
+        down = SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH);
+        CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_EAST));
+    }
+    CHECK(down);
+
+    down = false;
+    for (i = 0; i < 20 && !down; ++i) {
+        /* The button stays down while nobody listens */
+        QueueBigButtonPacket(0, 0x10);
+        SDL_UpdateJoysticks();
+        SDL_CloseJoystick(joystick);
+        QueueBigButtonPacket(0, 0x10);
+        SDL_UpdateJoysticks();
+
+        joystick = SDL_OpenJoystick(FindJoystick());
+        REQUIRE(joystick != NULL);
+        QueueBigButtonPacket(0, 0x10);
+        SDL_UpdateJoysticks();
+        down = SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH);
+    }
+    CHECK(down);
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
@@ -477,6 +512,7 @@ static const RegressionCase cases[] = {
     { "gip_unfinished_messages", gip_unfinished_messages },
     { "xboxone_cut_off_header", xboxone_cut_off_header },
     { "bigbutton_wrong_controller", bigbutton_wrong_controller },
+    { "bigbutton_unopened_controller", bigbutton_unopened_controller },
     { NULL, NULL }
 };
 
