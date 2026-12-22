@@ -1129,10 +1129,9 @@ static void PSP_InvalidateCachedState(SDL_Renderer *renderer)
     // currently this doesn't do anything. If this needs to do something (and someone is mixing their own rendering calls in!), update this.
 }
 
+// The clip rect is relative to the viewport
 static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
 {
-    int max_x_v, max_y_v, max_x_c, max_y_c;
-
     if (clip->x < 0) {
         clip->w += clip->x;
         clip->x = 0;
@@ -1143,22 +1142,12 @@ static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
         clip->y = 0;
     }
 
-    max_x_c = clip->x + clip->w;
-    max_y_c = clip->y + clip->h;
-
-    max_x_v = viewport->x + viewport->w;
-    max_y_v = viewport->y + viewport->h;
-
-    if (max_x_c > max_x_v) {
-        clip->w -= (max_x_v - max_x_c);
-    }
-
-    if (max_y_c > max_y_v) {
-        clip->h -= (max_y_v - max_y_c);
-    }
+    clip->w = SDL_min(clip->w, viewport->w - clip->x);
+    clip->h = SDL_min(clip->h, viewport->h - clip->y);
 }
 
-static void SetDrawState(PSP_RenderData *data)
+// Returns false if nothing would be visible
+static bool SetDrawState(PSP_RenderData *data)
 {
     if (data->drawstate.viewport_dirty) {
         SDL_Rect *viewport = &data->drawstate.viewport;
@@ -1183,16 +1172,20 @@ static void SetDrawState(PSP_RenderData *data)
     if ((data->drawstate.cliprect_enabled || data->drawstate.viewport_is_set) && data->drawstate.cliprect_dirty) {
         SDL_Rect rect;
         SDL_Rect *viewport = &data->drawstate.viewport;
+        const SDL_Rect drawable = { 0, 0, data->drawstate.drawablew, data->drawstate.drawableh };
         SDL_copyp(&rect, &data->drawstate.cliprect);
-        if (data->drawstate.viewport_is_set) {
-            ClampCliprectToViewport(&rect, viewport);
-            rect.x += viewport->x;
-            rect.y += viewport->y;
+        ClampCliprectToViewport(&rect, viewport);
+        rect.x += viewport->x;
+        rect.y += viewport->y;
+        ClampCliprectToViewport(&rect, &drawable);
+        if (SDL_RectEmpty(&rect)) {
+            return false; // sceGuScissor() can't set an empty region
         }
         sceGuEnable(GU_SCISSOR_TEST);
         sceGuScissor(rect.x, rect.y, rect.w, rect.h);
         data->drawstate.cliprect_dirty = false;
     }
+    return true;
 }
 
 #define PSP_VERTICES_FUNK(FunkName, Type) \
@@ -1336,7 +1329,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_FLAT
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertV(&data->drawstate, gpumem, cmd, count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_POINTS, GU_VERTEX_32BITF | GU_TRANSFORM_2D, count, 0, verts);
@@ -1356,7 +1351,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_FLAT
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertV(&data->drawstate, gpumem, cmd, count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_LINE_STRIP, GU_VERTEX_32BITF | GU_TRANSFORM_2D, count, 0, verts);
@@ -1376,7 +1373,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_FLAT
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertV(&data->drawstate, gpumem, cmd, 2 * count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_SPRITES, GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2 * count, 0, verts);
@@ -1396,7 +1395,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_SMOOTH
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertTV(&data->drawstate, gpumem, cmd, 2 * count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2 * count, 0, verts);
@@ -1415,7 +1416,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_SMOOTH
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertTV(&data->drawstate, gpumem, cmd, 4);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_TRIANGLE_FAN, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, verts);
@@ -1425,7 +1428,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
         case SDL_RENDERCMD_GEOMETRY:
         {
             const size_t count = cmd->data.draw.count;
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             if (!cmd->data.draw.texture) {
                 const VertCV *verts = PSP_GetVertCV(&data->drawstate, gpumem, cmd, count);
                 PSP_BlendState state = {

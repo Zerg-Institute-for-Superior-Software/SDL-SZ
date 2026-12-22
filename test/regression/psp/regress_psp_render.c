@@ -623,6 +623,117 @@ static void untextured_geometry(void)
     DestroyRenderer();
 }
 
+/* Everything is black, except for this rectangle */
+static void CheckVisible(const char *name, const SDL_Rect *visible, int w, int h)
+{
+    int wrong = 0;
+    int x, y;
+
+    for (y = 0; y < h; ++y) {
+        for (x = 0; x < w; ++x) {
+            const SDL_Point point = { x, y };
+            const u32 pixel = FakePSP_ReadPixel(x, y) & 0x00FFFFFF;
+            const u32 color = SDL_PointInRect(&point, visible) ? 0x00FFFFFF : 0;
+
+            if (pixel != color && wrong++ == 0) {
+                printf("%s: pixel %d,%d is 0x%06x, expected 0x%06x\n", name, x, y, (unsigned int)pixel, (unsigned int)color);
+            }
+        }
+    }
+    CHECK_INT(wrong, 0);
+}
+
+/* Fills an area that is much larger than all targets and viewports. The rectangle is relative to the viewport. */
+static void FillEverything(void)
+{
+    static const SDL_FRect rect = { -600.0f, -600.0f, 1500.0f, 1500.0f };
+
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, SDL_ALPHA_OPAQUE));
+    CHECK(SDL_RenderFillRect(renderer, &rect));
+    CHECK(SDL_FlushRenderer(renderer));
+}
+
+static void ResetView(void)
+{
+    CHECK(SDL_SetRenderViewport(renderer, NULL));
+    CHECK(SDL_SetRenderClipRect(renderer, NULL));
+    FillScreen(0, 0, 0);
+}
+
+#define NO_RECT { 0, 0, -1, -1 }
+
+/* The clip rectangle is relative to the viewport, and only what is in both of them and in the target is visible */
+static void clip_rect(void)
+{
+    static const struct
+    {
+        const char *name;
+        SDL_Rect viewport;
+        SDL_Rect clip;
+        SDL_Rect visible;
+    } tests[] = {
+        { "nothing set", NO_RECT, NO_RECT, { 0, 0, 480, 272 } },
+        { "clip", NO_RECT, { 20, 30, 50, 40 }, { 20, 30, 50, 40 } },
+        { "clip over the left and top edges", NO_RECT, { -5, -10, 50, 40 }, { 0, 0, 45, 30 } },
+        { "clip over the right and bottom edges", NO_RECT, { 450, 250, 100, 90 }, { 450, 250, 30, 22 } },
+        { "very large clip", NO_RECT, { 0, 0, 100000, 100000 }, { 0, 0, 480, 272 } },
+        { "clip outside of the target", NO_RECT, { 500, 10, 20, 20 }, { 0, 0, 0, 0 } },
+        { "empty clip", NO_RECT, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+        { "empty clip in the target", NO_RECT, { 10, 10, 0, 20 }, { 0, 0, 0, 0 } },
+        { "viewport", { 100, 50, 80, 60 }, NO_RECT, { 100, 50, 80, 60 } },
+        { "viewport at 0,0", { 0, 0, 80, 60 }, NO_RECT, { 0, 0, 80, 60 } },
+        { "viewport over the left and top edges", { -30, -20, 100, 100 }, NO_RECT, { 0, 0, 70, 80 } },
+        { "viewport over the right and bottom edges", { 440, 240, 300, 100 }, NO_RECT, { 440, 240, 40, 32 } },
+        { "viewport outside of the target", { 10, 300, 50, 50 }, NO_RECT, { 0, 0, 0, 0 } },
+        { "clip in the viewport", { 100, 50, 80, 60 }, { 10, 15, 30, 20 }, { 110, 65, 30, 20 } },
+        { "clip as large as the viewport", { 100, 50, 80, 60 }, { 0, 0, 80, 60 }, { 100, 50, 80, 60 } },
+        { "clip over the right edge of the viewport", { 100, 50, 80, 60 }, { 10, 10, 120, 30 }, { 110, 60, 70, 30 } },
+        { "clip over the bottom edge of the viewport", { 100, 50, 80, 60 }, { 10, 10, 30, 51 }, { 110, 60, 30, 50 } },
+        { "clip over the edges of a viewport at 0,0", { 0, 0, 50, 50 }, { 10, 10, 100, 100 }, { 10, 10, 40, 40 } },
+        { "clip larger than the viewport", { 100, 50, 80, 60 }, { -5, -5, 200, 200 }, { 100, 50, 80, 60 } },
+        { "clip right of the viewport", { 100, 50, 80, 60 }, { 90, 10, 20, 20 }, { 0, 0, 0, 0 } },
+        { "clip left of the viewport", { 100, 50, 80, 60 }, { -50, 10, 20, 20 }, { 0, 0, 0, 0 } },
+        { "empty clip in the viewport", { 100, 50, 80, 60 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+    };
+    static const SDL_Rect small_target = { 0, 0, 120, 70 };
+    SDL_Texture *neighbor, *target;
+    int i;
+
+    CreateRenderer();
+    /* This is behind the screen in the video memory */
+    neighbor = CreateTexture(SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 128, 64);
+    target = CreateTexture(SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, small_target.w, small_target.h);
+    UpdateTexture(neighbor, 0, 0, 128, 64, 1);
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        const SDL_Rect *viewport = (tests[i].viewport.w >= 0) ? &tests[i].viewport : NULL;
+        const SDL_Rect *clip = (tests[i].clip.w >= 0) ? &tests[i].clip : NULL;
+        SDL_Rect visible;
+
+        ResetView();
+        CHECK(SDL_SetRenderViewport(renderer, viewport));
+        CHECK(SDL_SetRenderClipRect(renderer, clip));
+        FillEverything();
+        CheckVisible(tests[i].name, &tests[i].visible, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+
+        CHECK(SDL_SetRenderTarget(renderer, target));
+        ResetView();
+        CHECK(SDL_SetRenderViewport(renderer, viewport));
+        CHECK(SDL_SetRenderClipRect(renderer, clip));
+        FillEverything();
+        SDL_GetRectIntersection(&tests[i].visible, &small_target, &visible);
+        CheckVisible(tests[i].name, &visible, small_target.w, small_target.h);
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+        CHECK(SDL_SetRenderTarget(renderer, NULL));
+    }
+    ResetView();
+    DrawTexture(neighbor);
+    CheckTexture("texture behind the screen", SDL_PIXELFORMAT_ABGR8888, 128, 64);
+    DestroyRenderer();
+}
+
 static const RegressionCase cases[] = {
     { "small_textures", small_textures },
     { "small_render_targets", small_render_targets },
@@ -631,6 +742,7 @@ static const RegressionCase cases[] = {
     { "move_drawn_render_target", move_drawn_render_target },
     { "move_current_render_target", move_current_render_target },
     { "untextured_geometry", untextured_geometry },
+    { "clip_rect", clip_rect },
     { NULL, NULL }
 };
 
