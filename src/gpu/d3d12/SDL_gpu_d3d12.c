@@ -6059,7 +6059,7 @@ static void D3D12_INTERNAL_BindComputeReadWriteResources(
             d3d12CommandBuffer,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             cpuHandles,
-            d3d12CommandBuffer->computeReadWriteStorageTextureSubresourceCount,
+            pipeline->header.numReadWriteStorageTextures,
             &gpuDescriptorHandle);
 
         ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(
@@ -6077,7 +6077,7 @@ static void D3D12_INTERNAL_BindComputeReadWriteResources(
             d3d12CommandBuffer,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             cpuHandles,
-            d3d12CommandBuffer->computeReadWriteStorageBufferCount,
+            pipeline->header.numReadWriteStorageBuffers,
             &gpuDescriptorHandle);
 
         ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(
