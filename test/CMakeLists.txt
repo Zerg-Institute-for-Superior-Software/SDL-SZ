@@ -742,6 +742,8 @@ if(NOT EMSCRIPTEN)
     set_property(TEST testautomation-no-simd testautomation PROPERTY RUN_SERIAL TRUE)
 endif()
 
+add_subdirectory(regression)
+
 if(SDL_INSTALL_TESTS)
     if(RISCOS)
         install(
