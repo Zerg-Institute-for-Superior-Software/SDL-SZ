@@ -29,6 +29,10 @@ extern const struct wl_interface zwp_primary_selection_device_manager_v1_interfa
 extern const struct wl_interface zwp_text_input_manager_v3_interface;
 extern const struct wl_interface zwp_pointer_gestures_v1_interface;
 extern const struct wl_interface zwp_tablet_manager_v2_interface;
+extern const struct wl_interface zwp_tablet_pad_group_v2_interface;
+extern const struct wl_interface zwp_tablet_pad_ring_v2_interface;
+extern const struct wl_interface zwp_tablet_pad_strip_v2_interface;
+extern const struct wl_interface zwp_tablet_pad_v2_interface;
 extern const struct wl_interface zwp_tablet_tool_v2_interface;
 extern const struct wl_interface zwp_tablet_v2_interface;
 extern const struct wl_interface zxdg_output_manager_v1_interface;
@@ -945,6 +949,76 @@ static void remove_tablet(void)
     stop_video();
 }
 
+static void add_pad_group(struct wl_resource *pad)
+{
+    static uint32_t buttons[] = { 0, 1 };
+    struct wl_resource *group = CreateServerObject(&zwp_tablet_pad_group_v2_interface, 1);
+    struct wl_resource *control;
+    struct wl_array array;
+
+    array.data = buttons;
+    array.size = sizeof(buttons);
+    array.alloc = 0;
+    SendEvent(pad, "group", group);
+    SendEvent(group, "buttons", &array);
+    control = CreateServerObject(&zwp_tablet_pad_ring_v2_interface, 1);
+    SendEvent(group, "ring", control);
+    control = CreateServerObject(&zwp_tablet_pad_strip_v2_interface, 1);
+    SendEvent(group, "strip", control);
+    control = CreateServerObject(&zwp_tablet_pad_strip_v2_interface, 1);
+    SendEvent(group, "strip", control);
+    SendEvent(group, "modes", 1u);
+    SendEvent(group, "done");
+}
+
+/* The buttons, rings and strips of a tablet aren't supported, but the client has to destroy their objects too. */
+static void tablet_with_buttons(void)
+{
+    SDL_Window *window;
+    int i;
+
+    AddGlobal(&zwp_tablet_manager_v2_interface, 1);
+    AddSeat("seat0", 0, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    for (i = 0; i < 3; ++i) {
+        struct wl_resource *pad;
+
+        LockCompositor();
+        add_tablet();
+        pad = CreateServerObject(&zwp_tablet_pad_v2_interface, 1);
+        SendEvent(FindObject("zwp_tablet_seat_v2", 0), "pad_added", pad);
+        SendEvent(pad, "path", "/dev/input/event0");
+        SendEvent(pad, "buttons", 4u);
+        add_pad_group(pad);
+        add_pad_group(pad);
+        SendEvent(pad, "done");
+        UnlockCompositor();
+        settle();
+        check_pen_stroke(window);
+
+        LockCompositor();
+        if (CountObjects("zwp_tablet_pad_v2") > 0) {
+            SendEvent(FindObject("zwp_tablet_pad_v2", 0), "removed");
+        }
+        SendEvent(tablet_tool, "removed");
+        SendEvent(tablet, "removed");
+        UnlockCompositor();
+        settle();
+        LockCompositor();
+        CHECK_INT(CountObjects("zwp_tablet_pad_v2"), 0);
+        CHECK_INT(CountObjects("zwp_tablet_pad_group_v2"), 0);
+        CHECK_INT(CountObjects("zwp_tablet_pad_ring_v2"), 0);
+        CHECK_INT(CountObjects("zwp_tablet_pad_strip_v2"), 0);
+        CHECK_INT(CountObjects("zwp_tablet_tool_v2"), 0);
+        CHECK_INT(CountObjects("zwp_tablet_v2"), 0);
+        UnlockCompositor();
+    }
+
+    stop_video();
+}
+
 /* Sends both events of a key at once and returns the number of KEY_DOWN events. */
 static int press_and_release_key(uint32_t press_time, uint32_t release_time)
 {
@@ -1554,6 +1628,7 @@ static const RegressionCase cases[] = {
     { "destroy_window_under_pen", destroy_window_under_pen },
     { "destroy_window_during_pen_stroke", destroy_window_during_pen_stroke },
     { "remove_tablet", remove_tablet },
+    { "tablet_with_buttons", tablet_with_buttons },
     { "key_release_older_than_press", key_release_older_than_press },
     { "key_repeat_due_before_wait", key_repeat_due_before_wait },
     { "shift_before_dead_key_release", shift_before_dead_key_release },

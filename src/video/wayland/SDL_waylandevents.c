@@ -3224,9 +3224,94 @@ static void tablet_seat_handle_tool_added(void *data, struct zwp_tablet_seat_v2 
     }
 }
 
+/* The buttons, rings, and strips on the tablet itself aren't supported. They still introduce objects that have to be
+ * destroyed, which is possible as soon as an object doesn't introduce any more of them.
+ */
+static void tablet_pad_group_handle_buttons(void *data, struct zwp_tablet_pad_group_v2 *group, struct wl_array *buttons)
+{
+}
+
+static void tablet_pad_group_handle_ring(void *data, struct zwp_tablet_pad_group_v2 *group, struct zwp_tablet_pad_ring_v2 *ring)
+{
+    zwp_tablet_pad_ring_v2_destroy(ring);
+}
+
+static void tablet_pad_group_handle_strip(void *data, struct zwp_tablet_pad_group_v2 *group, struct zwp_tablet_pad_strip_v2 *strip)
+{
+    zwp_tablet_pad_strip_v2_destroy(strip);
+}
+
+static void tablet_pad_group_handle_modes(void *data, struct zwp_tablet_pad_group_v2 *group, uint32_t modes)
+{
+}
+
+static void tablet_pad_group_handle_done(void *data, struct zwp_tablet_pad_group_v2 *group)
+{
+    zwp_tablet_pad_group_v2_destroy(group);
+}
+
+static void tablet_pad_group_handle_mode_switch(void *data, struct zwp_tablet_pad_group_v2 *group, uint32_t time, uint32_t serial, uint32_t mode)
+{
+}
+
+static const struct zwp_tablet_pad_group_v2_listener tablet_pad_group_listener = {
+    tablet_pad_group_handle_buttons,
+    tablet_pad_group_handle_ring,
+    tablet_pad_group_handle_strip,
+    tablet_pad_group_handle_modes,
+    tablet_pad_group_handle_done,
+    tablet_pad_group_handle_mode_switch
+};
+
+static void tablet_pad_handle_group(void *data, struct zwp_tablet_pad_v2 *pad, struct zwp_tablet_pad_group_v2 *group)
+{
+    zwp_tablet_pad_group_v2_add_listener(group, &tablet_pad_group_listener, NULL);
+}
+
+static void tablet_pad_handle_path(void *data, struct zwp_tablet_pad_v2 *pad, const char *path)
+{
+}
+
+static void tablet_pad_handle_buttons(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t buttons)
+{
+}
+
+static void tablet_pad_handle_done(void *data, struct zwp_tablet_pad_v2 *pad)
+{
+    zwp_tablet_pad_v2_destroy(pad);
+}
+
+static void tablet_pad_handle_button(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t time, uint32_t button, uint32_t state)
+{
+}
+
+static void tablet_pad_handle_enter(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t serial, struct zwp_tablet_v2 *tablet, struct wl_surface *surface)
+{
+}
+
+static void tablet_pad_handle_leave(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t serial, struct wl_surface *surface)
+{
+}
+
+static void tablet_pad_handle_removed(void *data, struct zwp_tablet_pad_v2 *pad)
+{
+    zwp_tablet_pad_v2_destroy(pad);
+}
+
+static const struct zwp_tablet_pad_v2_listener tablet_pad_listener = {
+    tablet_pad_handle_group,
+    tablet_pad_handle_path,
+    tablet_pad_handle_buttons,
+    tablet_pad_handle_done,
+    tablet_pad_handle_button,
+    tablet_pad_handle_enter,
+    tablet_pad_handle_leave,
+    tablet_pad_handle_removed
+};
+
 static void tablet_seat_handle_pad_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_pad_v2 *pad)
 {
-    // we don't care atm.
+    zwp_tablet_pad_v2_add_listener(pad, &tablet_pad_listener, NULL);
 }
 
 static const struct zwp_tablet_seat_v2_listener tablet_seat_listener = {
