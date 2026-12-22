@@ -3,6 +3,14 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT SDL_HAPTIC)
     return()
 endif()
 
+if(SDL_HAPTIC_LINUX)
+    add_sdl_regression_test(haptic/linux
+        SOURCES regress_haptic_linux.c
+        CASES
+            close_one_of_two_devices
+    )
+endif()
+
 if(SDL_HIDAPI_JOYSTICK)
     add_sdl_regression_test(haptic/lg4ff
         SOURCES regress_haptic_lg4ff.c "${SDL_REGRESSION_DIR}/hid_xbox/fakehid.c"

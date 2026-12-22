@@ -602,9 +602,6 @@ void SDL_SYS_HapticClose(SDL_Haptic *haptic)
         SDL_free(haptic->hwdata);
         haptic->hwdata = NULL;
     }
-
-    // Clear the rest.
-    SDL_zerop(haptic);
 }
 
 /*

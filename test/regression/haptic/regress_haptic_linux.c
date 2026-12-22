@@ -1,0 +1,285 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The haptic functions with the evdev backend, which gets fake device nodes and a fake udev */
+#include "SDL_internal.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <stdarg.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "core/linux/SDL_evdev.h"
+#include "core/linux/SDL_udev.h"
+
+#define MAX_DEVICES 2
+#define FIRST_FD    1000
+
+typedef struct FakeDevice
+{
+    const char *path; /* NULL if there is none */
+    const char *name;
+    int first_button;
+    struct ff_effect effect; /* The last one that was uploaded */
+    int num_effects;
+    struct input_event event; /* The last one that was written */
+    int num_open;
+} FakeDevice;
+
+static FakeDevice devices[MAX_DEVICES];
+
+static int FakeOpen(const char *path)
+{
+    int i;
+
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        if (devices[i].path && strcmp(devices[i].path, path) == 0) {
+            ++devices[i].num_open;
+            return FIRST_FD + i;
+        }
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+static int FakeClose(int fd)
+{
+    --devices[fd - FIRST_FD].num_open;
+    return 0;
+}
+
+static int FakeStat(int fd, struct stat *sb)
+{
+    memset(sb, 0, sizeof(*sb));
+    sb->st_mode = S_IFCHR | 0660;
+    sb->st_rdev = (dev_t)(fd - FIRST_FD + 1);
+    return 0;
+}
+
+static void SetBit(void *bits, size_t size, int bit)
+{
+    unsigned long *longs = (unsigned long *)bits;
+    const size_t bits_per_long = 8 * sizeof(*longs);
+
+    if (bit / 8 < (int)size) {
+        longs[bit / bits_per_long] |= 1ul << (bit % bits_per_long);
+    }
+}
+
+static int FakeIoctl(int fd, unsigned long request, ...)
+{
+    FakeDevice *device = &devices[fd - FIRST_FD];
+    const size_t size = _IOC_SIZE(request);
+    va_list ap;
+    void *data;
+
+    if (request == EVIOCRMFF) {
+        return 0;
+    }
+
+    va_start(ap, request);
+    data = va_arg(ap, void *);
+    va_end(ap);
+
+    if (request == EVIOCGEFFECTS) {
+        *(int *)data = 16;
+        return 0;
+    } else if (request == EVIOCSFF) {
+        struct ff_effect *effect = (struct ff_effect *)data;
+        if (effect->id == -1) {
+            effect->id = (Sint16)device->num_effects++;
+        }
+        device->effect = *effect;
+        return 0;
+    } else if (request == EVIOCGBIT(EV_FF, size)) {
+        memset(data, 0, size);
+        SetBit(data, size, FF_CONSTANT);
+        SetBit(data, size, FF_SINE);
+        SetBit(data, size, FF_GAIN);
+        return (int)size;
+    } else if (request == EVIOCGBIT(EV_KEY, size)) {
+        memset(data, 0, size);
+        SetBit(data, size, device->first_button);
+        return (int)size;
+    } else if (request == EVIOCGNAME(size)) {
+        SDL_strlcpy((char *)data, device->name, size);
+        return (int)strlen((char *)data) + 1;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+static bool FakeWriteEvent(int fd, const struct input_event *event)
+{
+    devices[fd - FIRST_FD].event = *event;
+    return true;
+}
+
+#undef open
+#undef close
+#undef fstat
+#undef ioctl
+#define open(path, flags, mode)         FakeOpen(path)
+#define close(fd)                       FakeClose(fd)
+#define fstat(fd, sb)                   FakeStat(fd, sb)
+#define ioctl                           FakeIoctl
+#define SDL_EVDEV_WriteEvent(fd, event) FakeWriteEvent(fd, event)
+
+#ifdef SDL_USE_LIBUDEV
+static bool FakeUdevInit(void)
+{
+    return true;
+}
+
+static void FakeUdevQuit(void)
+{
+}
+
+static bool FakeUdevAddCallback(SDL_UDEV_Callback callback)
+{
+    return true;
+}
+
+static void FakeUdevDelCallback(SDL_UDEV_Callback callback)
+{
+}
+
+#define SDL_UDEV_Init        FakeUdevInit
+#define SDL_UDEV_Quit        FakeUdevQuit
+#define SDL_UDEV_Scan()      /* The devices have been found already */
+#define SDL_UDEV_AddCallback FakeUdevAddCallback
+#define SDL_UDEV_DelCallback FakeUdevDelCallback
+#endif /* SDL_USE_LIBUDEV */
+
+#include "haptic/linux/SDL_syshaptic.c"
+
+#undef open
+#undef close
+#undef fstat
+#undef ioctl
+
+#include "regression.h"
+
+static SDL_HapticID haptics[MAX_DEVICES + 1];
+
+static void PlugWheel(int i)
+{
+    static const char *paths[MAX_DEVICES] = { "/dev/input/event3", "/dev/input/event5" };
+
+    devices[i].path = paths[i];
+    devices[i].name = "Wheel";
+    devices[i].first_button = BTN_JOYSTICK;
+}
+
+static int UpdateHaptics(void)
+{
+    int count = 0;
+    SDL_HapticID *list = SDL_GetHaptics(&count);
+
+    REQUIRE(list != NULL && count <= MAX_DEVICES);
+    SDL_memcpy(haptics, list, (count + 1) * sizeof(*list));
+    SDL_free(list);
+    return count;
+}
+
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int num_allocations;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *mem = original_malloc(size);
+    if (mem) {
+        ++num_allocations;
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = original_calloc(nmemb, size);
+    if (mem) {
+        ++num_allocations;
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    void *new_mem = original_realloc(mem, size);
+    if (new_mem && !mem) {
+        ++num_allocations;
+    }
+    return new_mem;
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        --num_allocations;
+    }
+    original_free(mem);
+}
+
+static void close_one_of_two_devices(void)
+{
+    SDL_Haptic *first, *second;
+    int i, expected_allocations = 0;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+
+    PlugWheel(0);
+    PlugWheel(1);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 2);
+
+    first = SDL_OpenHaptic(haptics[0]);
+    REQUIRE(first != NULL);
+    for (i = 0; i < 4; ++i) {
+        second = SDL_OpenHaptic(haptics[1]);
+        REQUIRE(second != NULL);
+        SDL_CloseHaptic(second);
+
+        /* The first time may leave something that SDL keeps */
+        if (i == 0) {
+            expected_allocations = num_allocations;
+        }
+    }
+    CHECK_INT(num_allocations, expected_allocations);
+
+    CHECK(SDL_GetHapticFromID(haptics[0]) == first);
+    CHECK(SDL_GetHapticFromID(haptics[1]) == NULL);
+    CHECK(SDL_OpenHaptic(haptics[0]) == first);
+    CHECK_INT(devices[0].num_open, 1);
+    CHECK_INT(devices[1].num_open, 0);
+
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+    CHECK_INT(devices[0].num_open, 0);
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+}
+
+static const RegressionCase cases[] = {
+    { "close_one_of_two_devices", close_one_of_two_devices },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
