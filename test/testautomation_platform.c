@@ -490,6 +490,58 @@ static int SDLCALL platform_testGetPowerInfo(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Sets SDL_HINT_PREFERRED_LOCALES and compares the result of SDL_GetPreferredLocales() with
+ * a list in which the entries are separated by '|'.
+ */
+static void checkPreferredLocales(const char *hint, const char *expected, int expected_count)
+{
+    char text[512] = "";
+    int count = -1;
+    int entries = 0;
+    SDL_Locale **locales;
+
+    SDL_SetHintWithPriority(SDL_HINT_PREFERRED_LOCALES, hint, SDL_HINT_OVERRIDE);
+    locales = SDL_GetPreferredLocales(&count);
+    SDLTest_AssertPass("Call to SDL_GetPreferredLocales() with the hint '%s'", hint);
+
+    while (locales && locales[entries]) {
+        const SDL_Locale *locale = locales[entries++];
+        SDL_strlcat(text, (entries > 1) ? "|" : "", sizeof(text));
+        SDL_strlcat(text, locale->language ? locale->language : "(NULL)", sizeof(text));
+        if (locale->country) {
+            SDL_strlcat(text, "_", sizeof(text));
+            SDL_strlcat(text, locale->country, sizeof(text));
+        }
+    }
+    SDLTest_AssertCheck(SDL_strcmp(text, expected) == 0, "Check locales, expected: '%s', got: '%s'", expected, text);
+    SDLTest_AssertCheck(entries == expected_count, "Check number of entries before NULL, expected: %d, got: %d", expected_count, entries);
+    SDLTest_AssertCheck(count == expected_count, "Check count, expected: %d, got: %d", expected_count, count);
+    SDLTest_AssertCheck((locales != NULL) == (expected_count > 0), "Check that there is only a list if it has entries, got: %p", (void *)locales);
+    SDL_free(locales);
+}
+
+/**
+ * Tests SDL_GetPreferredLocales with empty entries in the hint
+ */
+static int SDLCALL platform_testPreferredLocalesEmptyEntries(void *arg)
+{
+    checkPreferredLocales("en_GB,jp,es_PT", "en_GB|jp|es_PT", 3);
+    checkPreferredLocales(" en_GB , jp ", "en_GB|jp", 2);
+    checkPreferredLocales("en_GB,", "en_GB", 1);
+    checkPreferredLocales("en_GB, ", "en_GB", 1);
+    checkPreferredLocales("en_GB,,de_DE", "en_GB|de_DE", 2);
+    checkPreferredLocales("en, ,fr", "en|fr", 2);
+    checkPreferredLocales(",en_GB", "en_GB", 1);
+    checkPreferredLocales(" ,, en_GB,jp ,,", "en_GB|jp", 2);
+    checkPreferredLocales("", "", 0);
+    checkPreferredLocales(",", "", 0);
+    checkPreferredLocales(" , ,", "", 0);
+    SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Platform test cases */
@@ -533,6 +585,10 @@ static const SDLTest_TestCaseReference platformTest10 = {
     platform_testGetPowerInfo, "platform_testGetPowerInfo", "Tests SDL_GetPowerInfo function", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference platformTest11 = {
+    platform_testPreferredLocalesEmptyEntries, "platform_testPreferredLocalesEmptyEntries", "Tests SDL_GetPreferredLocales with empty entries in the hint", TEST_ENABLED
+};
+
 /* Sequence of Platform test cases */
 static const SDLTest_TestCaseReference *platformTests[] = {
     &platformTest1,
@@ -545,6 +601,7 @@ static const SDLTest_TestCaseReference *platformTests[] = {
     &platformTest8,
     &platformTest9,
     &platformTest10,
+    &platformTest11,
     NULL
 };
 

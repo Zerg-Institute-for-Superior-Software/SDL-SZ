@@ -35,7 +35,7 @@ static SDL_Locale **build_locales_from_csv_string(char *csv, int *count)
         *count = 0;
     }
 
-    while (csv && *csv && SDL_isspace(*csv)) {
+    while (csv && *csv && (SDL_isspace(*csv) || *csv == ',')) {
         ++csv;
     }
     if (!csv || !*csv) {
@@ -61,15 +61,15 @@ static SDL_Locale **build_locales_from_csv_string(char *csv, int *count)
     SDL_memcpy(ptr, csv, slen);
 
     i = 0;
-    result[i++] = loc;
     while (true) { // parse out the string
-        while (SDL_isspace(*ptr)) {
-            ptr++; // skip whitespace.
+        while (SDL_isspace(*ptr) || *ptr == ',') {
+            ptr++; // skip whitespace and empty entries.
         }
 
         if (*ptr == '\0') {
             break;
         }
+        result[i++] = loc;
         loc->language = ptr++;
         while (true) {
             const char ch = *ptr;
@@ -81,7 +81,6 @@ static SDL_Locale **build_locales_from_csv_string(char *csv, int *count)
             } else if (ch == ',') {
                 *(ptr++) = '\0';
                 loc++;
-                result[i++] = loc;
                 break;
             } else if (ch == '\0') {
                 break;
@@ -92,7 +91,7 @@ static SDL_Locale **build_locales_from_csv_string(char *csv, int *count)
     }
 
     if (count) {
-        *count = num_locales;
+        *count = i;
     }
 
     return result;
