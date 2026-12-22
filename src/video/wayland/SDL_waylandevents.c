@@ -2448,11 +2448,15 @@ static void keyboard_handle_modifiers(void *data, struct wl_keyboard *keyboard,
                                   mods_depressed, mods_latched, mods_locked,
                                   0, 0, group);
 
-    // If a key is repeating, update the text to apply the modifier.
-    if (seat->keyboard.repeat.key) {
+    /* If a key is repeating text, update the text to apply the modifier. The IME and the compose
+     * state have already processed the key when it was pressed, so don't send it to them again.
+     */
+    if (seat->keyboard.repeat.key && seat->keyboard.repeat.text[0]) {
+        const xkb_keysym_t *syms;
         char text[8];
 
-        if (keyboard_input_get_text(text, seat, seat->keyboard.repeat.key, true, NULL)) {
+        if (WAYLAND_xkb_state_key_get_syms(seat->keyboard.xkb.state, seat->keyboard.repeat.key + 8, &syms) == 1 &&
+            WAYLAND_xkb_keysym_to_utf8(syms[0], text, sizeof(text)) > 0) {
             SDL_strlcpy(seat->keyboard.repeat.text, text, SDL_arraysize(seat->keyboard.repeat.text));
         }
     }

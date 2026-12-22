@@ -581,7 +581,10 @@ static void remove_primary_selection_seat(void)
 
 /* The codes in key events. The ones in a keymap are 8 higher. */
 #define KEY_1 2
+#define KEY_E 18
 #define KEY_Y 21
+#define KEY_DEAD_ACUTE 26
+#define KEY_LEFTSHIFT 42
 
 static void send_keymap(struct wl_resource *keyboard, const char *keymap)
 {
@@ -876,6 +879,111 @@ static void key_release_older_than_press(void)
     stop_video();
 }
 
+static struct wl_resource *start_text_input(int repeat_rate, int repeat_delay)
+{
+    static const char keymap[] = KEYMAP("<E> = 26; <ACUTE> = 34; <LFSH> = 50;",
+        "name[group1] = \"US intl\"; key <E> { type = \"TWO_LEVEL\", [ e, E ] }; key <ACUTE> { [ dead_acute ] }; "
+        "key <LFSH> { repeat = No, [ Shift_L ] }; modifier_map Shift { <LFSH> };");
+    struct wl_resource *keyboard;
+    SDL_Window *window;
+
+    AddSeat("seat0", SEAT_KEYBOARD, 8);
+    start_video();
+    window = create_window(320, 240);
+    REQUIRE(SDL_StartTextInput(window));
+
+    LockCompositor();
+    keyboard = FindObject("wl_keyboard", 0);
+    send_keymap(keyboard, keymap);
+    SendEvent(keyboard, "repeat_info", repeat_rate, repeat_delay);
+    keyboard_enter(keyboard, get_surface(window));
+    UnlockCompositor();
+    settle();
+    return keyboard;
+}
+
+static void send_shift(struct wl_resource *keyboard, bool down)
+{
+    send_key(keyboard, KEY_LEFTSHIFT, down);
+    SendEvent(keyboard, "modifiers", NextSerial(), down ? 1u : 0u, 0u, 0u, 0u);
+}
+
+/* Checks the text of all text events since the last call. */
+static void check_text(const char *expected)
+{
+    char text[64];
+    SDL_Event event;
+
+    text[0] = '\0';
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_TEXT_INPUT, SDL_EVENT_TEXT_INPUT) == 1) {
+        SDL_strlcat(text, event.text.text, sizeof(text));
+    }
+    if (strcmp(text, expected) != 0) {
+        printf("The text is \"%s\", expected \"%s\"\n", text, expected);
+        CHECK(!"unexpected text");
+    }
+}
+
+/* A fast typist presses Shift before the dead key is up again. */
+static void shift_before_dead_key_release(void)
+{
+    struct wl_resource *keyboard = start_text_input(1, 600);
+    uint32_t now;
+
+    LockCompositor();
+    send_key(keyboard, KEY_DEAD_ACUTE, true);
+    send_key(keyboard, KEY_DEAD_ACUTE, false);
+    send_shift(keyboard, true);
+    send_key(keyboard, KEY_E, true);
+    send_key(keyboard, KEY_E, false);
+    send_shift(keyboard, false);
+    UnlockCompositor();
+    settle();
+    check_text("\xC3\x89");
+
+    LockCompositor();
+    send_key(keyboard, KEY_DEAD_ACUTE, true);
+    send_shift(keyboard, true);
+    send_key(keyboard, KEY_DEAD_ACUTE, false);
+    send_key(keyboard, KEY_E, true);
+    send_key(keyboard, KEY_E, false);
+    send_shift(keyboard, false);
+    UnlockCompositor();
+    settle();
+    check_text("\xC3\x89");
+
+    /* Shift still changes the text of a letter that repeats. The repeats that are due are sent before the release. */
+    LockCompositor();
+    now = CompositorTime();
+    SendEvent(keyboard, "key", NextSerial(), now, KEY_E, 1u);
+    SendEvent(keyboard, "key", NextSerial(), now + 700, KEY_E, 0u);
+    SendEvent(keyboard, "key", NextSerial(), now, KEY_E, 1u);
+    send_shift(keyboard, true);
+    SendEvent(keyboard, "key", NextSerial(), now + 700, KEY_E, 0u);
+    UnlockCompositor();
+    settle();
+    check_text("eeeE");
+
+    stop_video();
+}
+
+static void shift_while_dead_key_repeats(void)
+{
+    struct wl_resource *keyboard = start_text_input(100, 1);
+
+    LockCompositor();
+    send_key(keyboard, KEY_DEAD_ACUTE, true);
+    send_shift(keyboard, true);
+    UnlockCompositor();
+    settle();
+    SDL_Delay(30);
+    settle();
+    CHECK(take_events(SDL_EVENT_KEY_DOWN) > 2);
+    check_text("");
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -889,6 +997,8 @@ static const RegressionCase cases[] = {
     { "destroy_window_under_pen", destroy_window_under_pen },
     { "destroy_window_during_pen_stroke", destroy_window_during_pen_stroke },
     { "key_release_older_than_press", key_release_older_than_press },
+    { "shift_before_dead_key_release", shift_before_dead_key_release },
+    { "shift_while_dead_key_repeats", shift_while_dead_key_repeats },
     { NULL, NULL }
 };
 
@@ -898,6 +1008,7 @@ static void set_environment(void)
     setenv("WAYLAND_DISPLAY", "regression", 1);
     setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" TEST_DIR "/none", 1);
     setenv("XCURSOR_PATH", TEST_DIR, 1);
+    setenv("XCOMPOSEFILE", TEST_DIR "/compose", 1);
     setenv("XKB_CONFIG_ROOT", TEST_DIR, 1);
     setenv("LC_ALL", "C", 1);
     unsetenv("SDL_IM_MODULE");
