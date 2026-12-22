@@ -502,9 +502,31 @@ typedef struct FakeFormat
     bool stencil;
 } FakeFormat;
 
+static bool FakeFormatIsASTC(WGPUTextureFormat format)
+{
+    return format >= WGPUTextureFormat_ASTC4x4Unorm && format <= WGPUTextureFormat_ASTC12x12UnormSrgb;
+}
+
+static bool FakeFormatIsBC(WGPUTextureFormat format)
+{
+    return format >= WGPUTextureFormat_BC1RGBAUnorm && format <= WGPUTextureFormat_BC7RGBAUnormSrgb;
+}
+
 static FakeFormat FakeGetFormat(WGPUTextureFormat format)
 {
+    /* Each of them is followed by its sRGB format */
+    static const Uint8 astc_blocks[][2] = {
+        { 4, 4 }, { 5, 4 }, { 5, 5 }, { 6, 5 }, { 6, 6 }, { 8, 5 }, { 8, 6 }, { 8, 8 }, { 10, 5 }, { 10, 6 }, { 10, 8 }, { 10, 10 }, { 12, 10 }, { 12, 12 }
+    };
     FakeFormat result = { 1, 1, 4, false, false };
+
+    if (FakeFormatIsASTC(format)) {
+        const int i = ((int)format - (int)WGPUTextureFormat_ASTC4x4Unorm) / 2;
+        result.block_width = astc_blocks[i][0];
+        result.block_height = astc_blocks[i][1];
+        result.bytes = 16;
+        return result;
+    }
 
     switch (format) {
     case WGPUTextureFormat_R8Unorm:
@@ -586,14 +608,8 @@ static FakeFormat FakeGetFormat(WGPUTextureFormat format)
     case WGPUTextureFormat_BC6HRGBUfloat:
     case WGPUTextureFormat_BC7RGBAUnorm:
     case WGPUTextureFormat_BC7RGBAUnormSrgb:
-    case WGPUTextureFormat_ASTC4x4Unorm:
         result.block_width = 4;
         result.block_height = 4;
-        result.bytes = 16;
-        break;
-    case WGPUTextureFormat_ASTC8x5Unorm:
-        result.block_width = 8;
-        result.block_height = 5;
         result.bytes = 16;
         break;
     default:
@@ -613,6 +629,31 @@ static bool FakeDeviceHasFeature(WGPUDevice device, WGPUFeatureName feature)
         }
     }
     return false;
+}
+
+/* Some formats don't exist without an optional feature */
+static bool FakeFormatIsAvailable(WGPUDevice device, WGPUTextureFormat format, WGPUTextureDimension dimension)
+{
+    const bool is_3d = dimension == WGPUTextureDimension_3D;
+
+    if (FakeFormatIsBC(format)) {
+        return FakeDeviceHasFeature(device, WGPUFeatureName_TextureCompressionBC) && (!is_3d || FakeDeviceHasFeature(device, WGPUFeatureName_TextureCompressionBCSliced3D));
+    } else if (FakeFormatIsASTC(format)) {
+        return FakeDeviceHasFeature(device, WGPUFeatureName_TextureCompressionASTC) && (!is_3d || FakeDeviceHasFeature(device, WGPUFeatureName_TextureCompressionASTCSliced3D));
+    }
+    switch (format) {
+    case WGPUTextureFormat_R16Unorm:
+    case WGPUTextureFormat_R16Snorm:
+    case WGPUTextureFormat_RG16Unorm:
+    case WGPUTextureFormat_RG16Snorm:
+    case WGPUTextureFormat_RGBA16Unorm:
+    case WGPUTextureFormat_RGBA16Snorm:
+        return FakeDeviceHasFeature(device, WGPUFeatureName_TextureFormatsTier1);
+    case WGPUTextureFormat_Depth32FloatStencil8:
+        return FakeDeviceHasFeature(device, WGPUFeatureName_Depth32FloatStencil8);
+    default:
+        return true;
+    }
 }
 
 static bool FakeFormatIsRenderable(WGPUDevice device, WGPUTextureFormat format)
@@ -742,6 +783,7 @@ WGPUTexture wgpuDeviceCreateTexture(WGPUDevice device, const WGPUTextureDescript
     FakeCheck(descriptor->size.width % format.block_width == 0 && descriptor->size.height % format.block_height == 0, "the texture size is not a multiple of the block size");
     FakeCheck(descriptor->sampleCount == 1 || (descriptor->sampleCount == 4 && descriptor->mipLevelCount == 1), "the sample count is %u", (unsigned int)descriptor->sampleCount);
     FakeCheck(descriptor->usage != 0, "the texture has no usage");
+    FakeCheck(FakeFormatIsAvailable(device, descriptor->format, descriptor->dimension), "format 0x%x needs a feature that the device doesn't have", (unsigned int)descriptor->format);
     FakeCheck(!format.depth || descriptor->dimension == WGPUTextureDimension_2D, "a depth texture must be 2D");
     if (descriptor->usage & WGPUTextureUsage_RenderAttachment) {
         FakeCheck(FakeFormatIsRenderable(device, descriptor->format), "format 0x%x is not renderable", (unsigned int)descriptor->format);

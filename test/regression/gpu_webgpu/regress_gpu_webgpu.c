@@ -2931,6 +2931,107 @@ static void swapchain_target_cycle(void)
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
 }
 
+static bool FakeSupportsUsage(WGPUDevice device, WGPUTextureFormat format, SDL_GPUTextureUsageFlags usage)
+{
+    if ((usage & (SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) &&
+        !FakeFormatSupportsStorage(device, format, WGPUStorageTextureAccess_ReadOnly)) {
+        return false;
+    }
+    if ((usage & (SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE)) &&
+        !FakeFormatSupportsStorage(device, format, WGPUStorageTextureAccess_ReadWrite)) {
+        return false;
+    }
+    return true;
+}
+
+/* Creates a texture of every format, type and usage that the driver says it supports */
+static void TestSupportedFormats(void)
+{
+    static const SDL_GPUTextureUsageFlags usages[] = {
+        SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+        SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ,
+        SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE,
+        SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_SAMPLER
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    WGPUDevice wgpu_device = ((WebGPURenderer *)device->driverData)->device;
+    int num_wrong = 0;
+    int format, i, j;
+
+    device->debug_mode = false; /* only WebGPU decides here */
+    for (format = SDL_GPU_TEXTUREFORMAT_INVALID + 1; format < SDL_arraysize(SDLToWebGPU_TextureFormat); ++format) {
+        for (i = 0; i < SDL_arraysize(all_texture_types); ++i) {
+            for (j = 0; j < SDL_arraysize(usages); ++j) {
+                const int num_errors = fake.num_errors;
+                SDL_GPUTextureCreateInfo info;
+
+                if (!SDL_GPUTextureSupportsFormat(device, (SDL_GPUTextureFormat)format, all_texture_types[i], usages[j])) {
+                    continue;
+                }
+                SDL_zero(info);
+                info.type = all_texture_types[i];
+                info.format = (SDL_GPUTextureFormat)format;
+                info.usage = usages[j];
+                info.width = info.height = 4;
+                info.layer_count_or_depth = (info.type == SDL_GPU_TEXTURETYPE_2D) ? 1 : 6;
+                info.num_levels = 1;
+                SDL_ReleaseGPUTexture(device, SDL_CreateGPUTexture(device, &info));
+                if (fake.num_errors != num_errors || !FakeSupportsUsage(wgpu_device, SDLToWebGPU_TextureFormat[format], usages[j])) {
+                    if (++num_wrong <= 5) {
+                        printf("format %d, type %d, usage 0x%x is not supported\n", format, (int)info.type, (unsigned int)info.usage);
+                    }
+                }
+            }
+        }
+    }
+    CHECK_INT(num_wrong, 0);
+    fake.num_errors = 0; /* they were counted already */
+    DestroyDevice(device);
+}
+
+static void supported_formats(void)
+{
+    static const SDL_GPUTextureFormat tier1_formats[] = {
+        SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, SDL_GPU_TEXTUREFORMAT_R8_SNORM, SDL_GPU_TEXTUREFORMAT_R16_FLOAT,
+        SDL_GPU_TEXTUREFORMAT_R16_UNORM, SDL_GPU_TEXTUREFORMAT_R16_SNORM, SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM, SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT
+    };
+    SDL_GPUDevice *device;
+
+    TestSupportedFormats();
+
+    RemoveOptionalFeatures();
+    TestSupportedFormats();
+
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_TextureFormatsTier1);
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_TextureFormatsTier2); /* it includes the other one */
+    TestSupportedFormats();
+
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_TextureCompressionBCSliced3D);
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_TextureCompressionASTCSliced3D);
+    TestSupportedFormats();
+
+    /* The optional features are used if they are there */
+    device = CreateDevice();
+    CheckFormats(device, tier1_formats, SDL_arraysize(tier1_formats), SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    CheckFormats(device, tier1_formats, SDL_arraysize(tier1_formats), SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ);
+    CheckFormats(device, tier1_formats, SDL_arraysize(tier1_formats), SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_SAMPLER));
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_SAMPLER));
+
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2993,6 +3094,7 @@ static const RegressionCase cases[] = {
     { "resolve_target_cycle", resolve_target_cycle },
     { "depth_target_cycle", depth_target_cycle },
     { "swapchain_target_cycle", swapchain_target_cycle },
+    { "supported_formats", supported_formats },
     { NULL, NULL }
 };
 

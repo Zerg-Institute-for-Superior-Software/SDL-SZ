@@ -6250,11 +6250,20 @@ static bool WEBGPU_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTex
     bool hasColorTargetUsage = usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     bool hasRenderUsage = usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     bool hasSamplerUsage = usage & SDL_GPU_TEXTUREUSAGE_SAMPLER;
-    // TODO: Check the type
+    bool is3D = type == SDL_GPU_TEXTURETYPE_3D;
 
     WebGPURenderer *renderer = (WebGPURenderer *)driverData;
 
     if (SDLToWebGPU_TextureFormat[format] == WGPUTextureFormat_Undefined) {
+        return false;
+    }
+
+    if ((usage & (SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) &&
+        !WEBGPU_INTERNAL_TextureFormatSupportsStorageAccess(renderer, SDLToWebGPU_TextureFormat[format], WGPUStorageTextureAccess_ReadOnly)) {
+        return false;
+    }
+    if ((usage & (SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE)) &&
+        !WEBGPU_INTERNAL_TextureFormatSupportsStorageAccess(renderer, SDLToWebGPU_TextureFormat[format], WGPUStorageTextureAccess_WriteOnly)) {
         return false;
     }
 
@@ -6283,17 +6292,19 @@ static bool WEBGPU_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTex
     case SDL_GPU_TEXTUREFORMAT_R16G16_UNORM:
     case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM:
         return !hasDepthUsage && !hasReadWriteStorageUsage && !hasSamplerUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureFormatsTier1);
+    case SDL_GPU_TEXTUREFORMAT_R16_SNORM:
+    case SDL_GPU_TEXTUREFORMAT_R16G16_SNORM:
+    case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_SNORM:
+        return !hasDepthUsage && !hasReadWriteStorageUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureFormatsTier1);
+    case SDL_GPU_TEXTUREFORMAT_R8_SNORM:
+    case SDL_GPU_TEXTUREFORMAT_R8G8_SNORM:
+    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_SNORM:
+        return !hasDepthUsage && !hasReadWriteStorageUsage && (!hasColorTargetUsage || WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureFormatsTier1));
     case SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM:
         return !hasDepthUsage && !hasReadWriteStorageUsage && (!hasStorageUsage || WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureFormatsTier1));
     case SDL_GPU_TEXTUREFORMAT_R8_UNORM:
     case SDL_GPU_TEXTUREFORMAT_R8G8_UNORM:
     case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM:
-    case SDL_GPU_TEXTUREFORMAT_R8_SNORM:
-    case SDL_GPU_TEXTUREFORMAT_R8G8_SNORM:
-    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_SNORM:
-    case SDL_GPU_TEXTUREFORMAT_R16_SNORM:
-    case SDL_GPU_TEXTUREFORMAT_R16G16_SNORM:
-    case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_SNORM:
     case SDL_GPU_TEXTUREFORMAT_R16_FLOAT:
     case SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT:
     case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT:
@@ -6318,13 +6329,7 @@ static bool WEBGPU_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTex
         return !hasDepthUsage && !hasReadWriteStorageUsage;
     case SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM:
     case SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB:
-        if (hasStorageUsage && !hasReadWriteStorageUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_BGRA8UnormStorage)) {
-            return true;
-        } else if (!hasDepthUsage && !hasReadWriteStorageUsage) {
-            return true;
-        } else {
-            return false;
-        }
+        return !hasDepthUsage && !hasReadWriteStorageUsage;
     case SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM:
     case SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM:
     case SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM:
@@ -6337,7 +6342,8 @@ static bool WEBGPU_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTex
     case SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM_SRGB:
     case SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM_SRGB:
     case SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM_SRGB:
-        return !hasRenderUsage && !hasDepthUsage && !hasReadWriteStorageUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureCompressionBC);
+        return !hasRenderUsage && !hasDepthUsage && !hasStorageUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureCompressionBC) &&
+               (!is3D || WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureCompressionBCSliced3D));
     case SDL_GPU_TEXTUREFORMAT_R32_FLOAT:
     case SDL_GPU_TEXTUREFORMAT_R32_UINT:
     case SDL_GPU_TEXTUREFORMAT_R32_INT:
@@ -6351,11 +6357,11 @@ static bool WEBGPU_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTex
     case SDL_GPU_TEXTUREFORMAT_D16_UNORM:
     case SDL_GPU_TEXTUREFORMAT_D24_UNORM:
     case SDL_GPU_TEXTUREFORMAT_D32_FLOAT:
-        return !hasColorTargetUsage && !hasStorageUsage && type != SDL_GPU_TEXTURETYPE_3D;
+        return !hasColorTargetUsage && !hasStorageUsage && !is3D;
     case SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT:
-        return hasDepthUsage && !hasReadWriteStorageUsage;
+        return hasDepthUsage && !hasColorTargetUsage && !hasStorageUsage && !is3D;
     case SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT:
-        return hasDepthUsage && !hasReadWriteStorageUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_Depth32FloatStencil8);
+        return hasDepthUsage && !hasColorTargetUsage && !hasStorageUsage && !is3D && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_Depth32FloatStencil8);
     case SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM:
     case SDL_GPU_TEXTUREFORMAT_ASTC_5x4_UNORM:
     case SDL_GPU_TEXTUREFORMAT_ASTC_5x5_UNORM:
@@ -6384,7 +6390,8 @@ static bool WEBGPU_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTex
     case SDL_GPU_TEXTUREFORMAT_ASTC_10x10_UNORM_SRGB:
     case SDL_GPU_TEXTUREFORMAT_ASTC_12x10_UNORM_SRGB:
     case SDL_GPU_TEXTUREFORMAT_ASTC_12x12_UNORM_SRGB:
-        return !hasRenderUsage && !hasDepthUsage && !hasReadWriteStorageUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureCompressionASTC);
+        return !hasRenderUsage && !hasDepthUsage && !hasStorageUsage && WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureCompressionASTC) &&
+               (!is3D || WEBGPU_INTERNAL_IsFeatureEnabled(renderer, WGPUFeatureName_TextureCompressionASTCSliced3D));
     default:
         SDL_assert(!"Unsupported SDL_GPUTextureFormat");
         return false;
