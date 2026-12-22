@@ -35,7 +35,7 @@ static Atom PeerAtom(const char *name)
 }
 
 /* The source of a drag. It owns the selection that the data is transferred with. */
-static const char *drag_text;           /* what it delivers */
+static const char *drag_text;           /* what it delivers, or NULL if it refuses to */
 static bool drag_source_quits;          /* it is gone as soon as the data has been delivered */
 static int drag_status_count;           /* XdndStatus messages */
 static bool drag_status_accepted;
@@ -434,6 +434,60 @@ static void drag_types_that_are_no_atoms(void)
     SDL_Quit();
 }
 
+static void CheckRefusedDrop(void)
+{
+    drag_text = NULL;
+    drag_finished_count = 0;
+    DragEnter("text/plain;charset=utf-8");
+    DragMove();
+    DragDrop();
+    GetDropEvents();
+    CHECK_INT(drop.begin, 1);
+    CHECK_INT(drop.data, 0);
+    CHECK_INT(drop.complete, 1);
+    CHECK_INT(drag_finished_count, 1);
+    CHECK(!drag_finished_accepted);
+}
+
+static void drag_data_refused(void)
+{
+    StartPeer();
+    CreateWindow();
+    CheckRefusedDrop();
+    CheckNextDrag();
+    SDL_Quit();
+}
+
+static void drag_data_refused_after_a_drop(void)
+{
+    StartPeer();
+    CreateWindow();
+    CheckNextDrag();
+    CheckRefusedDrop();
+    CheckNextDrag();
+    SDL_Quit();
+}
+
+/* A source should send XdndLeave in this case, but some just go on */
+static void drag_dropped_without_usable_type(void)
+{
+    StartPeer();
+    CreateWindow();
+
+    DragEnter("application/x-test");
+    DragMove();
+    DragDrop();
+    GetDropEvents();
+    CHECK_INT(drop.begin, 1);
+    CHECK_INT(drop.data, 0);
+    CHECK_INT(drop.complete, 1);
+    CHECK_INT(drag_finished_count, 1);
+    CHECK(!drag_finished_accepted);
+
+    CheckNextDrag();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -441,6 +495,9 @@ static const RegressionCase cases[] = {
     { "drag_source_gone_after_drop", drag_source_gone_after_drop },
     { "drag_types_with_format_8", drag_types_with_format_8 },
     { "drag_types_that_are_no_atoms", drag_types_that_are_no_atoms },
+    { "drag_data_refused", drag_data_refused },
+    { "drag_data_refused_after_a_drop", drag_data_refused_after_a_drop },
+    { "drag_dropped_without_usable_type", drag_dropped_without_usable_type },
     { NULL, NULL }
 };
 

@@ -11,6 +11,9 @@ add_sdl_regression_test(x11events
         drag_source_gone_after_drop
         drag_types_with_format_8
         drag_types_that_are_no_atoms
+        drag_data_refused
+        drag_data_refused_after_a_drop
+        drag_dropped_without_usable_type
 )
 
 # The cases change the clipboard, the keyboard layout and the settings of the X server, so they can't run at the same time

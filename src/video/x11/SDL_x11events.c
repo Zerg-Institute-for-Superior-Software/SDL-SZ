@@ -1889,7 +1889,6 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                 data->dnd_seq_active = false;
             }
         } else if (xevent->xclient.message_type == videodata->atoms.XdndDrop) {
-            data->dnd_seq_active = false;
             if (data->xdnd_req == None) {
                 // say again - not interested!
                 SDL_zero(m);
@@ -1902,6 +1901,9 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                 m.data.l[1] = 0;
                 m.data.l[2] = None; // fail!
                 X11_SendToDragSource(display, xevent->xclient.data.l[0], &m);
+                if (data->dnd_seq_active) {
+                    SDL_SendDropComplete(data->window);
+                }
             } else {
                 // convert
                 if (xdnd_version >= 1) {
@@ -1910,6 +1912,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                     X11_XConvertSelection(display, videodata->atoms.XdndSelection, data->xdnd_req, videodata->atoms.PRIMARY, data->xwindow, CurrentTime);
                 }
             }
+            data->dnd_seq_active = false;
         } else if ((xevent->xclient.message_type == videodata->atoms.WM_PROTOCOLS) &&
                    (xevent->xclient.format == 32) &&
                    (xevent->xclient.data.l[0] == videodata->atoms._NET_WM_PING)) {
@@ -2297,7 +2300,12 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
         if (target == data->xdnd_req) {
             // read data
             SDL_x11Prop p;
-            X11_ReadProperty(&p, display, data->xwindow, videodata->atoms.PRIMARY);
+            bool accepted = false;
+
+            SDL_zero(p);
+            if (xevent->xselection.property != None) {
+                X11_ReadProperty(&p, display, data->xwindow, videodata->atoms.PRIMARY);
+            }
 
             if (p.format == 8) {
                 char *saveptr = NULL;
@@ -2319,8 +2327,9 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                     }
                     X11_XFree(name);
                 }
-                SDL_SendDropComplete(data->window);
+                accepted = true;
             }
+            SDL_SendDropComplete(data->window);
             X11_XFree(p.data);
 
             // send reply
@@ -2331,8 +2340,8 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             m.message_type = videodata->atoms.XdndFinished;
             m.format = 32;
             m.data.l[0] = data->xwindow;
-            m.data.l[1] = 1;
-            m.data.l[2] = videodata->atoms.XdndActionCopy;
+            m.data.l[1] = accepted;
+            m.data.l[2] = accepted ? videodata->atoms.XdndActionCopy : None;
             X11_SendToDragSource(display, data->xdnd_source, &m);
         }
     } break;
