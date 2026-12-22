@@ -6,6 +6,7 @@ add_sdl_regression_test(testlib/harness
         destroy_runner
         final_result_of_iterations
         out_of_memory
+        timeout_after_failed_setup
 )
 
 add_sdl_regression_test(testlib/memory

@@ -16,6 +16,33 @@
 
 #include <SDL3/SDL_test.h>
 
+/* Count the timers of the harness */
+
+static int active_timers;
+
+static SDL_TimerID AddCountedTimer(Uint32 interval, SDL_TimerCallback callback, void *userdata)
+{
+    const SDL_TimerID timerID = SDL_AddTimer(interval, callback, userdata);
+    if (timerID) {
+        ++active_timers;
+    }
+    return timerID;
+}
+
+static bool RemoveCountedTimer(SDL_TimerID timerID)
+{
+    const bool result = SDL_RemoveTimer(timerID);
+    if (result) {
+        --active_timers;
+    }
+    return result;
+}
+
+#undef SDL_AddTimer
+#undef SDL_RemoveTimer
+#define SDL_AddTimer    AddCountedTimer
+#define SDL_RemoveTimer RemoveCountedTimer
+
 #include "test/SDL_test_harness.c"
 
 #include "../../testautomation_memory.h"
@@ -237,6 +264,7 @@ static void destroy_runner(void)
 /* A test that has the listed results, one per iteration */
 
 static const int *planned_result;
+static int timers_during_test;
 static char log_text[16 * 1024];
 
 static void SDLCALL PlannedSetUp(void **arg)
@@ -249,6 +277,8 @@ static void SDLCALL PlannedSetUp(void **arg)
 
 static int SDLCALL PlannedTest(void *arg)
 {
+    timers_during_test = active_timers;
+
     switch (*planned_result++) {
     case TEST_RESULT_PASSED:
         SDLTest_AssertPass("Planned success");
@@ -384,12 +414,32 @@ static void out_of_memory(void)
     CHECK_INT(planned_result - failed, 1);
 }
 
+/* Every test has its own timeout, which ends with the test */
+static void timeout_after_failed_setup(void)
+{
+    static const int passed[] = { TEST_RESULT_PASSED, TEST_RESULT_PASSED };
+    static const int setup_failure[] = { TEST_RESULT_SETUP_FAILURE };
+    static const int setup_failure_passed[] = { TEST_RESULT_SETUP_FAILURE, TEST_RESULT_PASSED };
+
+    RunIterations(passed, "2", 0);
+    CHECK_INT(timers_during_test, 1);
+    CHECK_INT(active_timers, 0);
+
+    RunIterations(setup_failure, "1", 1);
+    CHECK_INT(active_timers, 0);
+
+    RunIterations(setup_failure_passed, "2", 1);
+    CHECK_INT(timers_during_test, 1);
+    CHECK_INT(active_timers, 0);
+}
+
 static const RegressionCase cases[] = {
     { "random_order_of_one_suite", random_order_of_one_suite },
     { "random_order_of_empty_suite", random_order_of_empty_suite },
     { "destroy_runner", destroy_runner },
     { "final_result_of_iterations", final_result_of_iterations },
     { "out_of_memory", out_of_memory },
+    { "timeout_after_failed_setup", timeout_after_failed_setup },
     { NULL, NULL }
 };
 

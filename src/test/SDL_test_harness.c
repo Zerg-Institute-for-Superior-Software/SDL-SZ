@@ -253,6 +253,9 @@ static int SDLTest_RunTest(SDLTest_TestSuiteReference *testSuite, const SDLTest_
         testSuite->testSetUp(&data);
         if (SDLTest_AssertSummaryToTestResult() == TEST_RESULT_FAILED) {
             SDLTest_LogFinalResult(false, "Suite Setup", testSuite->name, COLOR_RED, "Failed");
+            if (timer) {
+                SDL_RemoveTimer(timer);
+            }
             return TEST_RESULT_SETUP_FAILURE;
         }
     }
