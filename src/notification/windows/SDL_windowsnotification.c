@@ -248,15 +248,9 @@ static bool IsInPackage()
     }
 
     if (WIN_GetCurrentPackageFullName) {
+        // This returns ERROR_INSUFFICIENT_BUFFER in a package, because there is no buffer for the name.
         UINT32 length = 0;
-        LONG rc = WIN_GetCurrentPackageFullName(&length, NULL);
-        if (rc != ERROR_INSUFFICIENT_BUFFER) {
-            if (rc == APPMODEL_ERROR_NO_PACKAGE) {
-                return false;
-            } else {
-                return true;
-            }
-        }
+        return WIN_GetCurrentPackageFullName(&length, NULL) != APPMODEL_ERROR_NO_PACKAGE;
     }
 
     return false;

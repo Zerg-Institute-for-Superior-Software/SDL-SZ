@@ -555,6 +555,49 @@ static void special_characters_in_paths(void)
     SDL_DestroyProperties(props);
 }
 
+/* This is what the function returns in an application that was installed from an MSIX package */
+static LONG WINAPI GetPackageFullNameInPackage(UINT32 *length, PWSTR name)
+{
+    static const WCHAR full_name[] = L"Regress.Test_1.0.0.0_x64__8wekyb3d8bbwe";
+    const bool fits = (name && *length >= SDL_arraysize(full_name));
+
+    *length = SDL_arraysize(full_name);
+    if (!fits) {
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    SDL_memcpy(name, full_name, sizeof(full_name));
+    return ERROR_SUCCESS;
+}
+
+static LONG WINAPI GetPackageFullNameWithoutPackage(UINT32 *length, PWSTR name)
+{
+    (void)length;
+    (void)name;
+    return APPMODEL_ERROR_NO_PACKAGE;
+}
+
+static void sound_in_package(void)
+{
+    static const WCHAR default_sound[] = L"ms-winsoundevent:Notification.Default";
+    SDL_PropertiesID props = SDL_CreateProperties();
+
+    init_windows_runtime();
+
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_TITLE_STRING, "Title");
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_SOUND_STRING, "sounds/regress_ding.wav");
+
+    /* Windows finds the file in the package */
+    WIN_GetCurrentPackageFullName = GetPackageFullNameInPackage;
+    check_file_elements(props, NULL, NULL, L"ms-appx:///sounds/regress_ding.wav");
+
+    /* This file doesn't exist */
+    WIN_GetCurrentPackageFullName = GetPackageFullNameWithoutPackage;
+    check_file_elements(props, NULL, NULL, default_sound);
+
+    WIN_GetCurrentPackageFullName = NULL;
+    SDL_DestroyProperties(props);
+}
+
 /* The number of files in a directory. If empty_files isn't NULL, it receives how many of them have no data. */
 static int count_files(const WCHAR *directory, int *empty_files)
 {
@@ -642,6 +685,7 @@ static const RegressionCase cases[] = {
     { "no_message", no_message },
     { "special_characters", special_characters },
     { "special_characters_in_paths", special_characters_in_paths },
+    { "sound_in_package", sound_in_package },
     { "temporary_files", temporary_files },
     { NULL, NULL }
 };
