@@ -274,7 +274,6 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
 {
     const Uint8 *planes[3] = { NULL, NULL, NULL };
     int pitches[3] = { 0, 0, 0 };
-    int uv_width;
 
     switch (format) {
     case SDL_PIXELFORMAT_YV12:
@@ -302,8 +301,7 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
         break;
     case SDL_PIXELFORMAT_P010:
         pitches[0] = yuv_pitch;
-        uv_width = ((width + 1) / 2) * 2;
-        pitches[1] = SDL_max(pitches[0], (int)(uv_width * sizeof(Uint16)));
+        pitches[1] = 2 * ((pitches[0] / SDL_BYTESPERPIXEL(format) + 1) / 2) * SDL_BYTESPERPIXEL(format);
         planes[0] = (const Uint8 *)yuv;
         planes[1] = planes[0] + pitches[0] * height;
         break;

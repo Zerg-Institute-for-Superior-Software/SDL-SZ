@@ -2927,6 +2927,96 @@ static int SDLCALL surface_testConvertYUVEmpty(void *arg)
 }
 
 /**
+ * Tests that the position of the chroma samples only depends on the pitch, and not on the width of the converted block
+ */
+static int SDLCALL surface_testConvertYUVOddPitch(void *arg)
+{
+    const struct {
+        SDL_PixelFormat yuv_format;
+        SDL_Colorspace yuv_colorspace;
+        SDL_PixelFormat rgb_format;
+        SDL_Colorspace rgb_colorspace;
+        Uint32 colors[2];
+    } tests[] = {
+        { SDL_PIXELFORMAT_IYUV, SDL_COLORSPACE_JPEG, SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB, { 0x00204080, 0x00C08040 } },
+        { SDL_PIXELFORMAT_NV12, SDL_COLORSPACE_JPEG, SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB, { 0x00204080, 0x00C08040 } },
+        { SDL_PIXELFORMAT_P010, SDL_COLORSPACE_BT2020_FULL, SDL_PIXELFORMAT_XBGR2101010, SDL_COLORSPACE_HDR10, { 0x08010200, 0x30020100 } },
+    };
+    enum { WIDTH = 5, HEIGHT = 6 };
+    Uint32 rgb[WIDTH * HEIGHT];
+    Uint32 complete[WIDTH * HEIGHT];
+    Uint32 part[WIDTH * HEIGHT];
+    Uint8 yuv[128];
+    Uint8 copy[128];
+    int i, w, x, y;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const char *name = SDL_GetPixelFormatName(tests[i].yuv_format);
+        const int pitch = WIDTH * SDL_BYTESPERPIXEL(tests[i].yuv_format);
+
+        /* 2x2 blocks with two colors, like a chessboard */
+        for (y = 0; y < HEIGHT; ++y) {
+            for (x = 0; x < WIDTH; ++x) {
+                rgb[y * WIDTH + x] = tests[i].colors[(x / 2 + y / 2) & 1];
+            }
+        }
+        SDL_zeroa(yuv);
+        SDL_zeroa(complete);
+        CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (WIDTH, HEIGHT, tests[i].rgb_format, tests[i].rgb_colorspace, 0, rgb, WIDTH * 4,
+                                                    tests[i].yuv_format, tests[i].yuv_colorspace, 0, yuv, pitch))
+        CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (WIDTH, HEIGHT, tests[i].yuv_format, tests[i].yuv_colorspace, 0, yuv, pitch,
+                                                    tests[i].rgb_format, tests[i].rgb_colorspace, 0, complete, WIDTH * 4))
+
+        for (w = 1; w < WIDTH; ++w) {
+            /* A block without padding, as wide as the chroma samples need it */
+            const int copy_pitch = ((w + 1) / 2) * 2 * SDL_BYTESPERPIXEL(tests[i].yuv_format);
+            int differences = 0, copy_differences = 0, write_differences = 0;
+
+            /* Read a part */
+            SDL_zeroa(part);
+            CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (w, HEIGHT, tests[i].yuv_format, tests[i].yuv_colorspace, 0, yuv, pitch,
+                                                        tests[i].rgb_format, tests[i].rgb_colorspace, 0, part, WIDTH * 4))
+            for (y = 0; y < HEIGHT; ++y) {
+                for (x = 0; x < w; ++x) {
+                    differences += (part[y * WIDTH + x] != complete[y * WIDTH + x]);
+                }
+            }
+
+            /* Copy a part and read it */
+            SDL_zeroa(copy);
+            SDL_zeroa(part);
+            CHECK_FUNC(SDL_ConvertPixels, (w, HEIGHT, tests[i].yuv_format, yuv, pitch, tests[i].yuv_format, copy, copy_pitch))
+            CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (w, HEIGHT, tests[i].yuv_format, tests[i].yuv_colorspace, 0, copy, copy_pitch,
+                                                        tests[i].rgb_format, tests[i].rgb_colorspace, 0, part, WIDTH * 4))
+            for (y = 0; y < HEIGHT; ++y) {
+                for (x = 0; x < w; ++x) {
+                    copy_differences += (part[y * WIDTH + x] != complete[y * WIDTH + x]);
+                }
+            }
+
+            /* Write a part and read complete rows */
+            SDL_zeroa(copy);
+            SDL_zeroa(part);
+            CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (w, HEIGHT, tests[i].rgb_format, tests[i].rgb_colorspace, 0, rgb, WIDTH * 4,
+                                                        tests[i].yuv_format, tests[i].yuv_colorspace, 0, copy, pitch))
+            CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (WIDTH, HEIGHT, tests[i].yuv_format, tests[i].yuv_colorspace, 0, copy, pitch,
+                                                        tests[i].rgb_format, tests[i].rgb_colorspace, 0, part, WIDTH * 4))
+            for (y = 0; y < HEIGHT; ++y) {
+                for (x = 0; x < w; ++x) {
+                    write_differences += (part[y * WIDTH + x] != complete[y * WIDTH + x]);
+                }
+            }
+
+            SDLTest_AssertCheck(differences == 0 && copy_differences == 0 && write_differences == 0,
+                                "The first %d columns of a %dx%d %s image with a pitch of %d, expected: 0 different pixels, got: %d if they are read, %d if they are copied, %d if they are written",
+                                w, WIDTH, HEIGHT, name, pitch, differences, copy_differences, write_differences);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -6651,6 +6741,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertYUVEmpty = {
     surface_testConvertYUVEmpty, "surface_testConvertYUVEmpty", "Tests converting blocks of YUV pixels without a width or height.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertYUVOddPitch = {
+    surface_testConvertYUVOddPitch, "surface_testConvertYUVOddPitch", "Tests converting parts of YUV images with an odd pitch.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -6863,6 +6957,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertYUVClamp,
     &surfaceTestConvertYUVClampWide,
     &surfaceTestConvertYUVEmpty,
+    &surfaceTestConvertYUVOddPitch,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
