@@ -472,6 +472,9 @@ void WIN_GL_InitExtensions(SDL_VideoDevice *_this)
 
     hglrc = _this->gl_data->wglCreateContext(hdc);
     if (!hglrc) {
+        ReleaseDC(hwnd, hdc);
+        DestroyWindow(hwnd);
+        WIN_PumpEventsForHWND(_this, hwnd);
         return;
     }
     _this->gl_data->wglMakeCurrent(hdc, hglrc);
