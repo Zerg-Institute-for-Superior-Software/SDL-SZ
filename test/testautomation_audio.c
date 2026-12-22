@@ -2471,6 +2471,135 @@ static int SDLCALL audio_readToUnalignedBuffer(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    SDL_AudioStream *stream;
+    bool read;
+    bool change_map;
+    int num_completed;
+    int nested_len;
+    Sint16 nested[602];
+} audio_CompletionTest;
+
+static void SDLCALL audio_useStreamOnComplete(void *userdata, const void *buf, int len)
+{
+    static const int same[] = { 0, 0 };
+    audio_CompletionTest *test = (audio_CompletionTest *)userdata;
+
+    if (++test->num_completed > 1) {
+        return;
+    }
+    if (test->read) {
+        test->nested_len = SDL_GetAudioStreamData(test->stream, test->nested, sizeof(test->nested));
+    }
+    if (test->change_map) {
+        const bool result = SDL_SetAudioStreamOutputChannelMap(test->stream, same, SDL_arraysize(same));
+        SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamOutputChannelMap() should succeed in the callback");
+    }
+}
+
+static void audio_checkStereoFrames(const char *what, const Sint16 *samples, int first, int end, int left, int right)
+{
+    int num_wrong = 0;
+    int i;
+
+    for (i = first; i < end; ++i) {
+        if ((SDL_abs(samples[i * 2] - left) > 50 || SDL_abs(samples[i * 2 + 1] - right) > 50) && num_wrong++ == 0) {
+            SDLTest_LogError("%s: frame #%d should be about (%d, %d), got (%d, %d)", what, i, left, right, samples[i * 2], samples[i * 2 + 1]);
+        }
+    }
+    SDLTest_AssertCheck(num_wrong == 0, "%s: frames %d to %d should have the right values, %d are wrong", what, first, end - 1, num_wrong);
+}
+
+/**
+ * Check reading from a stream while a completion callback uses the same stream
+ *
+ * \sa SDL_PutAudioStreamDataNoCopy
+ * \sa SDL_GetAudioStreamData
+ */
+static int SDLCALL audio_useStreamInCompleteCallback(void *arg)
+{
+    enum { FIRST_FRAMES = 400, SECOND_FRAMES = 1600 };
+    static const int swapped[] = { 1, 0 };
+    static const struct
+    {
+        int input_freq;
+        bool read;
+        bool change_map;
+    } tests[] = {
+        { 24000, false, false },
+        { 24000, true, false },
+        { 24000, false, true },
+        { 24000, true, true },
+        { 48000, false, true }
+    };
+    const SDL_AudioSpec output_spec = { SDL_AUDIO_S16, 2, 48000 };
+    static Sint16 first[FIRST_FRAMES * 2];
+    static Sint16 second[SECOND_FRAMES * 2];
+    static Sint16 output[4096 * 2];
+    int i, j;
+
+    for (i = 0; i < FIRST_FRAMES; ++i) {
+        first[i * 2] = 1000;
+        first[i * 2 + 1] = 2000;
+    }
+    for (i = 0; i < SECOND_FRAMES; ++i) {
+        second[i * 2] = 11000;
+        second[i * 2 + 1] = 12000;
+    }
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_AudioSpec input_spec = { SDL_AUDIO_S16, 2, tests[i].input_freq };
+        const int scale = output_spec.freq / input_spec.freq;
+        const int change = FIRST_FRAMES * scale;
+        const int num_frames = change + 701; /* odd, so that the next read starts between two input frames */
+        const int len = num_frames * SDL_AUDIO_FRAMESIZE(output_spec);
+        audio_CompletionTest test;
+        int total, result_len;
+        bool result;
+
+        SDLTest_Log("Resample %d Hz to %d Hz, %s, %s", input_spec.freq, output_spec.freq,
+                    tests[i].read ? "read in the callback" : "don't read", tests[i].change_map ? "change the channel map in the callback" : "keep the channel map");
+        SDL_zero(test);
+        test.read = tests[i].read;
+        test.change_map = tests[i].change_map;
+        test.stream = SDL_CreateAudioStream(&input_spec, &output_spec);
+        SDLTest_AssertCheck(test.stream != NULL, "SDL_CreateAudioStream() should succeed");
+        result = SDL_SetAudioStreamOutputChannelMap(test.stream, swapped, SDL_arraysize(swapped));
+        SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamOutputChannelMap() should succeed");
+        result = SDL_PutAudioStreamDataNoCopy(test.stream, first, sizeof(first), audio_useStreamOnComplete, &test);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed");
+        result = SDL_PutAudioStreamDataNoCopy(test.stream, second, sizeof(second), NULL, NULL);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed");
+        result = SDL_FlushAudioStream(test.stream);
+        SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+
+        /* this read needs both buffers, so it calls the callback of the first one */
+        total = result_len = SDL_GetAudioStreamData(test.stream, output, len);
+        SDLTest_AssertCheck(result_len == len, "SDL_GetAudioStreamData() should return %d bytes, got %d", len, result_len);
+        SDLTest_AssertCheck(test.num_completed == 1, "The callback should be called once, got %d", test.num_completed);
+        audio_checkStereoFrames("First buffer", output, 16, change - 16, 2000, 1000);
+        audio_checkStereoFrames("Second buffer", output, change + 16, num_frames, 12000, 11000);
+
+        if (test.read) {
+            SDLTest_AssertCheck(test.nested_len == sizeof(test.nested), "Reading in the callback should return %d bytes, got %d", (int)sizeof(test.nested), test.nested_len);
+            audio_checkStereoFrames("Callback", test.nested, 16, SDL_arraysize(test.nested) / 2, 12000, 11000);
+            total += test.nested_len;
+        }
+
+        /* the rest has the new channel map */
+        result_len = SDL_GetAudioStreamData(test.stream, output, sizeof(output));
+        total += result_len;
+        j = (FIRST_FRAMES + SECOND_FRAMES) * scale * SDL_AUDIO_FRAMESIZE(output_spec);
+        SDLTest_AssertCheck(total == j, "The stream should deliver %d bytes, got %d", j, total);
+        audio_checkStereoFrames("Rest", output, 0, 100, test.change_map ? 11000 : 12000, 11000);
+
+        SDL_DestroyAudioStream(test.stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * The tests below need a device that takes and delivers data on every machine.
  */
@@ -4826,6 +4955,10 @@ static const SDLTest_TestCaseReference audioTestReadToUnalignedBuffer = {
     audio_readToUnalignedBuffer, "audio_readToUnalignedBuffer", "Read converted audio to unaligned addresses.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestUseStreamInCompleteCallback = {
+    audio_useStreamInCompleteCallback, "audio_useStreamInCompleteCallback", "Use a stream in the callback of data that is complete.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4957,6 +5090,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestCreateStreamOutOfMemory,
     &audioTestPutWhileDestroying,
     &audioTestReadToUnalignedBuffer,
+    &audioTestUseStreamInCompleteCallback,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

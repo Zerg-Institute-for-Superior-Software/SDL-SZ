@@ -1245,8 +1245,30 @@ static Sint64 GetAudioStreamHead(SDL_AudioStream *stream, SDL_AudioSpec *out_spe
     return NextAudioStreamIter(stream, &iter, &resample_offset, out_spec, out_chmap, out_flushed);
 }
 
+// Take the work buffer away from the stream, so that something else that runs in the meantime uses its own.
+static Uint8 *DetachAudioStreamWorkBuffer(SDL_AudioStream *stream, size_t *allocation)
+{
+    Uint8 *work_buffer = stream->work_buffer;
+
+    *allocation = stream->work_buffer_allocation;
+    stream->work_buffer = NULL;
+    stream->work_buffer_allocation = 0;
+
+    return work_buffer;
+}
+
+static void ReattachAudioStreamWorkBuffer(SDL_AudioStream *stream, Uint8 *work_buffer, size_t allocation)
+{
+    SDL_aligned_free(stream->work_buffer);
+    stream->work_buffer = work_buffer;
+    stream->work_buffer_allocation = allocation;
+}
+
 // You must hold stream->lock and validate your parameters before calling this!
 // Enough input data MUST be available!
+//
+// SDL_ReadFromAudioQueue() can call completion callbacks of the app, which can use this stream for anything but destroying it.
+// So nothing in here can depend on the state of the stream after that.
 static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int output_frames, float gain)
 {
     const SDL_AudioSpec *src_spec = &stream->input_spec;
@@ -1257,7 +1279,12 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
 
     const SDL_AudioFormat dst_format = dst_spec->format;
     const int dst_channels = dst_spec->channels;
-    const int *dst_map = stream->dst_chmap;
+    int dst_map_copy[SDL_MAX_CHANNELMAP_CHANNELS];
+    const int *dst_map = NULL;
+    if (stream->dst_chmap) {
+        SDL_memcpy(dst_map_copy, stream->dst_chmap, sizeof (*dst_map_copy) * dst_channels);
+        dst_map = dst_map_copy;
+    }
 
     const int max_frame_size = CalculateMaxFrameSize(src_format, src_channels, dst_format, dst_channels);
     const Sint64 resample_rate = GetAudioStreamResampleRate(stream, src_spec->freq, stream->resample_offset);
@@ -1345,11 +1372,16 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
         work_buffer_capacity += resample_bytes;
     }
 
-    Uint8 *work_buffer = EnsureAudioStreamWorkBufferSize(stream, work_buffer_capacity);
-
-    if (!work_buffer) {
+    if (!EnsureAudioStreamWorkBufferSize(stream, work_buffer_capacity)) {
         return false;
     }
+
+    size_t work_buffer_allocation;
+    Uint8 *work_buffer = DetachAudioStreamWorkBuffer(stream, &work_buffer_allocation);
+
+    // This is where SDL_ResampleAudio() will arrive.
+    Sint64 resample_offset = stream->resample_offset;
+    stream->resample_offset += (output_frames * resample_rate) - ((Sint64)input_frames << 32);
 
     // adjust gain either before resampling or after, depending on which point has less
     // samples to process.
@@ -1362,6 +1394,7 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
         padding_frames, input_frames, padding_frames, work_buffer, preresample_gain);
 
     if (!input_buffer) {
+        ReattachAudioStreamWorkBuffer(stream, work_buffer, work_buffer_allocation);
         return SDL_SetError("Not enough data in queue (resample)");
     }
 
@@ -1373,11 +1406,12 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
     SDL_ResampleAudio(resample_channels,
                   (const float *)input_buffer, input_frames,
                   (float *)resample_buffer, output_frames,
-                  resample_rate, &stream->resample_offset);
+                  resample_rate, &resample_offset);
 
     // Convert to the final format, if necessary (src channel map is NULL because SDL_ReadFromAudioQueue already handled this).
     ConvertAudio(output_frames, resample_buffer, resample_format, resample_channels, NULL, buf, dst_format, dst_channels, dst_map, work_buffer, postresample_gain);
 
+    ReattachAudioStreamWorkBuffer(stream, work_buffer, work_buffer_allocation);
     return true;
 }
 
