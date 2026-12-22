@@ -671,6 +671,107 @@ static void animated_cursor_after_scale_change(void)
     stop_video();
 }
 
+/* Checks that the images were shown, that no others are shown, and that the animation has stopped on the last one. */
+static void check_stopped_animation(Uint32 expected, Uint32 last)
+{
+    int i;
+
+    check_animation(expected);
+    for (i = 0; i < 10; ++i) {
+        SDL_Delay(10);
+        settle();
+    }
+    LockCompositor();
+    CHECK_INT(cursor.shown_ids, expected);
+    CHECK_INT(cursor.shown.id, last);
+    UnlockCompositor();
+}
+
+static void theme_without_delays(void)
+{
+    static const ThemeImage images[] = { { 24, 0, 1 }, { 24, 0, 2 }, { 24, 0, 3 } };
+    static const ThemeImage images_with_end[] = { { 24, 20, 1 }, { 24, 20, 2 }, { 24, 0, 3 } };
+    SDL_Window *window;
+
+    create_theme("no-delays", images, SDL_arraysize(images));
+    create_theme("end", images_with_end, SDL_arraysize(images_with_end));
+    window = start_cursor_test("no-delays");
+    enter_window(window);
+    check_stopped_animation(1u << 1, 1);
+
+    /* Another scale has other images, so this reads the theme again */
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "XCURSOR_THEME", "end", true);
+    set_window_scale(2);
+    enter_window(window);
+    check_stopped_animation((1u << 1) | (1u << 2) | (1u << 3), 3);
+    stop_video();
+}
+
+/* Shows an animated cursor whose frames have the IDs 1 and 2. */
+static SDL_Cursor *show_animated_cursor(Uint32 first_duration, Uint32 second_duration)
+{
+    SDL_CursorFrameInfo frames[2];
+    SDL_Cursor *result;
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        frames[i].surface = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_ARGB8888);
+        REQUIRE(frames[i].surface != NULL);
+        SDL_FillSurfaceRect(frames[i].surface, NULL, 0xFF000001 + i);
+        frames[i].duration = i ? second_duration : first_duration;
+    }
+    result = SDL_CreateAnimatedCursor(frames, 2, 0, 0);
+    REQUIRE(result != NULL);
+    for (i = 0; i < 2; ++i) {
+        SDL_DestroySurface(frames[i].surface);
+    }
+
+    settle(); /* The compositor still has to handle the previous cursor */
+    LockCompositor();
+    cursor.shown_ids = 0;
+    UnlockCompositor();
+    CHECK(SDL_SetCursor(result));
+    return result;
+}
+
+static void cursor_with_long_frames(void)
+{
+    static const struct
+    {
+        Uint32 durations[2];
+        Uint32 last;
+    } tests[] = {
+        { { 0x80000000, 0x80000000 }, 1 },
+        { { 20, 0xFFFFFFEC }, 2 },
+        { { 0xFFFFFFFF, 0xFFFFFFFF }, 1 },
+        { { 20, 0xFFFFFFFF }, 2 },
+        { { 20, 0 }, 2 },
+        { { 0, 20 }, 1 },
+        { { 0, 0 }, 1 },
+    };
+    SDL_Window *window = start_cursor_test(NULL);
+    SDL_Cursor *animated;
+    int i;
+
+    enter_window(window);
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        animated = show_animated_cursor(tests[i].durations[0], tests[i].durations[1]);
+        check_stopped_animation((tests[i].last == 1) ? 0x2 : 0x6, tests[i].last);
+        SDL_DestroyCursor(animated);
+    }
+
+    /* The animation repeats if no frame is that long */
+    animated = show_animated_cursor(20, 20);
+    for (i = 0; i < 3; ++i) {
+        LockCompositor();
+        cursor.shown_ids = 0;
+        UnlockCompositor();
+        check_animation(0x6);
+    }
+    SDL_DestroyCursor(animated);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
@@ -679,6 +780,8 @@ static const RegressionCase cases[] = {
     { "set_selection_out_of_memory", set_selection_out_of_memory },
     { "system_cursor_after_scale_change", system_cursor_after_scale_change },
     { "animated_cursor_after_scale_change", animated_cursor_after_scale_change },
+    { "theme_without_delays", theme_without_delays },
+    { "cursor_with_long_frames", cursor_with_long_frames },
     { NULL, NULL }
 };
 

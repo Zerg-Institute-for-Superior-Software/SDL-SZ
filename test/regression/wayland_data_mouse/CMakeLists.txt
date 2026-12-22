@@ -22,4 +22,6 @@ add_sdl_regression_test(wayland_data_mouse
         set_selection_out_of_memory
         system_cursor_after_scale_change
         animated_cursor_after_scale_change
+        theme_without_delays
+        cursor_with_long_frames
 )

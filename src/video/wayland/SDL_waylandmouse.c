@@ -72,7 +72,7 @@ typedef struct
 typedef struct
 {
     Uint32 *frame_durations_ms;
-    Uint32 total_duration_ms;
+    Uint64 total_duration_ms; // SDL_MAX_UINT64 if a frame is infinite.
     int num_frames;
 } Wayland_CursorAnimation;
 
@@ -357,21 +357,15 @@ static void cursor_frame_done(void *data, struct wl_callback *cb, uint32_t time)
     const Uint32 *frames = c->frame_durations_ms;
 
     const Uint64 now = SDL_GetTicks();
-    const Uint32 elapsed = (now - state->last_frame_callback_time_ms) % c->total_duration_ms;
-    Uint32 advance = 0;
+    const Uint64 elapsed = (now - state->last_frame_callback_time_ms) % c->total_duration_ms;
+    const Uint64 frame_time = state->current_frame_time_ms + elapsed;
+    Uint64 advance = 0;
     int next = state->current_frame;
 
-    state->current_frame_time_ms += elapsed;
-
-    // Calculate the next frame based on the elapsed duration.
-    for (Uint32 t = frames[next]; t <= state->current_frame_time_ms; t += frames[next]) {
+    // Calculate the next frame based on the elapsed duration, and stop on a frame with a duration of 0, which is infinite.
+    for (Uint64 t = frames[next]; frames[next] && t <= frame_time; t += frames[next]) {
         next = (next + 1) % c->num_frames;
         advance = t;
-
-        // Make sure we don't end up in an infinite loop if a cursor has frame durations of 0.
-        if (!frames[next]) {
-            break;
-        }
     }
 
     wl_callback_destroy(cb);
@@ -383,7 +377,7 @@ static void cursor_frame_done(void *data, struct wl_callback *cb, uint32_t time)
         wl_callback_add_listener(state->frame_callback, &cursor_frame_listener, data);
     }
 
-    state->current_frame_time_ms -= advance;
+    state->current_frame_time_ms = (Uint32)(frame_time - advance);
     state->last_frame_callback_time_ms = now;
     state->current_frame = next;
 
@@ -459,6 +453,17 @@ void Wayland_DestroyCursorState(Wayland_CursorState *state)
     SDL_zerop(state);
 }
 
+static void SetFrameDuration(Wayland_CursorAnimation *animation, int frame, Uint32 duration_ms)
+{
+    animation->frame_durations_ms[frame] = duration_ms;
+
+    if (duration_ms == 0) {
+        animation->total_duration_ms = SDL_MAX_UINT64;
+    } else if (animation->total_duration_ms != SDL_MAX_UINT64) {
+        animation->total_duration_ms += duration_ms;
+    }
+}
+
 static Wayland_CachedSystemCursor *CacheSystemCursor(SDL_CursorData *cdata, struct wl_cursor *cursor, int size)
 {
     Wayland_CachedSystemCursor *cache = NULL;
@@ -483,8 +488,7 @@ static Wayland_CachedSystemCursor *CacheSystemCursor(SDL_CursorData *cdata, stru
         cache->animation.num_frames = num_frames;
         for (int i = 0; i < num_frames; ++i) {
             cache->buffers[i] = WAYLAND_wl_cursor_image_get_buffer(cursor->images[i]);
-            cache->animation.frame_durations_ms[i] = cursor->images[i]->delay;
-            cache->animation.total_duration_ms += cursor->images[i]->delay;
+            SetFrameDuration(&cache->animation, i, cursor->images[i]->delay);
         }
 
         WAYLAND_wl_list_insert(&cdata->cursor_data.system.cursor_buffer_cache, &cache->node);
@@ -637,14 +641,7 @@ static SDL_Cursor *Wayland_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int
     data->animation.num_frames = frame_count;
 
     for (int i = 0; i < frame_count; ++i) {
-        data->animation.frame_durations_ms[i] = frames[i].duration;
-        if (data->animation.total_duration_ms < SDL_MAX_UINT32) {
-            if (data->animation.frame_durations_ms[i] > 0) {
-                data->animation.total_duration_ms += data->animation.frame_durations_ms[i];
-            } else {
-                data->animation.total_duration_ms = SDL_MAX_UINT32;
-            }
-        }
+        SetFrameDuration(&data->animation, i, frames[i].duration);
 
         const int offset = i * max_images;
         for (int j = 0; j < surfaces[i].count; ++j) {
