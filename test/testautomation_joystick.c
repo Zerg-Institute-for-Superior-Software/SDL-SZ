@@ -1298,6 +1298,137 @@ static int SDLCALL joystick_testOutputsFromHat(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * When two joystick buttons have the same output, releasing one doesn't release the other.
+ */
+static int SDLCALL joystick_testOutputsFromButtons(void *arg)
+{
+    /* Joystick button, whether it's pressed, value of "leftx", value of "lefttrigger", state of "a" */
+    static const struct
+    {
+        int button;
+        bool down;
+        Sint16 leftx;
+        Sint16 lefttrigger;
+        bool a;
+    } steps[] = {
+        /* Press right while holding left, then release left */
+        { 1, true, -32768, 0, false },
+        { 2, true, 32767, 0, false },
+        { 1, false, 32767, 0, false },
+        { 2, false, 0, 0, false },
+        /* Press right while holding left, then release right */
+        { 1, true, -32768, 0, false },
+        { 2, true, 32767, 0, false },
+        { 2, false, -32768, 0, false },
+        { 1, false, 0, 0, false },
+        /* One button for a trigger */
+        { 3, true, 0, 32767, false },
+        { 3, false, 0, 0, false },
+        /* Two buttons for a button */
+        { 4, true, 0, 0, true },
+        { 5, true, 0, 0, true },
+        { 4, false, 0, 0, true },
+        { 5, false, 0, 0, false }
+    };
+    SDL_JoystickID device_id = 0;
+    SDL_Gamepad *gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678, "*,Buttons,-leftx:b1,+leftx:b2,lefttrigger:b3,a:b4,a:b5,", &device_id);
+    Sint16 leftx = 0, lefttrigger = 0;
+    bool a = false;
+    int i;
+
+    SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with buttons that have the same output");
+    for (i = 0; gamepad && i < (int)SDL_arraysize(steps); ++i) {
+        GamepadEvents events;
+
+        SDL_SetJoystickVirtualButton(SDL_GetGamepadJoystick(gamepad), steps[i].button, steps[i].down);
+        GetGamepadEvents(device_id, &events);
+        if (events.moved[SDL_GAMEPAD_AXIS_LEFTX]) {
+            leftx = events.position[SDL_GAMEPAD_AXIS_LEFTX];
+        }
+        if (events.moved[SDL_GAMEPAD_AXIS_LEFT_TRIGGER]) {
+            lefttrigger = events.position[SDL_GAMEPAD_AXIS_LEFT_TRIGGER];
+        }
+        if (events.down[SDL_GAMEPAD_BUTTON_SOUTH] || events.up[SDL_GAMEPAD_BUTTON_SOUTH]) {
+            a = (events.up[SDL_GAMEPAD_BUTTON_SOUTH] == 0);
+        }
+        SDLTest_AssertCheck(leftx == steps[i].leftx && lefttrigger == steps[i].lefttrigger && a == steps[i].a,
+                            "Joystick button %d %s, last events: leftx %d, lefttrigger %d, a %d (expected %d, %d, %d)", steps[i].button, steps[i].down ? "down" : "up",
+                            leftx, lefttrigger, a, steps[i].leftx, steps[i].lefttrigger, steps[i].a);
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH) == steps[i].a, "SDL_GetGamepadButton() should have the same state");
+    }
+    CloseVirtualGamepad(gamepad, device_id);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * A button that is bound to several inputs is only released when all of them are.
+ */
+static int SDLCALL joystick_testButtonFromSeveralInputs(void *arg)
+{
+    /* Joystick axis or button, its new value, number of events for "back" */
+    static const struct
+    {
+        bool is_axis;
+        int index;
+        Sint16 value;
+        int down;
+        int up;
+    } steps[] = {
+        /* The button is held while the axis moves in both directions */
+        { false, 6, 1, 1, 0 },
+        { true, 1, -500, 0, 0 },
+        { true, 1, 32767, 0, 0 },
+        { true, 1, -32768, 0, 0 },
+        { true, 1, 0, 0, 0 },
+        { false, 6, 0, 0, 1 },
+        /* The axis is held while the button is pressed */
+        { true, 1, -32768, 1, 0 },
+        { false, 6, 1, 0, 0 },
+        { false, 6, 0, 0, 0 },
+        { true, 1, 0, 0, 1 },
+        /* The axis is pressed first and released first, then pressed again */
+        { true, 1, -32768, 1, 0 },
+        { false, 6, 1, 0, 0 },
+        { true, 1, 0, 0, 0 },
+        { false, 6, 0, 0, 1 },
+        { true, 1, -32768, 1, 0 },
+        /* Two axes */
+        { true, 0, 32767, 0, 0 },
+        { true, 1, 0, 0, 0 },
+        { true, 0, -32768, 0, 1 }
+    };
+    SDL_JoystickID device_id = 0;
+    SDL_Gamepad *gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678, "*,Several inputs,back:-a1,back:b6,x:+a1,back:+a0,", &device_id);
+    GamepadEvents events;
+    bool pressed = false;
+    int i;
+
+    SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with a button that is bound to several inputs");
+    GetGamepadEvents(device_id, &events);
+    for (i = 0; gamepad && i < (int)SDL_arraysize(steps); ++i) {
+        SDL_Joystick *joystick = SDL_GetGamepadJoystick(gamepad);
+
+        if (steps[i].is_axis) {
+            SDL_SetJoystickVirtualAxis(joystick, steps[i].index, steps[i].value);
+        } else {
+            SDL_SetJoystickVirtualButton(joystick, steps[i].index, steps[i].value != 0);
+        }
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.down[SDL_GAMEPAD_BUTTON_BACK] == steps[i].down && events.up[SDL_GAMEPAD_BUTTON_BACK] == steps[i].up,
+                            "Step %d, joystick %s %d changes to %d: %d down and %d up events (expected %d and %d)", i, steps[i].is_axis ? "axis" : "button", steps[i].index, steps[i].value,
+                            events.down[SDL_GAMEPAD_BUTTON_BACK], events.up[SDL_GAMEPAD_BUTTON_BACK], steps[i].down, steps[i].up);
+        if (steps[i].down || steps[i].up) {
+            pressed = (steps[i].down > 0);
+        }
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK) == pressed, "SDL_GetGamepadButton() should return %d", pressed);
+    }
+    CloseVirtualGamepad(gamepad, device_id);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1353,6 +1484,12 @@ static const SDLTest_TestCaseReference joystickTestButtonFromAxis = {
 static const SDLTest_TestCaseReference joystickTestOutputsFromHat = {
     joystick_testOutputsFromHat, "joystick_testOutputsFromHat", "Test the events of gamepad axes and buttons that are bound to a hat", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestOutputsFromButtons = {
+    joystick_testOutputsFromButtons, "joystick_testOutputsFromButtons", "Test the events of gamepad axes and buttons that are bound to two buttons", TEST_ENABLED
+};
+static const SDLTest_TestCaseReference joystickTestButtonFromSeveralInputs = {
+    joystick_testButtonFromSeveralInputs, "joystick_testButtonFromSeveralInputs", "Test the events of a gamepad button that is bound to axes and a button", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1373,6 +1510,8 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestIsGamepadWithUnusedID,
     &joystickTestButtonFromAxis,
     &joystickTestOutputsFromHat,
+    &joystickTestOutputsFromButtons,
+    &joystickTestButtonFromSeveralInputs,
     NULL
 };
 

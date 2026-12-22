@@ -304,7 +304,11 @@ static void HandleJoystickAxis(Uint64 timestamp, SDL_Gamepad *gamepad, int axis,
             } else {
                 down = (value >= threshold);
             }
-            SDL_SendGamepadButton(timestamp, gamepad, match->output.button, down);
+            if (down) {
+                SDL_SendGamepadButton(timestamp, gamepad, match->output.button, true);
+            } else {
+                ResetOutput(timestamp, gamepad, match);
+            }
         }
     }
     gamepad->last_match_axis[axis] = match;
@@ -320,11 +324,12 @@ static void HandleJoystickButton(Uint64 timestamp, SDL_Gamepad *gamepad, int but
         SDL_GamepadBinding *binding = &gamepad->bindings[i];
         if (binding->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON &&
             button == binding->input.button) {
-            if (binding->output_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
-                int value = down ? binding->output.axis.axis_max : binding->output.axis.axis_min;
-                SDL_SendGamepadAxis(timestamp, gamepad, binding->output.axis.axis, (Sint16)value);
+            if (!down) {
+                ResetOutput(timestamp, gamepad, binding);
+            } else if (binding->output_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
+                SDL_SendGamepadAxis(timestamp, gamepad, binding->output.axis.axis, (Sint16)binding->output.axis.axis_max);
             } else {
-                SDL_SendGamepadButton(timestamp, gamepad, binding->output.button, down);
+                SDL_SendGamepadButton(timestamp, gamepad, binding->output.button, true);
             }
             break;
         }
