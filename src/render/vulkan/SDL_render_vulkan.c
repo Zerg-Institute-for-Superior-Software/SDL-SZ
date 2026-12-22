@@ -391,8 +391,8 @@ typedef struct
     VkDescriptorSetLayout descriptorSetLayout;
     VkPipelineLayout pipelineLayout;
 
-    // Vertex buffer data
-    VULKAN_Buffer vertexBuffers[SDL_VULKAN_NUM_VERTEX_BUFFERS];
+    // Vertex buffer data, SDL_VULKAN_NUM_VERTEX_BUFFERS for each command buffer
+    VULKAN_Buffer *vertexBuffers;
     VULKAN_VertexShaderConstants vertexShaderConstantsData;
 
     // Data for staging/allocating textures
@@ -743,10 +743,13 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
             rendererData->samplers[i] = VK_NULL_HANDLE;
         }
     }
-    for (uint32_t i = 0; i < SDL_arraysize(rendererData->vertexBuffers); i++ ) {
-        VULKAN_DestroyBuffer(rendererData, &rendererData->vertexBuffers[i]);
+    if (rendererData->vertexBuffers) {
+        for (uint32_t i = 0; i < rendererData->swapchainImageCount * SDL_VULKAN_NUM_VERTEX_BUFFERS; i++) {
+            VULKAN_DestroyBuffer(rendererData, &rendererData->vertexBuffers[i]);
+        }
+        SDL_free(rendererData->vertexBuffers);
+        rendererData->vertexBuffers = NULL;
     }
-    SDL_zeroa(rendererData->vertexBuffers);
     for (uint32_t i = 0; i < VULKAN_RENDERPASS_COUNT; i++) {
         if (rendererData->renderPasses[i] != VK_NULL_HANDLE) {
             vkDestroyRenderPass(rendererData->device, rendererData->renderPasses[i], NULL);
@@ -2301,11 +2304,6 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         return result;
     }
 
-    // Create default vertex buffers
-    for (uint32_t i = 0; i < SDL_VULKAN_NUM_VERTEX_BUFFERS; ++i) {
-        VULKAN_CreateVertexBuffer(rendererData, i, SDL_VULKAN_VERTEX_BUFFER_DEFAULT_SIZE);
-    }
-
     SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
     SDL_SetPointerProperty(props, SDL_PROP_RENDERER_VULKAN_INSTANCE_POINTER, rendererData->instance);
     SDL_SetNumberProperty(props, SDL_PROP_RENDERER_VULKAN_SURFACE_NUMBER, (Sint64)rendererData->surface);
@@ -2477,6 +2475,13 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
         SDL_free(rendererData->renderingFinishedSemaphores);
         rendererData->renderingFinishedSemaphores = NULL;
+    }
+    if (rendererData->vertexBuffers) {
+        for (uint32_t i = 0; i < rendererData->swapchainImageCount * SDL_VULKAN_NUM_VERTEX_BUFFERS; ++i) {
+            VULKAN_DestroyBuffer(rendererData, &rendererData->vertexBuffers[i]);
+        }
+        SDL_free(rendererData->vertexBuffers);
+        rendererData->vertexBuffers = NULL;
     }
     if (rendererData->currentUploadBuffer) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; ++i) {
@@ -2799,6 +2804,13 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
             VULKAN_DestroyAll(renderer);
             return VK_ERROR_UNKNOWN;
         }
+    }
+
+    // Vertex buffers, each one is created when it's used for the first time
+    rendererData->vertexBuffers = (VULKAN_Buffer *)SDL_calloc(rendererData->swapchainImageCount * SDL_VULKAN_NUM_VERTEX_BUFFERS, sizeof(VULKAN_Buffer));
+    if (!rendererData->vertexBuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
 
     // Upload buffers
@@ -3931,6 +3943,7 @@ static bool VULKAN_UpdateVertexBuffer(SDL_Renderer *renderer,
         return false;
     }
     const int vbidx = rendererData->currentVertexBuffer;
+    const size_t bufferIndex = (size_t)rendererData->currentCommandBufferIndex * SDL_VULKAN_NUM_VERTEX_BUFFERS + vbidx;
 
     if (rendererData->issueBatch) {
         if (VULKAN_IssueBatch(rendererData) != VK_SUCCESS) {
@@ -3938,15 +3951,15 @@ static bool VULKAN_UpdateVertexBuffer(SDL_Renderer *renderer,
         }
     }
     // If the existing vertex buffer isn't big enough, we need to recreate a big enough one
-    if (dataSizeInBytes > rendererData->vertexBuffers[vbidx].size) {
-        VULKAN_IssueBatch(rendererData);
-        VULKAN_WaitForGPU(rendererData);
-        if (VULKAN_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes) != VK_SUCCESS) {
+    // There is no need to wait for the GPU, it had finished this command buffer before we started it again
+    if (dataSizeInBytes > rendererData->vertexBuffers[bufferIndex].size) {
+        const size_t size = SDL_max(dataSizeInBytes, (size_t)SDL_VULKAN_VERTEX_BUFFER_DEFAULT_SIZE);
+        if (VULKAN_CreateVertexBuffer(rendererData, bufferIndex, size) != VK_SUCCESS) {
             return false;
         }
     }
 
-    vertexBuffer = &rendererData->vertexBuffers[vbidx];
+    vertexBuffer = &rendererData->vertexBuffers[bufferIndex];
     SDL_memcpy(vertexBuffer->mappedBufferPtr, vertexData, dataSizeInBytes);
 
     stateCache->vertexBuffer = vertexBuffer->buffer;

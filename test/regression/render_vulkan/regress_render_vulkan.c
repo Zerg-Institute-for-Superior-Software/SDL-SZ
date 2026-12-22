@@ -128,6 +128,36 @@ static void draws_around_texture_update(void)
     DestroyRenderer(renderer);
 }
 
+/* Frames that the queue hasn't finished yet must keep their vertices when the next one is drawn */
+static void draws_of_unfinished_frames(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    int frame, run;
+
+    for (run = 0; run < 2; ++run) {
+        fake_queue.busy = (run == 1);
+        fake_render.num_draws = 0;
+        for (frame = 0; frame < 12; ++frame) {
+            /* Some frames replace a vertex buffer with a larger one */
+            if (frame == 2 || frame == 9) {
+                DrawLargeGeometry(renderer, 1.0f + frame, 2.0f);
+            } else {
+                DrawRect(renderer, NULL, 1.0f + frame, 2.0f);
+            }
+            CHECK(SDL_RenderPresent(renderer));
+        }
+        CHECK(fake_queue.busy == (fake_queue.num_submissions > 1));
+        fake_vkQueueWaitIdle(VK_NULL_HANDLE);
+
+        CHECK_INT(fake_render.num_draws, 12);
+        for (frame = 0; frame < 12; ++frame) {
+            CHECK_INT(fake_render.draws[frame].position[0], 1 + frame);
+        }
+    }
+
+    DestroyRenderer(renderer);
+}
+
 /* If there is no memory for the vertices, the draws fail, and later ones work again */
 static void out_of_memory_vertices(void)
 {
@@ -168,6 +198,7 @@ static void out_of_memory_vertices(void)
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
+    { "draws_of_unfinished_frames", draws_of_unfinished_frames },
     { NULL, NULL }
 };
 
