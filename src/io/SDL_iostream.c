@@ -1516,12 +1516,12 @@ bool SDL_SaveFile_IO(SDL_IOStream *src, const void *data, size_t datasize, bool 
     bool success = true;
 
     CHECK_PARAM(!src) {
-        SDL_InvalidParamError("src");
+        success = SDL_InvalidParamError("src");
         goto done;
     }
 
     CHECK_PARAM(!data && datasize > 0) {
-        SDL_InvalidParamError("data");
+        success = SDL_InvalidParamError("data");
         goto done;
     }
 

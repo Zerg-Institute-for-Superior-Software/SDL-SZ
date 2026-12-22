@@ -1016,6 +1016,52 @@ static int SDLCALL iostrm_testSaveFileCloseFailure(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests saving without a stream or without data.
+ *
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFileInvalidParam(void *arg)
+{
+    TestSink sink;
+    SDL_IOStream *stream;
+    bool result;
+
+    SDL_ClearError();
+    result = SDL_SaveFile_IO(NULL, IOStreamAlphabetString, 5, false);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(NULL, data, 5, false), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set, got '%s'", SDL_GetError());
+
+    SDL_ClearError();
+    result = SDL_SaveFile_IO(NULL, IOStreamAlphabetString, 5, true);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(NULL, data, 5, true), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set, got '%s'", SDL_GetError());
+
+    SDL_zero(sink);
+    stream = OpenTestSink(&sink);
+    if (!stream) {
+        return TEST_ABORTED;
+    }
+
+    /* No data is fine if there is nothing to save */
+    result = SDL_SaveFile_IO(stream, NULL, 0, false);
+    SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveFile_IO(stream, NULL, 0, false), expected true, got %s", result ? "true" : "false");
+
+    SDL_ClearError();
+    result = SDL_SaveFile_IO(stream, NULL, 5, false);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(stream, NULL, 5, false), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set, got '%s'", SDL_GetError());
+    SDLTest_AssertCheck(sink.num_closes == 0, "Verify that the stream is still open");
+
+    /* The stream is closed even in the case of an error */
+    result = SDL_SaveFile_IO(stream, NULL, 5, true);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(stream, NULL, 5, true), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(sink.num_closes == 1, "Verify number of times that the stream was closed, expected 1, got %d", sink.num_closes);
+    SDLTest_AssertCheck(sink.size == 0, "Verify number of saved bytes, expected 0, got %d", (int)sink.size);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1075,11 +1121,15 @@ static const SDLTest_TestCaseReference iostrmTestSaveFileCloseFailure = {
     iostrm_testSaveFileCloseFailure, "iostrm_testSaveFileCloseFailure", "Tests saving to a stream that fails when it is closed", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestSaveFileInvalidParam = {
+    iostrm_testSaveFileInvalidParam, "iostrm_testSaveFileInvalidParam", "Tests saving without a stream or without data", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
-    &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure,
+    &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
     NULL
 };
 
