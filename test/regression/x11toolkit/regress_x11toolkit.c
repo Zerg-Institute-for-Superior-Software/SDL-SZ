@@ -1075,6 +1075,105 @@ static void centered_on_parent(void)
     SDL_Quit();
 }
 
+#ifdef SDL_VIDEO_DRIVER_X11_XRANDR
+
+static SDL_DYNX11FN_XRRGetCrtcInfo real_XRRGetCrtcInfo;
+static bool have_primary_output;
+static bool tiny_monitor;
+static SDL_Rect monitor;
+
+/* Moves the monitor, as if there were another one to the left of it */
+static XRRCrtcInfo *MovedCrtcInfo(Display *display, XRRScreenResources *resources, RRCrtc crtc)
+{
+    XRRCrtcInfo *info = real_XRRGetCrtcInfo(display, resources, crtc);
+
+    if (info) {
+        info->x += 640;
+        info->y += 50;
+        if (tiny_monitor) {
+            info->width = 40;
+            info->height = 30;
+        }
+        monitor.x = info->x;
+        monitor.y = info->y;
+        monitor.w = (int)info->width;
+        monitor.h = (int)info->height;
+    }
+    return info;
+}
+
+static RROutput FirstOutputIsPrimary(Display *display, Window window)
+{
+    XRRScreenResources *resources = X11_XRRGetScreenResourcesCurrent(display, window);
+    RROutput output = None;
+
+    if (resources && resources->noutput > 0 && have_primary_output) {
+        output = resources->outputs[0];
+    }
+    if (resources) {
+        X11_XRRFreeScreenResources(resources);
+    }
+    return output;
+}
+
+static XRROutputInfo *NoOutputInfo(Display *display, XRRScreenResources *resources, RROutput output)
+{
+    return NULL;
+}
+
+static void CheckBoxOnMonitor(void)
+{
+    static const UserStep steps[] = { RememberPosition, NULL };
+    SDL_MessageBoxData data;
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "Message";
+    SDL_zero(monitor);
+    CHECK(ShowBox(&data, NULL, steps));
+    if (!monitor.w) {
+        SKIP("the X server doesn't support XRandR");
+    }
+    CHECK_INT(box_rect.x, monitor.x + (monitor.w - box_rect.w) / 2);
+    CHECK_INT(box_rect.y, monitor.y + (monitor.h - box_rect.h) / 3);
+}
+
+static void centered_on_primary_monitor(void)
+{
+    NeedXServer();
+    if (!SDL_X11_HAVE_XRANDR) {
+        SKIP("libXrandr is missing");
+    }
+    real_XRRGetCrtcInfo = X11_XRRGetCrtcInfo;
+    X11_XRRGetCrtcInfo = MovedCrtcInfo;
+    X11_XRRGetOutputPrimary = FirstOutputIsPrimary;
+
+    have_primary_output = true;
+    CheckBoxOnMonitor();
+
+    /* The box sticks out on both sides */
+    tiny_monitor = true;
+    CheckBoxOnMonitor();
+    tiny_monitor = false;
+
+    /* There is no primary monitor, so the first output is used */
+    have_primary_output = false;
+    CheckBoxOnMonitor();
+
+    /* The first CRTC is used if that doesn't work either */
+    X11_XRRGetOutputInfo = NoOutputInfo;
+    CheckBoxOnMonitor();
+}
+
+#else
+
+static void centered_on_primary_monitor(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
+#endif /* SDL_VIDEO_DRIVER_X11_XRANDR */
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -1093,6 +1192,7 @@ static const RegressionCase cases[] = {
     { "persian_is_right_to_left", persian_is_right_to_left },
     { "frees_preferred_locales", frees_preferred_locales },
     { "centered_on_parent", centered_on_parent },
+    { "centered_on_primary_monitor", centered_on_primary_monitor },
     { NULL, NULL }
 };
 

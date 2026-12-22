@@ -1402,8 +1402,8 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
                 }
                 
                 if (crtc_info) {
-                    x = (crtc_info->width - data->window_width) / 2;
-                    y = (crtc_info->height - data->window_height) / 3;
+                    x = crtc_info->x + ((int)crtc_info->width - data->window_width) / 2;
+                    y = crtc_info->y + ((int)crtc_info->height - data->window_height) / 3;
                     X11_XRRFreeOutputInfo(out_info);
                     X11_XRRFreeCrtcInfo(crtc_info);
                     X11_XRRFreeScreenResources(screen_res);
@@ -1434,8 +1434,8 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
                             goto FIRSTCRTCXRANDR;
                         }
 
-                        x = (crtc_info->width - data->window_width) / 2;
-                        y = (crtc_info->height - data->window_height) / 3;
+                        x = crtc_info->x + ((int)crtc_info->width - data->window_width) / 2;
+                        y = crtc_info->y + ((int)crtc_info->height - data->window_height) / 3;
                         X11_XRRFreeOutputInfo(out_info);
                         X11_XRRFreeCrtcInfo(crtc_info);
                         X11_XRRFreeScreenResources(screen_res);
@@ -1450,8 +1450,8 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
 
                     crtc_info = X11_XRRGetCrtcInfo(display, screen_res, screen_res->crtcs[0]);
                     if (crtc_info) {
-                        x = (crtc_info->width - data->window_width) / 2;
-                        y = (crtc_info->height - data->window_height) / 3;
+                        x = crtc_info->x + ((int)crtc_info->width - data->window_width) / 2;
+                        y = crtc_info->y + ((int)crtc_info->height - data->window_height) / 3;
                         X11_XRRFreeCrtcInfo(crtc_info);
                         X11_XRRFreeScreenResources(screen_res);
                     } else {

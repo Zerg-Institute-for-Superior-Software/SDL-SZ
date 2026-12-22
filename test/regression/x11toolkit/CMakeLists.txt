@@ -22,4 +22,5 @@ add_sdl_regression_test(x11toolkit
         persian_is_right_to_left
         frees_preferred_locales
         centered_on_parent
+        centered_on_primary_monitor
 )
