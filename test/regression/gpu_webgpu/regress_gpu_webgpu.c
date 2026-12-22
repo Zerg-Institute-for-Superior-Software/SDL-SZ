@@ -62,6 +62,19 @@ static SDL_GPUBuffer *CreateBuffer(SDL_GPUDevice *device, SDL_GPUBufferUsageFlag
     return buffer;
 }
 
+static SDL_GPUTransferBuffer *CreateTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBufferUsage usage, Uint32 size)
+{
+    SDL_GPUTransferBufferCreateInfo info;
+    SDL_GPUTransferBuffer *buffer;
+
+    SDL_zero(info);
+    info.usage = usage;
+    info.size = size;
+    buffer = SDL_CreateGPUTransferBuffer(device, &info);
+    REQUIRE(buffer != NULL);
+    return buffer;
+}
+
 static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, Uint32 width, Uint32 height)
 {
     SDL_GPUTextureCreateInfo info;
@@ -174,8 +187,112 @@ static void index_buffer_offset(void)
     DestroyDevice(device);
 }
 
+typedef struct UsedResources
+{
+    SDL_GPUTransferBuffer *transfer_buffer;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUTexture *texture;
+    SDL_GPUTexture *target;
+} UsedResources;
+
+static int CountResources(void)
+{
+    return fake.num_objects[FAKE_BUFFER] + fake.num_objects[FAKE_TEXTURE] + fake.num_objects[FAKE_TEXTURE_VIEW] + fake.num_objects[FAKE_COMMAND_ENCODER];
+}
+
+/* Records commands that use buffers and textures, and data for a shader */
+static SDL_GPUCommandBuffer *UseResources(SDL_GPUDevice *device, UsedResources *resources)
+{
+    const Uint32 uniform[4] = { 1, 2, 3, 4 };
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *copy_pass;
+    SDL_GPURenderPass *render_pass;
+    SDL_GPUTransferBufferLocation location;
+    SDL_GPUBufferRegion region;
+    SDL_GPUTextureTransferInfo transfer_info;
+    SDL_GPUTextureRegion texture_region;
+
+    REQUIRE(cmd != NULL);
+    resources->transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 1024);
+    resources->buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 1024);
+    resources->texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
+    resources->target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+
+    REQUIRE(SDL_MapGPUTransferBuffer(device, resources->transfer_buffer, false) != NULL);
+    SDL_UnmapGPUTransferBuffer(device, resources->transfer_buffer);
+    copy_pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_zero(location);
+    location.transfer_buffer = resources->transfer_buffer;
+    SDL_zero(region);
+    region.buffer = resources->buffer;
+    region.size = 1024;
+    SDL_UploadToGPUBuffer(copy_pass, &location, &region, false);
+    SDL_zero(transfer_info);
+    transfer_info.transfer_buffer = resources->transfer_buffer;
+    SDL_zero(texture_region);
+    texture_region.texture = resources->texture;
+    texture_region.w = 4;
+    texture_region.h = 4;
+    texture_region.d = 1;
+    SDL_UploadToGPUTexture(copy_pass, &transfer_info, &texture_region, false);
+    SDL_EndGPUCopyPass(copy_pass);
+
+    render_pass = BeginRenderPass(cmd, resources->target);
+    SDL_EndGPURenderPass(render_pass);
+    SDL_PushGPUVertexUniformData(cmd, 0, uniform, sizeof(uniform));
+    return cmd;
+}
+
+static void ReleaseResources(SDL_GPUDevice *device, UsedResources *resources)
+{
+    SDL_ReleaseGPUTransferBuffer(device, resources->transfer_buffer);
+    SDL_ReleaseGPUBuffer(device, resources->buffer);
+    SDL_ReleaseGPUTexture(device, resources->texture);
+    SDL_ReleaseGPUTexture(device, resources->target);
+
+    /* once to drop the references of finished command buffers, and once to destroy the resources */
+    WEBGPU_INTERNAL_HandlePendingDestroys((WebGPURenderer *)device->driverData);
+    WEBGPU_INTERNAL_HandlePendingDestroys((WebGPURenderer *)device->driverData);
+}
+
+/* Without this, destroying the device waits forever for the last reference */
+static void cancelled_command_buffer(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const int num_resources = CountResources();
+    UsedResources resources;
+
+    CHECK(SDL_SubmitGPUCommandBuffer(UseResources(device, &resources)));
+    ReleaseResources(device, &resources);
+    REQUIRE(CountResources() == num_resources);
+
+    CHECK(SDL_CancelGPUCommandBuffer(UseResources(device, &resources)));
+    ReleaseResources(device, &resources);
+    REQUIRE(CountResources() == num_resources);
+
+    DestroyDevice(device);
+}
+
+static void failed_submission(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const int num_resources = CountResources();
+    UsedResources resources;
+    SDL_GPUCommandBuffer *cmd = UseResources(device, &resources);
+
+    fake.fail_finish = true;
+    CHECK(!SDL_SubmitGPUCommandBuffer(cmd));
+    fake.fail_finish = false;
+    ReleaseResources(device, &resources);
+    REQUIRE(CountResources() == num_resources);
+
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
+    { "cancelled_command_buffer", cancelled_command_buffer },
+    { "failed_submission", failed_submission },
     { NULL, NULL }
 };
 

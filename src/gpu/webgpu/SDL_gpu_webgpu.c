@@ -1886,6 +1886,21 @@ static void WEBGPU_INTERNAL_ClearComputePassBindings(WebGPUCommandBuffer *cmdBuf
     cmdBuf->computeStageBinds.readWriteStorageBindGroupOutdated = true;
 }
 
+// Drop the references that keep the resources of a command buffer from being released.
+static void WEBGPU_INTERNAL_UntrackResources(WebGPUSubmittedCommandBuffer *commandBuffer)
+{
+    for (int i = 0; i < commandBuffer->usedBufferCount; i++) {
+        (void)SDL_AtomicDecRef(&commandBuffer->usedBuffers[i]->referenceCount);
+    }
+
+    for (int i = 0; i < commandBuffer->usedTextureCount; i++) {
+        (void)SDL_AtomicDecRef(&commandBuffer->usedTextures[i]->referenceCount);
+    }
+
+    SDL_free(commandBuffer->usedTextures);
+    SDL_free(commandBuffer->usedBuffers);
+}
+
 static void WEBGPU_INTERNAL_FreeCommandBuffer(WebGPUCommandBuffer *cmdBuf)
 {
     SDL_free(cmdBuf->surfaces);
@@ -2604,16 +2619,7 @@ static void WEBGPU_INTERNAL_HandlePendingDestroys(WebGPURenderer *renderer)
 
                 break;
             case WEBGPU_QUEUED_DESTROY_SUBMITTED_COMMAND_BUFFER:
-                for (int j = 0; j < current->resource.submittedCommandBuffer->usedBufferCount; j++) {
-                    (void)SDL_AtomicDecRef(&current->resource.submittedCommandBuffer->usedBuffers[j]->referenceCount);
-                }
-
-                for (int j = 0; j < current->resource.submittedCommandBuffer->usedTextureCount; j++) {
-                    (void)SDL_AtomicDecRef(&current->resource.submittedCommandBuffer->usedTextures[j]->referenceCount);
-                }
-
-                SDL_free(current->resource.submittedCommandBuffer->usedTextures);
-                SDL_free(current->resource.submittedCommandBuffer->usedBuffers);
+                WEBGPU_INTERNAL_UntrackResources(current->resource.submittedCommandBuffer);
                 SDL_free(current->resource.submittedCommandBuffer->fence);
                 SDL_free(current->resource.submittedCommandBuffer);
 
@@ -5615,9 +5621,14 @@ static bool WEBGPU_Submit(SDL_GPUCommandBuffer *commandBuffer)
 #endif
 
     if (!cmdBuf) {
-        SDL_free(commandBuffer);
+        for (int i = 0; i < wrapper->swapchainTextureCount; i++) {
+            WEBGPU_INTERNAL_QueueTextureContainerForRelease(renderer, wrapper->acquiredSwapchainTextures[i]);
+        }
+        wgpuCommandEncoderRelease(wrapper->encoder);
+        WEBGPU_INTERNAL_UntrackResources(&wrapper->submitted);
+        WEBGPU_INTERNAL_FreeCommandBuffer(wrapper);
         SDL_UnlockMutex(renderer->submittingCommandBufferLock);
-        return false;
+        return SDL_SetError("Failed to finish command encoder!");
     }
 
     wgpuQueueSubmit(wrapper->queue, 1, &cmdBuf);
@@ -5999,6 +6010,7 @@ static bool WEBGPU_Cancel(SDL_GPUCommandBuffer *commandBuffer)
         SDL_free(upload.data);
     }
 
+    WEBGPU_INTERNAL_UntrackResources(&cmdBuf->submitted);
     WEBGPU_INTERNAL_FreeCommandBuffer(cmdBuf);
 
     return true;
