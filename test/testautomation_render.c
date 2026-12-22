@@ -3116,6 +3116,332 @@ static int SDLCALL render_testColorspaceSRGB(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A small YUV picture, the chroma samples have the resolution of the format */
+#define YUV_PICTURE_SIZE 8
+
+typedef struct
+{
+    SDL_PixelFormat format;
+    int w, h;
+    Uint8 y[YUV_PICTURE_SIZE][YUV_PICTURE_SIZE];
+    Uint8 u[YUV_PICTURE_SIZE][YUV_PICTURE_SIZE];
+    Uint8 v[YUV_PICTURE_SIZE][YUV_PICTURE_SIZE];
+} YUVPicture;
+
+/**
+ * Get the number of luma samples that share a chroma sample
+ */
+static void getChromaSubsampling(SDL_PixelFormat format, int *x, int *y)
+{
+    switch (format) {
+    case SDL_PIXELFORMAT_I444:
+    case SDL_PIXELFORMAT_I4FL:
+        *x = 1;
+        *y = 1;
+        break;
+    case SDL_PIXELFORMAT_YUY2:
+    case SDL_PIXELFORMAT_UYVY:
+    case SDL_PIXELFORMAT_YVYU:
+        *x = 2;
+        *y = 1;
+        break;
+    default:
+        *x = 2;
+        *y = 2;
+        break;
+    }
+}
+
+/**
+ * Fill a picture with a pattern of moderate colors, which are not clamped when they are converted to RGB
+ */
+static void initYUVPicture(YUVPicture *picture, SDL_PixelFormat format, int w, int h, int seed)
+{
+    int i, j;
+
+    picture->format = format;
+    picture->w = w;
+    picture->h = h;
+    for (j = 0; j < YUV_PICTURE_SIZE; ++j) {
+        for (i = 0; i < YUV_PICTURE_SIZE; ++i) {
+            const int n = seed + j * YUV_PICTURE_SIZE + i;
+            picture->y[j][i] = (Uint8)(100 + (n * 7) % 61);
+            picture->u[j][i] = (Uint8)(106 + (n * 5) % 43);
+            picture->v[j][i] = (Uint8)(106 + (n * 11) % 41);
+        }
+    }
+}
+
+/**
+ * Replace a part of a picture, this is what an update of a texture should do.
+ *
+ * The chroma samples of an odd position are shared with the previous pixel.
+ */
+static void updateYUVPicture(YUVPicture *picture, const SDL_Rect *rect, const YUVPicture *update)
+{
+    int sub_x, sub_y, i, j;
+
+    getChromaSubsampling(picture->format, &sub_x, &sub_y);
+    for (j = 0; j < rect->h; ++j) {
+        for (i = 0; i < rect->w; ++i) {
+            picture->y[rect->y + j][rect->x + i] = update->y[j][i];
+        }
+    }
+    for (j = 0; j < (rect->h + sub_y - 1) / sub_y; ++j) {
+        for (i = 0; i < (rect->w + sub_x - 1) / sub_x; ++i) {
+            picture->u[rect->y / sub_y + j][rect->x / sub_x + i] = update->u[j][i];
+            picture->v[rect->y / sub_y + j][rect->x / sub_x + i] = update->v[j][i];
+        }
+    }
+}
+
+/**
+ * Write a sample into a plane of 8-bit or 16-bit samples
+ */
+static void writeYUVSample(Uint8 *plane, int index, Uint8 value, bool wide)
+{
+    if (wide) {
+        const Uint16 value16 = (Uint16)(value << 8);
+        SDL_memcpy(plane + index * sizeof(value16), &value16, sizeof(value16));
+    } else {
+        plane[index] = value;
+    }
+}
+
+/**
+ * Create the pixels of a picture with all planes in one block, the parts of the rows that are not used are white
+ */
+static Uint8 *createYUVPixels(const YUVPicture *picture, int padding, Uint8 *planes[3], int pitches[3])
+{
+    const SDL_PixelFormat format = picture->format;
+    const bool wide = (format == SDL_PIXELFORMAT_I0FL || format == SDL_PIXELFORMAT_I4FL);
+    const int bpp = wide ? 2 : 1;
+    int sub_x, sub_y, chroma_w, chroma_h, luma_step, chroma_step;
+    size_t size;
+    Uint8 *pixels;
+    int i, j;
+
+    getChromaSubsampling(format, &sub_x, &sub_y);
+    chroma_w = (picture->w + sub_x - 1) / sub_x;
+    chroma_h = (picture->h + sub_y - 1) / sub_y;
+
+    /* The offsets of the planes, in the order Y, U, V */
+    size_t offsets[3] = { 0, 0, 0 };
+    switch (format) {
+    case SDL_PIXELFORMAT_YUY2:
+    case SDL_PIXELFORMAT_UYVY:
+    case SDL_PIXELFORMAT_YVYU:
+        pitches[0] = pitches[1] = pitches[2] = 4 * chroma_w + 4 * padding;
+        offsets[0] = (format == SDL_PIXELFORMAT_UYVY) ? 1 : 0;
+        offsets[1] = (format == SDL_PIXELFORMAT_UYVY) ? 0 : (format == SDL_PIXELFORMAT_YUY2) ? 1 : 3;
+        offsets[2] = (format == SDL_PIXELFORMAT_UYVY) ? 2 : (format == SDL_PIXELFORMAT_YUY2) ? 3 : 1;
+        size = (size_t)pitches[0] * picture->h;
+        luma_step = 2;
+        chroma_step = 4;
+        break;
+    case SDL_PIXELFORMAT_NV12:
+    case SDL_PIXELFORMAT_NV21:
+        pitches[0] = picture->w + padding;
+        pitches[1] = pitches[2] = 2 * ((pitches[0] + 1) / 2);
+        offsets[1] = (size_t)pitches[0] * picture->h + (format == SDL_PIXELFORMAT_NV21 ? 1 : 0);
+        offsets[2] = (size_t)pitches[0] * picture->h + (format == SDL_PIXELFORMAT_NV21 ? 0 : 1);
+        size = (size_t)pitches[0] * picture->h + (size_t)pitches[1] * chroma_h;
+        luma_step = 1;
+        chroma_step = 2;
+        break;
+    default:
+        pitches[0] = (picture->w + padding) * bpp;
+        pitches[1] = pitches[2] = ((picture->w + padding + sub_x - 1) / sub_x) * bpp;
+        offsets[1] = (size_t)pitches[0] * picture->h;
+        offsets[2] = offsets[1] + (size_t)pitches[1] * chroma_h;
+        size = offsets[2] + (size_t)pitches[2] * chroma_h;
+        if (format == SDL_PIXELFORMAT_YV12) {
+            const size_t offset = offsets[1];
+            offsets[1] = offsets[2];
+            offsets[2] = offset;
+        }
+        luma_step = 1;
+        chroma_step = 1;
+        break;
+    }
+
+    pixels = (Uint8 *)SDL_malloc(size);
+    if (!pixels) {
+        return NULL;
+    }
+    SDL_memset(pixels, 0xFF, size);
+    for (i = 0; i < 3; ++i) {
+        planes[i] = pixels + offsets[i];
+    }
+
+    for (j = 0; j < picture->h; ++j) {
+        for (i = 0; i < picture->w; ++i) {
+            writeYUVSample(planes[0] + j * pitches[0], i * luma_step, picture->y[j][i], wide);
+        }
+    }
+    for (j = 0; j < chroma_h; ++j) {
+        for (i = 0; i < chroma_w; ++i) {
+            writeYUVSample(planes[1] + j * pitches[1], i * chroma_step, picture->u[j][i], wide);
+            writeYUVSample(planes[2] + j * pitches[2], i * chroma_step, picture->v[j][i], wide);
+        }
+    }
+    return pixels;
+}
+
+/**
+ * Update a texture with a picture, either with SDL_UpdateTexture() or with the function that takes separate planes
+ */
+static bool updateYUVTexture(SDL_Texture *texture, const SDL_Rect *rect, const YUVPicture *picture, int padding, bool separate_planes)
+{
+    Uint8 *planes[3] = { NULL, NULL, NULL };
+    int pitches[3] = { 0, 0, 0 };
+    bool result = false;
+    Uint8 *pixels = createYUVPixels(picture, padding, planes, pitches);
+
+    if (pixels) {
+        if (!separate_planes) {
+            result = SDL_UpdateTexture(texture, rect, pixels, pitches[0]);
+        } else if (picture->format == SDL_PIXELFORMAT_NV12 || picture->format == SDL_PIXELFORMAT_NV21) {
+            result = SDL_UpdateNVTexture(texture, rect, planes[0], pitches[0], SDL_min(planes[1], planes[2]), pitches[1]);
+        } else {
+            result = SDL_UpdateYUVTexture(texture, rect, planes[0], pitches[0], planes[1], pitches[1], planes[2], pitches[2]);
+        }
+        SDL_free(pixels);
+    }
+    return result;
+}
+
+/**
+ * Create a texture with a picture
+ */
+static SDL_Texture *createYUVTexture(SDL_Renderer *target, SDL_TextureAccess access, const YUVPicture *picture)
+{
+    SDL_Texture *texture;
+    SDL_PropertiesID props = SDL_CreateProperties();
+
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, picture->format);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, access);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, picture->w);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, picture->h);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_BT601_LIMITED);
+    texture = SDL_CreateTextureWithProperties(target, props);
+    SDL_DestroyProperties(props);
+    if (!texture) {
+        SDLTest_AssertCheck(texture != NULL, "Create %s texture: %s", SDL_GetPixelFormatName(picture->format), SDL_GetError());
+        return NULL;
+    }
+    CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_NEAREST))
+    CHECK_FUNC(updateYUVTexture, (texture, NULL, picture, 0, false))
+    return texture;
+}
+
+/**
+ * Draw a texture without scaling and get the pixels of the target surface
+ */
+static void renderYUVTexture(SDL_Renderer *target, SDL_Surface *surface, SDL_Texture *texture, Uint32 pixels[YUV_PICTURE_SIZE][YUV_PICTURE_SIZE])
+{
+    SDL_FRect rect = { 0.0f, 0.0f, 0.0f, 0.0f };
+    int j;
+
+    CHECK_FUNC(SDL_GetTextureSize, (texture, &rect.w, &rect.h))
+    CHECK_FUNC(SDL_RenderClear, (target))
+    CHECK_FUNC(SDL_RenderTexture, (target, texture, NULL, &rect))
+    CHECK_FUNC(SDL_FlushRenderer, (target))
+    for (j = 0; j < YUV_PICTURE_SIZE; ++j) {
+        SDL_memcpy(pixels[j], (const Uint8 *)surface->pixels + j * surface->pitch, YUV_PICTURE_SIZE * sizeof(pixels[j][0]));
+    }
+}
+
+/**
+ * Count the pixels in which a texture is different from a picture
+ */
+static int compareYUVTexture(SDL_Renderer *target, SDL_Surface *surface, SDL_Texture *texture, const YUVPicture *picture)
+{
+    Uint32 pixels[YUV_PICTURE_SIZE][YUV_PICTURE_SIZE];
+    Uint32 expected[YUV_PICTURE_SIZE][YUV_PICTURE_SIZE];
+    int i, j, count = 0;
+    SDL_Texture *reference = createYUVTexture(target, SDL_TEXTUREACCESS_STATIC, picture);
+
+    if (!reference) {
+        return -1;
+    }
+    renderYUVTexture(target, surface, texture, pixels);
+    renderYUVTexture(target, surface, reference, expected);
+    SDL_DestroyTexture(reference);
+    for (j = 0; j < YUV_PICTURE_SIZE; ++j) {
+        for (i = 0; i < YUV_PICTURE_SIZE; ++i) {
+            if (pixels[j][i] != expected[j][i]) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+/**
+ * Update every possible rectangle of a small texture and compare the result with a complete picture
+ */
+static void checkYUVUpdates(SDL_PixelFormat format, int w, int h, bool separate_planes)
+{
+    const char *function = !separate_planes ? "SDL_UpdateTexture" :
+                           (format == SDL_PIXELFORMAT_NV12 || format == SDL_PIXELFORMAT_NV21) ? "SDL_UpdateNVTexture" : "SDL_UpdateYUVTexture";
+    SDL_Renderer *software;
+    SDL_Surface *surface;
+    SDL_Texture *texture;
+    YUVPicture picture, update;
+    SDL_Rect rect, first = { 0, 0, 0, 0 };
+    int failures = 0;
+
+    software = createSurfaceRenderer(YUV_PICTURE_SIZE, YUV_PICTURE_SIZE, &surface);
+    if (!software) {
+        return;
+    }
+    for (rect.y = 0; rect.y < h; ++rect.y) {
+        for (rect.x = 0; rect.x < w; ++rect.x) {
+            for (rect.h = 1; rect.y + rect.h <= h; ++rect.h) {
+                for (rect.w = 1; rect.x + rect.w <= w; ++rect.w) {
+                    initYUVPicture(&picture, format, w, h, 0);
+                    initYUVPicture(&update, format, rect.w, rect.h, 20);
+                    texture = createYUVTexture(software, SDL_TEXTUREACCESS_STATIC, &picture);
+                    if (texture) {
+                        CHECK_FUNC(updateYUVTexture, (texture, &rect, &update, 0, separate_planes))
+                        updateYUVPicture(&picture, &rect, &update);
+                        if (compareYUVTexture(software, surface, texture, &picture) != 0) {
+                            if (!failures) {
+                                first = rect;
+                            }
+                            ++failures;
+                        }
+                        SDL_DestroyTexture(texture);
+                    }
+                }
+            }
+        }
+    }
+    SDLTest_AssertCheck(failures == 0, "%s() with parts of a %dx%d %s texture, expected: 0 wrong pictures, got: %d, the first one for %d,%d %dx%d",
+                        function, w, h, SDL_GetPixelFormatName(format), failures, first.x, first.y, first.w, first.h);
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+}
+
+/**
+ * Tests updating parts of NV12 and NV21 textures that are converted by SDL
+ */
+static int SDLCALL render_testUpdateNVTextureParts(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        checkYUVUpdates(formats[i], 6, 4, false);
+        checkYUVUpdates(formats[i], 5, 5, false);
+        checkYUVUpdates(formats[i], 6, 4, true);
+        checkYUVUpdates(formats[i], 5, 5, true);
+    }
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests software renderer functionality
  */
@@ -3289,6 +3615,10 @@ static const SDLTest_TestCaseReference renderTestColorspaceSRGB = {
     render_testColorspaceSRGB, "render_testColorspaceSRGB", "Tests colorspace support (linear -> sRGB)", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestUpdateNVTextureParts = {
+    render_testUpdateNVTextureParts, "render_testUpdateNVTextureParts", "Tests updating parts of NV12 textures", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -3324,6 +3654,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestRGBSurfaceNoAlpha,
     &renderTestColorspaceLinear,
     &renderTestColorspaceSRGB,
+    &renderTestUpdateNVTextureParts,
     &renderTestSoftware,
     NULL
 };
