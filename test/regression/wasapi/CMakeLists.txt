@@ -9,4 +9,5 @@ add_sdl_regression_test(wasapi
         open_during_default_change
         default_change_during_recovery
         format_change_of_locked_device
+        replug_while_polling
 )

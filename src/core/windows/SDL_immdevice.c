@@ -62,7 +62,7 @@ static const PROPERTYKEY SDL_PKEY_Device_ContainerId = { { 0x8c7ed206, 0x3f8a, 0
 static bool FindByDevIDCallback(void *userdata, SDL_AudioDevice *device)
 {
     LPCWSTR devid = (LPCWSTR)userdata;
-    if (devid && device && device->handle) {
+    if (devid && device && device->handle && !SDL_GetAtomicInt(&device->zombie)) {  // lost devices don't come back, see SDL_IMMDevice_Add.
         const SDL_IMMDevice_HandleData *handle = (const SDL_IMMDevice_HandleData *)device->handle;
         if (handle->immdevice_id && SDL_wcscmp(handle->immdevice_id, devid) == 0) {
             return true;
@@ -158,18 +158,10 @@ static SDL_AudioDevice *SDL_IMMDevice_Add(const bool recording, const char *devn
     }
 
     // see if we already have this one first.
+    // If you unplug and replug USB headphones while we're still keeping the SDL object alive, there is an old device with the same IMMDevice id.
+    // This doesn't find it, so we add a new device, below. The old one will go away when the app closes it, or maybe a new default device is
+    // chosen (possibly this reconnected device). Don't touch its id until then, the management thread of WASAPI might still be using it.
     SDL_AudioDevice *device = SDL_IMMDevice_FindByDevID(devid);
-    if (device) {
-        if (SDL_GetAtomicInt(&device->zombie)) {
-            // whoa, it came back! This can happen if you unplug and replug USB headphones while we're still keeping the SDL object alive.
-            // Kill this device's IMMDevice id; the device will go away when the app closes it, or maybe a new default device is chosen
-            // (possibly this reconnected device), so we just want to make sure IMMDevice doesn't try to find the old device by the existing ID string.
-            SDL_IMMDevice_HandleData *handle = (SDL_IMMDevice_HandleData *) device->handle;
-            SDL_free(handle->immdevice_id);
-            handle->immdevice_id = NULL;
-            device = NULL;  // add a new device, below.
-        }
-    }
 
     if (!device) {
         // handle is freed by SDL_IMMDevice_FreeDeviceHandle!
@@ -404,7 +396,7 @@ bool SDL_IMMDevice_Get(SDL_AudioDevice *device, IMMDevice **immdevice, bool reco
     HRESULT ret;
     while ((ret = IMMDeviceEnumerator_GetDevice(enumerator, devid, immdevice)) == E_NOTFOUND) {
         const Uint64 now = SDL_GetTicks();
-        if (timeout > now) {
+        if ((timeout > now) && !SDL_GetAtomicInt(&device->zombie)) {  // if we lost this device in the meantime, only a new one can use this endpoint.
             const Uint64 ticksleft = timeout - now;
             SDL_Delay((Uint32)SDL_min(ticksleft, 300));   // wait awhile and try again.
             continue;

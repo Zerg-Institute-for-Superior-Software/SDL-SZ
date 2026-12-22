@@ -35,6 +35,53 @@
         REQUIRE(cond);                                          \
     } while (0)
 
+/* An allocator that overwrites freed blocks and doesn't use them again, to notice when something still reads them */
+
+typedef union BlockHeader
+{
+    size_t size;
+    Uint8 alignment[32];
+} BlockHeader;
+
+static void *SDLCALL TestMalloc(size_t size)
+{
+    BlockHeader *block = (BlockHeader *)malloc(sizeof(*block) + size);
+
+    if (!block) {
+        return NULL;
+    }
+    block->size = size;
+    return block + 1;
+}
+
+static void *SDLCALL TestCalloc(size_t nmemb, size_t size)
+{
+    void *mem = TestMalloc(nmemb * size);
+
+    if (mem) {
+        memset(mem, 0, nmemb * size);
+    }
+    return mem;
+}
+
+static void SDLCALL TestFree(void *mem)
+{
+    if (mem) {
+        memset(mem, 0xDD, ((BlockHeader *)mem - 1)->size);
+    }
+}
+
+static void *SDLCALL TestRealloc(void *mem, size_t size)
+{
+    void *newmem = TestMalloc(size);
+
+    if (newmem && mem) {
+        memcpy(newmem, mem, SDL_min(((BlockHeader *)mem - 1)->size, size));
+        TestFree(mem);
+    }
+    return newmem;
+}
+
 static void InitAudio(void)
 {
     SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "wasapi", SDL_HINT_OVERRIDE);
@@ -317,10 +364,71 @@ static void format_change_of_locked_device(void)
     SDL_DestroySemaphore(device_locked);
 }
 
+/* The headphones that the application uses are unplugged. Windows doesn't know them for a moment, so the management
+   thread tries to open them again and again, and then they are back. For SDL that's another device. */
+
+static FakeEndpoint *polled_endpoint;
+static SDL_AtomicInt replugged;
+
+static void ReplugWhilePolling(LPCWSTR id)
+{
+    if (SDL_GetAtomicInt(&polled_endpoint->not_found) && SDL_CompareAndSwapAtomicInt(&replugged, 0, 1)) {
+        SDL_SetAtomicInt(&polled_endpoint->not_found, 0);
+        CHECK(FakeNotifyDeviceState(polled_endpoint, DEVICE_STATE_NOTPRESENT));
+        CHECK(FakeNotifyDeviceState(polled_endpoint, DEVICE_STATE_ACTIVE));
+        CHECK(SDL_wcscmp(id, polled_endpoint->id) == 0);
+    }
+}
+
+static bool DoNothing(void *userdata)
+{
+    return true;
+}
+
+static void replug_while_polling(void)
+{
+    SDL_AudioDeviceID *devices;
+    SDL_AudioDeviceID old_physical, old_logical, new_logical;
+    int rendered;
+    int count = 0;
+    bool result = false;
+
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
+    polled_endpoint = FakeAddEndpoint(eRender, L"Headphones");
+    fake_hooks.get_device = ReplugWhilePolling;
+    InitAudio();
+    old_physical = FindDevice("Headphones", false)->instance_id;
+    old_logical = SDL_OpenAudioDevice(old_physical, NULL);
+    REQUIRE(old_logical != 0);
+    WAIT_FOR(SDL_GetAtomicInt(&polled_endpoint->rendered) > 0);
+    CHECK_INT(SDL_GetAtomicInt(&polled_endpoint->activated), 1);
+
+    SDL_SetAtomicInt(&polled_endpoint->not_found, 1);
+    SDL_SetAtomicInt(&polled_endpoint->unplugged, 1);
+    WAIT_FOR(SDL_GetAtomicInt(&replugged));
+    REQUIRE(WASAPI_ProxyToManagementThread(DoNothing, NULL, &result) && result);  /* after this, the polling has ended */
+    CHECK_INT(SDL_GetAtomicInt(&fake_unknown_ids), 0);
+    CHECK_INT(SDL_GetAtomicInt(&polled_endpoint->activated), 1);
+
+    SDL_PumpEvents();
+    devices = SDL_GetAudioPlaybackDevices(&count);
+    REQUIRE(devices != NULL && count == 1);
+    CHECK(devices[0] != old_physical);
+    new_logical = SDL_OpenAudioDevice(devices[0], NULL);
+    CHECK(new_logical != 0);
+    CHECK_INT(SDL_GetAtomicInt(&polled_endpoint->activated), 2);
+    rendered = SDL_GetAtomicInt(&polled_endpoint->rendered);
+    WAIT_FOR(SDL_GetAtomicInt(&polled_endpoint->rendered) > rendered);
+    SDL_free(devices);
+
+    QuitAudio();
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
     { "format_change_of_locked_device", format_change_of_locked_device },
+    { "replug_while_polling", replug_while_polling },
     { NULL, NULL }
 };
 
