@@ -176,10 +176,10 @@ bool SDL_WaitProcess(SDL_Process *process, bool block, int *exitcode)
 
     if (SDL_SYS_WaitProcess(process, block, &process->exitcode)) {
         process->alive = false;
+        if (process->background) {
+            process->exitcode = 0;
+        }
         if (exitcode) {
-            if (process->background) {
-                process->exitcode = 0;
-            }
             *exitcode = process->exitcode;
         }
         return true;

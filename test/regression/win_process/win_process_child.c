@@ -20,6 +20,10 @@ int main(int argc, char *argv[])
 {
     const char *mode = (argc > 1) ? argv[1] : "";
 
+    if (strcmp(mode, "exit7") == 0) {
+        return 7;
+    }
+
     /* Prints the other arguments */
     if (strcmp(mode, "print") == 0) {
         int i;

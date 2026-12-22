@@ -403,6 +403,32 @@ static void invalid_standard_handles(void)
     CHECK_INT(redirected, 0);
 }
 
+/* Asks for the exit code of a process that exits with 7, after a first call that doesn't. */
+static int GetExitCodeLate(bool background)
+{
+    const char *args[] = { GetChildPath(), "exit7", NULL };
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+    int exit_code = -1;
+
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, background);
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+
+    CHECK(SDL_WaitProcess(process, true, NULL));
+    CHECK(SDL_WaitProcess(process, true, &exit_code));
+    SDL_DestroyProcess(process);
+    return exit_code;
+}
+
+static void background_exit_code(void)
+{
+    CHECK_INT(GetExitCodeLate(false), 7);
+    CHECK_INT(GetExitCodeLate(true), 0); /* documented to be always 0 */
+}
+
 /* A console event goes to every process of a console, so this part runs in a console of its own. */
 static int StopConsoleChild(void)
 {
@@ -464,6 +490,7 @@ static const RegressionCase cases[] = {
     { "batch_trailing_dots", batch_trailing_dots },
     { "inherited_pipes", inherited_pipes },
     { "invalid_standard_handles", invalid_standard_handles },
+    { "background_exit_code", background_exit_code },
     { NULL, NULL }
 };
 
