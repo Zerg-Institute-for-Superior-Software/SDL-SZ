@@ -2237,6 +2237,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
 end:
     if (temp_palette) {
         SDL_DestroyPalette(temp_palette);
+        temp_palette = NULL;
     }
 
     SDL_SetSurfaceClipRect(convert, &surface->clip_rect);

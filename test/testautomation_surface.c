@@ -1567,6 +1567,131 @@ static int SDLCALL surface_testConvertKeepsPalette(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Memory functions that fail once, and that keep freed memory until the end to find double frees */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int countdown;          /* The number of allocations until one fails */
+    bool failed;
+    void *freed[256];
+    int num_freed;
+    int num_double_frees;
+} failing_memory;
+
+static bool FailingMemoryShouldFail(void)
+{
+    if (SDL_GetCurrentThreadID() != failing_memory.thread) {
+        return false;
+    }
+    if (failing_memory.countdown-- == 0) {
+        failing_memory.failed = true;
+        return true;
+    }
+    return false;
+}
+
+static void *SDLCALL FailingMemoryMalloc(size_t size)
+{
+    return FailingMemoryShouldFail() ? NULL : failing_memory.malloc_func(size);
+}
+
+static void *SDLCALL FailingMemoryCalloc(size_t nmemb, size_t size)
+{
+    return FailingMemoryShouldFail() ? NULL : failing_memory.calloc_func(nmemb, size);
+}
+
+static void *SDLCALL FailingMemoryRealloc(void *mem, size_t size)
+{
+    return FailingMemoryShouldFail() ? NULL : failing_memory.realloc_func(mem, size);
+}
+
+static void SDLCALL FailingMemoryFree(void *mem)
+{
+    int i;
+
+    if (!mem || SDL_GetCurrentThreadID() != failing_memory.thread || failing_memory.num_freed == SDL_arraysize(failing_memory.freed)) {
+        failing_memory.free_func(mem);
+        return;
+    }
+    for (i = 0; i < failing_memory.num_freed; ++i) {
+        if (failing_memory.freed[i] == mem) {
+            ++failing_memory.num_double_frees;
+            return;
+        }
+    }
+    failing_memory.freed[failing_memory.num_freed++] = mem;
+}
+
+/* Let an allocation of this thread fail after a number of successful ones */
+static void BeginFailingMemory(int countdown)
+{
+    failing_memory.thread = SDL_GetCurrentThreadID();
+    failing_memory.countdown = countdown;
+    failing_memory.failed = false;
+    failing_memory.num_freed = 0;
+    failing_memory.num_double_frees = 0;
+    SDL_GetMemoryFunctions(&failing_memory.malloc_func, &failing_memory.calloc_func, &failing_memory.realloc_func, &failing_memory.free_func);
+    SDL_SetMemoryFunctions(FailingMemoryMalloc, FailingMemoryCalloc, FailingMemoryRealloc, FailingMemoryFree);
+}
+
+/* Returns true if an allocation failed */
+static bool EndFailingMemory(void)
+{
+    int i;
+
+    SDL_SetMemoryFunctions(failing_memory.malloc_func, failing_memory.calloc_func, failing_memory.realloc_func, failing_memory.free_func);
+    for (i = 0; i < failing_memory.num_freed; ++i) {
+        failing_memory.free_func(failing_memory.freed[i]);
+    }
+    return failing_memory.failed;
+}
+
+/**
+ *  Tests that converting a surface to a format with a palette cleans up correctly if it runs out of memory.
+ */
+static int SDLCALL surface_testConvertToPaletteOutOfMemory(void *arg)
+{
+    SDL_Surface *src, *image, *dst;
+    SDL_Palette *palette;
+    bool failed = true;
+    int i, num_colors;
+
+    src = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface()");
+    image = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(image != NULL, "SDL_CreateSurface()");
+    if (!src || !image) {
+        return TEST_ABORTED;
+    }
+    /* These are copied after the pixels were converted */
+    CHECK_FUNC(SDL_AddSurfaceAlternateImage, (src, image));
+    CHECK_FUNC(SDL_SetNumberProperty, (SDL_GetSurfaceProperties(src), "test", 1));
+
+    for (i = 0; failed && i < 1000; ++i) {
+        BeginFailingMemory(i);
+        dst = SDL_ConvertSurface(src, SDL_PIXELFORMAT_INDEX8);
+        palette = SDL_GetSurfacePalette(dst);
+        num_colors = palette ? palette->ncolors : 0;
+        SDL_DestroySurface(dst);
+        failed = EndFailingMemory();
+
+        SDLTest_AssertCheck(failing_memory.num_double_frees == 0, "Convert with failing allocation %d, expected no double frees, got: %d", i, failing_memory.num_double_frees);
+        if (!failed) {
+            SDLTest_AssertCheck(num_colors == 256, "The converted surface should have a palette with 256 colors, got: %d", num_colors);
+        }
+    }
+    SDLTest_AssertCheck(!failed, "The conversion should work when no allocation fails");
+
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(image);
+
+    return TEST_COMPLETED;
+}
+
 /**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
@@ -4662,6 +4787,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertKeepsPalette = {
     surface_testConvertKeepsPalette, "surface_testConvertKeepsPalette", "Tests that converting a surface doesn't change its palette.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertToPaletteOutOfMemory = {
+    surface_testConvertToPaletteOutOfMemory, "surface_testConvertToPaletteOutOfMemory", "Tests converting to a format with a palette without enough memory.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitTiledEmptySource = {
     surface_testBlitTiledEmptySource, "surface_testBlitTiledEmptySource", "Tests tiled blitting from an empty surface.", TEST_ENABLED
 };
@@ -4839,6 +4968,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertColorkeyOutsidePalette,
     &surfaceTestConvertColorkeyIndexed,
     &surfaceTestConvertKeepsPalette,
+    &surfaceTestConvertToPaletteOutOfMemory,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
