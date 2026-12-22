@@ -5119,6 +5119,186 @@ static int SDLCALL render_testRotatedScaledPosition(void *arg)
 }
 
 /**
+ * Tests that a texture that is flipped or rotated by a right angle looks like a normal copy of the turned image, with a render scale
+ */
+static int SDLCALL render_testRightAngleScaled(void *arg)
+{
+    static const struct
+    {
+        int texture_w, texture_h;
+        SDL_FRect dst;
+        SDL_FPoint center;
+        float scale_x, scale_y;
+    } copies[] = {
+        { 16, 8, { 6.0f, 8.0f, 16.0f, 8.0f }, { 8.0f, 4.0f }, 2.0f, 2.0f },
+        { 16, 8, { 12.0f, 14.0f, 16.0f, 8.0f }, { 10.5f, 2.0f }, 2.0f, 2.0f },
+        { 32, 16, { 6.0f, 8.0f, 8.0f, 4.0f }, { 4.0f, 2.0f }, 4.0f, 4.0f },     /* all texels are visible with the scale */
+        { 32, 16, { 6.0f, 8.0f, 8.0f, 4.0f }, { 4.0f, 2.0f }, 2.0f, 4.0f },     /* some of them */
+        { 16, 8, { 6.5f, 8.5f, 8.5f, 4.5f }, { 4.25f, 2.25f }, 2.0f, 2.0f },      /* fractions that are whole pixels with the scale */
+        { 16, 8, { 6.0f, 8.0f, 0.5f, 0.5f }, { 0.25f, 0.25f }, 4.0f, 4.0f }       /* less than a pixel without the scale */
+    };
+    static const SDL_BlendMode blend_modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    static const SDL_ScaleMode scale_modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const int border = 2; /* around the image in the texture */
+    int i, j, k, m, n, x, y;
+    SDL_Surface *surface;
+    SDL_Renderer *software = createFormatRenderer(SDL_PIXELFORMAT_XRGB8888, 96, 96, &surface);
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(copies); ++i) {
+        const int w = copies[i].texture_w;
+        const int h = copies[i].texture_h;
+        const int pitch = w + 2 * border;
+        const SDL_FRect src = { (float)border, (float)border, (float)w, (float)h };
+        const bool minified = w > copies[i].dst.w * copies[i].scale_x || h > copies[i].dst.h * copies[i].scale_y;
+
+        for (j = 1; j < 8; ++j) {
+            const int turns = j / 2;
+            const SDL_FlipMode flip = (j & 1) ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE;
+            const int turned_w = (turns & 1) ? h : w;
+            const int turned_h = (turns & 1) ? w : h;
+            /* From the rotation center to the middle of the image */
+            SDL_FPoint middle = { copies[i].dst.w / 2.0f - copies[i].center.x, copies[i].dst.h / 2.0f - copies[i].center.y };
+            SDL_FRect turned_dst;
+            SDL_Texture *textures[2];
+            Uint32 pixels[2][(32 + 4) * (16 + 4)];
+
+            SDL_memset(pixels, 0xFF, sizeof(pixels));
+            /* The second image is flipped and turned clockwise by hand */
+            for (y = 0; y < h; ++y) {
+                for (x = 0; x < w; ++x) {
+                    const Uint32 pixel = 0xFF000000 | ((Uint32)(60 + x * 6) << 16) | ((Uint32)(60 + y * 12) << 8) | (((x + y) & 1) ? 200 : 20);
+                    const int flipped_x = (flip == SDL_FLIP_HORIZONTAL) ? w - 1 - x : x;
+                    int turned_x = flipped_x;
+                    int turned_y = y;
+
+                    if (turns == 1) {
+                        turned_x = h - 1 - y;
+                        turned_y = flipped_x;
+                    } else if (turns == 2) {
+                        turned_x = w - 1 - flipped_x;
+                        turned_y = h - 1 - y;
+                    } else if (turns == 3) {
+                        turned_x = y;
+                        turned_y = w - 1 - flipped_x;
+                    }
+                    pixels[0][(border + y) * pitch + border + x] = pixel;
+                    pixels[1][turned_y * turned_w + turned_x] = pixel;
+                }
+            }
+            for (k = 0; k < turns; ++k) {
+                const float middle_x = middle.x;
+                middle.x = -middle.y;
+                middle.y = middle_x;
+            }
+            turned_dst.w = (turns & 1) ? copies[i].dst.h : copies[i].dst.w;
+            turned_dst.h = (turns & 1) ? copies[i].dst.w : copies[i].dst.h;
+            turned_dst.x = copies[i].dst.x + copies[i].center.x + middle.x - turned_dst.w / 2.0f;
+            turned_dst.y = copies[i].dst.y + copies[i].center.y + middle.y - turned_dst.h / 2.0f;
+
+            textures[0] = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, pitch, h + 2 * border);
+            textures[1] = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, turned_w, turned_h);
+            CHECK_FUNC(SDL_UpdateTexture, (textures[0], NULL, pixels[0], pitch * 4))
+            CHECK_FUNC(SDL_UpdateTexture, (textures[1], NULL, pixels[1], turned_w * 4))
+
+            for (k = 0; k < SDL_arraysize(blend_modes); ++k) {
+                for (m = 0; m < SDL_arraysize(scale_modes); ++m) {
+                    /* Only the area can be compared if one of two texels is left out, it doesn't have to be the same one */
+                    const int tolerance = (minified && scale_modes[m] == SDL_SCALEMODE_NEAREST) ? 255 : 3;
+                    SDL_Surface *results[2] = { NULL, NULL };
+                    int num_drawn = 0, num_wrong = 0;
+
+                    for (n = 0; n < 2; ++n) {
+                        CHECK_FUNC(SDL_SetTextureBlendMode, (textures[n], blend_modes[k]))
+                        CHECK_FUNC(SDL_SetTextureScaleMode, (textures[n], scale_modes[m]))
+                        CHECK_FUNC(SDL_SetRenderScale, (software, 1.0f, 1.0f))
+                        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+                        CHECK_FUNC(SDL_RenderClear, (software))
+                        CHECK_FUNC(SDL_SetRenderScale, (software, copies[i].scale_x, copies[i].scale_y))
+                        if (n == 0) {
+                            CHECK_FUNC(SDL_RenderTextureRotated, (software, textures[n], &src, &copies[i].dst, turns * 90.0, &copies[i].center, flip))
+                        } else {
+                            CHECK_FUNC(SDL_RenderTexture, (software, textures[n], NULL, &turned_dst))
+                        }
+                        CHECK_FUNC(SDL_FlushRenderer, (software))
+                        results[n] = SDL_DuplicateSurface(surface);
+                        SDLTest_AssertCheck(results[n] != NULL, "Validate result from SDL_DuplicateSurface()");
+                    }
+                    if (results[0] && results[1]) {
+                        for (y = 0; y < surface->h; ++y) {
+                            for (x = 0; x < surface->w; ++x) {
+                                Uint8 r = 0, g = 0, b = 0, expected_r = 0, expected_g = 0, expected_b = 0;
+                                CHECK_FUNC(SDL_ReadSurfacePixel, (results[0], x, y, &r, &g, &b, NULL))
+                                CHECK_FUNC(SDL_ReadSurfacePixel, (results[1], x, y, &expected_r, &expected_g, &expected_b, NULL))
+                                if (expected_r) {
+                                    ++num_drawn;
+                                }
+                                if ((r != 0) != (expected_r != 0) ||
+                                    SDL_abs(r - expected_r) > tolerance || SDL_abs(g - expected_g) > tolerance || SDL_abs(b - expected_b) > tolerance) {
+                                    ++num_wrong;
+                                }
+                            }
+                        }
+                        SDLTest_AssertCheck(num_drawn > 0 && num_wrong == 0, "Validate copy %d, rotated by %d degrees, flip %d, blend mode %d, scale mode %d, expected: 0 pixels that differ from the turned image, got: %d of %d",
+                                            i, turns * 90, flip, (int)blend_modes[k], scale_modes[m], num_wrong, num_drawn);
+                    }
+                    SDL_DestroySurface(results[0]);
+                    SDL_DestroySurface(results[1]);
+                }
+            }
+            SDL_DestroyTexture(textures[0]);
+            SDL_DestroyTexture(textures[1]);
+        }
+    }
+
+    /* Less than a texel is drawn as one texel, like in a normal copy */
+    {
+        const SDL_FRect src = { 0.0f, 0.0f, 0.5f, 0.5f };
+        const SDL_FRect dst = { 6.0f, 8.0f, 4.0f, 4.0f };
+        SDL_Texture *texture = createPixelTexture(software, SDL_PIXELFORMAT_ARGB8888, 200, 100, 50, 255);
+
+        CHECK_FUNC(SDL_SetRenderScale, (software, 2.0f, 2.0f))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, &src, &dst, 0.0, NULL, SDL_FLIP_HORIZONTAL))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        checkPixel(surface, 12, 16, 200, 100, 50, 255, 0, "the first pixel of a copy of half a texel");
+        checkPixel(surface, 19, 23, 200, 100, 50, 255, 0, "the last pixel of a copy of half a texel");
+        checkPixel(surface, 20, 23, 0, 0, 0, 255, 0, "the pixel next to a copy of half a texel");
+        SDL_DestroyTexture(texture);
+    }
+
+    /* Turning a square around its middle doesn't move it, also if its position isn't a sum of powers of two */
+    {
+        const SDL_FRect dst = { 13.0f, 14.8f, 2.3f, 2.3f };
+        SDL_Texture *texture = createPixelTexture(software, SDL_PIXELFORMAT_ARGB8888, 200, 100, 50, 255);
+
+        for (i = 1; i < 4; ++i) {
+            char what[64];
+            SDL_snprintf(what, sizeof(what), "a small square rotated by %d degrees", i * 90);
+            CHECK_FUNC(SDL_SetRenderScale, (software, 3.0f, 3.0f))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &dst, i * 90.0, NULL, SDL_FLIP_NONE))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            checkPixel(surface, 38, 44, 0, 0, 0, 255, 0, what);
+            checkPixel(surface, 39, 44, 200, 100, 50, 255, 0, what);
+            checkPixel(surface, 44, 49, 200, 100, 50, 255, 0, what);
+            checkPixel(surface, 45, 49, 0, 0, 0, 255, 0, what);
+        }
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Draw something with all blend modes on 16-bit formats, and check the color and alpha of the pixel at 16,16
  */
 static int checkBlendingOn16BitFormats(bool (SDLCALL *draw)(SDL_Renderer *target), const char *what)
@@ -6095,6 +6275,10 @@ static const SDLTest_TestCaseReference renderTestRotatedScaledPosition = {
     render_testRotatedScaledPosition, "render_testRotatedScaledPosition", "Tests the position of flipped and rotated textures with a render scale", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestRightAngleScaled = {
+    render_testRightAngleScaled, "render_testRightAngleScaled", "Tests flipped textures and right angles with a render scale", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestBlend16BitFormats = {
     render_testBlend16BitFormats, "render_testBlend16BitFormats", "Tests rectangles and points with blend modes on 16-bit formats", TEST_ENABLED
 };
@@ -6189,6 +6373,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestRotatedBlendModeNoneScaled,
     &renderTestRotatedBlendModeMul,
     &renderTestRotatedScaledPosition,
+    &renderTestRightAngleScaled,
     &renderTestBlend16BitFormats,
     &renderTestBlendLines16BitFormats,
     &renderTestBlendTrianglesLowAlphaFormats,
