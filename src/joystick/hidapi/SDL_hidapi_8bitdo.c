@@ -444,6 +444,9 @@ static Uint32 HIDAPI_Driver8BitDo_GetJoystickCapabilities(SDL_HIDAPI_Device *dev
     if (ctx->rumble_supported) {
         caps |= SDL_JOYSTICK_CAP_RUMBLE;
     }
+    if (ctx->trigger_rumble_supported) {
+        caps |= SDL_JOYSTICK_CAP_TRIGGER_RUMBLE;
+    }
     if (ctx->rgb_supported) {
         caps |= SDL_JOYSTICK_CAP_RGB_LED;
     }

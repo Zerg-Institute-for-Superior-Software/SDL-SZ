@@ -565,6 +565,42 @@ static void sinput_single_analog_trigger(void)
     }
 }
 
+static Uint8 ultimate3_motors;
+
+static int ReadUltimate3Features(Uint8 *data, int size)
+{
+    if (data[0] != 0x30 || size < 5) {
+        return -1;
+    }
+    SDL_memset(&data[1], 0, size - 1);
+    data[3] = ultimate3_motors;
+    data[4] = 1; /* It has sensors */
+    return size;
+}
+
+static void ultimate3_trigger_rumble_property(void)
+{
+    int i;
+
+    FakeHid_Plug(0x2dc8, 0x202f, 0, 0, 0);
+    FakeHid_SetFeatureReader(ReadUltimate3Features);
+
+    for (i = 0; i < 2; ++i) {
+        SDL_Joystick *joystick;
+        SDL_PropertiesID props;
+
+        ultimate3_motors = i ? 0x03 : 0x01;
+        InitJoysticks();
+        joystick = OpenJoystick();
+        props = SDL_GetJoystickProperties(joystick);
+        CHECK(SDL_GetBooleanProperty(props, SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN, false));
+        CHECK_INT(SDL_GetBooleanProperty(props, SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN, false), i);
+        CHECK_INT(SDL_RumbleJoystickTriggers(joystick, 0xffff, 0xffff, 100), i);
+        SDL_CloseJoystick(joystick);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -576,6 +612,7 @@ static const RegressionCase cases[] = {
     { "ps4_empty_calibration", ps4_empty_calibration },
     { "ps5_empty_gyro_calibration", ps5_empty_gyro_calibration },
     { "sinput_single_analog_trigger", sinput_single_analog_trigger },
+    { "ultimate3_trigger_rumble_property", ultimate3_trigger_rumble_property },
     { NULL, NULL }
 };
 
