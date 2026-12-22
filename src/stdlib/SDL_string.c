@@ -1979,9 +1979,11 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
         string = "(null)";
     }
 
-    sz = SDL_strlen(string);
+    // The string doesn't need a null terminator if the precision ends it.
     if (info && info->precision >= 0) {
-        sz = SDL_min(sz, (size_t)info->precision);
+        sz = SDL_strnlen(string, (size_t)info->precision);
+    } else {
+        sz = SDL_strlen(string);
     }
     if (info && info->width > 0 && (size_t)info->width > sz) {
         width = info->width - sz;
@@ -1998,7 +2000,9 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
     }
 
     if (maxlen > 0) {
-        SDL_strlcpy(text, string, SDL_min(maxlen, sz + 1));
+        const size_t copylen = SDL_min(sz, maxlen - 1);
+        SDL_memcpy(text, string, copylen);
+        text[copylen] = '\0';
         // The padding overwrites the null terminator, so this has to be done first.
         if (info && info->force_case == SDL_CASE_LOWER) {
             SDL_strlwr(text);
@@ -2021,7 +2025,14 @@ static size_t SDL_PrintStringW(char *text, size_t maxlen, SDL_FormatInfo *info, 
 {
     size_t length = 0;
     if (wide_string) {
-        char *string = SDL_iconv_string("UTF-8", "WCHAR_T", (char *)(wide_string), (SDL_wcslen(wide_string) + 1) * sizeof(*wide_string));
+        size_t wide_length;
+        if (info && info->precision >= 0) {
+            // Every wide character becomes at least one byte, so the precision limits what has to be read here, too.
+            wide_length = SDL_wcsnlen(wide_string, (size_t)info->precision);
+        } else {
+            wide_length = SDL_wcslen(wide_string);
+        }
+        char *string = SDL_iconv_string("UTF-8", "WCHAR_T", (const char *)wide_string, wide_length * sizeof(*wide_string));
         length = SDL_PrintString(TEXT_AND_LEN_ARGS, info, string);
         SDL_free(string);
     } else {

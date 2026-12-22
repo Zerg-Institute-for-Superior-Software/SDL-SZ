@@ -7,4 +7,5 @@ add_sdl_regression_test(snprintf
         precision_leading_zero
         left_justify_hex_case
         width_with_precision
+        precision_without_terminator
 )

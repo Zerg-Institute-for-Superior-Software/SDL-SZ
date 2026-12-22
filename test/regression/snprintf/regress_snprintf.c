@@ -22,6 +22,13 @@
 
 #include "regression.h"
 
+#ifdef SDL_PLATFORM_WINDOWS
+#include "../../../src/core/windows/SDL_windows.h"
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 /* Prints with every buffer size up to one that is large enough. The result must always be the full
    length, the text must be cut to fit, and the bytes after the buffer must not change. */
 static void check_format(int line, const char *expected, const char *fmt, ...)
@@ -178,6 +185,51 @@ static void width_with_precision(void)
     CHECK_FORMAT("[abc       ]tail", "[%-10.3ls]tail", L"abcdef");
 }
 
+/* Returns a copy of the data that ends where the accessible memory ends. It is never freed. */
+static void *copy_to_end_of_page(const void *data, size_t size)
+{
+    char *pages;
+    size_t page_size;
+
+#ifdef SDL_PLATFORM_WINDOWS
+    SYSTEM_INFO info;
+    DWORD old_protection;
+
+    GetSystemInfo(&info);
+    page_size = info.dwPageSize;
+    pages = (char *)VirtualAlloc(NULL, 2 * page_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    REQUIRE(pages != NULL);
+    REQUIRE(VirtualProtect(pages + page_size, page_size, PAGE_NOACCESS, &old_protection));
+#else
+    page_size = (size_t)sysconf(_SC_PAGESIZE);
+    pages = (char *)mmap(NULL, 2 * page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(pages != (char *)MAP_FAILED);
+    REQUIRE(mprotect(pages + page_size, page_size, PROT_NONE) == 0);
+#endif
+
+    return memcpy(pages + page_size - size, data, size);
+}
+
+static void precision_without_terminator(void)
+{
+    const wchar_t wide_name[4] = { L'W', L'A', L'V', L'E' };
+    const char *name = (const char *)copy_to_end_of_page("WAVE", 4);
+    const wchar_t *wide = (const wchar_t *)copy_to_end_of_page(wide_name, sizeof(wide_name));
+
+    CHECK_FORMAT("WAVE", "%.4s", name);
+    CHECK_FORMAT("WAV", "%.3s", name);
+    CHECK_FORMAT("[  WAVE]", "[%6.*s]", 4, name);
+    CHECK_FORMAT("", "%.0s", name + 4);
+
+    CHECK_FORMAT("WAVE", "%.4ls", wide);
+    CHECK_FORMAT("WAV", "%.3S", wide);
+    CHECK_FORMAT("", "%.0ls", wide + 4);
+
+    /* A string that is shorter than the precision ends at the null terminator */
+    CHECK_FORMAT("WAVE", "%.10s", (const char *)copy_to_end_of_page("WAVE", 5));
+    CHECK_FORMAT("WAVE", "%.10ls", L"WAVE");
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -185,6 +237,7 @@ static const RegressionCase cases[] = {
     { "precision_leading_zero", precision_leading_zero },
     { "left_justify_hex_case", left_justify_hex_case },
     { "width_with_precision", width_with_precision },
+    { "precision_without_terminator", precision_without_terminator },
     { NULL, NULL }
 };
 
