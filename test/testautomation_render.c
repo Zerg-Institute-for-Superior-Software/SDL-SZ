@@ -3653,6 +3653,21 @@ static int SDLCALL render_testUpdateYUVTexturePadding(void *arg)
 }
 
 /**
+ * Tests updating parts of packed YUV textures, in which two pixels share their chroma samples
+ */
+static int SDLCALL render_testUpdatePackedYUVTextureParts(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        checkYUVUpdates(formats[i], 6, 4, false);
+        checkYUVUpdates(formats[i], 5, 5, false);
+    }
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -3845,6 +3860,10 @@ static const SDLTest_TestCaseReference renderTestUpdateYUVTexturePadding = {
     render_testUpdateYUVTexturePadding, "render_testUpdateYUVTexturePadding", "Tests updating YUV textures from rows with padding", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestUpdatePackedYUVTextureParts = {
+    render_testUpdatePackedYUVTextureParts, "render_testUpdatePackedYUVTextureParts", "Tests updating parts of packed YUV textures", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -3885,6 +3904,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestLockTextureToSurfaceOutside,
     &renderTestUpdateYUVTextureParts,
     &renderTestUpdateYUVTexturePadding,
+    &renderTestUpdatePackedYUVTextureParts,
     &renderTestSoftware,
     NULL
 };

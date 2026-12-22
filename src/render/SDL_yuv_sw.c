@@ -226,14 +226,34 @@ bool SDL_SW_UpdateYUVTexture(SDL_SW_YUVTexture *swdata, const SDL_Rect *rect,
         size_t length;
 
         src = (Uint8 *)pixels;
-        dst =
-            swdata->planes[0] + rect->y * swdata->pitches[0] +
-            rect->x * 2;
-        length = 4 * (((size_t)rect->w + 1) / 2);
-        for (row = 0; row < rect->h; ++row) {
-            SDL_memcpy(dst, src, length);
-            src += pitch;
-            dst += swdata->pitches[0];
+        dst = swdata->planes[0] + rect->y * swdata->pitches[0];
+        if ((rect->x & 1) || ((rect->w & 1) && rect->x + rect->w < swdata->w)) {
+            // Only a part of a macropixel is updated, copy the luma and chroma samples separately
+            const int luma = (swdata->format == SDL_PIXELFORMAT_UYVY) ? 1 : 0;
+            const int chroma = 1 - luma;
+            Uint8 *dst_luma = dst + rect->x * 2 + luma;
+            Uint8 *dst_chroma = dst + (rect->x / 2) * 4 + chroma;
+            int i;
+
+            for (row = 0; row < rect->h; ++row) {
+                for (i = 0; i < rect->w; ++i) {
+                    dst_luma[i * 2] = src[i * 2 + luma];
+                }
+                for (i = 0; i < 2 * ((rect->w + 1) / 2); ++i) {
+                    dst_chroma[i * 2] = src[i * 2 + chroma];
+                }
+                src += pitch;
+                dst_luma += swdata->pitches[0];
+                dst_chroma += swdata->pitches[0];
+            }
+        } else {
+            dst += rect->x * 2;
+            length = 4 * (((size_t)rect->w + 1) / 2);
+            for (row = 0; row < rect->h; ++row) {
+                SDL_memcpy(dst, src, length);
+                src += pitch;
+                dst += swdata->pitches[0];
+            }
         }
     } break;
     case SDL_PIXELFORMAT_NV12:
