@@ -153,6 +153,24 @@ static void uri_with_host_and_two_slashes(void)
 #endif
 }
 
+static void uri_with_short_host_name(void)
+{
+#ifdef HAVE_FAKE_HOST_NAME
+    CheckLocalFiles();
+    CheckURI("file://b/tmp/file.txt", NULL);
+
+    host_name = "b";
+    CheckURI("file://b/tmp/file.txt", "/tmp/file.txt");
+    CheckURI("file://B/tmp/file.txt", "/tmp/file.txt");
+    CheckURI("file://b/", "/");
+    CheckURI("file://b", NULL);
+    CheckURI("file://c/tmp/file.txt", NULL);
+    CheckURI("file://box/tmp/file.txt", NULL);
+#else
+    SKIP("the host name is not used on this platform");
+#endif
+}
+
 static void CheckFraction(float x, int expected_numerator, int expected_denominator)
 {
     const int failures = regression_failures;
@@ -218,6 +236,7 @@ static const RegressionCase cases[] = {
     { "uri_without_file_scheme", uri_without_file_scheme },
     { "uri_too_short", uri_too_short },
     { "uri_with_host_and_two_slashes", uri_with_host_and_two_slashes },
+    { "uri_with_short_host_name", uri_with_short_host_name },
     { "fraction_of_large_values", fraction_of_large_values },
     { "fullscreen_with_huge_refresh_rate", fullscreen_with_huge_refresh_rate },
     { NULL, NULL }

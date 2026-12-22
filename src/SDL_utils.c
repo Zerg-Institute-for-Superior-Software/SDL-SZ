@@ -387,7 +387,7 @@ int SDL_URIToLocal(const char *src, char *dst)
     bool local = src[0] != '/' || (src[0] != '\0' && src[1] == '/');
 
     // Check the hostname, if present. RFC 3986 states that the hostname component of a URI is not case-sensitive.
-    if (!local && src[0] == '/' && src[1] != '\0' && src[2] != '/') {
+    if (!local) {
         char *hostname_end = SDL_strchr(src + 1, '/');
         if (hostname_end) {
             const size_t src_len = hostname_end - (src + 1);
