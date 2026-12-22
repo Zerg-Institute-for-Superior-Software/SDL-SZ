@@ -1374,6 +1374,12 @@ bool SDL_RLESurface(SDL_Surface *surface)
         return false;
     }
 
+    // The encoded pixels are copied, translucent palette colors have to be blended
+    if ((flags & SDL_COPY_BLEND) && surface->palette &&
+        !SDL_IsPaletteOpaqueWithColorKey(surface->palette, surface->map.info.colorkey)) {
+        return false;
+    }
+
     // Encode and set up the blit
     if (!SDL_ISPIXELFORMAT_ALPHA(surface->format) || !(flags & SDL_COPY_BLEND)) {
         if (!surface->map.identity) {

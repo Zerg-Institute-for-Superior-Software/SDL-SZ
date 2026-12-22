@@ -9179,6 +9179,113 @@ static int SDLCALL surface_testRLEColorkeyBlend(void *arg)
 }
 
 /**
+ * Tests that the alpha values of a palette are used for blending if the surface has a colorkey, with and without RLE
+ */
+static int SDLCALL surface_testRLEColorkeyPaletteAlpha(void *arg)
+{
+    const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_INDEX8
+    };
+    const Uint8 alpha_mods[] = { 255, 128 };
+    /* The first color is the key, the last four are only used by INDEX8 destinations */
+    SDL_Color colors[8] = {
+        { 255, 0, 255, 255 }, { 200, 0, 0, 255 }, { 200, 0, 0, 255 }, { 0, 0, 200, 255 },
+        { 0, 0, 0, 255 }, { 100, 0, 0, 255 }, { 50, 0, 0, 255 }, { 0, 0, 100, 255 }
+    };
+    const SDL_Color background = colors[4];
+    const Uint8 image[4] = { 1, 0, 2, 3 };
+    SDL_Surface *src = SDL_CreateSurface(SDL_arraysize(image), 1, SDL_PIXELFORMAT_INDEX8);
+    SDL_Palette *palette = SDL_CreatePalette(SDL_arraysize(colors));
+    SDL_Surface *dst;
+    int i, j, x, translucent;
+
+    SDLTest_AssertCheck(src != NULL && palette != NULL, "Create an INDEX8 surface and a palette");
+    if (!src || !palette) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetSurfacePalette, (src, palette));
+    CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, 0));
+    SDL_memcpy(src->pixels, image, sizeof(image));
+
+    for (i = 0; i < SDL_arraysize(dst_formats); ++i) {
+        dst = SDL_CreateSurface(SDL_arraysize(image), 1, dst_formats[i]);
+        SDLTest_AssertCheck(dst != NULL, "Create a %s surface", SDL_GetPixelFormatName(dst_formats[i]));
+        if (!dst) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, SDL_COLORSPACE_SRGB));
+        if (dst_formats[i] == SDL_PIXELFORMAT_INDEX8) {
+            CHECK_FUNC(SDL_SetSurfacePalette, (dst, palette));
+        }
+
+        for (j = 0; j < SDL_arraysize(alpha_mods); ++j) {
+            CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, alpha_mods[j]));
+
+            /* The blits have to notice that the palette is changed */
+            for (translucent = 0; translucent < 2; ++translucent) {
+                char description[64];
+                SDL_Color expected[4];
+
+                colors[2].a = translucent ? 128 : 255;
+                colors[3].a = translucent ? 0 : 255;
+                CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+
+                for (x = 0; x < SDL_arraysize(image); ++x) {
+                    const SDL_Color *color = &colors[image[x]];
+                    const int alpha = (image[x] == 0) ? 0 : (color->a * alpha_mods[j] / 255);
+
+                    /* The background is black */
+                    expected[x].r = (Uint8)(color->r * alpha / 255);
+                    expected[x].g = (Uint8)(color->g * alpha / 255);
+                    expected[x].b = (Uint8)(color->b * alpha / 255);
+                    expected[x].a = 255;
+                }
+                (void)SDL_snprintf(description, sizeof(description), "%s palette, alpha mod %d", translucent ? "translucent" : "opaque", alpha_mods[j]);
+                /* RGB565 has 32 levels of red and blue */
+                CheckBlitWithRLE(src, dst, background, expected, (dst_formats[i] == SDL_PIXELFORMAT_RGB565) ? 8 : 1, description);
+            }
+        }
+        SDL_DestroySurface(dst);
+    }
+
+    /* The pixels are copied if nothing has to be blended. The colors 1 and 2 are the same, but the index doesn't change. */
+    dst = SDL_CreateSurface(SDL_arraysize(image), 1, SDL_PIXELFORMAT_INDEX8);
+    SDLTest_AssertCheck(dst != NULL, "Create an INDEX8 surface");
+    if (dst) {
+        const char *palettes[] = { "opaque palette", "opaque palette with a transparent colorkey", "palette without alpha values", "no palette" };
+
+        CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, 255));
+        for (j = 0; j < SDL_arraysize(palettes); ++j) {
+            if (j < 3) {
+                for (x = 0; x < SDL_arraysize(colors); ++x) {
+                    colors[x].a = (j == 2 || (j == 1 && x == 0)) ? 0 : 255;
+                }
+                CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+            }
+            CHECK_FUNC(SDL_SetSurfacePalette, (src, (j < 3) ? palette : NULL));
+            CHECK_FUNC(SDL_SetSurfacePalette, (dst, (j < 3) ? palette : NULL));
+            for (i = 0; i < 2; ++i) {
+                CHECK_FUNC(SDL_SetSurfaceRLE, (src, (i > 0)));
+                CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 4));
+                CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+                for (x = 0; x < SDL_arraysize(image); ++x) {
+                    const Uint8 expected = (image[x] == 0) ? 4 : image[x];
+                    const Uint8 actual = ((const Uint8 *)dst->pixels)[x];
+                    SDLTest_AssertCheck(actual == expected, "INDEX8 to INDEX8, %s, RLE %d, pixel %d, expected: %d, got: %d", palettes[j], i, x, expected, actual);
+                }
+            }
+        }
+        SDL_DestroySurface(dst);
+    }
+
+    SDL_DestroySurface(src);
+    SDL_DestroyPalette(palette);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blits within the same surface, with and without RLE
  */
 static int SDLCALL surface_testRLESameSurface(void *arg)
@@ -13085,6 +13192,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEColorkeyBlend = {
     surface_testRLEColorkeyBlend, "surface_testRLEColorkeyBlend", "Test RLE surfaces with an alpha channel and a colorkey.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEColorkeyPaletteAlpha = {
+    surface_testRLEColorkeyPaletteAlpha, "surface_testRLEColorkeyPaletteAlpha", "Test blending surfaces with a colorkey and a translucent palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestRLESameSurface = {
     surface_testRLESameSurface, "surface_testRLESameSurface", "Test blits within an RLE surface.", TEST_ENABLED
 };
@@ -13397,6 +13508,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEDestinationAlpha,
     &surfaceTestRLEColorspace,
     &surfaceTestRLEColorkeyBlend,
+    &surfaceTestRLEColorkeyPaletteAlpha,
     &surfaceTestRLESameSurface,
     &surfaceTestRLEUnusedBit,
     &surfaceTestFillIndex4ClipRect,

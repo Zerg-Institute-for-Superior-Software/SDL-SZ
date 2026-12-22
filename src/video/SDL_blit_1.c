@@ -22,6 +22,7 @@
 
 #ifdef SDL_HAVE_BLIT_1
 
+#include "SDL_pixels_c.h"
 #include "SDL_surface_c.h"
 #include "SDL_sysvideo.h"
 
@@ -549,7 +550,8 @@ SDL_BlitFunc SDL_CalculateBlit1(SDL_Surface *surface)
         break;
 
     case SDL_COPY_COLORKEY | SDL_COPY_BLEND:  // this is not super-robust but handles a specific case we found sdl12-compat.
-        if (surface->map.info.a == 255) {
+        if (surface->map.info.a == 255 &&
+            (!surface->palette || SDL_IsPaletteOpaqueWithColorKey(surface->palette, surface->map.info.colorkey))) {
             if (which < SDL_arraysize(one_blitkey)) {
                 return one_blitkey[which];
             }

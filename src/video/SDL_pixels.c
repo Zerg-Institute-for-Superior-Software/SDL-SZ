@@ -1455,6 +1455,21 @@ void SDL_DetectPalette(const SDL_Palette *pal, bool *is_opaque, bool *has_alpha_
     *has_alpha_channel = true;
 }
 
+// Tell whether blending with a palette is the same as copying, if the pixels with the colorkey aren't drawn
+bool SDL_IsPaletteOpaqueWithColorKey(const SDL_Palette *pal, Uint32 colorkey)
+{
+    bool is_opaque, has_alpha_channel;
+    int i;
+
+    for (i = 0; i < pal->ncolors; i++) {
+        if (pal->colors[i].a != SDL_ALPHA_OPAQUE && (Uint32)i != colorkey) {
+            SDL_DetectPalette(pal, &is_opaque, &has_alpha_channel);
+            return is_opaque;
+        }
+    }
+    return true;
+}
+
 // Find the opaque pixel value corresponding to an RGB triple
 Uint32 SDL_MapRGB(const SDL_PixelFormatDetails *format, const SDL_Palette *palette, Uint8 r, Uint8 g, Uint8 b)
 {
