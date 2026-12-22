@@ -1,0 +1,25 @@
+# SDL's code for the BSDs, compiled on the host against fake headers of these systems.
+#
+# The tests define the functions and drivers that replace the ones in the static library, so
+# the linker takes everything but those from the library.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    return()
+endif()
+
+function(add_bsd_regression_test NAME)
+    add_sdl_regression_test(bsd/${NAME}
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        ${ARGN}
+    )
+endfunction()
+
+if(SDL_JOYSTICK)
+    set(usbhid_definitions HAVE_USBHID_H USBHID_NEW USBHID_UCR_DATA) # CMake finds these on a BSD
+
+    add_bsd_regression_test(joystick
+        SOURCES regress_bsd_joystick.c
+        DEFINITIONS ${usbhid_definitions}
+        CASES
+            axis_without_range
+    )
+endif()
