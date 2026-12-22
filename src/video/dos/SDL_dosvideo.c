@@ -188,6 +188,8 @@ static bool DOSVESA_VideoInit(SDL_VideoDevice *device)
 {
     SDL_VideoData *data = device->internal;
 
+    data->original_vbe_mode = 0x03; // for DOSVESA_VideoQuit(), until the current mode is known
+
     // Verify that the "fat DS" nearptr trick is active. Without it,
     // DOS_PhysicalToLinear() produces garbage pointers and we crash.
     // SDL_RunApp() enables this automatically; if the app defined

@@ -19,7 +19,18 @@
 
 #include "fakedos.h"
 
+static bool fail_driver_malloc;
+
+static void *DriverMalloc(size_t size)
+{
+    return fail_driver_malloc ? NULL : SDL_malloc(size);
+}
+
+#pragma push_macro("SDL_malloc")
+#undef SDL_malloc
+#define SDL_malloc DriverMalloc
 #include "../../../src/video/dos/SDL_dosvideo.c"
+#pragma pop_macro("SDL_malloc")
 #include "../../../src/video/dos/SDL_dosmodes.c"
 #include "../../../src/video/dos/SDL_dosframebuffer.c"
 #include "../../../src/video/dos/SDL_dosmouse.c"
@@ -208,6 +219,12 @@ int __dpmi_int(int vector, __dpmi_regs *regs)
         regs->x.ax = 0x004F;
         break;
     case 0x4F02:
+        if (regs->x.bx < 0x100) {
+            /* These are the modes of the VGA BIOS */
+            set_mode(regs->x.bx, 0, 0, 0);
+            regs->x.ax = 0x004F;
+            break;
+        }
         index = find_vbe_mode(regs->x.bx & ~VBE_SETMODE_LFB);
         REQUIRE(index >= 0);
         set_mode(vbe_modes[index].id, vbe_modes[index].w, vbe_modes[index].h, vbe_modes[index].bpp);
@@ -224,7 +241,7 @@ int __dpmi_int(int vector, __dpmi_regs *regs)
     return 0;
 }
 
-static void init_video(bool has_vbe, bool has_lfb)
+static void start_card(bool has_vbe, bool has_lfb)
 {
     Uint8 *list = fake_memory + MODE_LIST;
     int i;
@@ -241,6 +258,11 @@ static void init_video(bool has_vbe, bool has_lfb)
     *list++ = 0xFF;
 
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "vesa", SDL_HINT_OVERRIDE);
+}
+
+static void init_video(bool has_vbe, bool has_lfb)
+{
+    start_card(has_vbe, has_lfb);
     REQUIRE(SDL_Init(SDL_INIT_VIDEO));
 }
 
@@ -759,6 +781,23 @@ static void leave_fullscreen(void)
     SDL_Quit();
 }
 
+/* Mode 0 has only 40 columns, so the program has to end in the normal text mode if it can't use the graphics */
+static void failed_init(void)
+{
+    fail_driver_malloc = true;
+    start_card(true, true);
+    CHECK(!SDL_Init(SDL_INIT_VIDEO));
+    CHECK_INT(card.mode, TEXT_MODE);
+    SDL_Quit();
+    CHECK_INT(card.mode, TEXT_MODE);
+
+    fail_driver_malloc = false;
+    init_video(true, true);
+    CHECK_INT(card.mode, TEXT_MODE);
+    SDL_Quit();
+    CHECK_INT(card.mode, TEXT_MODE);
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
     { "window_larger_than_modes", window_larger_than_modes },
@@ -768,6 +807,7 @@ static const RegressionCase cases[] = {
     { "cursor_colors", cursor_colors },
     { "window_size", window_size },
     { "leave_fullscreen", leave_fullscreen },
+    { "failed_init", failed_init },
     { NULL, NULL }
 };
 

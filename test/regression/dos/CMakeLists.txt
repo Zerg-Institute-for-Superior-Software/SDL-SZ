@@ -42,6 +42,7 @@ if(SDL_DUMMYVIDEO)
             cursor_colors
             window_size
             leave_fullscreen
+            failed_init
     )
 endif()
 
