@@ -2724,6 +2724,71 @@ static int SDLCALL render_testBlitTiledPartial(void *arg)
 }
 
 /**
+ * Tests that repeated points in lines are blended only once with the line method that uses geometry
+ */
+static int SDLCALL render_testLinesRepeatedPoints(void *arg)
+{
+    static const struct
+    {
+        const char *name;
+        int count;
+        SDL_FPoint points[7];
+        int pixels;
+    } tests[] = {
+        { "a line", 2, { { 2, 2 }, { 8, 2 } }, 7 },
+        { "a line without a length", 2, { { 2, 2 }, { 2, 2 } }, 1 },
+        { "three times the same point", 3, { { 2, 2 }, { 2, 2 }, { 2, 2 } }, 1 },
+        { "a repeated first point", 3, { { 2, 2 }, { 2, 2 }, { 8, 2 } }, 7 },
+        { "a repeated point in the middle", 5, { { 2, 2 }, { 8, 2 }, { 8, 2 }, { 8, 2 }, { 8, 6 } }, 11 },
+        { "a repeated last point", 3, { { 2, 2 }, { 2, 6 }, { 2, 6 } }, 5 },
+        { "a closed line", 5, { { 2, 2 }, { 8, 2 }, { 8, 6 }, { 2, 6 }, { 2, 2 } }, 20 },
+        { "a closed line with repeated ends", 7, { { 2, 2 }, { 2, 2 }, { 8, 2 }, { 8, 6 }, { 2, 6 }, { 2, 2 }, { 2, 2 } }, 20 }
+    };
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    int i, x, y;
+
+    software = createSurfaceRenderer(16, 16, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    /* Lines are always drawn as geometry with a logical presentation */
+    CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 16, 16, SDL_LOGICAL_PRESENTATION_STRETCH))
+    CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, SDL_BLENDMODE_BLEND))
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        int once = 0;
+        int wrong = 0;
+
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 255, 255, 128))
+        CHECK_FUNC(SDL_RenderLines, (software, tests[i].points, tests[i].count))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+
+        for (y = 0; y < 16; ++y) {
+            for (x = 0; x < 16; ++x) {
+                Uint8 r = 0, g = 0, b = 0, a = 0;
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &r, &g, &b, &a))
+                if (SDL_abs(r - 128) <= 2) {
+                    ++once;
+                } else if (r != 0) {
+                    ++wrong;
+                }
+            }
+        }
+        SDLTest_AssertCheck(once == tests[i].pixels && wrong == 0, "Validate %s, expected: %d pixels blended once and 0 more often, got: %d and %d",
+                            tests[i].name, tests[i].pixels, once, wrong);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -3200,6 +3265,10 @@ static const SDLTest_TestCaseReference renderTestBlitTiledPartial = {
     render_testBlitTiledPartial, "render_testBlitTiledPartial", "Tests tiled blitting with partial tiles", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestLinesRepeatedPoints = {
+    render_testLinesRepeatedPoints, "render_testLinesRepeatedPoints", "Tests blended lines with repeated points", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -3229,6 +3298,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetNumRenderDrivers,
     &renderTestPrimitives,
     &renderTestPrimitivesWithViewport,
+    &renderTestLinesRepeatedPoints,
     &renderTestBlit,
     &renderTestBlitTiled,
     &renderTestBlitTiledPartial,

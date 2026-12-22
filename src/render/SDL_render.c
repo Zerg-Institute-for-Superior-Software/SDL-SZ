@@ -4123,6 +4123,7 @@ bool SDL_RenderLines(SDL_Renderer *renderer, const SDL_FPoint *points, int count
 
                 q.x *= scale_x;
                 q.y *= scale_y;
+                const bool is_repeated = (i > 0 && p.x == q.x && p.y == q.y);
 
                 *ptr_xy++ = q.x;
                 *ptr_xy++ = q.y;
@@ -4139,14 +4140,15 @@ bool SDL_RenderLines(SDL_Renderer *renderer, const SDL_FPoint *points, int count
     *ptr_indices++ = cur_index + (i3);  \
     num_indices += 3;
 
-                // closed polyline, don´t draw twice the point
-                if (i || !is_looping) {
+                // closed polyline or repeated point, don´t draw twice the point
+                // (if all points are the same, only the last one is drawn)
+                if (is_repeated ? (i == count - 1 && num_indices == 0) : (i || !is_looping)) {
                     ADD_TRIANGLE(4, 5, 6)
                     ADD_TRIANGLE(4, 6, 7)
                 }
 
-                // first point only, no segment
-                if (i == 0) {
+                // first or repeated point only, no segment
+                if (i == 0 || is_repeated) {
                     p = q;
                     cur_index += 4;
                     continue;
