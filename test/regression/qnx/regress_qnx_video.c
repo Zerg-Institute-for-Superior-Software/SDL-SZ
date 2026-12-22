@@ -58,12 +58,14 @@ struct fake_window
 {
     int size[2];
     int position[2];
+    bool has_focus;
     int num_buffers;
     struct fake_buffer *buffers[2];
 };
 
 static struct fake_display the_display;
 static struct fake_window *last_window;
+static bool focus_new_windows = true;
 static int last_serial;
 static int num_posts;
 static int max_buffer_width; /* There is no memory for buffers that are wider than this, 0 for no limit */
@@ -145,8 +147,12 @@ int screen_get_display_modes(screen_display_t display, int count, screen_display
 int screen_create_window(screen_window_t *window, screen_context_t context)
 {
     *window = (screen_window_t)calloc(1, sizeof(**window));
+    if (!*window) {
+        return -1;
+    }
+    (*window)->has_focus = focus_new_windows;
     last_window = *window;
-    return *window ? 0 : -1;
+    return 0;
 }
 
 int screen_destroy_window(screen_window_t window)
@@ -178,7 +184,7 @@ int screen_get_window_property_iv(screen_window_t window, int property, int *val
         *value = SCREEN_FORMAT_RGBX8888;
         return 0;
     case SCREEN_PROPERTY_FOCUS:
-        *value = 1;
+        *value = window->has_focus;
         return 0;
     default:
         return -1;
@@ -484,11 +490,148 @@ static void test_failed_fullscreen(void)
     SDL_Quit();
 }
 
+static SDL_Event window_events[64];
+static int num_window_events;
+
+static void pump_window_events(void)
+{
+    SDL_PumpEvents();
+    num_window_events = SDL_PeepEvents(window_events, SDL_arraysize(window_events), SDL_GETEVENT, SDL_EVENT_WINDOW_FIRST, SDL_EVENT_WINDOW_LAST);
+}
+
+static int count_window_events(SDL_Window *window, SDL_EventType type)
+{
+    int i, count = 0;
+
+    for (i = 0; i < num_window_events; ++i) {
+        if (window_events[i].type == (Uint32)type && window_events[i].window.windowID == SDL_GetWindowID(window)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* Lets SDL look at the focus twice, and checks that it only reports the changes, once. */
+static void check_focus_change(SDL_Window *window, int gained, int lost)
+{
+    pump_window_events();
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_FOCUS_GAINED), gained);
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_MOUSE_ENTER), gained);
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_FOCUS_LOST), lost);
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_MOUSE_LEAVE), lost);
+    pump_window_events();
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_FOCUS_GAINED), 0);
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_MOUSE_ENTER), 0);
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_FOCUS_LOST), 0);
+    CHECK_INT(count_window_events(window, SDL_EVENT_WINDOW_MOUSE_LEAVE), 0);
+}
+
+static void check_focused_window(SDL_Window *window)
+{
+    CHECK(SDL_GetKeyboardFocus() == window);
+    CHECK(SDL_GetMouseFocus() == window);
+}
+
+static bool has_focus_flags(SDL_Window *window)
+{
+    const SDL_WindowFlags focus_flags = (SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_MOUSE_FOCUS);
+    const SDL_WindowFlags flags = (SDL_GetWindowFlags(window) & focus_flags);
+
+    CHECK(flags == 0 || flags == focus_flags);
+    return flags != 0;
+}
+
+/* The window gets the focus, loses it and gets it back. */
+static void test_focus_changes(void)
+{
+    SDL_Window *window;
+    int i;
+
+    init_video();
+    focus_new_windows = false;
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    check_focus_change(window, 0, 0);
+    check_focused_window(NULL);
+    CHECK(!has_focus_flags(window));
+
+    for (i = 0; i < 2; ++i) {
+        last_window->has_focus = true;
+        check_focus_change(window, 1, 0);
+        check_focused_window(window);
+        CHECK(has_focus_flags(window));
+
+        last_window->has_focus = false;
+        check_focus_change(window, 0, 1);
+        check_focused_window(NULL);
+        CHECK(!has_focus_flags(window));
+    }
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+/* The application has to hear about the focus that the window got when it was created. */
+static void test_focus_of_new_window(void)
+{
+    SDL_Window *window;
+
+    init_video();
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    check_focus_change(window, 1, 0);
+    check_focused_window(window);
+    CHECK(has_focus_flags(window));
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+/* The focus moves from one window to another one, which SDL looks at in a fixed order. */
+static void test_focus_between_windows(void)
+{
+    SDL_Window *windows[2];
+    struct fake_window *native[2];
+    int i;
+
+    init_video();
+    for (i = 0; i < 2; ++i) {
+        focus_new_windows = (i == 0);
+        windows[i] = SDL_CreateWindow("test", 320, 240, 0);
+        REQUIRE(windows[i] != NULL);
+        native[i] = last_window;
+    }
+    check_focus_change(windows[0], 1, 0);
+    check_focused_window(windows[0]);
+
+    for (i = 1; i < 5; ++i) {
+        const int now = i % 2;
+
+        native[!now]->has_focus = false;
+        native[now]->has_focus = true;
+        pump_window_events();
+        CHECK_INT(count_window_events(windows[now], SDL_EVENT_WINDOW_FOCUS_GAINED), 1);
+        CHECK_INT(count_window_events(windows[now], SDL_EVENT_WINDOW_FOCUS_LOST), 0);
+        CHECK_INT(count_window_events(windows[!now], SDL_EVENT_WINDOW_FOCUS_GAINED), 0);
+        CHECK_INT(count_window_events(windows[!now], SDL_EVENT_WINDOW_FOCUS_LOST), 1);
+        check_focused_window(windows[now]);
+        CHECK(has_focus_flags(windows[now]));
+        CHECK(!has_focus_flags(windows[!now]));
+    }
+
+    SDL_DestroyWindow(windows[1]);
+    SDL_DestroyWindow(windows[0]);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "resize_window", test_resize_window },
     { "failed_resize", test_failed_resize },
     { "fullscreen_window", test_fullscreen_window },
     { "failed_fullscreen", test_failed_fullscreen },
+    { "focus_changes", test_focus_changes },
+    { "focus_of_new_window", test_focus_of_new_window },
+    { "focus_between_windows", test_focus_between_windows },
     { NULL, NULL }
 };
 

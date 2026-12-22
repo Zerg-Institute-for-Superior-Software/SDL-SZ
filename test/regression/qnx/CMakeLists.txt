@@ -20,6 +20,9 @@ if(SDL_DUMMYVIDEO AND HAVE_OPENGL_EGL)
             failed_resize
             fullscreen_window
             failed_fullscreen
+            focus_changes
+            focus_of_new_window
+            focus_between_windows
     )
     # SDL_egl_c.h repeats typedefs of the EGL headers
     target_compile_options(regress_qnx_video PRIVATE -Wno-typedef-redefinition)

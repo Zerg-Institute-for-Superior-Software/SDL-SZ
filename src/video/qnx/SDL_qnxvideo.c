@@ -192,7 +192,6 @@ static bool QNX_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Pro
     int             numbufs;
     int             format;
     int             usage;
-    int             has_focus_i;
 
     impl = SDL_calloc(1, sizeof(*impl));
     if (!impl) {
@@ -269,12 +268,8 @@ static bool QNX_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Pro
     // Initialized in QNX_VideoInit()
     SDL_assert(display_data != NULL);
 
-    // Get initial focus state. Fallback to true.
-    if(screen_get_window_property_iv(impl->window, SCREEN_PROPERTY_FOCUS, &has_focus_i) < 0){
-        impl->has_focus = true;
-    } else {
-        impl->has_focus = (bool)has_focus_i;
-    }
+    // QNX_PumpEvents() reports the initial focus.
+    impl->has_focus = false;
 
     SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_QNX_WINDOW_POINTER, impl->window);
 
@@ -500,11 +495,20 @@ static void QNX_PumpEvents(SDL_VideoDevice *_this)
         has_focus = (bool)has_focus_i;
 
         if (impl->has_focus != has_focus) {
-            SDL_SendWindowEvent(window, (has_focus ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST), 0, 0);
-            SDL_SendWindowEvent(window, (has_focus ? SDL_EVENT_WINDOW_MOUSE_ENTER : SDL_EVENT_WINDOW_MOUSE_LEAVE), 0, 0);
-            // Update the SDL mouse to track the window it's focused on.
-            SDL_SetMouseFocus(window);
-            SDL_SetKeyboardFocus(window);
+            impl->has_focus = has_focus;
+            if (has_focus) {
+                // Update the SDL mouse to track the window it's focused on.
+                SDL_SetMouseFocus(window);
+                SDL_SetKeyboardFocus(window);
+            } else {
+                // Another window may have gained the focus already.
+                if (SDL_GetMouseFocus() == window) {
+                    SDL_SetMouseFocus(NULL);
+                }
+                if (SDL_GetKeyboardFocus() == window) {
+                    SDL_SetKeyboardFocus(NULL);
+                }
+            }
         }
     }
 
