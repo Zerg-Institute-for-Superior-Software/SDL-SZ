@@ -194,17 +194,25 @@ static bool DOSVESA_VideoInit(SDL_VideoDevice *device)
     // that want something else should call SDL_SetWindowFullscreenMode.
     {
         SDL_DisplayMode closest;
-        if (SDL_GetClosestFullscreenDisplayMode(display_id, 640, 480, 0.0f, false, &closest)) {
-            // Deep-copy the mode into desktop_mode. We need our own
-            // internal allocation because SDL frees desktop_mode.internal
-            // and fullscreen_modes[].internal independently.
-            SDL_DisplayModeData *desktop_internal = (SDL_DisplayModeData *)SDL_malloc(sizeof(*desktop_internal));
-            if (desktop_internal) {
-                SDL_copyp(desktop_internal, (const SDL_DisplayModeData *)closest.internal);
-                SDL_copyp(&display->desktop_mode, &closest);
-                display->desktop_mode.internal = desktop_internal;
+        if (!SDL_GetClosestFullscreenDisplayMode(display_id, 640, 480, 0.0f, false, &closest)) {
+            // Without VESA there is only VGA mode 13h, so use the largest mode.
+            const SDL_DisplayMode *largest = DOSVESA_GetLargestMode(display);
+            if (!largest) {
+                return false;
             }
+            SDL_copyp(&closest, largest);
         }
+
+        // Deep-copy the mode into desktop_mode. We need our own
+        // internal allocation because SDL frees desktop_mode.internal
+        // and fullscreen_modes[].internal independently.
+        SDL_DisplayModeData *desktop_internal = (SDL_DisplayModeData *)SDL_malloc(sizeof(*desktop_internal));
+        if (!desktop_internal) {
+            return false;
+        }
+        SDL_copyp(desktop_internal, (const SDL_DisplayModeData *)closest.internal);
+        SDL_copyp(&display->desktop_mode, &closest);
+        display->desktop_mode.internal = desktop_internal;
     }
 
     // Save the current video mode so we can restore it on quit.

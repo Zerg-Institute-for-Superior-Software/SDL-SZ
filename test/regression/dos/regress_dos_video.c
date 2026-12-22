@@ -347,9 +347,46 @@ static void window_larger_than_modes(void)
     SDL_Quit();
 }
 
+static void vga_only(void)
+{
+    const SDL_DisplayMode *mode;
+    SDL_Window *window;
+
+    init_video(false, false);
+    mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    REQUIRE(mode != NULL);
+    CHECK_INT(mode->w, 320);
+    CHECK_INT(mode->h, 200);
+    CHECK_INT(mode->format, SDL_PIXELFORMAT_INDEX8);
+
+    /* This goes back to the desktop mode */
+    window = SDL_CreateWindow("", 320, 200, 0);
+    REQUIRE(window != NULL);
+    CHECK_INT(card.mode, VGA_MODE);
+    check_drawing(window);
+    SDL_DestroyWindow(window);
+    check_current_mode(320, 200);
+
+    window = SDL_CreateWindow("", 640, 480, 0);
+    REQUIRE(window != NULL);
+    CHECK_INT(card.mode, VGA_MODE);
+    check_drawing(window);
+    SDL_Quit();
+    CHECK_INT(card.mode, TEXT_MODE);
+
+    /* There is no change if the usual desktop mode exists */
+    init_video(true, true);
+    mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    REQUIRE(mode != NULL);
+    CHECK_INT(mode->w, 640);
+    CHECK_INT(mode->h, 480);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
     { "window_larger_than_modes", window_larger_than_modes },
+    { "vga_only", vga_only },
     { NULL, NULL }
 };
 

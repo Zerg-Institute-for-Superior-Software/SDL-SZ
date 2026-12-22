@@ -36,6 +36,7 @@ if(SDL_DUMMYVIDEO)
         CASES
             current_mode_pointer
             window_larger_than_modes
+            vga_only
     )
 endif()
 
