@@ -1472,6 +1472,75 @@ cleanup:
 }
 
 /**
+ * Check conversions from a sample rate that is far too high, like a broken WAV file can have it
+ *
+ * \sa SDL_ConvertAudioSamples
+ * \sa SDL_GetAudioStreamData
+ */
+static int SDLCALL audio_resampleHugeRate(void *arg)
+{
+    const int num_frames = 70000000;
+    const SDL_AudioSpec src_spec = { SDL_AUDIO_U8, 1, 2000000000 };
+    SDL_AudioSpec dst_spec = { SDL_AUDIO_S16, 8, 48000 };
+    const int expected_frames = 1680; /* 70000000 / 2000000000 * 48000 */
+    const int expected_len = expected_frames * SDL_AUDIO_FRAMESIZE(dst_spec);
+    SDL_AudioStream *stream;
+    Uint8 *output = NULL;
+    Sint16 frame[8];
+    Uint8 *input;
+    int output_len = 0;
+    bool result;
+    int i;
+
+    input = (Uint8 *)SDL_malloc(num_frames);
+    if (!input) {
+        SDLTest_Log("Skipped: not enough memory");
+        return TEST_SKIPPED;
+    }
+    SDL_memset(input, 0xC0, num_frames / 2); /* 0.5 */
+    SDL_memset(input + num_frames / 2, 0x40, num_frames / 2); /* -0.5 */
+
+    result = SDL_ConvertAudioSamples(&src_spec, input, num_frames, &dst_spec, &output, &output_len);
+    SDLTest_AssertCheck(result == true, "SDL_ConvertAudioSamples() should succeed: %s", result ? "ok" : SDL_GetError());
+    SDLTest_AssertCheck(output_len == expected_len, "The output should have %d bytes, got %d", expected_len, output_len);
+    if (output && output_len == expected_len) {
+        const Sint16 *samples = (const Sint16 *)output;
+        int num_wrong = 0;
+
+        /* skip what is close to the start, the change in the middle and the end */
+        for (i = 1; i < expected_frames - 1; ++i) {
+            const int expected = (i < expected_frames / 2) ? 16384 : -16384;
+            if (i != expected_frames / 2 && SDL_abs(samples[i * 8] - expected) > 16) {
+                if (num_wrong++ == 0) {
+                    SDLTest_LogError("Frame #%d should be close to %d, got %d", i, expected, samples[i * 8]);
+                }
+            }
+        }
+        SDLTest_AssertCheck(num_wrong == 0, "All frames should have the right value, %d are wrong", num_wrong);
+    }
+    SDL_free(output);
+
+    /* The second frame of this one needs 69 million input frames. SDL can refuse that. */
+    dst_spec.freq = 29;
+    stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+    SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+    result = SDL_PutAudioStreamDataNoCopy(stream, input, num_frames, NULL, NULL);
+    SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed");
+    result = SDL_FlushAudioStream(stream);
+    SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+    for (i = 0; i < 2; ++i) {
+        const int len = SDL_GetAudioStreamData(stream, frame, sizeof(frame));
+        SDLTest_AssertCheck(len == sizeof(frame) || (i > 0 && len == -1), "Reading frame #%d should return %d bytes%s, got %d",
+                            i, (int)sizeof(frame), (i > 0) ? " or fail" : "", len);
+    }
+    SDL_DestroyAudioStream(stream);
+
+    SDL_free(input);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -3778,6 +3847,10 @@ static const SDLTest_TestCaseReference audioTest18 = {
     audio_formatChange, "audio_formatChange", "Check handling of format changes.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestResampleHugeRate = {
+    audio_resampleHugeRate, "audio_resampleHugeRate", "Convert audio that has a huge sample rate.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -3897,6 +3970,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest7, &audioTest8, &audioTest9, &audioTest10, &audioTest11,
     &audioTest12, &audioTest13, &audioTest14, &audioTest15, &audioTest16,
     &audioTest17, &audioTest18,
+    &audioTestResampleHugeRate,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,

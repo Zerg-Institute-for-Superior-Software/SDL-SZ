@@ -1252,6 +1252,11 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
     // In fact, input_frames can sometimes even be zero when upsampling.
     const int input_frames = (int) SDL_GetResamplerInputFrames(output_frames, resample_rate, stream->resample_offset);
 
+    // Make sure that no size overflows an int below. This leaves more than enough room for the padding and the output.
+    if (input_frames > ((SDL_INT_MAX / 2) / max_frame_size)) {
+        return SDL_SetError("Input sample rate is too high to resample");
+    }
+
     const int padding_frames = SDL_GetResamplerPaddingFrames(resample_rate);
 
     const SDL_AudioFormat resample_format = SDL_AUDIO_F32;
@@ -1395,6 +1400,7 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
 
     // Process the data in chunks to avoid allocating too much memory (and potential integer overflows)
     const int chunk_size = 4096;
+    const int max_input_frames = 1024 * 1024;  // one output frame can need many input frames, if the input rate is a lot higher.
 
     int total = 0;
 
@@ -1427,6 +1433,13 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
         int output_frames = (len - total) / dst_frame_size;
         output_frames = SDL_min(output_frames, chunk_size);
         output_frames = (int) SDL_min(output_frames, available_frames);
+
+        const Sint64 resample_rate = GetAudioStreamResampleRate(stream, stream->input_spec.freq, stream->resample_offset);
+        if (resample_rate) {
+            Sint64 resample_offset = stream->resample_offset;
+            const Sint64 max_output_frames = SDL_GetResamplerOutputFrames(max_input_frames, resample_rate, &resample_offset);
+            output_frames = (int) SDL_clamp(max_output_frames, 1, output_frames);
+        }
 
         if (!GetAudioStreamDataInternal(stream, &buf[total], output_frames, gain)) {
             total = total ? total : -1;
