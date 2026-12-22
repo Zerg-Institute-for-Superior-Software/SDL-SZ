@@ -604,6 +604,44 @@ static void fatal_device_error(void)
     QuitAudio();
 }
 
+/* The format of a device changes while the application quits. The audio thread tries to open the device again, but
+   the management thread has just disconnected from the devices. */
+
+static FakeEndpoint *quit_endpoint;
+static SDL_AudioDevice *quit_device;
+
+static void ChangeFormatWhileQuitting(void)
+{
+    SDL_AddAtomicInt(&quit_endpoint->generation, 1);
+    WAIT_FOR(IsActivationPending(quit_device));
+}
+
+static void CheckQuitDuringRecovery(FakeEndpoint *endpoint, const char *name, SDL_AudioDeviceID devid)
+{
+    SDL_AudioStream *stream;
+
+    InitAudio();
+    quit_endpoint = endpoint;
+    quit_device = FindDevice(name, endpoint->flow == eCapture);
+    stream = SDL_OpenAudioDeviceStream(devid, NULL, NULL, NULL);
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_ResumeAudioStreamDevice(stream));
+    CHECK(DeviceIs(SDL_GetAudioStreamDevice(stream), name));
+    SDL_SetAtomicInt(&endpoint->activated, 0);
+    QuitAudio();
+    CHECK_INT(SDL_GetAtomicInt(&endpoint->activated), 0);
+}
+
+static void quit_during_recovery(void)
+{
+    FakeEndpoint *speakers = FakeAddEndpoint(eRender, L"Speakers");
+    FakeEndpoint *microphone = FakeAddEndpoint(eCapture, L"Microphone");
+
+    fake_hooks.unregister = ChangeFormatWhileQuitting;
+    CheckQuitDuringRecovery(speakers, "Speakers", SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    CheckQuitDuringRecovery(microphone, "Microphone", SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
@@ -611,6 +649,7 @@ static const RegressionCase cases[] = {
     { "replug_while_polling", replug_while_polling },
     { "replug_with_monitors", replug_with_monitors },
     { "fatal_device_error", fatal_device_error },
+    { "quit_during_recovery", quit_during_recovery },
     { NULL, NULL }
 };
 

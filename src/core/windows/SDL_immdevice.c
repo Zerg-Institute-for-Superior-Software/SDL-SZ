@@ -388,6 +388,10 @@ bool SDL_IMMDevice_Get(SDL_AudioDevice *device, IMMDevice **immdevice, bool reco
     SDL_assert(device != NULL);
     SDL_assert(immdevice != NULL);
 
+    if (!enumerator) {  // the audio subsystem is quitting, but there are still audio threads that might want to open their device again.
+        return SDL_SetError("IMMDevice support was shut down");
+    }
+
     LPCWSTR devid = SDL_IMMDevice_GetDevID(device);
     SDL_assert(devid != NULL);
 

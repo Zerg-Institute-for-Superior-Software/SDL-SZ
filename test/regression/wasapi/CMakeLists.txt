@@ -12,4 +12,5 @@ add_sdl_regression_test(wasapi
         replug_while_polling
         replug_with_monitors
         fatal_device_error
+        quit_during_recovery
 )
