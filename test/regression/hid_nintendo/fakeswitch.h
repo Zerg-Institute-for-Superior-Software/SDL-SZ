@@ -1,0 +1,42 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The controllers of the first Nintendo Switch, with the protocol of
+ * https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering
+ */
+#ifndef fakeswitch_h_
+#define fakeswitch_h_
+
+#include "fakehid.h"
+
+#define FAKESWITCH_READ_SPI_FLASH   0x10
+#define FAKESWITCH_SET_HOME_LIGHT   0x38
+
+#define FAKESWITCH_SUBCOMMAND_DATA  38
+
+typedef struct FakeSwitch
+{
+    FakeHidDevice hid;
+    Uint8 type;
+
+    /* The parameters of the last subcommand that the controller has got, and how often it has got each of them */
+    Uint8 subcommand_data[FAKESWITCH_SUBCOMMAND_DATA];
+    SDL_AtomicInt num_subcommands[256];
+} FakeSwitch;
+
+/* Product IDs */
+#define FAKESWITCH_PRO 0x2009
+
+/* Plugs in a new controller */
+extern void FakeSwitch_Plug(FakeSwitch *controller, Uint16 product_id, bool bluetooth);
+
+#endif /* fakeswitch_h_ */

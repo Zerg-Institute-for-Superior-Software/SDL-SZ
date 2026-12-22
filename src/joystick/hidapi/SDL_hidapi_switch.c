@@ -426,7 +426,7 @@ static SwitchSubcommandInputPacket_t *ReadSubcommandReply(SDL_DriverSwitch_Conte
                     continue;
                 }
                 if (reply->ucSubcommandID == k_eSwitchSubcommandIDs_SPIFlashRead) {
-                    SDL_assert(ucLen == sizeof(SwitchSPIOpData_t));
+                    SDL_assert(ucLen >= sizeof(SwitchSPIOpData_t));
                     const SwitchSPIOpData_t *request = (const SwitchSPIOpData_t *)pBuf;
                     if (reply->spiReadData.opData.unAddress != request->unAddress ||
                         reply->spiReadData.opData.ucLength < request->ucLength) {
@@ -1916,10 +1916,13 @@ static bool HIDAPI_DriverSwitch_SendJoystickEffect(SDL_HIDAPI_Device *device, SD
         ctx->m_bRumblePending = false;
         ctx->m_bRumbleZeroPending = false;
         return true;
-    } else if (size >= 2 && size <= 256) {
+    } else if (size >= 2 && size <= 1 + (int)sizeof(((SwitchSubcommandOutputPacket_t *)NULL)->rgucSubcommandData)) {
         const Uint8 *payload = (const Uint8 *)data;
         ESwitchSubcommandIDs cmd = (ESwitchSubcommandIDs)payload[0];
 
+        if (cmd == k_eSwitchSubcommandIDs_SPIFlashRead && size < 1 + (int)sizeof(SwitchSPIOpData_t)) {
+            return SDL_SetError("SPI flash read without address and length");
+        }
         if (cmd == k_eSwitchSubcommandIDs_SetInputReportMode && !device->is_bluetooth) {
             // Going into simple mode over USB disables input reports, so don't do that
             return true;
