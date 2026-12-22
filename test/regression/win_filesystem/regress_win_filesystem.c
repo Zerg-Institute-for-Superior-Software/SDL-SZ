@@ -1,0 +1,127 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+#include "SDL_internal.h"
+#include "core/windows/SDL_windows.h"
+#include "filesystem/SDL_sysfilesystem.h"
+
+/* A server isn't always at hand, so this can stand in for the file system. It only knows the names of folders. */
+static bool fake_folders = false;
+static char fake_names[8][64];
+static int num_fake_names;
+
+static bool CreateFakeFolder(const char *path)
+{
+    const char *separator = SDL_strrchr(path, '\\');
+    bool has_parent = false;
+    int i;
+
+    for (i = 0; i < num_fake_names; ++i) {
+        if (SDL_strcmp(path, fake_names[i]) == 0) {
+            return true;
+        }
+        if (separator && SDL_strlen(fake_names[i]) == (size_t)(separator - path) &&
+            SDL_strncmp(path, fake_names[i], separator - path) == 0) {
+            has_parent = true;
+        }
+    }
+    if (!has_parent || !separator[1] || num_fake_names == SDL_arraysize(fake_names)) {
+        return SDL_SetError("The system cannot find the path specified.");
+    }
+    SDL_strlcpy(fake_names[num_fake_names++], path, sizeof(fake_names[0]));
+    return true;
+}
+
+static bool CreateDirectoryOrFake(const char *path)
+{
+    return fake_folders ? CreateFakeFolder(path) : SDL_SYS_CreateDirectory(path);
+}
+
+#define SDL_SYS_CreateDirectory CreateDirectoryOrFake
+#include "filesystem/SDL_filesystem.c"
+#undef SDL_SYS_CreateDirectory
+
+#include "regression.h"
+
+/* The current directory without the separator at the end, for example C:\build */
+static const char *GetWorkingDirectory(void)
+{
+    static char result[1024];
+    char *path = SDL_GetCurrentDirectory();
+
+    REQUIRE(path && SDL_strlen(path) > 3 && SDL_strlen(path) < 512);
+    REQUIRE(path[1] == ':'); /* the tests need a build folder on a drive */
+    SDL_strlcpy(result, path, sizeof(result));
+    result[SDL_strlen(result) - 1] = '\0';
+    SDL_free(path);
+    return result;
+}
+
+static void create_missing_parents(void)
+{
+    static const char * const prefixes[] = {
+        "",         /* with a drive letter */
+        NULL,       /* from the root of the current drive */
+        "\\\\?\\",
+        "\\\\.\\",
+    };
+    static const char * const shares[] = {
+        "\\\\server\\share",
+        "//server/share",
+        "\\\\?\\UNC\\server\\share",
+        "\\\\.\\unc\\server\\share",
+        "//?/UNC/server/share",
+    };
+    const char *cwd = GetWorkingDirectory();
+    char parent[1024], path[1024];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(prefixes); ++i) {
+        if (prefixes[i]) {
+            SDL_snprintf(parent, sizeof(parent), "%s%s\\regress_parent", prefixes[i], cwd);
+        } else {
+            SDL_snprintf(parent, sizeof(parent), "%s\\regress_parent", cwd + 2);
+        }
+        SDL_snprintf(path, sizeof(path), "%s\\middle\\child", parent);
+        printf("creating %s\n", path);
+        CHECK(!SDL_GetPathInfo(parent, NULL));
+        CHECK(SDL_CreateDirectory(path));
+        CHECK(SDL_GetPathInfo(path, NULL));
+
+        SDL_RemovePath(path);
+        SDL_snprintf(path, sizeof(path), "%s\\middle", parent);
+        SDL_RemovePath(path);
+        SDL_RemovePath(parent);
+    }
+
+    fake_folders = true;
+    for (i = 0; i < SDL_arraysize(shares); ++i) {
+        SDL_strlcpy(fake_names[0], shares[i], sizeof(fake_names[0]));
+        num_fake_names = 1;
+        SDL_snprintf(path, sizeof(path), "%s\\parent\\middle\\child", shares[i]);
+        printf("creating %s\n", path);
+        CHECK(SDL_CreateDirectory(path));
+        CHECK_INT(num_fake_names, 4);
+        CHECK(SDL_strcmp(fake_names[num_fake_names - 1], path) == 0);
+    }
+    fake_folders = false;
+}
+
+static const RegressionCase cases[] = {
+    { "create_missing_parents", create_missing_parents },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

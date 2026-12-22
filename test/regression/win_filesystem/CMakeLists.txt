@@ -1,0 +1,9 @@
+if(NOT WIN32)
+    return()
+endif()
+
+add_sdl_regression_test(win_filesystem
+    SOURCES regress_win_filesystem.c
+    CASES
+        create_missing_parents
+)

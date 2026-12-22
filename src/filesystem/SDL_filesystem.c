@@ -55,6 +55,41 @@ bool SDL_CopyFile(const char *oldpath, const char *newpath)
     return SDL_SYS_CopyFile(oldpath, newpath);
 }
 
+#ifdef SDL_PLATFORM_WINDOWS
+static bool IsPathSeparator(char ch)
+{
+    return (ch == '/') || (ch == '\\');
+}
+
+// Find the end of the part that can't be created: a drive letter, the root of the current drive, or the server and
+// share of a network path. "\\?\C:\" and "\\.\C:\" have the same form as a server and a share.
+static char *SkipPathRoot(char *path)
+{
+    char *ptr = path;
+    if (path[0] && (path[1] == ':')) {
+        ptr += 2;
+    } else if (IsPathSeparator(path[0]) && IsPathSeparator(path[1])) {
+        ptr += 2;
+        if ((*ptr == '?' || *ptr == '.') && IsPathSeparator(ptr[1]) &&
+            (SDL_strncasecmp(ptr + 2, "UNC", 3) == 0) && IsPathSeparator(ptr[5])) {
+            ptr += 6;  // the server comes after "\\?\UNC\".
+        }
+        for (int i = 0; (i < 2) && *ptr; i++) {
+            while (*ptr && !IsPathSeparator(*ptr)) {
+                ptr++;
+            }
+            if (*ptr) {
+                ptr++;
+            }
+        }
+    }
+    while (IsPathSeparator(*ptr)) {
+        ptr++;
+    }
+    return ptr;
+}
+#endif
+
 bool SDL_CreateDirectory(const char *path)
 {
     CHECK_PARAM(!path) {
@@ -82,13 +117,15 @@ bool SDL_CreateDirectory(const char *path)
         }
 
         if (!retval) {
-            for (char *ptr = parents; *ptr; ptr++) {
+            #ifdef SDL_PLATFORM_WINDOWS
+            char *ptr = SkipPathRoot(parents);
+            #else
+            char *ptr = parents;
+            #endif
+            for (; *ptr; ptr++) {
                 const char ch = *ptr;
                 #ifdef SDL_PLATFORM_WINDOWS
-                const bool issep = (ch == '/') || (ch == '\\');
-                if (issep && ((ptr - parents) == 2) && (parents[1] == ':')) {
-                    continue;  // it's just the drive letter, skip it.
-                }
+                const bool issep = IsPathSeparator(ch);
                 #else
                 const bool issep = (ch == '/');
                 if (issep && ((ptr - parents) == 0)) {
