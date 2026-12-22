@@ -899,6 +899,52 @@ static void destroy_window_during_pen_stroke(void)
     stop_video();
 }
 
+/* The client has to destroy the object of a tablet that is gone, but not earlier. */
+static void remove_tablet(void)
+{
+    CompositorGlobal *seat;
+    SDL_Window *window;
+    struct wl_resource *first;
+
+    AddGlobal(&zwp_tablet_manager_v2_interface, 1);
+    seat = AddSeat("seat0", 0, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    LockCompositor();
+    add_tablet();
+    first = tablet;
+    UnlockCompositor();
+    check_pen_stroke(window);
+
+    /* The user connects a second tablet, disconnects the first one and uses the second one. */
+    LockCompositor();
+    add_tablet();
+    UnlockCompositor();
+    settle();
+    LockCompositor();
+    CHECK_INT(CountObjects("zwp_tablet_v2"), 2);
+    SendEvent(first, "removed");
+    UnlockCompositor();
+    settle();
+    LockCompositor();
+    CHECK_INT(CountObjects("zwp_tablet_v2"), 1);
+    UnlockCompositor();
+    check_pen_stroke(window);
+
+    LockCompositor();
+    RemoveGlobal(seat);
+    UnlockCompositor();
+    settle();
+    LockCompositor();
+    CHECK_INT(CountObjects("zwp_tablet_v2"), 0);
+    CHECK_INT(CountObjects("zwp_tablet_tool_v2"), 0);
+    CHECK_INT(CountObjects("zwp_tablet_seat_v2"), 0);
+    UnlockCompositor();
+
+    stop_video();
+}
+
 /* Sends both events of a key at once and returns the number of KEY_DOWN events. */
 static int press_and_release_key(uint32_t press_time, uint32_t release_time)
 {
@@ -1414,6 +1460,7 @@ static const RegressionCase cases[] = {
     { "key_after_smaller_keymap", key_after_smaller_keymap },
     { "destroy_window_under_pen", destroy_window_under_pen },
     { "destroy_window_during_pen_stroke", destroy_window_during_pen_stroke },
+    { "remove_tablet", remove_tablet },
     { "key_release_older_than_press", key_release_older_than_press },
     { "key_repeat_due_before_wait", key_repeat_due_before_wait },
     { "shift_before_dead_key_release", shift_before_dead_key_release },

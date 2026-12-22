@@ -3152,9 +3152,54 @@ static const struct zwp_tablet_tool_v2_listener tablet_tool_listener = {
 };
 
 
-static void tablet_seat_handle_tablet_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_v2 *tablet)
+static void tablet_handle_name(void *data, struct zwp_tablet_v2 *tablet, const char *name)
 {
     // don't care atm.
+}
+
+static void tablet_handle_id(void *data, struct zwp_tablet_v2 *tablet, uint32_t vid, uint32_t pid)
+{
+    // don't care atm.
+}
+
+static void tablet_handle_path(void *data, struct zwp_tablet_v2 *tablet, const char *path)
+{
+    // don't care atm.
+}
+
+static void tablet_handle_done(void *data, struct zwp_tablet_v2 *tablet)
+{
+    // don't care atm.
+}
+
+static void tablet_handle_removed(void *data, struct zwp_tablet_v2 *tablet)
+{
+    Wayland_Tablet *sdltablet = (Wayland_Tablet *)data;
+
+    zwp_tablet_v2_destroy(sdltablet->wltablet);
+    WAYLAND_wl_list_remove(&sdltablet->link);
+    SDL_free(sdltablet);
+}
+
+static const struct zwp_tablet_v2_listener tablet_listener = {
+    tablet_handle_name,
+    tablet_handle_id,
+    tablet_handle_path,
+    tablet_handle_done,
+    tablet_handle_removed
+};
+
+static void tablet_seat_handle_tablet_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_v2 *tablet)
+{
+    Wayland_Seat *seat = (Wayland_Seat *)data;
+    Wayland_Tablet *sdltablet = SDL_calloc(1, sizeof(*sdltablet));
+
+    // The tools refer to the tablet when they enter a surface, so it can't be destroyed before it's removed.
+    if (sdltablet) {
+        sdltablet->wltablet = tablet;
+        WAYLAND_wl_list_insert(&seat->tablet.tablet_list, &sdltablet->link);
+        zwp_tablet_v2_add_listener(tablet, &tablet_listener, sdltablet);
+    }
 }
 
 static void tablet_seat_handle_tool_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_tool_v2 *tool)
@@ -3226,6 +3271,11 @@ static void DestroyTablet(Wayland_Seat *seat, bool shutting_down)
         SDL_RemoveAllPenDevices(remove_all_pens_callback, NULL);
     }
 
+    Wayland_Tablet *tablet, *temp_tablet;
+    wl_list_for_each_safe (tablet, temp_tablet, &seat->tablet.tablet_list, link) {
+        tablet_handle_removed(tablet, tablet->wltablet);
+    }
+
     if (seat->tablet.wl_tablet_seat) {
         zwp_tablet_seat_v2_destroy(seat->tablet.wl_tablet_seat);
         seat->tablet.wl_tablet_seat = NULL;
@@ -3233,6 +3283,7 @@ static void DestroyTablet(Wayland_Seat *seat, bool shutting_down)
 
     SDL_zero(seat->tablet);
     WAYLAND_wl_list_init(&seat->tablet.tool_list);
+    WAYLAND_wl_list_init(&seat->tablet.tablet_list);
 }
 
 void Wayland_CreateSeat(SDL_VideoData *display, struct wl_seat *wl_seat, Uint32 id)
@@ -3248,6 +3299,7 @@ void Wayland_CreateSeat(SDL_VideoData *display, struct wl_seat *wl_seat, Uint32 
     WAYLAND_wl_array_init(&seat->keyboard.reserved_scancodes);
     WAYLAND_wl_list_init(&seat->touch.points);
     WAYLAND_wl_list_init(&seat->tablet.tool_list);
+    WAYLAND_wl_list_init(&seat->tablet.tablet_list);
     seat->wl_seat = wl_seat;
     seat->display = display;
     seat->registry_id = id;

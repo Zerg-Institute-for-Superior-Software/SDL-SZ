@@ -27,6 +27,7 @@ add_sdl_regression_test(wayland_events
         key_after_smaller_keymap
         destroy_window_under_pen
         destroy_window_during_pen_stroke
+        remove_tablet
         key_release_older_than_press
         key_repeat_due_before_wait
         shift_before_dead_key_release
