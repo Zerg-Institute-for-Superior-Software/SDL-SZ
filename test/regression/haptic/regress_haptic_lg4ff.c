@@ -157,6 +157,17 @@ static void InitConstant(SDL_HapticEffect *effect, Sint16 level, Uint32 length)
     effect->constant.length = length;
 }
 
+/* The effect starts with half a period of its positive peak if it's a square wave */
+static void InitPeriodic(SDL_HapticEffect *effect, SDL_HapticEffectType type, Sint16 magnitude, Uint16 period)
+{
+    SDL_zerop(effect);
+    effect->periodic.type = type;
+    effect->periodic.direction.type = SDL_HAPTIC_STEERING_AXIS;
+    effect->periodic.magnitude = magnitude;
+    effect->periodic.period = period;
+    effect->periodic.length = 2000;
+}
+
 static void InitSpring(SDL_HapticEffect *effect)
 {
     SDL_zerop(effect);
@@ -320,12 +331,8 @@ static void direction_without_steering(void)
     CheckDirection(SDL_HAPTIC_POLAR, 3000, 0, 50);
     CheckDirection(SDL_HAPTIC_POLAR, 21000, 0, -50);
 
-    SDL_zero(effect);
-    effect.periodic.type = SDL_HAPTIC_SQUARE;
+    InitPeriodic(&effect, SDL_HAPTIC_SQUARE, 0x1000, 1000);
     effect.periodic.direction.type = SDL_HAPTIC_POLAR;
-    effect.periodic.period = 1000;
-    effect.periodic.magnitude = 0x1000;
-    effect.periodic.length = 2000;
     id = StartEffect(&effect, 1);
     CHECK_FORCE_AT(250, 0x1000);
     CHECK_FORCE_AT(750, -0x1000);
@@ -334,10 +341,51 @@ static void direction_without_steering(void)
     CloseWheel();
 }
 
+/* Goes from attack_level to the level in one second, as a constant effect and as the peak of a wave */
+static void CheckAttack(int level, int attack_level)
+{
+    const int first_level = (level < 0) ? -attack_level : attack_level;
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        if (i == 0) {
+            InitConstant(&effect, (Sint16)level, 2000);
+            effect.constant.attack_level = (Uint16)attack_level;
+            effect.constant.attack_length = 1000;
+        } else {
+            InitPeriodic(&effect, SDL_HAPTIC_SQUARE, (Sint16)level, 10000);
+            effect.periodic.attack_level = (Uint16)attack_level;
+            effect.periodic.attack_length = 1000;
+        }
+        id = StartEffect(&effect, 1);
+        CHECK_FORCE_AT(0, first_level);
+        CHECK_FORCE_AT(250, (first_level * 3 + level) / 4);
+        CHECK_FORCE_AT(500, (first_level + level) / 2);
+        CHECK_FORCE_AT(999, level);
+        CHECK_FORCE_AT(1500, level);
+        StopEffect(id);
+    }
+}
+
+static void attack_envelope(void)
+{
+    OpenWheel();
+    CheckAttack(0x4000, 0);
+    CheckAttack(-0x4000, 0);
+    CheckAttack(0x1000, 0x7000);
+    CheckAttack(-0x1000, 0x7000);
+    CheckAttack(0x7fff, 0x7fff);
+    CheckAttack(-0x7fff, 0x1000);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
     { "direction_without_steering", direction_without_steering },
+    { "attack_envelope", attack_envelope },
     { NULL, NULL }
 };
 
