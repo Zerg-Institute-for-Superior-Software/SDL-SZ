@@ -299,7 +299,15 @@ bool SDL_GetAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome)
     if (!queue || !outcome) {
         return false;
     }
-    return GetAsyncIOTaskOutcome(queue->iface.get_results(queue->userdata), outcome);
+
+    SDL_AsyncIOTask *task;
+    while ((task = queue->iface.get_results(queue->userdata)) != NULL) {
+        if (GetAsyncIOTaskOutcome(task, outcome)) {
+            return true;
+        }
+        // this was the close task of an SDL_LoadFileAsync, which isn't reported. There might be other results.
+    }
+    return false;
 }
 
 bool SDL_WaitAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome, Sint32 timeoutMS)

@@ -232,8 +232,46 @@ static void destroy_queue_of_later_close(void)
     ResetFakes();
 }
 
+/* SDL_LoadFileAsync() also closes the file with a task in the queue. This isn't reported, but it must not hide other results. */
+static void results_after_load(void)
+{
+    SDL_AsyncIOQueue *queue = SDL_CreateAsyncIOQueue();
+    SDL_AsyncIOOutcome outcome;
+    int batch, i;
+    int ids[4];
+
+    REQUIRE(queue != NULL);
+    CheckNoResult(queue);
+    for (batch = 0; batch < 3; ++batch) {
+        for (i = 0; i < 4; ++i) {
+            CHECK(SDL_LoadFileAsync("file", queue, &ids[i]));
+        }
+        for (i = 0; i < 4; ++i) {
+            SDL_zero(outcome);
+            CHECK(SDL_GetAsyncIOResult(queue, &outcome));
+            CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_READ);
+            CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+            CHECK_INT(outcome.bytes_transferred, 100);
+            CHECK(outcome.asyncio == NULL);
+            CHECK(outcome.userdata == &ids[i]);
+            SDL_free(outcome.buffer);
+        }
+        if (batch == 1) {
+            CheckNoResult(queue);
+        }
+    }
+    CHECK_INT(num_files, 12);
+    SDL_DestroyAsyncIOQueue(queue);
+    for (i = 0; i < num_files; ++i) {
+        CHECK(files[i].destroyed);
+    }
+    CHECK(queues[0].destroyed);
+    ResetFakes();
+}
+
 static const RegressionCase cases[] = {
     { "destroy_queue_of_later_close", destroy_queue_of_later_close },
+    { "results_after_load", results_after_load },
     { NULL, NULL }
 };
 

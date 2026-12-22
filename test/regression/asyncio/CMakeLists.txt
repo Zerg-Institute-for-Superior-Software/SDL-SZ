@@ -2,6 +2,7 @@ add_sdl_regression_test(asyncio/frontend
     SOURCES regress_asyncio_frontend.c
     CASES
         destroy_queue_of_later_close
+        results_after_load
 )
 
 add_sdl_regression_test(asyncio/generic
