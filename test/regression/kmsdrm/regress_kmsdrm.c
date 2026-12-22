@@ -152,15 +152,31 @@ static void Quit(void)
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
-static SDL_Window *CreateWindow(SDL_WindowFlags flags)
+static SDL_Window *CreateWindowOnDisplay(SDL_WindowFlags flags, int display)
 {
-    SDL_Window *window = SDL_CreateWindow("", 640, 480, flags);
+    SDL_DisplayID *displays = SDL_GetDisplays(NULL);
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Window *window;
 
+    REQUIRE(displays != NULL);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(displays[display]));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(displays[display]));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 640);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 480);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
+    window = SDL_CreateWindowWithProperties(props);
     if (!window) {
-        printf("SDL_CreateWindow: %s\n", SDL_GetError());
+        printf("SDL_CreateWindowWithProperties: %s\n", SDL_GetError());
         REQUIRE(window != NULL);
     }
+    SDL_DestroyProperties(props);
+    SDL_free(displays);
     return window;
+}
+
+static SDL_Window *CreateWindow(SDL_WindowFlags flags)
+{
+    return CreateWindowOnDisplay(flags, 0);
 }
 
 static SDL_GLContext CreateContext(SDL_Window *window)
@@ -289,11 +305,54 @@ static void large_cursor(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void windows_on_two_displays(void)
+{
+    int method;
+
+    fakekms.num_displays = 2;
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *windows[2];
+        SDL_GLContext context;
+        int first_frame;
+
+        Init((SwapMethod)method);
+        windows[0] = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, 0);
+        context = CreateContext(windows[0]);
+        CHECK(ShowFrame(windows[0], 0));
+        first_frame = fakekms.num_frames;
+
+        windows[1] = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, 1);
+        CHECK(SDL_GL_MakeCurrent(windows[1], context));
+        CHECK(ShowFrame(windows[1], 1));
+        CHECK(ShowFrame(windows[1], 1));
+        CHECK_INT(fakekms.screens[0].frame, first_frame);
+
+        /* The text console returns with the last window. */
+        SDL_DestroyWindow(windows[1]);
+        CHECK_INT(fakekms.screens[0].frame, first_frame);
+        CHECK_INT(fakekms.screens[1].frame, 0);
+
+        /* A window on the second display doesn't need one on the first display. */
+        SDL_DestroyWindow(windows[0]);
+        SDL_GL_DestroyContext(context);
+        windows[1] = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, 1);
+        context = CreateContext(windows[1]);
+        CHECK(ShowFrame(windows[1], 1));
+        CHECK_INT(fakekms.screens[0].frame, 0);
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(windows[1]);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "second_window", second_window },
         { "large_cursor", large_cursor },
+        { "windows_on_two_displays", windows_on_two_displays },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

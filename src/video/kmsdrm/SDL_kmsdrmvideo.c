@@ -1528,14 +1528,14 @@ cleanup:
 }
 
 /* Init the Vulkan-INCOMPATIBLE stuff:
-   Reopen FD, create gbm dev, create dumb buffer and setup display plane.
+   Reopen FD, create gbm dev, create dumb buffer and setup display planes.
    This is to be called late, in WindowCreate(), and ONLY if this is not
    a Vulkan window.
    We are doing this so late to allow Vulkan to work if we build a VK window.
    These things are incompatible with Vulkan, which accesses the same resources
    internally so they must be free when trying to build a Vulkan surface.
 */
-static bool KMSDRM_GBMInit(SDL_VideoDevice *_this, SDL_DisplayData *dispdata)
+static bool KMSDRM_GBMInit(SDL_VideoDevice *_this)
 {
     SDL_VideoData *viddata = _this->internal;
     bool result = true;
@@ -1562,16 +1562,12 @@ static bool KMSDRM_GBMInit(SDL_VideoDevice *_this, SDL_DisplayData *dispdata)
     if (!viddata->gbm_dev) {
         result = SDL_SetError("Couldn't create gbm device.");
     } else {
-        // Setup the display plane. ONLY do this after dispdata has the right
-        // crtc and connector, because these are used in this function.
-        result = setup_plane(_this, dispdata, &dispdata->display_plane, DRM_PLANE_TYPE_PRIMARY);
-        if (!result) {
-            if (viddata->is_atomic) {
-                SDL_SetError("can't find suitable display plane.");
-            } else {
-                // We couldn't select the plane format, but continue with whatever we can get
-                result = true;
-            }
+        // Setup the planes of all displays, because a window on another display doesn't
+        // get here again. ONLY do this after dispdata has the right crtc and connector,
+        // because these are used in this function.
+        for (int i = 0; i < _this->num_displays; i++) {
+            SDL_DisplayData *dispdata = _this->displays[i]->internal;
+            setup_plane(_this, dispdata, &dispdata->display_plane, DRM_PLANE_TYPE_PRIMARY);
         }
     }
 
@@ -1581,12 +1577,14 @@ static bool KMSDRM_GBMInit(SDL_VideoDevice *_this, SDL_DisplayData *dispdata)
 }
 
 // Deinit the Vulkan-incompatible KMSDRM stuff.
-static void KMSDRM_GBMDeinit(SDL_VideoDevice *_this, SDL_DisplayData *dispdata)
+static void KMSDRM_GBMDeinit(SDL_VideoDevice *_this)
 {
     SDL_VideoData *viddata = _this->internal;
 
-    // Free display plane
-    free_plane(&dispdata->display_plane);
+    // Free display planes
+    for (int i = 0; i < _this->num_displays; i++) {
+        free_plane(&_this->displays[i]->internal->display_plane);
+    }
 
     /* Destroy GBM device. GBM surface is destroyed by DestroySurfaces(),
        already called when we get here. */
@@ -2098,7 +2096,7 @@ static bool OtherWindowUsesGBM(SDL_VideoData *viddata, SDL_Window *window)
     return false;
 }
 
-static void DestroyWindowGPUState(SDL_VideoDevice *_this, SDL_Window *window, SDL_DisplayData *dispdata)
+static void DestroyWindowGPUState(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_WindowData *windata = window->internal;
     SDL_VideoData *viddata = windata->viddata;
@@ -2121,8 +2119,8 @@ static void DestroyWindowGPUState(SDL_VideoDevice *_this, SDL_Window *window, SD
                 _this->gl_config.driver_loaded = 0;
             }
 
-            // Free display plane, and destroy GBM device.
-            KMSDRM_GBMDeinit(_this, dispdata);
+            // Free display planes, and destroy GBM device.
+            KMSDRM_GBMDeinit(_this);
         }
 
     } else {
@@ -2146,7 +2144,7 @@ void KMSDRM_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
     // restore vrr state
     KMSDRM_CrtcSetVrr(viddata->drm_fd, dispdata->crtc.crtc->crtc_id, dispdata->saved_vrr);
 
-    DestroyWindowGPUState(_this, window, dispdata);
+    DestroyWindowGPUState(_this, window);
 
     /********************************************/
     // Remove from the internal SDL window list
@@ -2253,19 +2251,24 @@ bool KMSDRM_ReconfigureWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Wi
 
     if ( (((flags & SDL_WINDOW_OPENGL) == 0) && viddata->gbm_init) ||
          (((flags & SDL_WINDOW_VULKAN) == 0) && viddata->vulkan_mode) ) {
-        DestroyWindowGPUState(_this, window, dispdata);
+        DestroyWindowGPUState(_this, window);
     }
 
     if (flags & SDL_WINDOW_OPENGL) {
         windata->uses_gbm = true;
 
         if (!(viddata->gbm_init)) {
-            /* Reopen FD, create gbm dev, setup display plane, etc,.
+            /* Reopen FD, create gbm dev, setup display planes, etc,.
                but only when we come here for the first time,
                and only if it's not a VK window. */
-            if (!KMSDRM_GBMInit(_this, dispdata)) {
+            if (!KMSDRM_GBMInit(_this)) {
                 return SDL_SetError("Can't init GBM on window creation.");
             }
+        }
+
+        // Without atomic support we don't need the plane, just its formats, and continue with whatever we can get
+        if (viddata->is_atomic && !dispdata->display_plane) {
+            return SDL_SetError("can't find suitable display plane.");
         }
 
         /* Manually load the GL library. KMSDRM_EGL_LoadLibrary() has already
