@@ -3578,7 +3578,21 @@ bool SDL_WriteSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 r, Uint8 g,
 
     p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * bytes_per_pixel;
 
-    if (bytes_per_pixel <= sizeof(pixel) && !SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+    if (bytes_per_pixel == 0 && !SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+        // Change only the bits of this pixel, the byte has other ones as well
+        const int bits = SDL_BITSPERPIXEL(surface->format);
+        const int pixels_per_byte = 8 / bits;
+        int shift = (x % pixels_per_byte) * bits;
+        if (SDL_PIXELORDER(surface->format) == SDL_BITMAPORDER_1234) {
+            shift = 8 - bits - shift;
+        }
+        const Uint8 mask = (Uint8)(((1 << bits) - 1) << shift);
+
+        p += x / pixels_per_byte;
+        pixel = SDL_MapRGBA(surface->fmt, surface->palette, r, g, b, a);
+        *p = (Uint8)((*p & ~mask) | ((pixel << shift) & mask));
+        result = true;
+    } else if (bytes_per_pixel <= sizeof(pixel) && !SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         pixel = SDL_MapRGBA(surface->fmt, surface->palette, r, g, b, a);
 #if SDL_BYTEORDER == SDL_BIG_ENDIAN
         SDL_memcpy(p, ((Uint8 *)&pixel) + (sizeof(pixel) - bytes_per_pixel), bytes_per_pixel);

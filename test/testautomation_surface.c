@@ -2377,6 +2377,77 @@ static int SDLCALL surface_testClearBitmap(void *arg)
 }
 
 /**
+ *  Tests writing single pixels with less than 8 bits
+ */
+static int SDLCALL surface_testWriteBitmapPixel(void *arg)
+{
+    const int width = 9, height = 2;
+    SDL_Surface *surface;
+    SDL_Palette *palette;
+    int i, j, x, y, other_x, other_y, use_float;
+
+    for (i = 0; i <= SDL_arraysize(bitmapFormats); ++i) {
+        /* INDEX8 always worked, it has to behave the same way */
+        const SDL_PixelFormat format = (i < SDL_arraysize(bitmapFormats)) ? bitmapFormats[i] : SDL_PIXELFORMAT_INDEX8;
+        const int last_index = (1 << SDL_BITSPERPIXEL(format)) - 1;
+
+        surface = SDL_CreateSurface(width, height, format);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(format));
+        palette = SDL_CreateSurfacePalette(surface);
+        SDLTest_AssertCheck(palette != NULL, "SDL_CreateSurfacePalette()");
+        if (!palette) {
+            SDL_DestroySurface(surface);
+            return TEST_ABORTED;
+        }
+        for (j = 0; j < palette->ncolors; ++j) {
+            palette->colors[j].r = (Uint8)(0xff - j);
+            palette->colors[j].g = (Uint8)j;
+            palette->colors[j].b = 0x80;
+        }
+
+        for (use_float = 0; use_float < 2; ++use_float) {
+            for (j = 0; j < 2; ++j) {
+                /* Write the first index on a background with the last one, and the other way around */
+                const Uint8 index = (Uint8)(j ? last_index : 0);
+                const Uint8 background = (Uint8)(last_index - index);
+                const SDL_Color color = palette->colors[index];
+                int wrong = 0, wrong_read = 0;
+
+                for (y = 0; y < height; ++y) {
+                    for (x = 0; x < width; ++x) {
+                        Uint8 r, g, b, a;
+
+                        SDL_memset(surface->pixels, background ? 0xFF : 0x00, (size_t)surface->h * surface->pitch);
+                        if (use_float) {
+                            CHECK_FUNC(SDL_WriteSurfacePixelFloat, (surface, x, y, color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, 1.0f));
+                        } else {
+                            CHECK_FUNC(SDL_WriteSurfacePixel, (surface, x, y, color.r, color.g, color.b, 0xff));
+                        }
+                        for (other_y = 0; other_y < height; ++other_y) {
+                            for (other_x = 0; other_x < width; ++other_x) {
+                                const Uint8 expected = (other_x == x && other_y == y) ? index : background;
+                                if (GetIndexedPixel((const Uint8 *)surface->pixels + other_y * surface->pitch, format, other_x) != expected) {
+                                    ++wrong;
+                                }
+                            }
+                        }
+                        CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &r, &g, &b, &a));
+                        if (r != color.r || g != color.g || b != color.b || a != 0xff) {
+                            ++wrong_read;
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0 && wrong_read == 0, "%s() with %s and index %d, wrong pixels and colors, expected: 0 and 0, got: %d and %d",
+                                    use_float ? "SDL_WriteSurfacePixelFloat" : "SDL_WriteSurfacePixel", SDL_GetPixelFormatName(format), index, wrong, wrong_read);
+            }
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests copying a block of pixels between two images with the same size and format
  */
 static int SDLCALL surface_testConvertPixelsBlock(void *arg)
@@ -8974,6 +9045,10 @@ static const SDLTest_TestCaseReference surfaceTestClearBitmap = {
     surface_testClearBitmap, "surface_testClearBitmap", "Tests clearing surfaces with less than 8 bits per pixel.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestWriteBitmapPixel = {
+    surface_testWriteBitmapPixel, "surface_testWriteBitmapPixel", "Tests writing single pixels with less than 8 bits.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertPixelsBlock = {
     surface_testConvertPixelsBlock, "surface_testConvertPixelsBlock", "Tests copying a block of pixels between images.", TEST_ENABLED
 };
@@ -9273,6 +9348,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadFailure,
     &surfaceTestConvertPixelsBitmap,
     &surfaceTestClearBitmap,
+    &surfaceTestWriteBitmapPixel,
     &surfaceTestConvertPixelsBlock,
     &surfaceTestNULLPixels,
     &surfaceTestBlitTiledNULLPixels,
