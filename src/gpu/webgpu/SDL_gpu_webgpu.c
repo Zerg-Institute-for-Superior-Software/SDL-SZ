@@ -4361,6 +4361,7 @@ static void WEBGPU_INTERNAL_ReleaseTextureContainer(WebGPURenderer *renderer, We
     for (int i = 0; i < container->textureCount; i++) {
         WEBGPU_INTERNAL_ReleaseTexture(renderer, container->textures[i]);
     }
+    SDL_DestroyProperties(container->header.info.props);
     SDL_free(container->textures);
     SDL_free(container);
     container = NULL;

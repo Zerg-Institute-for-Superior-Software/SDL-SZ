@@ -39,4 +39,5 @@ add_sdl_regression_test(gpu_webgpu
         released_sampler
         compute_shader_code
         compute_shader_unterminated
+        leaked_properties
 )

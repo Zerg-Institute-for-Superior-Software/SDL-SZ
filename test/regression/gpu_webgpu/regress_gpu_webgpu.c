@@ -1834,6 +1834,50 @@ static void released_sampler(void)
     DestroyDevice(device);
 }
 
+/* No properties are left of a device and its objects */
+static void leaked_properties(void)
+{
+    const SDL_PropertiesID first = SDL_CreateProperties();
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUGraphicsPipeline *graphics_pipeline = CreatePipeline(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    SDL_GPUComputePipeline *compute_pipeline = CreateComputePipeline(device);
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *textures[2];
+    SDL_PropertiesID last, props;
+    int num_leaked = 0;
+
+    SDL_zero(info);
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    textures[0] = SDL_CreateGPUTexture(device, &info);
+    info.props = first;
+    SDL_SetStringProperty(first, SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING, "texture");
+    textures[1] = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(textures[0] != NULL && textures[1] != NULL);
+
+    SDL_ReleaseGPUTexture(device, textures[0]);
+    SDL_ReleaseGPUTexture(device, textures[1]);
+    SDL_ReleaseGPUGraphicsPipeline(device, graphics_pipeline);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+    DestroyDevice(device);
+
+    last = SDL_CreateProperties();
+    for (props = first + 1; props < last; ++props) {
+        if (SDL_LockProperties(props)) {
+            SDL_UnlockProperties(props);
+            ++num_leaked;
+        }
+    }
+    CHECK_INT(num_leaked, 0);
+    CHECK(SDL_LockProperties(first)); /* this one belongs to the app */
+    SDL_UnlockProperties(first);
+    SDL_DestroyProperties(first);
+    SDL_DestroyProperties(last);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -1873,6 +1917,7 @@ static const RegressionCase cases[] = {
     { "released_sampler", released_sampler },
     { "compute_shader_code", compute_shader_code },
     { "compute_shader_unterminated", compute_shader_unterminated },
+    { "leaked_properties", leaked_properties },
     { NULL, NULL }
 };
 
