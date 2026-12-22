@@ -1425,6 +1425,35 @@ static void edges_of_scaled_texture(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckTextureEdges);
 }
 
+static void CheckClippedViewports(void)
+{
+    static const SDL_Rect viewports[] = { { 0, 0, 32, 32 }, { 32, 0, 32, 32 }, { 0, 32, 32, 32 }, { 32, 32, 32, 32 } };
+    const SDL_Rect clip = { 0, 0, 16, 16 };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    Clear(renderer, 0x000000);
+    for (i = 0; i < SDL_arraysize(viewports); ++i) {
+        REQUIRE(SDL_SetRenderViewport(renderer, &viewports[i]));
+        REQUIRE(SDL_SetRenderClipRect(renderer, &clip));
+        Fill(renderer, 0x00ff00);
+    }
+    REQUIRE(SDL_SetRenderClipRect(renderer, NULL));
+    REQUIRE(SDL_SetRenderViewport(renderer, NULL));
+    for (i = 0; i < SDL_arraysize(viewports); ++i) {
+        CHECK_PIXEL(renderer, viewports[i].x + 8, viewports[i].y + 8, 0x00ff00);
+        CHECK_PIXEL(renderer, viewports[i].x + 24, viewports[i].y + 8, 0x000000);
+        CHECK_PIXEL(renderer, viewports[i].x + 8, viewports[i].y + 24, 0x000000);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The clip rect is relative to the viewport, but it didn't move if only the viewport changed */
+static void same_clip_rect_in_viewports(void)
+{
+    RunWithDrivers(SOFTWARE | ALL_GL, CheckClippedViewports);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1445,6 +1474,7 @@ int main(int argc, char *argv[])
         { "yuv_matrix_for_size", yuv_matrix_for_size },
         { "repeat_non_power_of_two", repeat_non_power_of_two },
         { "edges_of_scaled_texture", edges_of_scaled_texture },
+        { "same_clip_rect_in_viewports", same_clip_rect_in_viewports },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
