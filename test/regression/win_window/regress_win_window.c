@@ -383,6 +383,27 @@ static void recreate_with_shape(void)
     SDL_Quit();
 }
 
+static void transparent_shape(void)
+{
+    SDL_Window *window;
+    RECT rect;
+
+    InitVideo();
+    window = CreateTestWindow(SDL_WINDOW_TRANSPARENT | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN, NULL);
+
+    SetTestWindowShape(window, 199, 99, 1, 1);
+    CheckWindowRegion(window, 199, 99, 1, 1);
+
+    SetTestWindowShape(window, 0, 0, 0, 0);
+    CHECK_INT(GetWindowRegion(window, &rect), NULLREGION);
+
+    /* This is how to remove the shape */
+    CHECK(SDL_SetWindowShape(window, NULL));
+    CHECK_INT(GetWindowRegion(window, &rect), ERROR);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -390,6 +411,7 @@ static const RegressionCase cases[] = {
     { "failed_utility_window", failed_utility_window },
     { "recreate_with_children", recreate_with_children },
     { "recreate_with_shape", recreate_with_shape },
+    { "transparent_shape", transparent_shape },
     { NULL, NULL }
 };
 
