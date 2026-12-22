@@ -377,6 +377,10 @@ static SDL_Scancode MapOHKeycodeToSDLScancode(const OH_NativeXComponent_KeyCode 
 
 void SDL_OpenHarmonyDispatchTouchEvent(void *component, void *window)
 {
+    if (!OPENHARMONY_Window) {
+        return;  // the XComponent exists before the window is created and after it is destroyed.
+    }
+
     OH_NativeXComponent *xcomponent = (OH_NativeXComponent *) component;
     OH_NativeXComponent_TouchEvent event;
     if (OH_NativeXComponent_GetTouchEvent(xcomponent, window, &event) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
