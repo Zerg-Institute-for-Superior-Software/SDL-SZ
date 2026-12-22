@@ -123,27 +123,25 @@ static const char *GetShortAudioFormatName(SDL_AudioFormat fmt)
 
 int SDL_GetNumAudioDrivers(void)
 {
-    static int num_drivers = -1;
+    static SDL_InitState init;
+    static int num_drivers = 0;
 
-    if (num_drivers >= 0) {
-        return num_drivers;
-    }
+    if (SDL_ShouldInit(&init)) {
+        // Build a list of unique audio drivers.
+        for (int i = 0; bootstrap[i] != NULL; ++i) {
+            bool duplicate = false;
+            for (int j = 0; j < i; ++j) {
+                if (SDL_strcmp(bootstrap[i]->name, bootstrap[j]->name) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
 
-    num_drivers = 0;
-
-    // Build a list of unique audio drivers.
-    for (int i = 0; bootstrap[i] != NULL; ++i) {
-        bool duplicate = false;
-        for (int j = 0; j < i; ++j) {
-            if (SDL_strcmp(bootstrap[i]->name, bootstrap[j]->name) == 0) {
-                duplicate = true;
-                break;
+            if (!duplicate) {
+                deduped_bootstrap[num_drivers++] = bootstrap[i];
             }
         }
-
-        if (!duplicate) {
-            deduped_bootstrap[num_drivers++] = bootstrap[i];
-        }
+        SDL_SetInitialized(&init, true);
     }
 
     return num_drivers;

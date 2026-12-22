@@ -2,6 +2,7 @@ add_sdl_regression_test(audio_device
     SOURCES regress_audio_device.c
     DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1 SDL_ASSERT_LEVEL=2
     CASES
+        count_drivers_in_two_threads
         default_change_post_open_fails
         unbind_during_close
         unbind_during_default_change

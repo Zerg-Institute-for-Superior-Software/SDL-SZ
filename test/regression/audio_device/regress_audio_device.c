@@ -73,6 +73,31 @@ static void SDL_NO_THREAD_SAFETY_ANALYSIS UnlockRWLockWithHook(SDL_RWLock *rwloc
     }
 }
 
+static void (*on_next_strcmp)(void);  /* called once when something compares strings, like the names of audio drivers */
+
+static int StrcmpWithHook(const char *str1, const char *str2)
+{
+    void (*callback)(void) = on_next_strcmp;
+
+    if (callback) {
+        on_next_strcmp = NULL;
+        callback();
+    }
+    return SDL_strcmp(str1, str2);
+}
+
+static bool ShouldInitWithHook(SDL_InitState *state)
+{
+    if (helper_waits && !SDL_IsMainThread()) {
+        SDL_SignalSemaphore(helper_waits);
+    }
+    return SDL_ShouldInit(state);
+}
+
+#undef SDL_strcmp
+#define SDL_strcmp StrcmpWithHook
+#undef SDL_ShouldInit
+#define SDL_ShouldInit ShouldInitWithHook
 #undef SDL_LockMutex
 #define SDL_LockMutex LockMutexWithHook
 #undef SDL_WaitCondition
@@ -1202,7 +1227,45 @@ static void change_format_during_quit(void)
     }
 }
 
+static int num_drivers_in_helper;
+
+static void CountDrivers(void)
+{
+    num_drivers_in_helper = SDL_GetNumAudioDrivers();
+}
+
+static void CountDriversInHelper(void)
+{
+    StartHelperAndWait(&second_helper, CountDrivers, NULL);
+}
+
+/* Two threads want to know the audio drivers for the first time, at the same time. */
+static void count_drivers_in_two_threads(void)
+{
+    int num_drivers;
+    int i, j;
+
+    REQUIRE(SDL_Init(0));  /* now SDL knows which one is the main thread */
+    on_next_strcmp = CountDriversInHelper;
+    num_drivers = SDL_GetNumAudioDrivers();
+    REQUIRE(on_next_strcmp == NULL);  /* this must be the first test that needs the drivers */
+    FinishWaitingHelper(&second_helper);
+
+    CHECK_INT(num_drivers_in_helper, num_drivers);
+    CHECK_INT(SDL_GetNumAudioDrivers(), num_drivers);
+    CHECK(num_drivers > 0);
+    for (i = 0; i < num_drivers; ++i) {
+        REQUIRE(SDL_GetAudioDriver(i) != NULL);
+        for (j = 0; j < i; ++j) {
+            CHECK(SDL_strcmp(SDL_GetAudioDriver(i), SDL_GetAudioDriver(j)) != 0);
+        }
+    }
+    CHECK(SDL_GetAudioDriver(num_drivers) == NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
+    { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
     { "unbind_during_default_change", unbind_during_default_change },
