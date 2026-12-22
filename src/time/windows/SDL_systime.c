@@ -135,10 +135,12 @@ bool SDL_TimeToDateTime(SDL_Time ticks, SDL_DateTime *dt, bool localTime)
     if (FileTimeToSystemTime(&ft, &utc_st)) {
         if (localTime) {
             if (SystemTimeToTzSpecificLocalTime(NULL, &utc_st, &local_st)) {
-                // Calculate the difference for the UTC offset.
+                // Calculate the difference for the UTC offset. SYSTEMTIME only has milliseconds, so convert both back.
+                SystemTimeToFileTime(&utc_st, &ft);
                 SystemTimeToFileTime(&local_st, &local_ft);
-                const SDL_Time local_ticks = SDL_TimeFromWindows(local_ft.dwLowDateTime, local_ft.dwHighDateTime);
-                dt->utc_offset = (int)SDL_NS_TO_SECONDS(local_ticks - ticks);
+                const Sint64 utc_ticks = (Sint64)(((Uint64)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+                const Sint64 local_ticks = (Sint64)(((Uint64)local_ft.dwHighDateTime << 32) | local_ft.dwLowDateTime);
+                dt->utc_offset = (int)((local_ticks - utc_ticks) / (Sint64)WINDOWS_TICK);
                 st = &local_st;
             }
         } else {
