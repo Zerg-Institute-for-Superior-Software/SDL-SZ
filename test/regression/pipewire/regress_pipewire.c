@@ -193,10 +193,32 @@ static void daemon_quits_during_preferred_init(void)
     SDL_Quit();
 }
 
+/* Any program can change the metadata, so anything can be in there. */
+static void malformed_default_device(void)
+{
+    char long_name[300];
+
+    SetupServer();
+    InitAudio();
+
+    FakePipeWire_SetDefaultSink("sink.headset", NULL);
+    FakePipeWire_SetDefaultSink("{ }", NULL);
+    FakePipeWire_SetDefaultSink("{ \"name\" }", NULL);
+    SDL_snprintf(long_name, sizeof(long_name), "{ \"name\": \"%0270d\" }", 0);
+    FakePipeWire_SetDefaultSink(long_name, NULL);
+
+    FakePipeWire_SetDefaultSink("{ \"name\": \"sink.headset\" }", NULL);
+    WAIT_FOR(DefaultDeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "Headset"));
+    CHECK(DefaultDeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "Headset"));
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
     { "daemon_quits_during_init", daemon_quits_during_init },
     { "daemon_quits_during_preferred_init", daemon_quits_during_preferred_init },
+    { "malformed_default_device", malformed_default_device },
     { NULL, NULL }
 };
 

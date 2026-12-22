@@ -669,7 +669,7 @@ static char *get_name_from_json(const char *json)
 
 static void change_default_device(const char *path)
 {
-    if (hotplug_events_enabled) {
+    if (hotplug_events_enabled && path) {  // the path is NULL if the metadata was malformed.
         struct io_node *n, *temp;
         spa_list_for_each_safe (n, temp, &hotplug_io_list, link) {
             if (SDL_strcmp(n->path, path) == 0) {

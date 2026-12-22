@@ -10,6 +10,7 @@ add_sdl_regression_test(pipewire
         default_changes_during_open
         daemon_quits_during_init
         daemon_quits_during_preferred_init
+        malformed_default_device
 )
 
 # Don't show warnings about the headers of PipeWire.
