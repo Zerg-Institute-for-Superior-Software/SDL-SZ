@@ -1874,6 +1874,14 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
         return true;
     }
 
+    if (SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
+        surface->format != SDL_PIXELFORMAT_YUY2 &&
+        surface->format != SDL_PIXELFORMAT_UYVY &&
+        surface->format != SDL_PIXELFORMAT_YVYU) {
+        // We could implement this if needed, but we'd have to flip each plane
+        return SDL_Unsupported();
+    }
+
     // The surface may be part of a larger image, so leave everything outside of its width alone
     if (!SDL_CalculateSurfaceSize(surface->format, surface->w, surface->h, NULL, &length, true)) {
         return false;

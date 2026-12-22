@@ -3627,6 +3627,96 @@ static int SDLCALL surface_testFlipView(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests flipping YUV surfaces, this has to work or fail, but not to give a wrong image
+ */
+static int SDLCALL surface_testFlipYUV(void *arg)
+{
+    const struct {
+        SDL_PixelFormat format;
+        bool packed;
+    } formats[] = {
+        { SDL_PIXELFORMAT_YUY2, true },
+        { SDL_PIXELFORMAT_UYVY, true },
+        { SDL_PIXELFORMAT_YVYU, true },
+        { SDL_PIXELFORMAT_YV12, false },
+        { SDL_PIXELFORMAT_IYUV, false },
+        { SDL_PIXELFORMAT_NV12, false },
+        { SDL_PIXELFORMAT_NV21, false },
+    };
+    const int size = 8;
+    const SDL_Rect top = { 0, 0, 8, 4 };
+    const SDL_Rect bottom = { 0, 4, 8, 4 };
+    Uint8 jpeg[8 * 16];
+    SDL_Surface *image, *yuv, *surface;
+    Uint8 top_r, top_b, bottom_r, bottom_b;
+    bool ok;
+    int i;
+
+    /* Red above blue */
+    image = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(image != NULL, "SDL_CreateSurface()");
+    if (!image) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_FillSurfaceRect, (image, &top, SDL_MapSurfaceRGB(image, 0xff, 0x00, 0x00)));
+    CHECK_FUNC(SDL_FillSurfaceRect, (image, &bottom, SDL_MapSurfaceRGB(image, 0x00, 0x00, 0xff)));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i].format);
+
+        yuv = SDL_ConvertSurface(image, formats[i].format);
+        if (!yuv) {
+            SDLTest_Log("Can't convert to %s: %s", name, SDL_GetError());
+            continue;
+        }
+
+        ok = SDL_FlipSurface(yuv, SDL_FLIP_VERTICAL);
+        if (formats[i].packed) {
+            SDLTest_AssertCheck(ok, "SDL_FlipSurface(%s, SDL_FLIP_VERTICAL)", name);
+        } else {
+            SDLTest_AssertPass("SDL_FlipSurface(%s, SDL_FLIP_VERTICAL) returned %s", name, ok ? "true" : "false");
+        }
+
+        surface = SDL_ConvertSurface(yuv, SDL_PIXELFORMAT_XRGB8888);
+        SDLTest_AssertCheck(surface != NULL, "Convert %s to SDL_PIXELFORMAT_XRGB8888", name);
+        if (surface) {
+            CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 2, 1, &top_r, NULL, &top_b, NULL));
+            CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 2, size - 2, &bottom_r, NULL, &bottom_b, NULL));
+            if (ok) {
+                SDLTest_AssertCheck(top_r < 0x20 && top_b > 0xE0, "The top should be blue, got red %d, blue %d", top_r, top_b);
+                SDLTest_AssertCheck(bottom_r > 0xE0 && bottom_b < 0x20, "The bottom should be red, got red %d, blue %d", bottom_r, bottom_b);
+            } else {
+                SDLTest_AssertCheck(top_r > 0xE0 && top_b < 0x20, "The top should still be red, got red %d, blue %d", top_r, top_b);
+                SDLTest_AssertCheck(bottom_r < 0x20 && bottom_b > 0xE0, "The bottom should still be blue, got red %d, blue %d", bottom_r, bottom_b);
+            }
+            SDL_DestroySurface(surface);
+        }
+        SDL_DestroySurface(yuv);
+    }
+    SDL_DestroySurface(image);
+
+    /* The pitch of a JPEG surface is the size of the data */
+    for (i = 0; i < SDL_arraysize(jpeg); ++i) {
+        jpeg[i] = (Uint8)i;
+    }
+    surface = SDL_CreateSurfaceFrom(size, size, SDL_PIXELFORMAT_MJPG, jpeg, 16);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(SDL_PIXELFORMAT_MJPG)");
+    if (surface) {
+        ok = SDL_FlipSurface(surface, SDL_FLIP_VERTICAL);
+        SDLTest_AssertCheck(!ok, "SDL_FlipSurface(SDL_PIXELFORMAT_MJPG) should fail");
+        SDL_DestroySurface(surface);
+    }
+    for (i = 0; i < SDL_arraysize(jpeg); ++i) {
+        if (jpeg[i] != (Uint8)i) {
+            break;
+        }
+    }
+    SDLTest_AssertCheck(i == SDL_arraysize(jpeg), "The JPEG data should not change");
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testPalette(void *arg)
 {
     SDL_Surface *source, *surface, *output;
@@ -4231,6 +4321,10 @@ static const SDLTest_TestCaseReference surfaceTestFlipView = {
     surface_testFlipView, "surface_testFlipView", "Test flipping surfaces that are a part of a larger image.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFlipYUV = {
+    surface_testFlipYUV, "surface_testFlipYUV", "Test flipping YUV surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPalette = {
     surface_testPalette, "surface_testPalette", "Test surface palette operations.", TEST_ENABLED
 };
@@ -4300,6 +4394,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSetGetClipRect,
     &surfaceTestFlip,
     &surfaceTestFlipView,
+    &surfaceTestFlipYUV,
     &surfaceTestPalette,
     &surfaceTestPalettization,
     &surfaceTestClearSurface,
