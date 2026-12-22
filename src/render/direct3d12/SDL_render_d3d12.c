@@ -430,6 +430,10 @@ static void D3D12_ReleaseAll(SDL_Renderer *renderer)
         D3D_SAFE_RELEASE(data->samplerDescriptorHeap);
         SDL_zeroa(data->samplers_created);
         D3D_SAFE_RELEASE(data->fence);
+        if (data->fenceEvent) {
+            CloseHandle(data->fenceEvent);
+            data->fenceEvent = NULL;
+        }
 
         for (i = 0; i < SDL_D3D12_NUM_BUFFERS; ++i) {
             D3D_SAFE_RELEASE(data->commandAllocators[i]);

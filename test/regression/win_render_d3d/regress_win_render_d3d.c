@@ -17,6 +17,7 @@
 #include "video/directx/SDL_d3d12.h"
 #include <d3d9.h>
 #include <d3d11.h>
+#include <winternl.h>
 #include "render/SDL_sysrender.h"
 #include "video/SDL_surface_c.h"
 
@@ -1187,6 +1188,58 @@ static void d3d9_read_from_lost_device(void)
     CloseRenderer();
 }
 
+typedef NTSTATUS (NTAPI *NtQueryObjectFunc)(HANDLE handle, OBJECT_INFORMATION_CLASS info_class, void *info, ULONG size, ULONG *length);
+
+/* Counts the event handles with the access rights that the D3D12 renderer asks for, other code uses EVENT_ALL_ACCESS */
+static int CountFenceEvents(void)
+{
+    static const WCHAR name[] = L"Event";
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    NtQueryObjectFunc QueryObject;
+    ULONG_PTR value;
+    int count = 0;
+
+    REQUIRE(ntdll != NULL);
+    QueryObject = (NtQueryObjectFunc)(void *)GetProcAddress(ntdll, "NtQueryObject");
+    REQUIRE(QueryObject != NULL);
+    for (value = 4; value < 0x10000; value += 4) {
+        PUBLIC_OBJECT_BASIC_INFORMATION basic;
+        union
+        {
+            PUBLIC_OBJECT_TYPE_INFORMATION info;
+            Uint8 storage[1024];
+        } type;
+
+        if (QueryObject((HANDLE)value, ObjectBasicInformation, &basic, sizeof(basic), NULL) >= 0 &&
+            basic.GrantedAccess == (EVENT_MODIFY_STATE | SYNCHRONIZE) &&
+            QueryObject((HANDLE)value, ObjectTypeInformation, &type, sizeof(type), NULL) >= 0 &&
+            type.info.TypeName.Length == sizeof(name) - sizeof(*name) &&
+            SDL_memcmp(type.info.TypeName.Buffer, name, type.info.TypeName.Length) == 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+static void d3d12_fence_event_leak(void)
+{
+    int before, during;
+
+    OpenRenderer("direct3d12");
+    CloseRenderer();
+    before = CountFenceEvents();
+
+    OpenRenderer("direct3d12");
+    during = CountFenceEvents();
+    CHECK_INT(during, before + 1);
+    Clear(0, 0, 0);
+    LoseD3D12Device();
+    CheckRecovery();
+    CHECK_INT(CountFenceEvents(), during);
+    CloseRenderer();
+    CHECK_INT(CountFenceEvents(), before);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1212,6 +1265,7 @@ int main(int argc, char *argv[])
         { "d3d12_too_many_textures", d3d12_too_many_textures },
         { "d3d9_palette_scale_modes", d3d9_palette_scale_modes },
         { "d3d9_read_from_lost_device", d3d9_read_from_lost_device },
+        { "d3d12_fence_event_leak", d3d12_fence_event_leak },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
