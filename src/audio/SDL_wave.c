@@ -1901,6 +1901,9 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
                size. This also means a malicious file can't allocate 4 gigabytes
                for the chunks without actually supplying a 4 gigabyte file. */
             if ((flen > 0) && ((chunk->position + chunk->length) > flen)) {
+                if (file->trunchint == TruncVeryStrict || file->trunchint == TruncStrict) {
+                    return SDL_SetError("Could not read data of WAVE data chunk");
+                }
                 chunk->length = (Uint32) (flen - chunk->position);
             }
 

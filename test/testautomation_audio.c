@@ -3278,6 +3278,65 @@ static int SDLCALL audio_loadPCMSmallBlockAlign(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check which truncated files are an error
+ *
+ * \sa SDL_LoadWAV_IO
+ * \sa SDL_HINT_WAVE_TRUNCATION
+ */
+static int SDLCALL audio_loadTruncatedWave(void *arg)
+{
+    static const struct
+    {
+        const char *hint;
+        bool strict;
+    } modes[] = {
+        { NULL, false },
+        { "dropblock", false },
+        { "dropframe", false },
+        { "strict", true },
+        { "verystrict", true }
+    };
+    Uint8 data[1000];
+    int i, truncated;
+
+    audio_fillNoise(data, sizeof(data));
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        for (truncated = 0; truncated <= 1; ++truncated) {
+            const bool expected = !(truncated && modes[i].strict);
+            audio_Wave wave;
+            SDL_AudioSpec spec;
+            Uint8 *output = NULL;
+            Uint32 output_len = 0;
+            bool result;
+
+            SDL_zero(wave);
+            wave.format = WAVE_FORMAT_PCM;
+            wave.channels = 2;
+            wave.block_align = 4;
+            wave.bits = 16;
+            wave.data = data;
+            wave.data_len = sizeof(data);
+            wave.declared_len = truncated ? 2 * (int)sizeof(data) : 0;
+
+            SDL_SetHint(SDL_HINT_WAVE_TRUNCATION, modes[i].hint);
+            result = SDL_LoadWAV_IO(audio_openWave(&wave), true, &spec, &output, &output_len);
+            SDL_ResetHint(SDL_HINT_WAVE_TRUNCATION);
+
+            SDLTest_AssertCheck(result == expected, "Loading a %s file in mode %s should %s", truncated ? "truncated" : "complete", modes[i].hint ? modes[i].hint : "(default)", expected ? "succeed" : "fail");
+            if (expected) {
+                SDLTest_AssertCheck(output_len == sizeof(data) && SDL_memcmp(output, data, sizeof(data)) == 0, "All %d bytes of the file should be loaded, got %d", (int)sizeof(data), (int)output_len);
+            } else {
+                SDLTest_AssertCheck(output == NULL && output_len == 0, "Nothing should be returned, got %d bytes", (int)output_len);
+            }
+            SDL_free(output);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3439,6 +3498,10 @@ static const SDLTest_TestCaseReference audioTestLoadPCMSmallBlockAlign = {
     audio_loadPCMSmallBlockAlign, "audio_loadPCMSmallBlockAlign", "Load PCM files without a proper block alignment.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadTruncatedWave = {
+    audio_loadTruncatedWave, "audio_loadTruncatedWave", "Load a truncated WAVE file with all truncation hints.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3461,6 +3524,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadIMAADPCMPartialSubBlock,
     &audioTestLoadIMAADPCMDropFrame,
     &audioTestLoadPCMSmallBlockAlign,
+    &audioTestLoadTruncatedWave,
     NULL
 };
 
