@@ -3116,6 +3116,58 @@ static int SDLCALL surface_testConvertColorkeyWideFormat(void *arg)
 }
 
 /**
+ * Tests that a new colorspace of a surface is used for blits, even if it was blitted before
+ */
+static int SDLCALL surface_testBlitChangedColorspace(void *arg)
+{
+    const struct {
+        SDL_Colorspace colorspace;
+        int expected; /* The color 128 as SDL_COLORSPACE_SRGB */
+    } steps[] = {
+        { SDL_COLORSPACE_SRGB, 128 },
+        { SDL_COLORSPACE_SRGB_LINEAR, 188 }, /* 255 * (1.055 * (128 / 255) ^ (1 / 2.4) - 0.055) */
+        { SDL_COLORSPACE_SRGB, 128 },
+    };
+    const struct {
+        SDL_PixelFormat src;
+        SDL_PixelFormat dst;
+    } formats[] = {
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_XRGB8888 },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB24 },
+        { SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_ABGR8888 },
+    };
+    int i, j, scale;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (scale = 1; scale <= 2; ++scale) {
+            SDL_Surface *src = SDL_CreateSurface(2, 2, formats[i].src);
+            SDL_Surface *dst = SDL_CreateSurface(2 * scale, 2 * scale, formats[i].dst);
+            SDLTest_AssertCheck(src != NULL && dst != NULL, "Create %s and %s surfaces", SDL_GetPixelFormatName(formats[i].src), SDL_GetPixelFormatName(formats[i].dst));
+            if (!src || !dst) {
+                return TEST_ABORTED;
+            }
+            CHECK_FUNC(SDL_FillSurfaceRect, (src, NULL, SDL_MapSurfaceRGB(src, 128, 128, 128)));
+
+            for (j = 0; j < SDL_arraysize(steps); ++j) {
+                Uint8 r = 0, g = 0, b = 0;
+
+                CHECK_FUNC(SDL_SetSurfaceColorspace, (src, steps[j].colorspace));
+                CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+                CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, NULL, SDL_SCALEMODE_NEAREST));
+                CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 1, 1, &r, &g, &b, NULL));
+                SDLTest_AssertCheck(SDL_abs(r - steps[j].expected) <= 1 && g == r && b == r,
+                                    "%s to %s, scale %d, step %d, expected: %d, got: %d,%d,%d",
+                                    SDL_GetPixelFormatName(formats[i].src), SDL_GetPixelFormatName(formats[i].dst), scale, j, steps[j].expected, r, g, b);
+            }
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that creating a YUV surface fails if it is too large, instead of creating a small buffer
  */
 static int SDLCALL surface_testCreateYUVHuge(void *arg)
@@ -11125,6 +11177,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertColorkeyWideFormat = {
     surface_testConvertColorkeyWideFormat, "surface_testConvertColorkeyWideFormat", "Tests converting surfaces with a colorkey to formats with more than 4 bytes per pixel.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitChangedColorspace = {
+    surface_testBlitChangedColorspace, "surface_testBlitChangedColorspace", "Tests blitting after the colorspace of a surface was changed.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestCreateYUVHuge = {
     surface_testCreateYUVHuge, "surface_testCreateYUVHuge", "Tests creating YUV surfaces that are too large.", TEST_ENABLED
 };
@@ -11518,6 +11574,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSurfaceConversion,
     &surfaceTestCompleteSurfaceConversion,
     &surfaceTestConvertColorkeyWideFormat,
+    &surfaceTestBlitChangedColorspace,
     &surfaceTestConvertColorkeyOutsidePalette,
     &surfaceTestConvertColorkeyIndexed,
     &surfaceTestConvertKeepsPalette,

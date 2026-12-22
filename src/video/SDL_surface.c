@@ -379,7 +379,10 @@ bool SDL_SetSurfaceColorspace(SDL_Surface *surface, SDL_Colorspace colorspace)
         return SDL_InvalidParamError("surface");
     }
 
-    surface->colorspace = colorspace;
+    if (surface->colorspace != colorspace) {
+        surface->colorspace = colorspace;
+        SDL_InvalidateMap(&surface->map);
+    }
     return true;
 }
 
