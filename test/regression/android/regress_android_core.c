@@ -78,7 +78,7 @@ static JavaVM java_vm = &java_vm_functions;
 static char activity[] = "activity";
 static char security_exception[] = "Permission Denial: opening provider";
 static char exception_class_name[] = "java.lang.SecurityException";
-static char apk_path[256];
+static char apk_path[1024];
 
 static SDL_AtomicInt num_local_frames;
 static jthrowable pending_exception;
@@ -311,7 +311,100 @@ static void test_open_file_descriptor(void)
     SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
 }
 
+typedef struct ApkEntry
+{
+    const char *name;
+    Uint32 size;
+    int year, month, day, hour, minute, second;
+    Sint64 seconds; /* since 1970 */
+} ApkEntry;
+
+/* SDL only reads the directory at the end of an APK file, so this leaves out the files themselves */
+static void create_apk(const char *name, const ApkEntry *entries, int num_entries)
+{
+    SDL_IOStream *io;
+    Sint64 directory, end;
+    int i;
+
+    REQUIRE(getcwd(apk_path, sizeof(apk_path) - 64) != NULL);
+    SDL_strlcat(apk_path, "/", sizeof(apk_path));
+    SDL_strlcat(apk_path, name, sizeof(apk_path));
+
+    io = SDL_IOFromFile(apk_path, "wb");
+    REQUIRE(io != NULL);
+    REQUIRE(SDL_WriteU32LE(io, 0x04034b50));
+    directory = SDL_TellIO(io);
+
+    for (i = 0; i < num_entries; ++i) {
+        const ApkEntry *entry = &entries[i];
+        const size_t name_length = SDL_strlen(entry->name);
+
+        SDL_WriteU32LE(io, 0x02014b50);
+        SDL_WriteU16LE(io, 20); /* version made by */
+        SDL_WriteU16LE(io, 20); /* version needed */
+        SDL_WriteU16LE(io, 0);  /* flags */
+        SDL_WriteU16LE(io, 0);  /* compression method */
+        SDL_WriteU16LE(io, (Uint16)((entry->hour << 11) | (entry->minute << 5) | (entry->second / 2)));
+        SDL_WriteU16LE(io, (Uint16)(((entry->year - 1980) << 9) | (entry->month << 5) | entry->day));
+        SDL_WriteU32LE(io, 0); /* checksum */
+        SDL_WriteU32LE(io, entry->size);
+        SDL_WriteU32LE(io, entry->size);
+        SDL_WriteU16LE(io, (Uint16)name_length);
+        SDL_WriteU16LE(io, 0); /* extra field length */
+        SDL_WriteU16LE(io, 0); /* comment length */
+        SDL_WriteU16LE(io, 0); /* disk number */
+        SDL_WriteU16LE(io, 0); /* internal attributes */
+        SDL_WriteU32LE(io, 0); /* external attributes */
+        SDL_WriteU32LE(io, 0); /* offset of the file */
+        SDL_WriteIO(io, entry->name, name_length);
+    }
+
+    end = SDL_TellIO(io);
+    SDL_WriteU32LE(io, 0x06054b50);
+    SDL_WriteU16LE(io, 0); /* disk number */
+    SDL_WriteU16LE(io, 0); /* disk with the directory */
+    SDL_WriteU16LE(io, (Uint16)num_entries);
+    SDL_WriteU16LE(io, (Uint16)num_entries);
+    SDL_WriteU32LE(io, (Uint32)(end - directory));
+    SDL_WriteU32LE(io, (Uint32)directory);
+    SDL_WriteU16LE(io, 0); /* comment length */
+    REQUIRE(SDL_CloseIO(io));
+}
+
+static void test_asset_times(void)
+{
+    static const ApkEntry entries[] = {
+        { "assets/first", 1, 1981, 1, 1, 1, 1, 2, 347158862 },
+        { "assets/january", 2, 2024, 1, 15, 12, 34, 56, 1705322096 },
+        { "assets/leap_day", 3, 2024, 2, 29, 0, 0, 0, 1709164800 },
+        { "assets/march", 4, 2024, 3, 1, 0, 0, 0, 1709251200 },
+        { "assets/end_of_year", 5, 2025, 12, 31, 23, 59, 58, 1767225598 }
+    };
+    SDL_PathInfo info;
+    int i;
+
+    start_activity();
+    create_apk("regress_android_core_times.apk", entries, SDL_arraysize(entries));
+
+    for (i = 0; i < SDL_arraysize(entries); ++i) {
+        const char *path = entries[i].name + SDL_strlen("assets/");
+
+        printf("%s\n", path);
+        SDL_zero(info);
+        CHECK(Android_JNI_GetAssetPathInfo(path, &info));
+        CHECK_INT(info.type, SDL_PATHTYPE_FILE);
+        CHECK_INT(info.size, entries[i].size);
+        CHECK_INT(info.modify_time, entries[i].seconds * SDL_NS_PER_SECOND);
+        CHECK_INT(info.create_time, entries[i].seconds * SDL_NS_PER_SECOND);
+        CHECK_INT(info.access_time, entries[i].seconds * SDL_NS_PER_SECOND);
+    }
+
+    SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
+    remove(apk_path);
+}
+
 static const RegressionCase cases[] = {
+    { "asset_times", test_asset_times },
     { "open_file_descriptor", test_open_file_descriptor },
     { NULL, NULL }
 };

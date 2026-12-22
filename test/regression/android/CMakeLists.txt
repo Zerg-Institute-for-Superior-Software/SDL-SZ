@@ -21,6 +21,7 @@ endif()
 add_android_regression_test(core
     SOURCES regress_android_core.c
     CASES
+        asset_times
         open_file_descriptor
 )
 

@@ -1962,7 +1962,7 @@ static SDL_Time ZipDosTimeToSDLTime(Uint32 dostime)
     const Uint32 dostime16 = dostime & 0xFFFF;
 
     const int m = (int) ((dosdate >> 5) & 0x0F);
-    const int d = (int) ((dosdate >> 0) & 0x1F) + 1;
+    const int d = (int) ((dosdate >> 0) & 0x1F);
     const int y = (int) (((dosdate >> 9) & 0x7F) + 1980) - (m <= 2 ? 1 : 0);
     const int hour   = (int) ((dostime16 >> 11) & 0x1F);
     const int minute = (int) ((dostime16 >>  5) & 0x3F);
@@ -1975,7 +1975,7 @@ static SDL_Time ZipDosTimeToSDLTime(Uint32 dostime)
     const unsigned int doe = (yoe * 365) + (yoe / 4) - (yoe / 100) + doy;         // [0, 146096]
     const int days = (era * 146097) + ((int) doe) - 719468;
     const int seconds = (hour * (60 * 60)) + (minute * 60) + (sec);
-    return (SDL_Time) (((Sint64) days) * 86400) + seconds;
+    return (SDL_Time) SDL_SECONDS_TO_NS((((Sint64) days) * 86400) + seconds);
 }
 
 
