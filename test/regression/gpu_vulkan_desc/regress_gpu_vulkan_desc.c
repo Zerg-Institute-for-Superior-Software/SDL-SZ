@@ -1,0 +1,306 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Pipelines, descriptors and the creation of resources in the Vulkan GPU driver */
+#include "SDL_internal.h"
+
+#include "regression.h"
+
+#include "fake_vulkan.h"
+
+/* The largest number of bindings that a shader can have */
+#define MAX_SAMPLERS          16
+#define MAX_READONLY_TEXTURES 8
+#define MAX_READONLY_BUFFERS  8
+#define MAX_WRITE_TEXTURES    8
+#define MAX_WRITE_BUFFERS     8
+
+/* A resource for each binding of a vertex shader, and then for each binding of a fragment shader */
+#define NUM_TEXTURES (MAX_SAMPLERS + MAX_READONLY_TEXTURES + MAX_WRITE_TEXTURES)
+#define NUM_BUFFERS  (MAX_READONLY_BUFFERS + MAX_WRITE_BUFFERS)
+
+typedef struct Resources
+{
+    SDL_GPUTexture *target;
+    SDL_GPUSampler *sampler;
+    SDL_GPUTexture *textures[2 * NUM_TEXTURES];
+    SDL_GPUBuffer *buffers[2 * NUM_BUFFERS];
+    const FakeObject *images[2 * NUM_TEXTURES]; /* what the driver made for each texture and buffer */
+    const FakeObject *vk_buffers[2 * NUM_BUFFERS];
+} Resources;
+
+static SDL_GPUDevice *CreateDevice(void)
+{
+    SDL_GPUDevice *device;
+
+    FakeVulkan_Init();
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    return device;
+}
+
+static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage)
+{
+    SDL_GPUTextureCreateInfo info;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = format;
+    info.usage = usage;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    return SDL_CreateGPUTexture(device, &info);
+}
+
+static SDL_GPUBuffer *CreateBuffer(SDL_GPUDevice *device, SDL_GPUBufferUsageFlags usage)
+{
+    SDL_GPUBufferCreateInfo info;
+
+    SDL_zero(info);
+    info.usage = usage;
+    info.size = 256;
+    return SDL_CreateGPUBuffer(device, &info);
+}
+
+/* Creates a shader. Only the numbers of bindings and the stage are taken from the description. */
+static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, const SDL_GPUShaderCreateInfo2 *bindings)
+{
+    static const Uint32 code[] = { 0x07230203, 0x00010000, 0, 1, 0 }; /* an empty SPIR-V module */
+    SDL_GPUShaderCreateInfo2 info = *bindings;
+
+    info.code = (const Uint8 *)code;
+    info.code_size = sizeof(code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    return SDL_CreateGPUShader2(device, &info);
+}
+
+static SDL_GPUGraphicsPipeline *CreatePipelineWithShaders(SDL_GPUDevice *device, SDL_GPUShader *vertex_shader, SDL_GPUShader *fragment_shader)
+{
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo info;
+
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(info);
+    info.vertex_shader = vertex_shader;
+    info.fragment_shader = fragment_shader;
+    info.target_info.color_target_descriptions = &target;
+    info.target_info.num_color_targets = 1;
+    return SDL_CreateGPUGraphicsPipeline(device, &info);
+}
+
+static SDL_GPUGraphicsPipeline *CreatePipeline(SDL_GPUDevice *device, const SDL_GPUShaderCreateInfo2 *vertex_bindings, const SDL_GPUShaderCreateInfo2 *fragment_bindings)
+{
+    SDL_GPUShader *vertex_shader = CreateShader(device, vertex_bindings);
+    SDL_GPUShader *fragment_shader = CreateShader(device, fragment_bindings);
+    SDL_GPUGraphicsPipeline *pipeline;
+
+    REQUIRE(vertex_shader != NULL && fragment_shader != NULL);
+    pipeline = CreatePipelineWithShaders(device, vertex_shader, fragment_shader);
+    REQUIRE(pipeline != NULL);
+    SDL_ReleaseGPUShader(device, vertex_shader);
+    SDL_ReleaseGPUShader(device, fragment_shader);
+    return pipeline;
+}
+
+static void CreateResources(SDL_GPUDevice *device, Resources *resources)
+{
+    SDL_GPUSamplerCreateInfo sampler_info;
+    int i;
+
+    SDL_zero(sampler_info);
+    resources->sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(resources->sampler != NULL);
+    resources->target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    REQUIRE(resources->target != NULL);
+    for (i = 0; i < SDL_arraysize(resources->textures); ++i) {
+        const int binding = i % NUM_TEXTURES;
+        SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE;
+        if (binding < MAX_SAMPLERS) {
+            usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        } else if (binding < MAX_SAMPLERS + MAX_READONLY_TEXTURES) {
+            usage = SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        }
+        resources->textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, usage);
+        REQUIRE(resources->textures[i] != NULL);
+        resources->images[i] = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    }
+    for (i = 0; i < SDL_arraysize(resources->buffers); ++i) {
+        const bool readonly = (i % NUM_BUFFERS) < MAX_READONLY_BUFFERS;
+        resources->buffers[i] = CreateBuffer(device, readonly ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ : SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE);
+        REQUIRE(resources->buffers[i] != NULL);
+        resources->vk_buffers[i] = FakeLast(VK_OBJECT_TYPE_BUFFER);
+    }
+}
+
+static void ReleaseResources(SDL_GPUDevice *device, Resources *resources)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(resources->buffers); ++i) {
+        SDL_ReleaseGPUBuffer(device, resources->buffers[i]);
+    }
+    for (i = 0; i < SDL_arraysize(resources->textures); ++i) {
+        SDL_ReleaseGPUTexture(device, resources->textures[i]);
+    }
+    SDL_ReleaseGPUTexture(device, resources->target);
+    SDL_ReleaseGPUSampler(device, resources->sampler);
+}
+
+/* Draws once with every resource bound that a shader can have. The sets that were used are in fake.bound_sets. */
+static void Draw(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline, const Resources *resources)
+{
+    SDL_GPUTextureSamplerBinding samplers[2 * MAX_SAMPLERS];
+    SDL_GPUStorageTextureReadWriteBinding textures[2 * MAX_WRITE_TEXTURES];
+    SDL_GPUStorageBufferReadWriteBinding buffers[2 * MAX_WRITE_BUFFERS];
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPassInfo info;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPURenderPass *render_pass;
+    int i;
+
+    SDL_zeroa(samplers);
+    for (i = 0; i < SDL_arraysize(samplers); ++i) {
+        samplers[i].texture = resources->textures[(i / MAX_SAMPLERS) * NUM_TEXTURES + (i % MAX_SAMPLERS)];
+        samplers[i].sampler = resources->sampler;
+    }
+    SDL_zeroa(textures);
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        textures[i].texture = resources->textures[(i / MAX_WRITE_TEXTURES) * NUM_TEXTURES + MAX_SAMPLERS + MAX_READONLY_TEXTURES + (i % MAX_WRITE_TEXTURES)];
+    }
+    SDL_zeroa(buffers);
+    for (i = 0; i < SDL_arraysize(buffers); ++i) {
+        buffers[i].buffer = resources->buffers[(i / MAX_WRITE_BUFFERS) * NUM_BUFFERS + MAX_READONLY_BUFFERS + (i % MAX_WRITE_BUFFERS)];
+    }
+
+    SDL_zero(target);
+    target.texture = resources->target;
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_zero(info);
+    info.color_target_infos = &target;
+    info.num_color_targets = 1;
+    info.readwrite_vertex_storage_texture_bindings = textures;
+    info.num_readwrite_vertex_storage_texture_bindings = MAX_WRITE_TEXTURES;
+    info.readwrite_vertex_storage_buffer_bindings = buffers;
+    info.num_readwrite_vertex_storage_buffer_bindings = MAX_WRITE_BUFFERS;
+    info.readwrite_fragment_storage_texture_bindings = textures + MAX_WRITE_TEXTURES;
+    info.num_readwrite_fragment_storage_texture_bindings = MAX_WRITE_TEXTURES;
+    info.readwrite_fragment_storage_buffer_bindings = buffers + MAX_WRITE_BUFFERS;
+    info.num_readwrite_fragment_storage_buffer_bindings = MAX_WRITE_BUFFERS;
+
+    command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(command_buffer != NULL);
+    render_pass = SDL_BeginGPURenderPass2(command_buffer, &info);
+    REQUIRE(render_pass != NULL);
+    SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
+    SDL_BindGPUVertexSamplers(render_pass, 0, samplers, MAX_SAMPLERS);
+    SDL_BindGPUVertexStorageTextures(render_pass, 0, resources->textures + MAX_SAMPLERS, MAX_READONLY_TEXTURES);
+    SDL_BindGPUVertexStorageBuffers(render_pass, 0, resources->buffers, MAX_READONLY_BUFFERS);
+    SDL_BindGPUFragmentSamplers(render_pass, 0, samplers + MAX_SAMPLERS, MAX_SAMPLERS);
+    SDL_BindGPUFragmentStorageTextures(render_pass, 0, resources->textures + NUM_TEXTURES + MAX_SAMPLERS, MAX_READONLY_TEXTURES);
+    SDL_BindGPUFragmentStorageBuffers(render_pass, 0, resources->buffers + NUM_BUFFERS, MAX_READONLY_BUFFERS);
+    SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(render_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+}
+
+/* Checks that a set has these types of descriptors, starting with binding 0 */
+static void CheckBindings(const FakeObject *set, const VkDescriptorType *types, Uint32 num_types)
+{
+    Uint32 i, j;
+
+    REQUIRE(set != NULL);
+    CHECK_INT(set->num_bindings, num_types);
+    for (i = 0; i < num_types; ++i) {
+        for (j = 0; j < set->num_bindings; ++j) {
+            if (set->bindings[j].binding == i) {
+                CHECK_INT(set->bindings[j].descriptorType, types[i]);
+                break;
+            }
+        }
+        CHECK(j < set->num_bindings);
+    }
+}
+
+/* The order of the bindings in a set is documented for SDL_CreateGPUShader2() and SDL_CreateGPUComputePipeline() */
+static void shader_binding_order(void)
+{
+    static const VkDescriptorType all_types[] = {
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+    };
+    static const VkDescriptorType write_types[] = {
+        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+    };
+    static const VkDescriptorType uniform_types[] = {
+        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUShaderCreateInfo2 vertex_bindings, fragment_bindings;
+    SDL_GPUGraphicsPipeline *pipeline;
+    const FakeObject *created;
+    Resources resources;
+
+    SDL_zero(vertex_bindings);
+    vertex_bindings.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    vertex_bindings.num_readwrite_storage_textures = 1;
+    vertex_bindings.num_readwrite_storage_buffers = 2;
+    SDL_zero(fragment_bindings);
+    fragment_bindings.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    fragment_bindings.num_samplers = 2;
+    fragment_bindings.num_readonly_storage_textures = 1;
+    fragment_bindings.num_readonly_storage_buffers = 2;
+    fragment_bindings.num_readwrite_storage_textures = 1;
+    fragment_bindings.num_readwrite_storage_buffers = 1;
+    fragment_bindings.num_uniform_buffers = 1;
+    pipeline = CreatePipeline(device, &vertex_bindings, &fragment_bindings);
+
+    created = FakeLast(VK_OBJECT_TYPE_PIPELINE);
+    CHECK_INT(created->num_sets, 4);
+    CheckBindings(created->set_layouts[0], write_types, SDL_arraysize(write_types));
+    CheckBindings(created->set_layouts[1], NULL, 0);
+    CheckBindings(created->set_layouts[2], all_types, SDL_arraysize(all_types));
+    CheckBindings(created->set_layouts[3], uniform_types, SDL_arraysize(uniform_types));
+
+    /* The driver reports descriptors that don't fit the sets, and pools that are too small for them */
+    CreateResources(device, &resources);
+    Draw(device, pipeline, &resources);
+    CHECK_INT(fake.num_draws, 1);
+    CHECK_INT(fake.num_errors, 0);
+
+    ReleaseResources(device, &resources);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "shader_binding_order", shader_binding_order },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

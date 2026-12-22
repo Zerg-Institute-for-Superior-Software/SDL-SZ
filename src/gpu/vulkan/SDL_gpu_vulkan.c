@@ -3857,12 +3857,15 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
     }
 
     // Category 2
-    for (Uint32 i = 0; i < descriptorSetLayout->writeStorageTextureCount; i += 1) {
+    const Uint32 firstWriteStorageTexture = descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount + descriptorSetLayout->storageBufferCount;
+    const Uint32 firstWriteStorageBuffer = firstWriteStorageTexture + descriptorSetLayout->writeStorageTextureCount;
+
+    for (Uint32 i = firstWriteStorageTexture; i < firstWriteStorageBuffer; i += 1) {
         descriptorPoolSizes[i].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         descriptorPoolSizes[i].descriptorCount = DESCRIPTOR_POOL_SIZE;
     }
 
-    for (Uint32 i = descriptorSetLayout->writeStorageTextureCount; i < descriptorSetLayout->writeStorageTextureCount + descriptorSetLayout->writeStorageBufferCount; i += 1) {
+    for (Uint32 i = firstWriteStorageBuffer; i < firstWriteStorageBuffer + descriptorSetLayout->writeStorageBufferCount; i += 1) {
         descriptorPoolSizes[i].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         descriptorPoolSizes[i].descriptorCount = DESCRIPTOR_POOL_SIZE;
     }
@@ -3919,7 +3922,7 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
     return true;
 }
 
-// NOTE: these categories should be mutually exclusive
+// NOTE: a set has either uniform buffers or other resources. Write resources come after read resources in graphics shaders, and have their own set in compute shaders.
 static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
     VulkanRenderer *renderer,
     VkShaderStageFlagBits shaderStage,
@@ -3994,7 +3997,10 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
     }
 
     // Category 2
-    for (Uint32 i = 0; i < writeStorageTextureCount; i += 1) {
+    const Uint32 firstWriteStorageTexture = samplerCount + storageTextureCount + storageBufferCount;
+    const Uint32 firstWriteStorageBuffer = firstWriteStorageTexture + writeStorageTextureCount;
+
+    for (Uint32 i = firstWriteStorageTexture; i < firstWriteStorageBuffer; i += 1) {
         descriptorSetLayoutBindings[i].binding = i;
         descriptorSetLayoutBindings[i].descriptorCount = 1;
         descriptorSetLayoutBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -4002,7 +4008,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
         descriptorSetLayoutBindings[i].pImmutableSamplers = NULL;
     }
 
-    for (Uint32 i = writeStorageTextureCount; i < writeStorageTextureCount + writeStorageBufferCount; i += 1) {
+    for (Uint32 i = firstWriteStorageBuffer; i < firstWriteStorageBuffer + writeStorageBufferCount; i += 1) {
         descriptorSetLayoutBindings[i].binding = i;
         descriptorSetLayoutBindings[i].descriptorCount = 1;
         descriptorSetLayoutBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
