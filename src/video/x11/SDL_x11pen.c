@@ -93,6 +93,9 @@ static bool X11_XInput2PenIsEraser(SDL_VideoDevice *_this, int deviceid, char *d
                 return result;
             }
         }
+        if (tooltype_name_info) {
+            X11_XFree(tooltype_name_info);
+        }
     }
 
     // Non-Wacom device?
@@ -111,7 +114,7 @@ static size_t X11_XInput2PenGetIntProperty(SDL_VideoDevice *_this, int deviceid,
     int format_return;
     unsigned long num_items_return;
     unsigned long bytes_after_return;
-    unsigned char *output;
+    unsigned char *output = NULL;
 
     if (property == None) {
         return 0;
@@ -124,6 +127,9 @@ static size_t X11_XInput2PenGetIntProperty(SDL_VideoDevice *_this, int deviceid,
                                      &num_items_return, &bytes_after_return,
                                      &output) ||
         num_items_return == 0 || output == NULL) {
+        if (output) {
+            X11_XFree(output);
+        }
         return 0;
     }
 
@@ -148,6 +154,7 @@ static size_t X11_XInput2PenGetIntProperty(SDL_VideoDevice *_this, int deviceid,
         return to_copy;
     }
 
+    X11_XFree(output);
     return 0; // type mismatch
 }
 

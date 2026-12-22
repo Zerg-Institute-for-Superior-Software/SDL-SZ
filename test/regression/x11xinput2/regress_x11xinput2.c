@@ -95,6 +95,9 @@ static XErrorHandler FakeXSetErrorHandler(XErrorHandler handler)
     return NULL;
 }
 
+/* Memory of Xlib that wasn't freed yet */
+static int x_allocations;
+
 /* A property of the pen */
 typedef struct
 {
@@ -134,6 +137,7 @@ static Status FakeXIGetProperty(Display *display, int deviceid, Atom property, l
             *format_return = p->format;
             *data = SDL_malloc(size + 1 + 16);
             REQUIRE(*data != NULL);
+            ++x_allocations;
             SDL_memset(*data, 0xA5, size + 1 + 16);
             if (type != AnyPropertyType && type != p->type) {
                 (*data)[0] = 0;
@@ -161,8 +165,10 @@ static char *FakeXGetAtomName(Display *display, Atom atom)
 {
     switch (atom) {
     case ATOM_STYLUS:
+        ++x_allocations;
         return SDL_strdup("STYLUS");
     case ATOM_ERASER:
+        ++x_allocations;
         return SDL_strdup("ERASER");
     default:
         return NULL;
@@ -171,6 +177,7 @@ static char *FakeXGetAtomName(Display *display, Atom atom)
 
 static int FakeXFree(void *data)
 {
+    --x_allocations;
     SDL_free(data);
     return 1;
 }
@@ -504,12 +511,68 @@ static void pen_eraser_tool_type(void)
     QuitXInput2();
 }
 
+/* Xlib also allocates memory if a property is empty, has another type than requested or a value that isn't known */
+static void pen_properties_are_freed(void)
+{
+    static Property *serial_ids = &pen_properties[0];
+    static Property *tool_type = &pen_properties[1];
+
+    StartXInput2();
+
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    CHECK(SetPenProximity(false) != -1);
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    wacom_tool_type = None;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    tool_type->type = XA_INTEGER;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    tool_type->type = XA_STRING;
+    tool_type->format = 8;
+    tool_type->count = 0;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    tool_type->count = 6;
+    tool_type->data = "eraser";
+    CHECK(AddPen()->is_eraser);
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    serial_ids->type = XA_CARDINAL;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    serial_ids->type = XA_INTEGER;
+    serial_ids->count = 0;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+
+    QuitXInput2();
+}
+
 static const RegressionCase cases[] = {
     { "click_in_forgotten_window", click_in_forgotten_window },
     { "pen_tilt_in_degrees", pen_tilt_in_degrees },
     { "pen_motion_with_missing_axes", pen_motion_with_missing_axes },
     { "pen_proximity_window", pen_proximity_window },
     { "pen_eraser_tool_type", pen_eraser_tool_type },
+    { "pen_properties_are_freed", pen_properties_are_freed },
     { NULL, NULL }
 };
 
