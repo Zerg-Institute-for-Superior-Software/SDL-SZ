@@ -2599,6 +2599,68 @@ static int SDLCALL render_testGeometryBlendMode(void *arg)
 }
 
 /**
+ * Tests that geometry ignores the color and alpha mod of a texture, and doesn't change them
+ */
+static int SDLCALL render_testGeometryTextureMod(void *arg)
+{
+    /* The renderer supports only the first one directly, the other one is converted behind the scenes */
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565 };
+    const Uint32 white = 0xFFFFFFFF;
+    const SDL_FRect rect = { 0.0f, 0.0f, 8.0f, 8.0f };
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    int i, count;
+
+    software = createSurfaceRenderer(8, 8, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    setRectangle(vertices, 0.0f, 0.0f, 8.0f, 8.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+    for (i = 0; i < 4; ++i) {
+        vertices[i].color.r = 0.0f;
+        vertices[i].color.b = 0.0f;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        SDL_Texture *texture = SDL_CreateTexture(software, formats[i], SDL_TEXTUREACCESS_STATIC, 1, 1);
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+
+        SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result for %s", name);
+        if (!texture) {
+            continue;
+        }
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, &white, sizeof(white)))
+        CHECK_FUNC(SDL_SetTextureColorMod, (texture, 255, 0, 51))
+        CHECK_FUNC(SDL_SetTextureAlphaMod, (texture, 250))
+
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        count = countPixels(surface, 0, 0, 8, 8, 0x00FF00);
+        SDLTest_AssertCheck(count == 64, "Validate geometry with a %s texture, expected: 64 green pixels, got: %d", name, count);
+
+        CHECK_FUNC(SDL_GetTextureColorMod, (texture, &r, &g, &b))
+        CHECK_FUNC(SDL_GetTextureAlphaMod, (texture, &a))
+        SDLTest_AssertCheck(r == 255 && g == 0 && b == 51 && a == 250, "Validate color and alpha mod of a %s texture, expected: 255,0,51,250, got: %d,%d,%d,%d", name, r, g, b, a);
+
+        CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_NONE))
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &rect))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        count = countPixels(surface, 0, 0, 8, 8, 0xFF0033);
+        SDLTest_AssertCheck(count == 64, "Validate the %s texture drawn afterwards, expected: 64 pixels of color ff0033, got: %d", name, count);
+
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -3067,6 +3129,10 @@ static const SDLTest_TestCaseReference renderTestGeometryBlendMode = {
     render_testGeometryBlendMode, "render_testGeometryBlendMode", "Tests blend modes of geometry without a texture", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryTextureMod = {
+    render_testGeometryTextureMod, "render_testGeometryTextureMod", "Tests that geometry doesn't change the color mod of a texture", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -3114,6 +3180,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGeometryTexelEdges,
     &renderTestGeometrySingleTexel,
     &renderTestGeometryBlendMode,
+    &renderTestGeometryTextureMod,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,

@@ -5245,6 +5245,7 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
     float texw = 0.0f, texh = 0.0f;
     SDL_BlendMode blendMode = SDL_BLENDMODE_NONE;
     float r = 0, g = 0, b = 0, a = 0;
+    SDL_FColor texture_color = { 1.0f, 1.0f, 1.0f, 1.0f };
     const SDL_RenderViewState *view = renderer->view;
     const float scale_x = view->current_scale.x;
     const float scale_y = view->current_scale.y;
@@ -5255,6 +5256,7 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
 
     if (texture) {
         SDL_GetTextureSize(texture, &texw, &texh);
+        texture_color = texture->color;
     }
 
     prev[0] = -1;
@@ -5596,6 +5598,9 @@ end:
     // Restore
     SDL_SetRenderDrawBlendMode(renderer, blendMode);
     SDL_SetRenderDrawColorFloat(renderer, r, g, b, a);
+    if (texture) {
+        texture->color = texture_color;
+    }
 
     return result;
 }
