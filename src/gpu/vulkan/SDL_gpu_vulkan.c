@@ -10448,13 +10448,12 @@ static void VULKAN_GenerateMipmaps(
     VulkanTextureSubresource *srcTextureSubresource;
     VulkanTextureSubresource *dstTextureSubresource;
     VkImageBlit blit;
+    Uint32 layerCount = container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? 1 : container->header.info.layer_count_or_depth;
+    Uint32 depth = container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? container->header.info.layer_count_or_depth : 1;
 
-    // Blit each slice sequentially. Barriers, barriers everywhere!
-    for (Uint32 layerOrDepthIndex = 0; layerOrDepthIndex < container->header.info.layer_count_or_depth; layerOrDepthIndex += 1) {
+    // Blit each layer sequentially. Barriers, barriers everywhere!
+    for (Uint32 layer = 0; layer < layerCount; layer += 1) {
         for (Uint32 level = 1; level < container->header.info.num_levels; level += 1) {
-            Uint32 layer = container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? 0 : layerOrDepthIndex;
-            Uint32 depth = container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? layerOrDepthIndex : 0;
-
             Uint32 srcSubresourceIndex = VULKAN_INTERNAL_GetTextureSubresourceIndex(
                 level - 1,
                 layer,
@@ -10481,19 +10480,19 @@ static void VULKAN_GenerateMipmaps(
 
             blit.srcOffsets[0].x = 0;
             blit.srcOffsets[0].y = 0;
-            blit.srcOffsets[0].z = depth;
+            blit.srcOffsets[0].z = 0;
 
             blit.srcOffsets[1].x = SDL_max(1u, container->header.info.width >> (level - 1));
             blit.srcOffsets[1].y = SDL_max(1u, container->header.info.height >> (level - 1));
-            blit.srcOffsets[1].z = depth + 1;
+            blit.srcOffsets[1].z = SDL_max(1u, depth >> (level - 1));
 
             blit.dstOffsets[0].x = 0;
             blit.dstOffsets[0].y = 0;
-            blit.dstOffsets[0].z = depth;
+            blit.dstOffsets[0].z = 0;
 
             blit.dstOffsets[1].x = SDL_max(1u, container->header.info.width >> level);
             blit.dstOffsets[1].y = SDL_max(1u, container->header.info.height >> level);
-            blit.dstOffsets[1].z = depth + 1;
+            blit.dstOffsets[1].z = SDL_max(1u, depth >> level);
 
             blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             blit.srcSubresource.baseArrayLayer = layer;

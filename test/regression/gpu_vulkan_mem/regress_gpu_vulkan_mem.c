@@ -158,6 +158,33 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBufferToImage(VkCommandBuffer co
     ++num_copies;
 }
 
+typedef struct Blit
+{
+    const FakeObject *source;
+    const FakeObject *destination;
+    VkImageBlit region;
+    VkFilter filter;
+} Blit;
+
+static Blit blits[32];
+static int num_blits;
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdBlitImage(VkCommandBuffer command_buffer, VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkImageBlit *regions, VkFilter filter)
+{
+    Uint32 i;
+
+    for (i = 0; i < count; ++i) {
+        TrackImageCopy(source, &regions[i].srcSubresource, source_layout, false, "vkCmdBlitImage");
+        TrackImageCopy(destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdBlitImage");
+        REQUIRE(num_blits < SDL_arraysize(blits));
+        blits[num_blits].source = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(source));
+        blits[num_blits].destination = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
+        blits[num_blits].region = regions[i];
+        blits[num_blits].filter = filter;
+        ++num_blits;
+    }
+}
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdBeginRenderPass(VkCommandBuffer command_buffer, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
 {
     Uint32 i;
@@ -205,6 +232,7 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkBindImageMemory),
         TEST_FUNCTION(vkCmdBeginRenderPass),
         TEST_FUNCTION(vkCmdBindDescriptorSets),
+        TEST_FUNCTION(vkCmdBlitImage),
         TEST_FUNCTION(vkCmdCopyBuffer),
         TEST_FUNCTION(vkCmdCopyBufferToImage),
         TEST_FUNCTION(vkCmdCopyImage),
@@ -328,7 +356,7 @@ static SDL_GPUBuffer *CreateBuffer(SDL_GPUDevice *device, SDL_GPUBufferUsageFlag
     return buffer;
 }
 
-static SDL_GPUTexture *CreateTextureOfType(SDL_GPUDevice *device, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage, Uint32 size, Uint32 layer_count_or_depth, Uint32 num_levels)
+static SDL_GPUTexture *CreateTextureOfType(SDL_GPUDevice *device, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage, Uint32 width, Uint32 height, Uint32 layer_count_or_depth, Uint32 num_levels)
 {
     SDL_GPUTextureCreateInfo info;
     SDL_GPUTexture *texture;
@@ -337,8 +365,8 @@ static SDL_GPUTexture *CreateTextureOfType(SDL_GPUDevice *device, SDL_GPUTexture
     info.type = type;
     info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     info.usage = usage;
-    info.width = size;
-    info.height = size;
+    info.width = width;
+    info.height = height;
     info.layer_count_or_depth = layer_count_or_depth;
     info.num_levels = num_levels;
     texture = SDL_CreateGPUTexture(device, &info);
@@ -348,7 +376,7 @@ static SDL_GPUTexture *CreateTextureOfType(SDL_GPUDevice *device, SDL_GPUTexture
 
 static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureUsageFlags usage)
 {
-    return CreateTextureOfType(device, SDL_GPU_TEXTURETYPE_2D, usage, 4, 1, 1);
+    return CreateTextureOfType(device, SDL_GPU_TEXTURETYPE_2D, usage, 4, 4, 1, 1);
 }
 
 /* Creates a pipeline. Only the numbers of bindings are taken from the description. */
@@ -991,7 +1019,7 @@ static void CopyTextures(CopyFunction copy)
     num_copies = 0;
 
     for (i = 0; i < SDL_arraysize(types); ++i) {
-        SDL_GPUTexture *texture = CreateTextureOfType(device, types[i].type, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ, 8, types[i].layer_count_or_depth, types[i].num_levels);
+        SDL_GPUTexture *texture = CreateTextureOfType(device, types[i].type, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ, 8, 8, types[i].layer_count_or_depth, types[i].num_levels);
         SDL_GPUBuffer *buffer = CreateBuffer(device, STORAGE_BUFFER_USAGE, 1024);
         SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
         const int num_errors = fake.num_errors;
@@ -1049,6 +1077,85 @@ static void copy_buffer_to_texture(void)
     CopyTextures(CopyBufferToTexture);
 }
 
+/* Checks that all of a mip level is used, which gets smaller in the first dimensions only */
+static void CheckMipLevel(const VkOffset3D offsets[2], const Uint32 size[3], int num_dimensions, Uint32 level)
+{
+    Uint32 expected[3];
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        expected[i] = (i < num_dimensions) ? SDL_max(size[i] >> level, 1) : 1;
+    }
+    CHECK_INT(offsets[0].x, 0);
+    CHECK_INT(offsets[0].y, 0);
+    CHECK_INT(offsets[0].z, 0);
+    CHECK_INT(offsets[1].x, expected[0]);
+    CHECK_INT(offsets[1].y, expected[1]);
+    CHECK_INT(offsets[1].z, expected[2]);
+}
+
+/* Each mip level is a smaller version of the one above it */
+static void mipmaps(void)
+{
+    static const struct
+    {
+        SDL_GPUTextureType type;
+        Uint32 size[3]; /* the last one is the depth, or the number of layers */
+        Uint32 num_levels;
+    } types[] = {
+        { SDL_GPU_TEXTURETYPE_2D, { 8, 8, 1 }, 4 },
+        { SDL_GPU_TEXTURETYPE_2D, { 8, 2, 1 }, 4 },
+        { SDL_GPU_TEXTURETYPE_2D_ARRAY, { 8, 8, 3 }, 4 },
+        { SDL_GPU_TEXTURETYPE_CUBE, { 4, 4, 6 }, 3 },
+        { SDL_GPU_TEXTURETYPE_CUBE_ARRAY, { 4, 4, 12 }, 2 },
+        { SDL_GPU_TEXTURETYPE_3D, { 8, 8, 8 }, 4 },
+        { SDL_GPU_TEXTURETYPE_3D, { 8, 4, 5 }, 3 },
+        { SDL_GPU_TEXTURETYPE_3D, { 8, 8, 1 }, 2 },
+        { SDL_GPU_TEXTURETYPE_3D, { 2, 2, 16 }, 2 }
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        const bool is_3d = (types[i].type == SDL_GPU_TEXTURETYPE_3D);
+        const Uint32 num_layers = is_3d ? 1 : types[i].size[2];
+        SDL_GPUTexture *texture = CreateTextureOfType(device, types[i].type, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, types[i].size[0], types[i].size[1], types[i].size[2], types[i].num_levels);
+        const FakeObject *image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+        SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+        Uint32 layer, level;
+
+        printf("texture %d\n", i);
+        num_blits = 0;
+        SDL_GenerateMipmapsForGPUTexture(command_buffer, texture);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+
+        CHECK_INT(num_blits, num_layers * (types[i].num_levels - 1));
+        for (layer = 0; layer < num_layers; ++layer) {
+            for (level = 1; level < types[i].num_levels; ++level) {
+                int found = 0;
+                for (j = 0; j < num_blits; ++j) {
+                    const VkImageBlit *region = &blits[j].region;
+                    if (region->dstSubresource.baseArrayLayer != layer || region->dstSubresource.mipLevel != level) {
+                        continue;
+                    }
+                    ++found;
+                    CHECK(blits[j].source == image && blits[j].destination == image);
+                    CHECK_INT(blits[j].filter, VK_FILTER_LINEAR);
+                    CHECK_INT(region->dstSubresource.layerCount, 1);
+                    CHECK_INT(region->srcSubresource.baseArrayLayer, layer);
+                    CHECK_INT(region->srcSubresource.layerCount, 1);
+                    CHECK_INT(region->srcSubresource.mipLevel, level - 1);
+                    CheckMipLevel(region->srcOffsets, types[i].size, is_3d ? 3 : 2, level - 1);
+                    CheckMipLevel(region->dstOffsets, types[i].size, is_3d ? 3 : 2, level);
+                }
+                CHECK_INT(found, 1);
+            }
+        }
+        SDL_ReleaseGPUTexture(device, texture);
+    }
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1058,6 +1165,7 @@ static const RegressionCase cases[] = {
     { "sampled_textures_in_compute_pass", sampled_textures_in_compute_pass },
     { "copy_texture_to_buffer", copy_texture_to_buffer },
     { "copy_buffer_to_texture", copy_buffer_to_texture },
+    { "mipmaps", mipmaps },
     { NULL, NULL }
 };
 
