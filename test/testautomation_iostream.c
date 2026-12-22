@@ -1133,6 +1133,105 @@ static int SDLCALL iostrm_testMemSeekLargeOffset(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A stream that delivers 'size' bytes, but reports another size */
+typedef struct
+{
+    Sint64 reported_size;
+    size_t size;
+    size_t pos;
+} TestSource;
+
+static Sint64 SDLCALL TestSourceSize(void *userdata)
+{
+    return ((TestSource *)userdata)->reported_size;
+}
+
+static size_t SDLCALL TestSourceRead(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    TestSource *source = (TestSource *)userdata;
+    Uint8 *dst = (Uint8 *)ptr;
+    size_t bytes = SDL_min(size, source->size - source->pos);
+    size_t i;
+
+    for (i = 0; i < bytes; i++) {
+        dst[i] = (Uint8)((source->pos + i) % 251);
+    }
+    source->pos += bytes;
+    if (bytes < size) {
+        *status = SDL_IO_STATUS_EOF;
+    }
+    return bytes;
+}
+
+/**
+ * Tests loading from streams that don't know their size.
+ *
+ * \sa SDL_LoadFile
+ * \sa SDL_LoadFile_IO
+ */
+static int SDLCALL iostrm_testLoadFileUnknownSize(void *arg)
+{
+    static const TestSource tests[] = {
+        { 3000, 3000, 0 },
+        { -1, 3000, 0 },
+        { -1, 0, 0 },
+        { 0, 3000, 0 },
+        { 0, 1024, 0 },
+        { 0, 1, 0 },
+        { 0, 0, 0 }
+    };
+    FILE *fp;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+        TestSource source = tests[i];
+        SDL_IOStreamInterface iface;
+        SDL_IOStream *stream;
+        size_t size = 12345;
+        Uint8 *data;
+
+        SDL_INIT_INTERFACE(&iface);
+        iface.size = TestSourceSize;
+        iface.read = TestSourceRead;
+        stream = SDL_OpenIO(&iface, &source);
+        SDLTest_AssertCheck(stream != NULL, "Verify that SDL_OpenIO() does not return NULL");
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDLTest_AssertPass("Loading %d bytes from a stream that reports a size of %d", (int)source.size, (int)source.reported_size);
+        data = (Uint8 *)SDL_LoadFile_IO(stream, &size, true);
+        SDLTest_AssertCheck(data != NULL, "Verify that SDL_LoadFile_IO() does not return NULL");
+        SDLTest_AssertCheck(size == source.size, "Verify number of loaded bytes, expected %d, got %d", (int)source.size, (int)size);
+        if (data && size == source.size) {
+            size_t n = 0;
+            while (n < size && data[n] == (Uint8)(n % 251)) {
+                ++n;
+            }
+            SDLTest_AssertCheck(n == size, "Verify loaded data, first difference at %d of %d", (int)n, (int)size);
+            SDLTest_AssertCheck(data[size] == 0, "Verify that the data is terminated with a zero byte");
+        }
+        SDL_free(data);
+    }
+
+    /* The files in /proc on Linux are generated when they are read and have a size of 0 */
+    fp = fopen("/proc/version", "rb");
+    if (fp) {
+        char expected[4096];
+        const size_t expected_size = fread(expected, 1, sizeof(expected), fp);
+        fclose(fp);
+        if (expected_size > 0 && expected_size < sizeof(expected)) {
+            size_t size = 0;
+            void *data = SDL_LoadFile("/proc/version", &size);
+            SDLTest_AssertCheck(size == expected_size, "Verify number of bytes loaded from /proc/version, expected %d, got %d", (int)expected_size, (int)size);
+            SDLTest_AssertCheck(data && size == expected_size && SDL_memcmp(data, expected, size) == 0, "Verify data loaded from /proc/version");
+            SDL_free(data);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1200,12 +1299,16 @@ static const SDLTest_TestCaseReference iostrmTestMemSeekLargeOffset = {
     iostrm_testMemSeekLargeOffset, "iostrm_testMemSeekLargeOffset", "Tests seeking far outside of a memory stream", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestLoadFileUnknownSize = {
+    iostrm_testLoadFileUnknownSize, "iostrm_testLoadFileUnknownSize", "Tests loading from streams that don't know their size", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
-    &iostrmTestMemSeekLargeOffset,
+    &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize,
     NULL
 };
 

@@ -1439,8 +1439,9 @@ void *SDL_LoadFile_IO(SDL_IOStream *src, size_t *datasize, bool closeio)
         goto done;
     }
 
+    // Files whose content is generated on demand, like those in /proc on Linux, report a size of 0
     size = SDL_GetIOSize(src);
-    if (size < 0) {
+    if (size <= 0) {
         size = FILE_CHUNK_SIZE;
         loading_chunks = true;
     }
