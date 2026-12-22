@@ -933,6 +933,9 @@ typedef struct
     int added;
     int removed;
     int remapped;
+    int down[SDL_GAMEPAD_BUTTON_COUNT];
+    int up[SDL_GAMEPAD_BUTTON_COUNT];
+    int buttons; /* All button events */
 } GamepadEvents;
 
 /* Update the joysticks and take all gamepad events from the queue, only those of this device are counted */
@@ -952,6 +955,17 @@ static void GetGamepadEvents(SDL_JoystickID device_id, GamepadEvents *events)
             break;
         case SDL_EVENT_GAMEPAD_REMAPPED:
             events->remapped += (event.gdevice.which == device_id);
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            if (event.gbutton.which == device_id && event.gbutton.button < SDL_GAMEPAD_BUTTON_COUNT) {
+                ++events->buttons;
+                if (event.gbutton.down) {
+                    ++events->down[event.gbutton.button];
+                } else {
+                    ++events->up[event.gbutton.button];
+                }
+            }
             break;
         default:
             break;
@@ -1130,6 +1144,95 @@ static int SDLCALL joystick_testIsGamepadWithUnusedID(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Move an axis to these positions one after another and check the events of a button */
+static void CheckButtonFromAxis(SDL_Gamepad *gamepad, SDL_GamepadButton button, int axis, const Sint16 *values, int num_values, int down, int up)
+{
+    SDL_Joystick *joystick = SDL_GetGamepadJoystick(gamepad);
+    int i, num_down = 0, num_up = 0;
+
+    for (i = 0; i < num_values; ++i) {
+        GamepadEvents events;
+
+        SDL_SetJoystickVirtualAxis(joystick, axis, values[i]);
+        GetGamepadEvents(SDL_GetGamepadID(gamepad), &events);
+        num_down += events.down[button];
+        num_up += events.up[button];
+    }
+    SDLTest_AssertCheck(num_down == down && num_up == up, "Moving axis %d in %d steps to %d: button \"%s\" has %d down and %d up events (expected %d and %d)",
+                        axis, num_values, values[num_values - 1], SDL_GetGamepadStringForButton(button), num_down, num_up, down, up);
+}
+
+/**
+ * Buttons that are bound to an axis only have events when they change.
+ */
+static int SDLCALL joystick_testButtonFromAxis(void *arg)
+{
+    static const Sint16 released[] = { -32768 };
+    static const Sint16 below_threshold[] = { -30000, -20000, -10000, -1000, -10000, -1000 };
+    static const Sint16 above_threshold[] = { 1000, 10000, 20000, 32767, 20000, 1000 };
+    static const Sint16 around_center[] = { 200, -200, 3000, -3000, 0, 500, -500 };
+    static const Sint16 swing_right[] = { 10000, 20000, 32767, 30000 };
+    static const Sint16 swing_left[] = { -20000, -32768, -30000 };
+    static const Sint16 center[] = { 0 };
+    SDL_JoystickID device_id = 0;
+    SDL_Joystick *joystick;
+    SDL_Gamepad *gamepad;
+    GamepadEvents events;
+
+    gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678, "*,Axis buttons,a:b0,dpleft:-a0,dpright:+a0,leftshoulder:a3,rightshoulder:a4~,", &device_id);
+    SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with buttons bound to axes");
+    if (gamepad) {
+        joystick = SDL_GetGamepadJoystick(gamepad);
+
+        /* The first events after opening the gamepad can have the initial state */
+        SDL_SetJoystickVirtualAxis(joystick, 0, 1000);
+        SDL_SetJoystickVirtualAxis(joystick, 3, -32768);
+        SDL_SetJoystickVirtualAxis(joystick, 4, 32767);
+        SDL_UpdateJoysticks();
+        SDL_SetJoystickVirtualAxis(joystick, 0, -1000);
+        GetGamepadEvents(device_id, &events);
+
+        /* The whole axis */
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 3, below_threshold, SDL_arraysize(below_threshold), 0, 0);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 3, above_threshold, SDL_arraysize(above_threshold), 1, 0);
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), "The button should be down");
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 3, below_threshold, SDL_arraysize(below_threshold), 0, 1);
+        SDLTest_AssertCheck(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), "The button should be up");
+
+        /* An inverted axis */
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 4, above_threshold, SDL_arraysize(above_threshold), 0, 0);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 4, below_threshold, SDL_arraysize(below_threshold), 1, 0);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 4, above_threshold, SDL_arraysize(above_threshold), 0, 1);
+
+        /* Each half of an axis has its own button */
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0, around_center, SDL_arraysize(around_center), 0, 0);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 0, around_center, SDL_arraysize(around_center), 0, 0);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 0, swing_right, SDL_arraysize(swing_right), 1, 0);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0, swing_right, SDL_arraysize(swing_right), 0, 0);
+        SDL_SetJoystickVirtualAxis(joystick, 0, -32768);
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.up[SDL_GAMEPAD_BUTTON_DPAD_RIGHT] == 1 && events.down[SDL_GAMEPAD_BUTTON_DPAD_LEFT] == 1 && events.buttons == 2,
+                            "Moving the axis from right to left: %d up events for \"dpright\", %d down events for \"dpleft\", %d in total (expected 1, 1 and 2)",
+                            events.up[SDL_GAMEPAD_BUTTON_DPAD_RIGHT], events.down[SDL_GAMEPAD_BUTTON_DPAD_LEFT], events.buttons);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0, swing_left, SDL_arraysize(swing_left), 0, 0);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0, center, SDL_arraysize(center), 0, 1);
+        SDL_CloseGamepad(gamepad);
+
+        /* The release of a button that was already held when the gamepad was opened */
+        joystick = SDL_OpenJoystick(device_id);
+        SDL_SetJoystickVirtualAxis(joystick, 3, 32767);
+        SDL_UpdateJoysticks();
+        gamepad = SDL_OpenGamepad(device_id);
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), "The button should be down after opening the gamepad");
+        GetGamepadEvents(device_id, &events);
+        CheckButtonFromAxis(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 3, released, SDL_arraysize(released), 0, 1);
+        SDL_CloseJoystick(joystick);
+    }
+    CloseVirtualGamepad(gamepad, device_id);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1179,6 +1282,9 @@ static const SDLTest_TestCaseReference joystickTestAddDefaultMapping = {
 static const SDLTest_TestCaseReference joystickTestIsGamepadWithUnusedID = {
     joystick_testIsGamepadWithUnusedID, "joystick_testIsGamepadWithUnusedID", "Test SDL_IsGamepad() with IDs that aren't used yet", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestButtonFromAxis = {
+    joystick_testButtonFromAxis, "joystick_testButtonFromAxis", "Test the events of gamepad buttons that are bound to an axis", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1197,6 +1303,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestReloadMappingsEvents,
     &joystickTestAddDefaultMapping,
     &joystickTestIsGamepadWithUnusedID,
+    &joystickTestButtonFromAxis,
     NULL
 };
 

@@ -143,6 +143,7 @@ struct SDL_Gamepad
     int num_bindings _guarded;
     SDL_GamepadBinding *bindings _guarded;
     SDL_GamepadBinding **last_match_axis _guarded;
+    Sint8 last_button_event[SDL_GAMEPAD_BUTTON_COUNT] _guarded; // 1 if the button went down, -1 if it went up, 0 if there was no event yet
     Uint8 *last_hat_mask _guarded;
     Uint64 guide_button_down _guarded;
 
@@ -2276,6 +2277,7 @@ static void SDL_PrivateLoadButtonMapping(SDL_Gamepad *gamepad, GamepadMapping_t 
     if (gamepad->joystick->naxes != 0 && gamepad->last_match_axis) {
         SDL_memset(gamepad->last_match_axis, 0, gamepad->joystick->naxes * sizeof(*gamepad->last_match_axis));
     }
+    SDL_zeroa(gamepad->last_button_event);
 
     SDL_UpdateGamepadType(gamepad);
     SDL_UpdateGamepadFaceStyle(gamepad);
@@ -4705,6 +4707,13 @@ static void SDL_SendGamepadButton(Uint64 timestamp, SDL_Gamepad *gamepad, SDL_Ga
             gamepad->joystick->delayed_guide_button = false;
         }
     }
+
+    // Make sure we're not sending duplicate events, an axis can press the button again with every movement
+    const Sint8 button_event = down ? 1 : -1;
+    if (button_event == gamepad->last_button_event[button]) {
+        return;
+    }
+    gamepad->last_button_event[button] = button_event;
 
     // translate the event, if desired
     SDL_EventType event_type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
