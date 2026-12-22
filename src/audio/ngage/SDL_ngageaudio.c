@@ -30,7 +30,7 @@ static SDL_AudioDevice *devptr = NULL;
 
 SDL_AudioDevice *NGAGE_GetAudioDeviceAddr()
 {
-    return devptr;
+    return (SDL_AudioDevice *)SDL_GetAtomicPointer((void **)&devptr);
 }
 
 static bool NGAGEAUDIO_OpenDevice(SDL_AudioDevice *device)
@@ -58,7 +58,7 @@ static bool NGAGEAUDIO_OpenDevice(SDL_AudioDevice *device)
 
     phdata->fill_index = 0;
 
-    devptr = device;
+    SDL_SetAtomicPointer((void **)&devptr, device);
 
     return true;
 }
@@ -89,6 +89,10 @@ static void NGAGEAUDIO_CloseDevice(SDL_AudioDevice *device)
 {
     if (device->hidden) {
         SDL_PrivateAudioData *phdata = (SDL_PrivateAudioData *)device->hidden;
+
+        // The audio threads keep running, but they have to be done with this device.
+        SDL_SetAtomicPointer((void **)&devptr, NULL);
+        NGAGE_WaitForAudioDeviceUsers();
 
         SDL_free(phdata->buffer[0]);
         SDL_free(phdata->buffer[1]);

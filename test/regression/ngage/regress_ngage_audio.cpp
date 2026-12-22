@@ -12,7 +12,15 @@
 
 /* The N-Gage audio driver. It takes the place of the dummy driver. */
 
+extern "C" {
+#include "SDL_internal.h"
+#include "../../../src/audio/SDL_sysaudio.h"
+}
+
+static bool IterateHook(SDL_AudioDevice *device);
+#define SDL_PlaybackAudioThreadIterate IterateHook
 #include "../../../src/audio/ngage/SDL_ngageaudio.cpp"
+#undef SDL_PlaybackAudioThreadIterate
 
 #include "../regression.h"
 
@@ -95,14 +103,49 @@ static void *SDLCALL checked_realloc(void *memory, size_t size)
     return result;
 }
 
+static bool is_freed(const void *memory)
+{
+    return SDL_GetAtomicInt(&((BlockHeader *)memory - 1)->info.freed) != 0;
+}
+
 /* The phone. The audio threads run for as long as the app does, see E32Main() and ShutdownApp(). */
 
+static SDL_AtomicInt hold_mixer;    /* The threads wait for a while before they go on */
+static SDL_AtomicInt hold_player;
+static SDL_AtomicInt held;
+static SDL_AtomicInt uses_after_free;
 static SDL_AtomicInt buffers_played;
 static SDL_AtomicInt last_length;
 static SDL_AtomicInt last_sample;
 
+/* Returns false if the memory is or gets freed */
+static bool can_use(const void *memory, SDL_AtomicInt *hold)
+{
+    int i;
+
+    if (SDL_GetAtomicInt(hold)) {
+        SDL_SetAtomicInt(&held, 1);
+        for (i = 0; i < 200 && !is_freed(memory); ++i) {
+            User::After(1000);
+        }
+    }
+    if (is_freed(memory)) {
+        SDL_AddAtomicInt(&uses_after_free, 1);
+        return false;
+    }
+    return true;
+}
+
+static bool IterateHook(SDL_AudioDevice *device)
+{
+    return can_use(device, &hold_mixer) && SDL_PlaybackAudioThreadIterate(device);
+}
+
 void FakePlayAudio(const TUint8 *data, TInt length)
 {
+    if (!can_use(data, &hold_player)) {
+        return;
+    }
     SDL_SetAtomicInt(&last_length, length);
     SDL_SetAtomicInt(&last_sample, (Sint16)SDL_Swap16LE(*(const Uint16 *)(data + (length / 4) * 2)));
     SDL_AddAtomicInt(&buffers_played, 1);
@@ -221,9 +264,66 @@ static void out_of_memory(void)
     CHECK_INT(SDL_GetAtomicInt(&double_frees), 0);
 }
 
+static void wait_until_held(SDL_AtomicInt *hold)
+{
+    const Uint64 timeout = SDL_GetTicks() + 5000;
+
+    SDL_SetAtomicInt(&held, 0);
+    SDL_SetAtomicInt(hold, 1);
+    while (!SDL_GetAtomicInt(&held)) {
+        REQUIRE(SDL_GetTicks() < timeout);
+        SDL_Delay(1);
+    }
+}
+
+/* The audio threads don't end when the app closes the device */
+static void restart_subsystem(void)
+{
+    static const SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, 8000 };
+    static const struct
+    {
+        const char *name;
+        SDL_AtomicInt *hold;
+    } tests[] = {
+        { "audio threads that wait", NULL },
+        { "audio thread that is about to mix", &hold_mixer },
+        { "audio thread that writes a buffer", &hold_player },
+        { "audio threads that wait", NULL },
+    };
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(checked_malloc, checked_calloc, checked_realloc, checked_free));
+    start_app();
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        printf("%s\n", tests[i].name);
+        REQUIRE(SDL_Init(SDL_INIT_AUDIO));
+        SDL_SetAtomicInt(&last_sample, 0);
+        open_stream(&spec);
+        REQUIRE(wait_for_buffers(3));
+        CHECK_INT(SDL_GetAtomicInt(&last_sample), 0x4000);
+        if (tests[i].hold) {
+            wait_until_held(tests[i].hold);
+        }
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        SDL_SetAtomicInt(&hold_mixer, 0);
+        SDL_SetAtomicInt(&hold_player, 0);
+        SDL_Delay(50);
+        CHECK_INT(SDL_SetAtomicInt(&uses_after_free, 0), 0);
+    }
+
+    printf("audio thread that is killed while it uses the device\n");
+    REQUIRE(SDL_Init(SDL_INIT_AUDIO));
+    open_stream(&spec);
+    REQUIRE(wait_for_buffers(3));
+    wait_until_held(&hold_mixer);
+    quit_app();
+    CHECK_INT(SDL_GetAtomicInt(&uses_after_free), 0);
+}
+
 static const RegressionCase cases[] = {
     { "buffer_size", buffer_size },
     { "out_of_memory", out_of_memory },
+    { "restart_subsystem", restart_subsystem },
     { NULL, NULL }
 };
 

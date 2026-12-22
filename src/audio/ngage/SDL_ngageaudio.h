@@ -54,6 +54,7 @@ extern "C" {
 #include "../SDL_sysaudio.h"
 
 SDL_AudioDevice *NGAGE_GetAudioDeviceAddr();
+void NGAGE_WaitForAudioDeviceUsers(void);
 
 #ifdef __cplusplus
 }
