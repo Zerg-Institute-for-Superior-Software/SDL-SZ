@@ -3876,6 +3876,55 @@ static int SDLCALL surface_testBlitBitmapRows(void *arg)
 }
 
 /**
+ * Tests blitting a surface with a palette to formats with 10 bits per channel
+ */
+static int SDLCALL surface_testBlitIndex8To10Bit(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_XBGR2101010, SDL_PIXELFORMAT_ARGB2101010, SDL_PIXELFORMAT_ABGR2101010
+    };
+    const SDL_Color colors[4] = {
+        { 0x00, 0x00, 0x00, 0xff }, { 0xff, 0x00, 0x80, 0xff }, { 0x12, 0x34, 0x56, 0x00 }, { 0xff, 0xff, 0xff, 0xff }
+    };
+    SDL_Surface *src, *dst;
+    SDL_Palette *palette;
+    Uint8 r, g, b, a;
+    int i, x;
+
+    src = SDL_CreateSurface(SDL_arraysize(colors), 1, SDL_PIXELFORMAT_INDEX8);
+    palette = SDL_CreateSurfacePalette(src);
+    SDLTest_AssertCheck(src != NULL && palette != NULL, "Create a surface with a palette");
+    if (!src || !palette) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+    for (x = 0; x < src->w; ++x) {
+        ((Uint8 *)src->pixels)[x] = (Uint8)x;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        dst = SDL_CreateSurface(src->w, 1, formats[i]);
+        SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(formats[i]));
+        if (!dst) {
+            continue;
+        }
+        CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, SDL_COLORSPACE_SRGB));
+        CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+        for (x = 0; x < dst->w; ++x) {
+            const Uint8 expected_alpha = SDL_ISPIXELFORMAT_ALPHA(formats[i]) ? colors[x].a : 0xff;
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, 0, &r, &g, &b, &a));
+            SDLTest_AssertCheck(r == colors[x].r && g == colors[x].g && b == colors[x].b && a == expected_alpha,
+                                "Pixel %d, expected: 0x%.2x,0x%.2x,0x%.2x,0x%.2x, got: 0x%.2x,0x%.2x,0x%.2x,0x%.2x",
+                                x, colors[x].r, colors[x].g, colors[x].b, expected_alpha, r, g, b, a);
+        }
+        SDL_DestroySurface(dst);
+    }
+    SDL_DestroySurface(src);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting invalid surfaces.
  */
 static int SDLCALL surface_testBlitInvalid(void *arg)
@@ -5348,6 +5397,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitBitmapRows = {
     surface_testBlitBitmapRows, "surface_testBlitBitmapRows", "Tests blitting parts of bitmap surfaces with several rows.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitIndex8To10Bit = {
+    surface_testBlitIndex8To10Bit, "surface_testBlitIndex8To10Bit", "Tests blitting surfaces with a palette to 10-bit formats.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitInvalid = {
     surface_testBlitInvalid, "surface_testBlitInvalid", "Tests blitting routines with invalid surfaces.", TEST_ENABLED
 };
@@ -5466,6 +5519,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendMul,
     &surfaceTestBlitBitmap,
     &surfaceTestBlitBitmapRows,
+    &surfaceTestBlitIndex8To10Bit,
     &surfaceTestBlitInvalid,
     &surfaceTestBlitsWithBadCoordinates,
     &surfaceTestOverflow,
