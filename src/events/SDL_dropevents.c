@@ -46,11 +46,13 @@ static bool SDL_SendDrop(SDL_Window *window, const SDL_EventType evtype, const c
         SDL_Event event;
 
         if (need_begin) {
-            SDL_zero(event);
-            event.type = SDL_EVENT_DROP_BEGIN;
-            event.common.timestamp = 0;
-            event.drop.windowID = window ? window->id : 0;
-            SDL_PushEvent(&event);
+            if (SDL_EventEnabled(SDL_EVENT_DROP_BEGIN)) {
+                SDL_zero(event);
+                event.type = SDL_EVENT_DROP_BEGIN;
+                event.common.timestamp = 0;
+                event.drop.windowID = window ? window->id : 0;
+                SDL_PushEvent(&event);
+            }
             if (window) {
                 window->is_dropping = true;
             } else {

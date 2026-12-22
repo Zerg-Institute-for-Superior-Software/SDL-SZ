@@ -9,4 +9,5 @@ add_sdl_regression_test(event_loop
         window_destroyed_in_wait_during_wakeup
         push_event_while_video_quits
         drop_with_unwanted_events
+        drop_begin_disabled
 )

@@ -458,6 +458,38 @@ static void drop_with_unwanted_events(void)
     SDL_Quit();
 }
 
+static bool SDLCALL CountDropBegin(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_DROP_BEGIN) {
+        ++*(int *)userdata;
+    }
+    return true;
+}
+
+static void drop_begin_disabled(void)
+{
+    int filtered = 0;
+
+    InitWaitingVideo(NULL);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_SetEventFilter(CountDropBegin, &filtered);
+
+    SDL_SetEventEnabled(SDL_EVENT_DROP_BEGIN, false);
+    DropFile(NULL);
+    CHECK_INT(filtered, 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, NULL), 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_FILE, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_COMPLETE, NULL), 1);
+
+    SDL_SetEventEnabled(SDL_EVENT_DROP_BEGIN, true);
+    DropFile(NULL);
+    CHECK_INT(filtered, 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_FILE, NULL), 1);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
@@ -467,6 +499,7 @@ static const RegressionCase cases[] = {
     { "window_destroyed_in_wait_during_wakeup", window_destroyed_in_wait_during_wakeup },
     { "push_event_while_video_quits", push_event_while_video_quits },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
+    { "drop_begin_disabled", drop_begin_disabled },
     { NULL, NULL }
 };
 
