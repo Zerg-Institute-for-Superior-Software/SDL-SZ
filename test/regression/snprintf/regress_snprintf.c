@@ -314,6 +314,20 @@ static void float_round_to_integer(void)
     CHECK_FORMAT("100.0", "%.1f", 99.96875);
 }
 
+static void short_and_char_integers(void)
+{
+    CHECK_FORMAT("fe", "%hhx", (signed char)-2);
+    CHECK_FORMAT("44", "%hhu", 300);
+    CHECK_FORMAT("-128", "%hhd", 128);
+    CHECK_FORMAT("8000", "%hx", (short)-32768);
+    CHECK_FORMAT("7", "%hu", 65543);
+    CHECK_FORMAT("-1", "%hi", 65535);
+
+    CHECK_FORMAT("200 -100 0xffff", "%hhu %hhd 0x%.4hx", (unsigned char)200, (signed char)-100, (unsigned short)0xffff);
+    CHECK_FORMAT("70000 fffffffe", "%d %x", 70000, -2);
+    CHECK_FORMAT("narrow", "%hs", "narrow");
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -326,6 +340,7 @@ static const RegressionCase cases[] = {
     { "negative_star", negative_star },
     { "float_zero_padding_sign", float_zero_padding_sign },
     { "float_round_to_integer", float_round_to_integer },
+    { "short_and_char_integers", short_and_char_integers },
     { NULL, NULL }
 };
 

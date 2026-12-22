@@ -2307,6 +2307,8 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
             SDL_FormatInfo info;
             enum
             {
+                DO_CHAR,
+                DO_SHORT,
                 DO_INT,
                 DO_LONG,
                 DO_LONGLONG,
@@ -2387,7 +2389,10 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     break;
                 }
                 case 'h':
-                    // short is promoted to int when passed through (...)
+                    // char and short are promoted to int when passed through (...)
+                    if (inttype > DO_CHAR && inttype <= DO_INT) {
+                        --inttype;
+                    }
                     break;
                 case 'l':
                     if (inttype < DO_LONGLONG) {
@@ -2409,6 +2414,14 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         info.pad_zeroes = false;
                     }
                     switch (inttype) {
+                    case DO_CHAR:
+                        length += SDL_PrintLong(TEXT_AND_LEN_ARGS, &info,
+                                                (signed char)va_arg(ap, int));
+                        break;
+                    case DO_SHORT:
+                        length += SDL_PrintLong(TEXT_AND_LEN_ARGS, &info,
+                                                (short)va_arg(ap, int));
+                        break;
                     case DO_INT:
                         length += SDL_PrintLong(TEXT_AND_LEN_ARGS, &info,
                                                 (long)va_arg(ap, int));
@@ -2455,6 +2468,14 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         info.pad_zeroes = false;
                     }
                     switch (inttype) {
+                    case DO_CHAR:
+                        length += SDL_PrintUnsignedLong(TEXT_AND_LEN_ARGS, &info,
+                                                        (unsigned char)va_arg(ap, unsigned int));
+                        break;
+                    case DO_SHORT:
+                        length += SDL_PrintUnsignedLong(TEXT_AND_LEN_ARGS, &info,
+                                                        (unsigned short)va_arg(ap, unsigned int));
+                        break;
                     case DO_INT:
                         length += SDL_PrintUnsignedLong(TEXT_AND_LEN_ARGS, &info,
                                                         va_arg(ap, unsigned int));
