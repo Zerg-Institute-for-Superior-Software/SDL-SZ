@@ -9,4 +9,5 @@ add_sdl_regression_test(gpu_frontend
         blit_from_layers_and_slices
         shader_without_createinfo
         sampled_integer_formats
+        render_to_layers_and_slices
 )

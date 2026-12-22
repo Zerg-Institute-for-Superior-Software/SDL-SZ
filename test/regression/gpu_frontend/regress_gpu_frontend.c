@@ -569,11 +569,75 @@ static void sampled_integer_formats(void)
     SDL_Quit();
 }
 
+/* Starts a render pass with a layer or slice of a texture, returns false if debug mode reports an error */
+static bool CanRenderTo(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture, Uint32 mip_level, Uint32 layer_or_depth_plane)
+{
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *render_pass;
+
+    SDL_zero(target);
+    target.texture = texture;
+    target.mip_level = mip_level;
+    target.layer_or_depth_plane = layer_or_depth_plane;
+    render_pass = SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL);
+    if (!render_pass) {
+        return false;
+    }
+    SDL_EndGPURenderPass(render_pass);
+    return true;
+}
+
+/* Color targets that don't exist are reported in debug mode */
+static void render_to_layers_and_slices(void)
+{
+    static const struct
+    {
+        SDL_GPUTextureType type;
+        Uint32 layer_count_or_depth;
+        Uint32 num_layers[4]; /* in each mip level */
+    } textures[] = {
+        { SDL_GPU_TEXTURETYPE_2D, 1, { 1, 1, 1, 1 } },
+        { SDL_GPU_TEXTURETYPE_2D_ARRAY, 8, { 8, 8, 8, 8 } },
+        { SDL_GPU_TEXTURETYPE_CUBE, 6, { 6, 6, 6, 6 } },
+        { SDL_GPU_TEXTURETYPE_CUBE_ARRAY, 12, { 12, 12, 12, 12 } },
+        { SDL_GPU_TEXTURETYPE_3D, 8, { 8, 4, 2, 1 } },
+        { SDL_GPU_TEXTURETYPE_3D, 7, { 7, 3, 1, 1 } }
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    int i;
+
+    REQUIRE(command_buffer != NULL);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        const Uint32 num_levels = SDL_arraysize(textures[i].num_layers);
+        SDL_GPUTexture *texture = CreateTexture(device, textures[i].type, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, textures[i].layer_count_or_depth, num_levels);
+        Uint32 level, layer;
+
+        for (level = 0; level < num_levels; ++level) {
+            for (layer = 0; layer < textures[i].layer_count_or_depth + 2; ++layer) {
+                const bool exists = (layer < textures[i].num_layers[level]);
+                if (CanRenderTo(command_buffer, texture, level, layer) != exists) {
+                    printf("wrong result for texture %d, level %u, layer %u\n", i, (unsigned int)level, (unsigned int)layer);
+                    CHECK(!"only the layers that exist can be used");
+                }
+            }
+        }
+        CHECK(!CanRenderTo(command_buffer, texture, num_levels, 0));
+        SDL_ReleaseGPUTexture(device, texture);
+    }
+
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_from_layers_and_slices", blit_from_layers_and_slices },
     { "shader_without_createinfo", shader_without_createinfo },
     { "sampled_integer_formats", sampled_integer_formats },
+    { "render_to_layers_and_slices", render_to_layers_and_slices },
     { NULL, NULL }
 };
 

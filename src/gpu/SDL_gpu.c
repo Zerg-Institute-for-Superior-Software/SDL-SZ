@@ -2062,13 +2062,18 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
                 }
             }
 
-            if (render_pass_info->color_target_infos[i].layer_or_depth_plane >= textureHeader->info.layer_count_or_depth) {
-                SDL_assert_release(!"Color target layer index must be less than the texture's layer count!");
+            if (render_pass_info->color_target_infos[i].mip_level >= textureHeader->info.num_levels) {
+                SDL_assert_release(!"Color target mip level must be less than the texture's level count!");
                 return NULL;
             }
 
-            if (render_pass_info->color_target_infos[i].mip_level >= textureHeader->info.num_levels) {
-                SDL_assert_release(!"Color target mip level must be less than the texture's level count!");
+            if (textureHeader->info.type == SDL_GPU_TEXTURETYPE_3D) {
+                if (render_pass_info->color_target_infos[i].layer_or_depth_plane >= SDL_max(1u, textureHeader->info.layer_count_or_depth >> render_pass_info->color_target_infos[i].mip_level)) {
+                    SDL_assert_release(!"Color target depth plane must be less than the depth of the texture's mip level!");
+                    return NULL;
+                }
+            } else if (render_pass_info->color_target_infos[i].layer_or_depth_plane >= textureHeader->info.layer_count_or_depth) {
+                SDL_assert_release(!"Color target layer index must be less than the texture's layer count!");
                 return NULL;
             }
         }
