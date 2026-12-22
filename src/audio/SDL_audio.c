@@ -2336,6 +2336,48 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID devid, SDL_AudioStream *stream)
     return SDL_BindAudioStreams(devid, &stream, 1);
 }
 
+// Find the logical device that this stream is bound to, but only if that is on `device`. You should hold the device's lock, and then such a binding can't change.
+// This doesn't lock the stream, because another device's audio thread might be in a callback for it, and that callback might wait for `device`.
+static SDL_LogicalAudioDevice *FindAudioStreamBinding(SDL_AudioDevice *device, SDL_AudioStream *stream)
+{
+    const void *bound_device = SDL_GetAtomicPointer((void **) &stream->bound_device);
+    SDL_LogicalAudioDevice *logdev = device->logical_devices;
+    while (logdev && (logdev != bound_device)) {
+        logdev = logdev->next;
+    }
+    return logdev;
+}
+
+// If the stream is bound, this locks _the physical device_ that it is bound to, before returning.
+static SDL_AudioDevice *ObtainBoundAudioDevice(SDL_AudioStream *stream)  // !!! FIXME: SDL_ACQUIRE
+{
+    /* to prevent deadlock when holding both locks, we _must_ lock the device first, and the stream second, as that is the order the audio thread will do it.
+       But this means we have an unlikely, pathological case where a stream could change its binding between when we lookup its bound device and when we lock everything,
+       or its logical device could be closed or move to a new default device, so we double-check here. */
+    while (true) {
+        SDL_AudioDevice *device = NULL;
+
+        SDL_LockMutex(stream->lock);
+        if (stream->bound_device) {  // this pointer is only good while we hold the stream lock.
+            SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+            device = stream->bound_device->physical_device;
+            RefPhysicalAudioDevice(device);
+            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+        }
+        SDL_UnlockMutex(stream->lock);
+
+        if (!device) {
+            return NULL;
+        }
+
+        SDL_LockMutex(device->lock);
+        if (FindAudioStreamBinding(device, stream)) {
+            return device;  // the binding didn't change in the small window where it could, so we're good.
+        }
+        ReleaseAudioDevice(device);  // it changed bindings! Try again.
+    }
+}
+
 // !!! FIXME: this and BindAudioStreams are mutex nightmares.  :/
 void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
 {
@@ -2343,75 +2385,38 @@ void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
         return; // nothing to do
     }
 
-    /* to prevent deadlock when holding both locks, we _must_ lock the device first, and the stream second, as that is the order the audio thread will do it.
-       But this means we have an unlikely, pathological case where a stream could change its binding between when we lookup its bound device and when we lock everything,
-       or its logical device could be closed or move to a new default device, so we double-check here. */
+    // Go through this one physical device at a time, so we never wait for a device while we have another one locked. Other threads might want them in a different order.
     for (int i = 0; i < num_streams; i++) {
-        SDL_AudioStream *stream = streams[i];
-        if (!stream) {
-            continue;  // nothing to do, it's a NULL stream.
+        SDL_AudioDevice *device = streams[i] ? ObtainBoundAudioDevice(streams[i]) : NULL;
+        if (!device) {
+            continue;  // nothing to do, it's a NULL stream or it isn't bound (anymore).
         }
 
-        while (true) {
-            SDL_AudioDevice *device = NULL;
-
-            SDL_LockMutex(stream->lock);   // lock to check this and then release it, in case the device isn't locked yet.
-            if (stream->bound_device) {  // this pointer is only good while we hold the stream lock.
-                SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
-                device = stream->bound_device->physical_device;
-                RefPhysicalAudioDevice(device);
-                SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-            }
-            SDL_UnlockMutex(stream->lock);
-
-            // lock in correct order.
-            if (device) {
-                SDL_LockMutex(device->lock);  // this requires recursive mutexes, since we're likely locking the same device multiple times.
-            }
-            SDL_LockMutex(stream->lock);
-
-            if (device == (stream->bound_device ? stream->bound_device->physical_device : NULL)) {
-                break;  // the binding didn't change in the small window where it could, so we're good.
-            }
-
-            SDL_UnlockMutex(stream->lock);  // it changed bindings! Try again.
-            ReleaseAudioDevice(device);
-        }
-    }
-
-    // everything is locked, start unbinding streams.
-    for (int i = 0; i < num_streams; i++) {
-        SDL_AudioStream *stream = streams[i];
-        // don't allow unbinding from "simplified" devices (opened with SDL_OpenAudioDeviceStream). Just ignore them.
-        if (stream && stream->bound_device && !stream->bound_device->simplified) {
-            if (stream->bound_device->bound_streams == stream) {
-                SDL_assert(!stream->prev_binding);
-                stream->bound_device->bound_streams = stream->next_binding;
-            }
-            if (stream->prev_binding) {
-                stream->prev_binding->next_binding = stream->next_binding;
-            }
-            if (stream->next_binding) {
-                stream->next_binding->prev_binding = stream->prev_binding;
-            }
-            stream->prev_binding = stream->next_binding = NULL;
-        }
-    }
-
-    // Finalize and unlock everything.
-    for (int i = 0; i < num_streams; i++) {
-        SDL_AudioStream *stream = streams[i];
-        if (stream) {
-            SDL_LogicalAudioDevice *logdev = stream->bound_device;
+        // the audio thread can't run while we have the device locked, so everything on this device stops at the same time.
+        for (int j = i; j < num_streams; j++) {
+            SDL_AudioStream *stream = streams[j];
+            SDL_LogicalAudioDevice *logdev = stream ? FindAudioStreamBinding(device, stream) : NULL;
+            // don't allow unbinding from "simplified" devices (opened with SDL_OpenAudioDeviceStream). Just ignore them.
             if (logdev && !logdev->simplified) {
+                SDL_LockMutex(stream->lock);
+                if (logdev->bound_streams == stream) {
+                    SDL_assert(!stream->prev_binding);
+                    logdev->bound_streams = stream->next_binding;
+                }
+                if (stream->prev_binding) {
+                    stream->prev_binding->next_binding = stream->next_binding;
+                }
+                if (stream->next_binding) {
+                    stream->next_binding->prev_binding = stream->prev_binding;
+                }
+                stream->prev_binding = stream->next_binding = NULL;
                 stream->bound_device = NULL;
-            }
-            SDL_UnlockMutex(stream->lock);
-            if (logdev) {
-                UpdateAudioStreamFormatsPhysical(logdev->physical_device);
-                ReleaseAudioDevice(logdev->physical_device);
+                SDL_UnlockMutex(stream->lock);
             }
         }
+
+        UpdateAudioStreamFormatsPhysical(device);
+        ReleaseAudioDevice(device);
     }
 }
 

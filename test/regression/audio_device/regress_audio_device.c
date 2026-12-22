@@ -160,12 +160,12 @@ static void FinishHelper(Helper *helper)
     SDL_DestroySemaphore(helper->done);
 }
 
-/* Lets a thread run until it waits for the lock of the device, which the main thread must have. */
-static void StartHelperAndWait(Helper *helper, void (*run)(void), SDL_AudioDevice *device)
+/* Lets a thread run until it waits for the mutex, which the main thread must have locked. */
+static void StartHelperAndWait(Helper *helper, void (*run)(void), SDL_Mutex *mutex)
 {
     watched_mutex_wanted = SDL_CreateSemaphore(0);
     REQUIRE(watched_mutex_wanted != NULL);
-    watched_mutex = device->lock;
+    watched_mutex = mutex;
     StartHelper(helper, run);
     REQUIRE(SDL_WaitSemaphoreTimeout(watched_mutex_wanted, TIMEOUT_MS));
 }
@@ -285,7 +285,7 @@ static void unbind_during_close(void)
         REQUIRE(playback_id && SDL_BindAudioStream(playback_id, effect));
 
         SDL_LockMutex(speakers->lock);
-        StartHelperAndWait(&helper, actions[i], speakers);
+        StartHelperAndWait(&helper, actions[i], speakers->lock);
         SDL_CloseAudioDevice(playback_id);
         SDL_UnlockMutex(speakers->lock);
         FinishWaitingHelper(&helper);
@@ -303,7 +303,7 @@ static void unbind_during_close(void)
     effect = CreateStream();
     REQUIRE(playback_id && SDL_BindAudioStream(playback_id, effect));
     SDL_LockMutex(speakers->lock);
-    StartHelperAndWait(&helper, UnbindEffect, speakers);
+    StartHelperAndWait(&helper, UnbindEffect, speakers->lock);
     SDL_CloseAudioDevice(playback_id);
     playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
     REQUIRE(playback_id && SDL_BindAudioStream(playback_id, effect));
@@ -335,7 +335,7 @@ static void unbind_during_default_change(void)
         REQUIRE(playback_id && SDL_BindAudioStream(playback_id, music) && SDL_BindAudioStream(playback_id, effect));
 
         SDL_LockMutex(speakers->lock);
-        StartHelperAndWait(&helper, actions[i], speakers);
+        StartHelperAndWait(&helper, actions[i], speakers->lock);
         SDL_DefaultAudioDeviceChanged(headphones);
         SDL_UnlockMutex(speakers->lock);
         FinishWaitingHelper(&helper);
@@ -355,10 +355,127 @@ static void unbind_during_default_change(void)
     }
 }
 
+/* The streams that another thread unbinds in one call */
+static SDL_AudioStream *streams_to_unbind[2];
+
+static void UnbindStreams(void)
+{
+    SDL_UnbindAudioStreams(streams_to_unbind, SDL_arraysize(streams_to_unbind));
+}
+
+static SDL_AudioDeviceID recording_id;
+static SDL_AudioStream *playback_streams[2];
+static SDL_AudioStream *recording_streams[2];
+static bool helper_waits_for_stream;
+static Helper unbind_helper;
+
+/* Runs in the callback of recording_streams[1]. The audio thread has locked the recording device and the stream now. */
+static void SDLCALL UnbindInCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    SDL_AudioStream *streams[2];
+
+    SDL_SetAudioStreamPutCallback(stream, NULL, NULL);
+
+    streams_to_unbind[0] = playback_streams[0];
+    streams_to_unbind[1] = helper_waits_for_stream ? stream : recording_streams[0];
+    StartHelperAndWait(&unbind_helper, UnbindStreams, helper_waits_for_stream ? stream->lock : microphone->lock);
+
+    /* the other thread can't have the playback device while it waits for something else, or this would never end */
+    REQUIRE(IsDeviceFree(speakers));
+    streams[0] = stream;
+    streams[1] = playback_streams[1];
+    SDL_UnbindAudioStreams(streams, SDL_arraysize(streams));
+}
+
+/* Two threads unbind streams from the same two devices, in a different order. */
+static void unbind_two_devices(void)
+{
+    int i, j;
+
+    StartAudio();
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    recording_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, NULL);
+    REQUIRE(playback_id && recording_id);
+
+    for (i = 0; i < 2; ++i) {
+        helper_waits_for_stream = (i == 1);
+        for (j = 0; j < 2; ++j) {
+            playback_streams[j] = CreateStream();
+            recording_streams[j] = CreateStream();
+            REQUIRE(SDL_BindAudioStream(playback_id, playback_streams[j]));
+            REQUIRE(SDL_BindAudioStream(recording_id, recording_streams[j]));
+        }
+        REQUIRE(SDL_SetAudioStreamPutCallback(recording_streams[1], UnbindInCallback, NULL));
+
+        SDL_RecordingAudioThreadIterate(microphone);
+        FinishWaitingHelper(&unbind_helper);
+
+        CHECK_INT(SDL_GetAudioStreamDevice(playback_streams[0]), 0);
+        CHECK_INT(SDL_GetAudioStreamDevice(playback_streams[1]), 0);
+        CHECK_INT(SDL_GetAudioStreamDevice(recording_streams[0]), helper_waits_for_stream ? recording_id : 0);
+        CHECK_INT(SDL_GetAudioStreamDevice(recording_streams[1]), 0);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(microphone));
+        for (j = 0; j < 2; ++j) {
+            SDL_DestroyAudioStream(playback_streams[j]);
+            SDL_DestroyAudioStream(recording_streams[j]);
+        }
+    }
+
+    SDL_CloseAudioDevice(playback_id);
+    SDL_CloseAudioDevice(recording_id);
+    SDL_Quit();
+}
+
+/* Unbinding a stream that isn't bound does nothing, also if it was bound at the start of the same call. */
+static void unbind_stream_twice(void)
+{
+    SDL_AudioStream *streams[6];
+    SDL_AudioStream *music;
+    SDL_AudioDeviceID second_id;
+    int refcount;
+
+    StartAudio();
+    refcount = SDL_GetAtomicInt(&speakers->refcount);
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    second_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    REQUIRE(playback_id && second_id);
+    effect = CreateStream();
+    music = CreateStream();
+    streams[0] = effect;
+    streams[1] = NULL;
+    streams[2] = CreateStream();  /* never bound */
+    streams[3] = effect;
+    streams[4] = CreateStream();
+    streams[5] = effect;
+    REQUIRE(SDL_BindAudioStream(playback_id, effect));
+    REQUIRE(SDL_BindAudioStream(playback_id, music));
+    REQUIRE(SDL_BindAudioStream(second_id, streams[4]));
+
+    SDL_UnbindAudioStreams(streams, SDL_arraysize(streams));
+    CHECK_INT(SDL_GetAudioStreamDevice(effect), 0);
+    CHECK_INT(SDL_GetAudioStreamDevice(streams[2]), 0);
+    CHECK_INT(SDL_GetAudioStreamDevice(streams[4]), 0);
+    CHECK_INT(SDL_GetAudioStreamDevice(music), playback_id);
+    REQUIRE(IsDeviceFree(speakers));
+
+    SDL_CloseAudioDevice(playback_id);
+    SDL_CloseAudioDevice(second_id);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+    CHECK_INT(hardware.num_open, 0);
+    SDL_DestroyAudioStream(effect);
+    SDL_DestroyAudioStream(music);
+    SDL_DestroyAudioStream(streams[2]);
+    SDL_DestroyAudioStream(streams[4]);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
     { "unbind_during_default_change", unbind_during_default_change },
+    { "unbind_two_devices", unbind_two_devices },
+    { "unbind_stream_twice", unbind_stream_twice },
     { NULL, NULL }
 };
 
