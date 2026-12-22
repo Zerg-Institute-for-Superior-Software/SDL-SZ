@@ -129,8 +129,8 @@ static bool SW_GetOutputSize(SDL_Renderer *renderer, int *w, int *h)
     SDL_Surface *surface = data->window;
 
     if (window) {
-        // The window surface can go away at any time
-        surface = window->surface_valid ? window->surface : NULL;
+        // The window surface can go away at any time, and it still has the old size while we handle a resize event
+        surface = (data->window && window->surface_valid) ? window->surface : NULL;
     }
 
     if (surface) {

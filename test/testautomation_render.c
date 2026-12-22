@@ -6824,6 +6824,53 @@ static int SDLCALL render_testSharedPaletteReferences(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that the software renderer uses the whole window after it was resized
+ *
+ * \sa SDL_GetRenderViewport
+ */
+static int SDLCALL render_testSoftwareViewportAfterResize(void *arg)
+{
+    const SDL_Point sizes[] = { { 64, 48 }, { 200, 160 }, { 150, 120 }, { 180, 100 } };
+    SDL_Window *software_window;
+    SDL_Renderer *software = createWindowRenderer(64, 48, &software_window);
+    int i;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        SDL_Rect viewport = { 0, 0, 0, 0 };
+        int w = 0, h = 0, current_w = 0, current_h = 0;
+
+        /* The renderer has just drawn to the window surface when the window is resized */
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        CHECK_FUNC(SDL_SetWindowSize, (software_window, sizes[i].x, sizes[i].y))
+        CHECK_FUNC(SDL_SyncWindow, (software_window))
+        SDL_PumpEvents();
+        CHECK_FUNC(SDL_GetWindowSizeInPixels, (software_window, &w, &h))
+
+        CHECK_FUNC(SDL_GetCurrentRenderOutputSize, (software, &current_w, &current_h))
+        SDLTest_AssertCheck(current_w == w && current_h == h, "Validate the current output size, expected: %dx%d, got: %dx%d", w, h, current_w, current_h);
+        CHECK_FUNC(SDL_GetRenderViewport, (software, &viewport))
+        SDLTest_AssertCheck(viewport.x == 0 && viewport.y == 0 && viewport.w == w && viewport.h == h, "Validate the viewport, expected: 0,0 %dx%d, got: %d,%d %dx%d",
+                            w, h, viewport.x, viewport.y, viewport.w, viewport.h);
+
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+        checkReadPixels(software, w, h, 0xFF0000, "a window that was resized");
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroyWindow(software_window);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7107,6 +7154,10 @@ static const SDLTest_TestCaseReference renderTestSharedPaletteReferences = {
     render_testSharedPaletteReferences, "render_testSharedPaletteReferences", "Tests using the palette of a texture on another thread", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareViewportAfterResize = {
+    render_testSoftwareViewportAfterResize, "render_testSoftwareViewportAfterResize", "Tests the software renderer after its window was resized", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7191,6 +7242,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestColorScaleChange,
     &renderTestSetTexturePaletteAfterDraw,
     &renderTestSharedPaletteReferences,
+    &renderTestSoftwareViewportAfterResize,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
