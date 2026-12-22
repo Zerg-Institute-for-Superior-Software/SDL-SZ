@@ -782,6 +782,50 @@ static void failed_3d_color_target(void)
     SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
 }
 
+/* Tries to create a device that needs real hardware */
+static SDL_GPUDevice *CreateHardwareDevice(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUDevice *device;
+
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN, true);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    return device;
+}
+
+static void failed_device_creation(void)
+{
+    SDL_GPUDevice *device;
+
+    FakeVulkan_Init();
+
+    fake.device_types[0] = VK_PHYSICAL_DEVICE_TYPE_CPU;
+    CHECK(CreateHardwareDevice() == NULL);
+    CHECK(fake.objects == NULL);
+    fake.device_types[0] = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+
+    fake.failing_function = "vkCreateDevice";
+    CHECK(CreateHardwareDevice() == NULL);
+    CHECK(fake.objects == NULL);
+
+    fake.failing_function = "vkCreateInstance";
+    CHECK(CreateHardwareDevice() == NULL);
+    CHECK(fake.objects == NULL);
+    fake.failing_function = NULL;
+
+    device = CreateHardwareDevice();
+    CHECK(device != NULL);
+    CHECK(FakeLast(VK_OBJECT_TYPE_INSTANCE) != NULL);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -793,6 +837,7 @@ static const RegressionCase cases[] = {
     { "failed_graphics_pipeline", failed_graphics_pipeline },
     { "failed_descriptor_set_layout", failed_descriptor_set_layout },
     { "failed_3d_color_target", failed_3d_color_target },
+    { "failed_device_creation", failed_device_creation },
     { NULL, NULL }
 };
 
