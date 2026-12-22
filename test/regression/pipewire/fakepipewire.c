@@ -316,6 +316,11 @@ static void SendGlobal(const Job *job)
     }
 }
 
+static void SendGlobalRemove(const Job *job)
+{
+    spa_hook_list_call(&registry->listeners, struct pw_registry_events, global_remove, 0, job->id);
+}
+
 static void SendNodeInfo(const Job *job)
 {
     struct pw_proxy *proxy = (struct pw_proxy *)job->object;
@@ -617,6 +622,14 @@ void pw_main_loop_destroy(struct pw_main_loop *loop)
 }
 
 /* The interface for the tests */
+
+void FakePipeWire_RemoveNode(uint32_t id)
+{
+    Job job = { SendGlobalRemove, registry };
+
+    job.id = id;
+    SendEvent(&job);
+}
 
 void FakePipeWire_SetDefaultSink(const char *value, SDL_Semaphore *started)
 {

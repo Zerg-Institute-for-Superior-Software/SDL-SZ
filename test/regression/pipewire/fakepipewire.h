@@ -46,4 +46,7 @@ extern FakePipeWireServer fakepipewire;
    holds its lock and is about to handle the change. */
 extern void FakePipeWire_SetDefaultSink(const char *value, SDL_Semaphore *started);
 
+/* Tells the client that a sink or source is gone. */
+extern void FakePipeWire_RemoveNode(uint32_t id);
+
 #endif /* fakepipewire_h_ */

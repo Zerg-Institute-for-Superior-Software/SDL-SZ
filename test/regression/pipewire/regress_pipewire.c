@@ -17,11 +17,118 @@
 
 #undef SDL_AUDIO_DRIVER_PIPEWIRE_DYNAMIC
 
+static bool main_thread_is_faster;
+static SDL_AtomicInt num_finished_callbacks;
+
+/* If main_thread_is_faster is set, a queued function has run on the main thread before the calling thread goes
+   on. This can always happen, but it's rare. */
+static bool RunOnMainThread(SDL_MainThreadCallback callback, void *userdata, bool wait_complete)
+{
+    const bool result = SDL_RunOnMainThread(callback, userdata, wait_complete || main_thread_is_faster);
+    SDL_AddAtomicInt(&num_finished_callbacks, 1);
+    return result;
+}
+
+#undef SDL_RunOnMainThread
+#define SDL_RunOnMainThread RunOnMainThread
+
 #include "audio/SDL_audio.c"
 #include "audio/pipewire/SDL_pipewire.c"
 
+#undef SDL_RunOnMainThread
+
 #include "fakepipewire.h"
 #include "regression.h"
+
+/* An allocator that can keep the freed blocks, to notice when something writes to them later */
+
+typedef struct Block
+{
+    union
+    {
+        struct
+        {
+            size_t size;
+            struct Block *next;
+        } info;
+        Uint8 alignment[32];
+    } header;
+} Block;
+
+#define FREED_VALUE 0xDD
+
+static bool keep_freed_blocks;
+static SDL_SpinLock freed_blocks_lock;
+static Block *freed_blocks;
+
+static void *SDLCALL TestMalloc(size_t size)
+{
+    Block *block = (Block *)malloc(sizeof(*block) + size);
+
+    if (!block) {
+        return NULL;
+    }
+    block->header.info.size = size;
+    return block + 1;
+}
+
+static void *SDLCALL TestCalloc(size_t nmemb, size_t size)
+{
+    void *mem = TestMalloc(nmemb * size);
+
+    if (mem) {
+        memset(mem, 0, nmemb * size);
+    }
+    return mem;
+}
+
+static void SDLCALL TestFree(void *mem)
+{
+    Block *block;
+
+    if (!mem) {
+        return;
+    }
+    block = (Block *)mem - 1;
+    if (keep_freed_blocks) {
+        memset(mem, FREED_VALUE, block->header.info.size);
+        SDL_LockSpinlock(&freed_blocks_lock);
+        block->header.info.next = freed_blocks;
+        freed_blocks = block;
+        SDL_UnlockSpinlock(&freed_blocks_lock);
+    } else {
+        free(block);
+    }
+}
+
+static void *SDLCALL TestRealloc(void *mem, size_t size)
+{
+    void *newmem = TestMalloc(size);
+
+    if (newmem && mem) {
+        memcpy(newmem, mem, SDL_min(((Block *)mem - 1)->header.info.size, size));
+        TestFree(mem);
+    }
+    return newmem;
+}
+
+static int CountChangedFreedBlocks(void)
+{
+    int result = 0;
+    const Block *block;
+
+    for (block = freed_blocks; block; block = block->header.info.next) {
+        const Uint8 *mem = (const Uint8 *)(block + 1);
+        size_t i;
+        for (i = 0; i < block->header.info.size; i++) {
+            if (mem[i] != FREED_VALUE) {
+                result++;
+                break;
+            }
+        }
+    }
+    return result;
+}
 
 /* Waits for something that other threads do. Usually this takes a few milliseconds. */
 #define WAIT_FOR(cond)                                          \
@@ -214,15 +321,38 @@ static void malformed_default_device(void)
     SDL_Quit();
 }
 
+static void removed_device_is_freed_quickly(void)
+{
+    SetupServer();
+    InitAudio();
+    REQUIRE(FindDevice(false, "Headset") != 0);
+
+    keep_freed_blocks = true;
+    main_thread_is_faster = true;
+    SDL_SetAtomicInt(&num_finished_callbacks, 0);
+    FakePipeWire_RemoveNode(HEADSET_ID);
+    WAIT_FOR(SDL_GetAtomicInt(&num_finished_callbacks) > 0);
+    REQUIRE(SDL_GetAtomicInt(&num_finished_callbacks) == 1);
+    CHECK(FindDevice(false, "Headset") == 0);
+    CHECK(FindDevice(false, "Speakers") != 0);
+
+    main_thread_is_faster = false;
+    SDL_Quit();
+    CHECK(freed_blocks != NULL);
+    CHECK_INT(CountChangedFreedBlocks(), 0);
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
     { "daemon_quits_during_init", daemon_quits_during_init },
     { "daemon_quits_during_preferred_init", daemon_quits_during_preferred_init },
     { "malformed_default_device", malformed_default_device },
+    { "removed_device_is_freed_quickly", removed_device_is_freed_quickly },
     { NULL, NULL }
 };
 
 int main(int argc, char *argv[])
 {
+    SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree);
     return RunRegressionCases(argc, argv, cases);
 }

@@ -334,8 +334,8 @@ static void io_list_remove(Uint32 id)
             if (hotplug_events_enabled) {
                 SDL_AudioDevice *device = SDL_FindPhysicalAudioDeviceByHandle(PW_ID_TO_HANDLE(id));
                 if (device) {
-                    SDL_AudioDeviceDisconnected(device);
                     device->handle = NULL;  // this handle is based on PipeWire IDs, and PipeWire might reuse the ID! So nuke this handle so we don't end up with a duplicate.
+                    SDL_AudioDeviceDisconnected(device);  // the main thread might free the device right away, so don't touch it after this.
                 }
             }
 
