@@ -1,0 +1,14 @@
+# The fake devices also build elsewhere, but there other drivers would look for controllers of the machine.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT SDL_HAPTIC)
+    return()
+endif()
+
+if(SDL_HIDAPI_JOYSTICK)
+    add_sdl_regression_test(haptic/lg4ff
+        SOURCES regress_haptic_lg4ff.c "${SDL_REGRESSION_DIR}/hid_xbox/fakehid.c"
+        INCLUDES "${SDL_REGRESSION_DIR}/hid_xbox"
+        CASES
+            close_while_playing
+            use_with_locked_joysticks
+    )
+endif()

@@ -1,0 +1,291 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The force feedback driver for Logitech wheels with a fake wheel, see fakehid.h */
+#include "SDL_internal.h"
+
+/* Without the haptic devices of the machine */
+#ifndef SDL_HAPTIC_DUMMY
+#define SDL_HAPTIC_DUMMY 1
+#endif
+#include "haptic/dummy/SDL_syshaptic.c"
+
+/* The driver is included to give it a clock that only the test moves */
+static SDL_AtomicU32 fake_ticks;
+static SDL_ThreadID main_thread;
+static SDL_AtomicInt num_timer_runs;
+
+static Uint64 GetFakeTicks(void)
+{
+    if (SDL_GetCurrentThreadID() != main_thread) {
+        SDL_AddAtomicInt(&num_timer_runs, 1);
+    }
+    return SDL_GetAtomicU32(&fake_ticks);
+}
+
+#undef SDL_GetTicks
+#define SDL_GetTicks GetFakeTicks
+#include "haptic/hidapi/SDL_hidapihaptic_lg4ff.c"
+
+#include "fakehid.h"
+#include "regression.h"
+
+static SDL_Joystick *joystick;
+static SDL_Haptic *haptic;
+static Uint32 effect_start;
+
+/* What the wheel does */
+static int wheel_force = 0x80;
+static bool wheel_spring;
+
+static void OpenWheel(void)
+{
+    SDL_JoystickID *joysticks;
+    int i, count = 0;
+
+    main_thread = SDL_GetCurrentThreadID();
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LG4FF, "1");
+    FakeHid_Plug(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_LOGITECH_G29_WHEEL, 3, 0, 0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC));
+
+    joysticks = SDL_GetJoysticks(&count);
+    for (i = 0; i < count; ++i) {
+        const char *path = SDL_GetJoystickPathForID(joysticks[i]);
+        if (path && SDL_strcmp(path, FAKEHID_PATH) == 0) {
+            joystick = SDL_OpenJoystick(joysticks[i]);
+        }
+    }
+    SDL_free(joysticks);
+    REQUIRE(joystick != NULL);
+
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL);
+}
+
+static void CloseWheel(void)
+{
+    SDL_CloseHaptic(haptic);
+    SDL_CloseJoystick(joystick);
+    SDL_QuitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+}
+
+/* Waits until the driver's thread has played the effects as they are now */
+static void WaitForTimer(void)
+{
+    const int runs = SDL_GetAtomicInt(&num_timer_runs);
+
+    /* The next run may be the first one that sees everything, and it's complete when another one starts */
+    while (SDL_GetAtomicInt(&num_timer_runs) - runs < 2) {
+        SDL_DelayNS(100000);
+    }
+}
+
+static void ReadWheelCommands(void)
+{
+    FakeHidWrite write;
+
+    while (FakeHid_NextWrite(&write)) {
+        const int slot = write.data[0] >> 4;
+        const int op = write.data[0] & 0xf;
+
+        if (slot == 1 && (op == 0x1 || op == 0xc) && write.data[1] == 0x00) {
+            wheel_force = write.data[2];
+        } else if (slot == 2) {
+            wheel_spring = (op != 0x3);
+        }
+    }
+}
+
+/* The force of the wheel at this time after the start of the effect: 0x80 is none, 0x00 and 0xff are full force */
+static int GetForceAt(Uint32 ms)
+{
+    SDL_SetAtomicU32(&fake_ticks, effect_start + ms);
+    WaitForTimer();
+    ReadWheelCommands();
+    return wheel_force;
+}
+
+/* Compares the force with a level from -32768 to 32767, leaving room for rounding */
+#define CHECK_FORCE_AT(ms, level)                                                            \
+    do {                                                                                     \
+        const int regression_f = GetForceAt(ms);                                             \
+        const int regression_w = ((level) + 0x8000) / 256;                                   \
+        if (SDL_abs(regression_f - regression_w) > 1) {                                      \
+            ++regression_failures;                                                           \
+            printf("%s:%d: force after %d ms is 0x%02x, expected 0x%02x\n",                  \
+                   __FILE__, __LINE__, (int)(ms), regression_f, regression_w);               \
+            fflush(stdout);                                                                  \
+        }                                                                                    \
+    } while (0)
+
+static SDL_HapticEffectID StartEffect(const SDL_HapticEffect *effect, Uint32 iterations)
+{
+    const SDL_HapticEffectID id = SDL_CreateHapticEffect(haptic, effect);
+    REQUIRE(id >= 0);
+
+    /* Not where the last effect ended */
+    effect_start += 1000000;
+    SDL_SetAtomicU32(&fake_ticks, effect_start);
+    REQUIRE(SDL_RunHapticEffect(haptic, id, iterations));
+    return id;
+}
+
+static void StopEffect(SDL_HapticEffectID id)
+{
+    SDL_DestroyHapticEffect(haptic, id);
+    WaitForTimer();
+    ReadWheelCommands();
+    CHECK_INT(wheel_force, 0x80);
+}
+
+static void InitConstant(SDL_HapticEffect *effect, Sint16 level, Uint32 length)
+{
+    SDL_zerop(effect);
+    effect->constant.type = SDL_HAPTIC_CONSTANT;
+    effect->constant.direction.type = SDL_HAPTIC_STEERING_AXIS;
+    effect->constant.level = level;
+    effect->constant.length = length;
+}
+
+static void InitSpring(SDL_HapticEffect *effect)
+{
+    SDL_zerop(effect);
+    effect->condition.type = SDL_HAPTIC_SPRING;
+    effect->condition.direction.type = SDL_HAPTIC_STEERING_AXIS;
+    effect->condition.length = SDL_HAPTIC_INFINITY;
+    effect->condition.right_sat[0] = effect->condition.left_sat[0] = 0xFFFF;
+    effect->condition.right_coeff[0] = effect->condition.left_coeff[0] = 0x4000;
+}
+
+static SDL_Semaphore *returned;
+
+static int SDLCALL CallFunctionThread(void *userdata)
+{
+    void (*function)(void) = *(void (**)(void))userdata;
+
+    function();
+    SDL_SignalSemaphore(returned);
+    return 0;
+}
+
+/* Calls a function that hangs if something is wrong */
+static bool FunctionReturns(void (*function)(void))
+{
+    SDL_Thread *thread;
+
+    returned = SDL_CreateSemaphore(0);
+    REQUIRE(returned != NULL);
+    thread = SDL_CreateThread(CallFunctionThread, "CallFunction", (void *)&function);
+    REQUIRE(thread != NULL);
+    if (!SDL_WaitSemaphoreTimeout(returned, 10000)) {
+        return false;
+    }
+    SDL_WaitThread(thread, NULL);
+    SDL_DestroySemaphore(returned);
+    return true;
+}
+
+static void CloseHapticOnly(void)
+{
+    SDL_CloseHaptic(haptic);
+}
+
+static void QuitHaptic(void)
+{
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+}
+
+static void close_while_playing(void)
+{
+    SDL_HapticEffect effect;
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        OpenWheel();
+        InitSpring(&effect);
+        StartEffect(&effect, 1);
+        InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+        StartEffect(&effect, 1);
+        CHECK_FORCE_AT(10, 0x4000);
+        CHECK(wheel_spring);
+
+        REQUIRE(FunctionReturns(i == 0 ? CloseHapticOnly : QuitHaptic));
+
+        /* The wheel would keep its last force forever */
+        ReadWheelCommands();
+        CHECK_INT(wheel_force, 0x80);
+        CHECK(!wheel_spring);
+
+        SDL_CloseJoystick(joystick);
+        SDL_QuitSubSystem(i == 0 ? (SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC) : SDL_INIT_JOYSTICK);
+    }
+}
+
+static SDL_HapticEffectID constant_id;
+static SDL_HapticEffectID spring_id;
+
+static void UseHapticWithLockedJoysticks(void)
+{
+    SDL_HapticEffect effect;
+
+    SDL_LockJoysticks();
+    InitConstant(&effect, 0x2000, SDL_HAPTIC_INFINITY);
+    CHECK(SDL_UpdateHapticEffect(haptic, constant_id, &effect));
+    WaitForTimer();
+    CHECK(SDL_RunHapticEffect(haptic, spring_id, 1));
+    WaitForTimer();
+    CHECK(SDL_GetHapticEffectStatus(haptic, constant_id));
+    SDL_UnlockJoysticks();
+}
+
+static void use_with_locked_joysticks(void)
+{
+    SDL_HapticEffect effect;
+    FakeHidWrite write;
+    int first_spring_command = 0;
+
+    OpenWheel();
+    InitSpring(&effect);
+    spring_id = SDL_CreateHapticEffect(haptic, &effect);
+    REQUIRE(spring_id >= 0);
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    constant_id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x4000);
+
+    REQUIRE(FunctionReturns(UseHapticWithLockedJoysticks));
+
+    /* Everything arrives later, and the spring is played before it's changed */
+    WaitForTimer();
+    while (FakeHid_NextWrite(&write)) {
+        if (write.data[0] == 0x1c) {
+            wheel_force = write.data[2];
+        } else if ((write.data[0] >> 4) == 2 && !first_spring_command) {
+            first_spring_command = write.data[0];
+        }
+    }
+    CHECK_INT(wheel_force, 0xa0);
+    CHECK_INT(first_spring_command, 0x21);
+    StopEffect(constant_id);
+    CloseWheel();
+}
+
+static const RegressionCase cases[] = {
+    { "close_while_playing", close_while_playing },
+    { "use_with_locked_joysticks", use_with_locked_joysticks },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

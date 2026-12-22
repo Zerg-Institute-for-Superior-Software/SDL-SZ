@@ -820,6 +820,12 @@ static int lg4ff_timer(struct lg4ff_device *device)
         device->peak_ffb_level = ffb_level;
     }
 
+    // A thread that has locked the joysticks may be waiting for device->mutex or for this thread, so don't wait for it.
+    // The slots stay as they are, and the next run of the timer updates them.
+    if (!SDL_TryLockJoysticks()) {
+        return -1;
+    }
+
     for (i = 0; i < 4; i++) {
         slot = &device->slots[i];
         lg4ff_update_slot(slot, &parameters[i]);
@@ -831,6 +837,8 @@ static int lg4ff_timer(struct lg4ff_device *device)
             slot->is_updated = 0;
         }
     }
+
+    SDL_UnlockJoysticks();
 
     return status;
 }
@@ -961,11 +969,12 @@ static void SDL_HIDAPI_HapticDriverLg4ff_Close(SDL_HIDAPI_HapticDevice *device)
 
     SDL_HIDAPI_HapticDriverLg4ff_StopEffects(device);
 
-    // let effects finish in lg4ff_timer
-    SDL_Delay(50);
-
     ctx->stop_thread = true;
     SDL_WaitThread(ctx->thread, NULL);
+
+    // let effects finish, the thread can't do that while the joysticks are locked here
+    lg4ff_timer(ctx);
+
     SDL_DestroyMutex(ctx->mutex);
 }
 
