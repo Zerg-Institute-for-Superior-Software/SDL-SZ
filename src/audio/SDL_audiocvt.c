@@ -223,6 +223,19 @@ static void SwizzleAudio(const int num_frames, void *dst, const void *src, int c
 }
 
 
+// See if swizzling twice with the same map leaves everything where it was. This is not the case for maps that drop channels, for example.
+static bool ChannelMapIsSelfInverse(const int *chmap, int channels)
+{
+    if (chmap) {
+        for (int i = 0; i < channels; i++) {
+            if ((chmap[i] == -1) || (chmap[chmap[i]] != i)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // This does type and channel conversions _but not resampling_ (resampling happens in SDL_AudioStream).
 // This does not check parameter validity, (beyond asserts), it expects you did that already!
 // All of this has to function as if src==dst==scratch (conversion in-place), but as a convenience
@@ -258,7 +271,7 @@ void ConvertAudio(int num_frames,
     const int dst_sample_frame_size = (dst_bitsize / 8) * dst_channels;
 
     const bool chmaps_match = (src_channels == dst_channels) && SDL_AudioChannelMapsEqual(src_channels, src_map, dst_map);
-    if (chmaps_match) {
+    if (chmaps_match && ChannelMapIsSelfInverse(src_map, src_channels)) {
         src_map = dst_map = NULL;  // NULL both these out so we don't do any unnecessary swizzling.
     }
 

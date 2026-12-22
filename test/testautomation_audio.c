@@ -1749,6 +1749,107 @@ static int SDLCALL audio_changeFormatInCallback(void *arg)
 }
 
 /**
+ * Check streams that use the same channel map for the input and the output
+ *
+ * \sa SDL_SetAudioStreamInputChannelMap
+ * \sa SDL_SetAudioStreamOutputChannelMap
+ */
+static int SDLCALL audio_sameChannelMapOnBothEnds(void *arg)
+{
+    static const struct
+    {
+        int channels;
+        int map[4];
+    } maps[] = {
+        { 2, { 1, 0 } },
+        { 2, { 1, 1 } },
+        { 2, { 0, -1 } },
+        { 2, { -1, -1 } },
+        { 3, { 1, 2, 0 } },
+        { 3, { 0, 2, 1 } },
+        { 3, { -1, 0, 1 } },
+        { 4, { 3, 2, 1, 0 } },
+        { 4, { 1, 0, 2, 2 } },
+        { 4, { 1, 0, 3, -1 } }
+    };
+    static const struct
+    {
+        SDL_AudioFormat input_format;
+        SDL_AudioFormat output_format;
+        int output_freq;
+        float gain;
+    } conversions[] = {
+        { SDL_AUDIO_S16, SDL_AUDIO_S16, 48000, 1.0f },
+        { SDL_AUDIO_S16, SDL_AUDIO_S16, 48000, 0.5f },
+        { SDL_AUDIO_S16, SDL_AUDIO_S16, 24000, 1.0f },
+        { SDL_AUDIO_S16LE, SDL_AUDIO_S16BE, 48000, 1.0f },
+        { SDL_AUDIO_S16, SDL_AUDIO_F32, 48000, 1.0f }
+    };
+    enum { INPUT_FRAMES = 200 };
+    int i, j, ch, frame;
+
+    for (i = 0; i < SDL_arraysize(maps); ++i) {
+        const int channels = maps[i].channels;
+        const int *map = maps[i].map;
+
+        for (j = 0; j < SDL_arraysize(conversions); ++j) {
+            const SDL_AudioSpec input_spec = { conversions[j].input_format, channels, 48000 };
+            const SDL_AudioSpec output_spec = { conversions[j].output_format, channels, conversions[j].output_freq };
+            const SDL_AudioSpec float_spec = { SDL_AUDIO_F32, channels, conversions[j].output_freq };
+            const int output_frames = INPUT_FRAMES / (48000 / output_spec.freq);
+            const int output_len = output_frames * SDL_AUDIO_FRAMESIZE(output_spec);
+            Sint16 input[INPUT_FRAMES * 4];
+            float output[INPUT_FRAMES * 4];
+            Uint8 *floats = NULL;
+            int floats_len = 0;
+            SDL_AudioStream *stream;
+            bool result;
+            int len;
+
+            for (frame = 0; frame < INPUT_FRAMES; ++frame) {
+                for (ch = 0; ch < channels; ++ch) {
+                    const Sint16 sample = (Sint16)((ch + 1) * 4096);
+                    input[frame * channels + ch] = (input_spec.format == SDL_AUDIO_S16LE) ? SDL_Swap16LE(sample) : SDL_Swap16BE(sample);
+                }
+            }
+
+            stream = SDL_CreateAudioStream(&input_spec, &output_spec);
+            SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+            result = SDL_SetAudioStreamGain(stream, conversions[j].gain);
+            SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamGain() should succeed");
+            result = SDL_SetAudioStreamInputChannelMap(stream, map, channels);
+            SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamInputChannelMap() should succeed");
+            result = SDL_SetAudioStreamOutputChannelMap(stream, map, channels);
+            SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamOutputChannelMap() should succeed");
+            result = SDL_PutAudioStreamData(stream, input, INPUT_FRAMES * SDL_AUDIO_FRAMESIZE(input_spec));
+            SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamData() should succeed");
+            result = SDL_FlushAudioStream(stream);
+            SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+            len = SDL_GetAudioStreamData(stream, output, sizeof(output));
+            SDLTest_AssertCheck(len == output_len, "SDL_GetAudioStreamData() should return %d bytes, got %d", output_len, len);
+            SDL_DestroyAudioStream(stream);
+
+            result = SDL_ConvertAudioSamples(&output_spec, (const Uint8 *)output, output_len, &float_spec, &floats, &floats_len);
+            SDLTest_AssertCheck(result == true, "SDL_ConvertAudioSamples() should succeed");
+            if (floats && floats_len == output_frames * SDL_AUDIO_FRAMESIZE(float_spec)) {
+                const float *samples = (const float *)floats + (output_frames / 2) * channels;
+
+                for (ch = 0; ch < channels; ++ch) {
+                    /* the input map says where each channel comes from, then the output map does it again */
+                    const int source = (map[ch] == -1) ? -1 : map[map[ch]];
+                    const float expected = (source + 1) * 0.125f * conversions[j].gain;
+                    SDLTest_AssertCheck(SDL_fabsf(samples[ch] - expected) < 0.001f, "Map #%d, conversion #%d: channel %d should be %f, got %f",
+                                        i, j, ch, expected, samples[ch]);
+                }
+            }
+            SDL_free(floats);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -4067,6 +4168,10 @@ static const SDLTest_TestCaseReference audioTestChangeFormatInCallback = {
     audio_changeFormatInCallback, "audio_changeFormatInCallback", "Change the output format of a stream in its callbacks.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestSameChannelMapOnBothEnds = {
+    audio_sameChannelMapOnBothEnds, "audio_sameChannelMapOnBothEnds", "Use the same channel map for the input and output of a stream.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4189,6 +4294,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestResampleHugeRate,
     &audioTestPutPlanarDataTooLarge,
     &audioTestChangeFormatInCallback,
+    &audioTestSameChannelMapOnBothEnds,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
