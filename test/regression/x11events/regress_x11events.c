@@ -45,13 +45,15 @@ static bool drag_finished_accepted;
 
 /* The owner of the clipboard and of the primary selection */
 static const char *owner_text;          /* what it delivers, or NULL if it refuses to */
+static const char *owner_clipboard_text; /* the same for the clipboard only, if it isn't NULL */
 static bool owner_silent;               /* it doesn't answer at all */
 static bool owner_omits_target;         /* if it refuses, it doesn't say what, like SDL 2 */
 static Atom owner_targets[4];           /* the types that it has the data in */
 static int owner_num_targets;
 static int owner_targets_format = 32;
-static bool owner_holds_targets;        /* it takes its time to answer requests for the types */
-static XSelectionRequestEvent held_request;
+static bool owner_holds_targets;        /* it doesn't answer a request for the types until it is asked for the data */
+static XSelectionRequestEvent held_request;     /* the last one that it hasn't answered */
+static bool answer_held_request;        /* as soon as SDL has handled all events */
 
 /* What the peer got when it asked SDL for a selection */
 static int paste_count;
@@ -66,12 +68,22 @@ static void DestroyPeerWindow(void)
 
 static void AnswerRequest(const XSelectionRequestEvent *request)
 {
+    const char *text = owner_text;
     XEvent reply;
 
+    if (owner_clipboard_text && request->selection == PeerAtom("CLIPBOARD")) {
+        text = owner_clipboard_text;
+    }
     if (owner_silent) {
+        held_request = *request;
         return;
     }
-    if (owner_holds_targets && request->target == PeerAtom("TARGETS")) {
+    if (owner_holds_targets) {
+        if (request->target != PeerAtom("TARGETS")) {
+            owner_holds_targets = false;
+            AnswerRequest(&held_request);
+            answer_held_request = true;
+        }
         held_request = *request;
         return;
     }
@@ -90,12 +102,14 @@ static void AnswerRequest(const XSelectionRequestEvent *request)
         reply.xselection.property = request->property;
     } else if (request->target == PeerAtom("TARGETS")) {
         const int count = owner_num_targets * (owner_targets_format == 32 ? 1 : sizeof(Atom));
-        X11_XChangeProperty(peer, request->requestor, request->property, XA_ATOM, owner_targets_format, PropModeReplace,
-                            (const unsigned char *)owner_targets, count);
-        reply.xselection.property = request->property;
-    } else if (owner_text) {
+        if (count > 0) {
+            X11_XChangeProperty(peer, request->requestor, request->property, XA_ATOM, owner_targets_format, PropModeReplace,
+                                (const unsigned char *)owner_targets, count);
+            reply.xselection.property = request->property;
+        }
+    } else if (text) {
         X11_XChangeProperty(peer, request->requestor, request->property, request->target, 8, PropModeReplace,
-                            (const unsigned char *)owner_text, (int)SDL_strlen(owner_text));
+                            (const unsigned char *)text, (int)SDL_strlen(text));
         reply.xselection.property = request->property;
     } else if (owner_omits_target) {
         reply.xselection.target = None;
@@ -144,12 +158,19 @@ static void RunPeer(void)
 /* What SDL calls to look for events */
 static Bool PeerCheckIfEvent(Display *display, XEvent *event, Bool (*predicate)(Display *, XEvent *, XPointer), XPointer arg)
 {
+    Bool found;
+
     if (display != peer) {
         X11_XSync(display, False);
         RunPeer();
         X11_XSync(display, False);
     }
-    return real_XCheckIfEvent(display, event, predicate, arg);
+    found = real_XCheckIfEvent(display, event, predicate, arg);
+    if (!found && answer_held_request) {
+        answer_held_request = false;
+        AnswerRequest(&held_request);
+    }
+    return found;
 }
 
 /* Xlib returns an array of long if the items of a property have 32 bits, but only one byte per item if they have 8.
@@ -760,6 +781,45 @@ static void clipboard_set_before_targets_arrive(void)
     SDL_Quit();
 }
 
+/* SDL waits for the primary selection and first gets the answer to the request for the types on the clipboard */
+static void primary_selection_after_late_targets(void)
+{
+    owner_holds_targets = true;
+    StartWithText("theirs");
+    REQUIRE(held_request.type == SelectionRequest);
+    CHECK_PRIMARY("theirs");
+    CHECK(!owner_holds_targets);
+    CHECK_CLIPBOARD("theirs");
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
+    /* The same with an owner that can't tell its types and refuses */
+    owner_num_targets = 0;
+    owner_holds_targets = true;
+    SDL_zero(held_request);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    SDL_PumpEvents();
+    REQUIRE(held_request.type == SelectionRequest);
+    CHECK_PRIMARY("theirs");
+    CHECK(!owner_holds_targets);
+    SDL_Quit();
+}
+
+/* SDL waits for the primary selection and first gets the text on the clipboard, for which it has stopped waiting */
+static void primary_selection_after_late_clipboard(void)
+{
+    StartWithText("primary");
+    owner_clipboard_text = "clipboard";
+    owner_silent = true;
+    CHECK_CLIPBOARD("");
+    REQUIRE(held_request.selection == PeerAtom("CLIPBOARD"));
+
+    owner_silent = false;
+    owner_holds_targets = true;
+    CHECK_PRIMARY("primary");
+    CHECK(!owner_holds_targets);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -778,6 +838,8 @@ static const RegressionCase cases[] = {
     { "clipboard_set_before_loss_is_noticed", clipboard_set_before_loss_is_noticed },
     { "primary_selection_set_before_loss_is_noticed", primary_selection_set_before_loss_is_noticed },
     { "clipboard_set_before_targets_arrive", clipboard_set_before_targets_arrive },
+    { "primary_selection_after_late_targets", primary_selection_after_late_targets },
+    { "primary_selection_after_late_clipboard", primary_selection_after_late_clipboard },
     { NULL, NULL }
 };
 

@@ -200,6 +200,8 @@ static void *GetSelectionData(SDL_VideoDevice *_this, Atom selection_type,
         X11_XDeleteProperty(display, owner, selection);
         X11_XConvertSelection(display, selection_type, XA_MIME, selection, owner,
                               CurrentTime);
+        videodata->selection_wanted = selection_type;
+        videodata->selection_target_wanted = XA_MIME;
 
         if (WaitForSelection(_this, selection_type, &videodata->selection_waiting) == false) {
             data = NULL;

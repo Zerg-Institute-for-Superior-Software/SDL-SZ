@@ -127,6 +127,8 @@ struct SDL_VideoData
     } atoms;
 
     bool selection_waiting;
+    Atom selection_wanted;        // The selection and the type that selection_waiting is about
+    Atom selection_target_wanted;
     bool selection_incr_waiting;
 
     bool broken_pointer_grab; // true if XGrabPointer seems unreliable.

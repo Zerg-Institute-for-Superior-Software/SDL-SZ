@@ -1004,7 +1004,13 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
             }
         }
 
-        videodata->selection_waiting = false;
+        /* The types that SDL has asked for by itself aren't what a paste waits for. Every other target is accepted,
+           because some owners don't name it if they refuse, for example applications that use SDL 2. */
+        const bool is_types = (xsel->property == videodata->atoms.SDL_FORMATS) ||
+                              (xsel->target == videodata->atoms.TARGETS && videodata->selection_target_wanted != videodata->atoms.TARGETS);
+        if (xsel->selection == videodata->selection_wanted && !is_types) {
+            videodata->selection_waiting = false;
+        }
     } break;
 
     case SelectionClear:

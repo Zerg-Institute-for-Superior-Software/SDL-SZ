@@ -22,6 +22,8 @@ add_sdl_regression_test(x11events
         clipboard_set_before_loss_is_noticed
         primary_selection_set_before_loss_is_noticed
         clipboard_set_before_targets_arrive
+        primary_selection_after_late_targets
+        primary_selection_after_late_clipboard
 )
 
 # The cases change the clipboard, the keyboard layout and the settings of the X server, so they can't run at the same time
