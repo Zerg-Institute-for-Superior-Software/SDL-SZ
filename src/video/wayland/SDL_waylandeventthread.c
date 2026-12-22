@@ -248,15 +248,17 @@ static int SDLCALL JobThreadFunc(void *data)
 
         Wayland_Job *job, *job_temp;
         wl_list_for_each_safe (job, job_temp, &context->jobs, link) {
-            if (job->status == JOB_STATUS_WAITING) {
+            // If the job was cancelled, just remove it.
+            const bool run_job = job->status == JOB_STATUS_WAITING;
+            if (run_job) {
                 job->status = JOB_STATUS_RUNNING;
             }
 
             // Don't block queue operations while dispatching the job.
             SDL_UnlockMutex(context->queue_lock);
 
-            // If the job was cancelled, just remove it.
-            if (job->status == JOB_STATUS_RUNNING) {
+            // The status can't be used here, as another thread may already be waiting for the job.
+            if (run_job) {
                 job->callback(job->userdata);
 
                 // Signal completion to the waiting thread.
