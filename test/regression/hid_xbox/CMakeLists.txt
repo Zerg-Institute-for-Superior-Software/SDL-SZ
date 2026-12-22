@@ -14,4 +14,5 @@ add_sdl_regression_test(hid_xbox
         bigbutton_wrong_controller
         bigbutton_unopened_controller
         gip_share_button_in_long_report
+        gip_guitar_effects_selector
 )

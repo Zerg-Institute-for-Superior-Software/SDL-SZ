@@ -2120,7 +2120,9 @@ static void GIP_HandleGuitarReport(
         SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (bytes[6]) ? 32767 : -32768);
         // Align pickup selector mappings with PS3 instruments
         static const Sint16 effects_mappings[] = {-26880, -13568, -1792, 11008, 24576};
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[bytes[4] >> 4]);
+        if ((bytes[4] >> 4) < SDL_arraysize(effects_mappings)) {
+            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[bytes[4] >> 4]);
+        }
     }
 }
 

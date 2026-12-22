@@ -405,6 +405,30 @@ static void gip_share_button_in_long_report(void)
     CHECK(!SDL_GetJoystickButton(joystick, share));
 }
 
+static void gip_guitar_effects_selector(void)
+{
+    static const GIPController controller = {
+        0x0e6f, 0x0170, 1, 0, "PDP.Xbox.Guitar.Jaguar", { &GUID_IController, &GUID_PDP_Guitar }
+    };
+    static const Sint16 positions[] = { -26880, -13568, -1792, 11008, 24576 };
+    SDL_Joystick *joystick = OpenGIPController(&controller);
+    Uint8 report[10] = { 0 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(positions); ++i) {
+        report[4] = (Uint8)(i << 4);
+        SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), positions[i]);
+    }
+
+    /* There are no more positions, the axis keeps its value */
+    for (; i < 16; ++i) {
+        report[4] = (Uint8)(i << 4);
+        SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), 24576);
+    }
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -547,6 +571,7 @@ static const RegressionCase cases[] = {
     { "bigbutton_wrong_controller", bigbutton_wrong_controller },
     { "bigbutton_unopened_controller", bigbutton_unopened_controller },
     { "gip_share_button_in_long_report", gip_share_button_in_long_report },
+    { "gip_guitar_effects_selector", gip_guitar_effects_selector },
     { NULL, NULL }
 };
 
