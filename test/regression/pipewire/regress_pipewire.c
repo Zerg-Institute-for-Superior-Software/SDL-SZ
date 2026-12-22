@@ -433,6 +433,38 @@ static void channel_order(void)
     SDL_Quit();
 }
 
+static SDL_AudioFormat GetDeviceFormat(bool recording, const char *description)
+{
+    SDL_AudioSpec spec;
+
+    SDL_zero(spec);
+    CHECK(SDL_GetAudioDeviceFormat(FindDevice(recording, description), &spec, NULL));
+    return spec.format;
+}
+
+static void default_format(void)
+{
+    SetupServer();
+    fakepipewire.nodes[0].format = SPA_AUDIO_FORMAT_F32_LE;
+    fakepipewire.nodes[1].format = SPA_AUDIO_FORMAT_UNKNOWN;
+    fakepipewire.nodes[2].format = SPA_AUDIO_FORMAT_S32_BE;
+    InitAudio();
+    CHECK_INT(GetDeviceFormat(false, "Speakers"), SDL_AUDIO_F32LE);
+    CHECK_INT(GetDeviceFormat(false, "Headset"), SDL_AUDIO_S16);
+    CHECK_INT(GetDeviceFormat(true, "Microphone"), SDL_AUDIO_S32BE);
+    SDL_Quit();
+
+    /* SDL has no 24 bit formats. */
+    fakepipewire.nodes[0].format = SPA_AUDIO_FORMAT_S24_LE;
+    fakepipewire.nodes[1].format = SPA_AUDIO_FORMAT_U8;
+    fakepipewire.nodes[2].format = SPA_AUDIO_FORMAT_S24_LE;
+    InitAudio();
+    CHECK_INT(GetDeviceFormat(false, "Speakers"), SDL_AUDIO_S16);
+    CHECK_INT(GetDeviceFormat(false, "Headset"), SDL_AUDIO_U8);
+    CHECK_INT(GetDeviceFormat(true, "Microphone"), SDL_AUDIO_S16);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
     { "daemon_quits_during_init", daemon_quits_during_init },
@@ -441,6 +473,7 @@ static const RegressionCase cases[] = {
     { "removed_device_is_freed_quickly", removed_device_is_freed_quickly },
     { "record_large_buffers", record_large_buffers },
     { "channel_order", channel_order },
+    { "default_format", default_format },
     { NULL, NULL }
 };
 

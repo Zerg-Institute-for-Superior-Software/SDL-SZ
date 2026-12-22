@@ -14,6 +14,7 @@ add_sdl_regression_test(pipewire
         removed_device_is_freed_quickly
         record_large_buffers
         channel_order
+        default_format
 )
 
 # Don't show warnings about the headers of PipeWire.

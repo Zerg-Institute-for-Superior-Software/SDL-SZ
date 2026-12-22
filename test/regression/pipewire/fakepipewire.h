@@ -26,6 +26,7 @@ typedef struct FakePipeWireNode
     const char *media_class;
     const char *name;
     const char *description;
+    enum spa_audio_format format; /* 0 if it has none, like a suspended node */
 } FakePipeWireNode;
 
 #define FAKEPIPEWIRE_MAX_NODES 8

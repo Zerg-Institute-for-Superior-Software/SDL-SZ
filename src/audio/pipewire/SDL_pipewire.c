@@ -287,6 +287,9 @@ static SDL_AudioDevice *AddPipewireAudioDevice(struct io_node *node)
 #ifdef SDL_PLATFORM_LINUX
     container_id = SDL_GetContainerIDFromALSACard(node->alsa_card);
 #endif
+    if (node->spec.format == SDL_AUDIO_UNKNOWN) {
+        node->spec.format = SDL_AUDIO_S16;  // we'll go conservative here if for some reason the format isn't known.
+    }
     SDL_AudioDevice *device = SDL_AddAudioDevice(node->recording, node->name, container_id, NULL, &node->spec, PW_ID_TO_HANDLE(node->id));
     SDL_free(container_id);
     return device;
@@ -620,7 +623,7 @@ static void node_event_param(void *object, int seq, uint32_t id, uint32_t index,
     if ((id == SPA_PARAM_Format) && (io->spec.format == SDL_AUDIO_UNKNOWN)) {
         struct spa_audio_info_raw info;
         SDL_zero(info);
-        if (spa_format_audio_raw_parse(param, &info) == 0) {
+        if (spa_format_audio_raw_parse(param, &info) >= 0) {  // this returns the number of values it has found.
             //SDL_Log("Sink Format: %d, Rate: %d Hz, Channels: %d", info.format, info.rate, info.channels);
             io->spec.format = SPAFormatToSDL(info.format);
         }
@@ -783,9 +786,6 @@ static void registry_event_global_callback(void *object, uint32_t id, uint32_t p
                 io->id = id;
                 io->recording = recording;
                 io->alsa_card = -1;
-                if (io->spec.format == SDL_AUDIO_UNKNOWN) {
-                    io->spec.format = SDL_AUDIO_S16;  // we'll go conservative here if for some reason the format isn't known.
-                }
                 io->name = io->buf;
                 io->path = io->buf + desc_buffer_len;
                 SDL_strlcpy(io->buf, node_desc, desc_buffer_len);

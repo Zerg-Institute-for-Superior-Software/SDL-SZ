@@ -330,9 +330,23 @@ static void SendNodeInfo(const Job *job)
     struct pw_node_info info;
     struct spa_dict props;
     struct spa_dict_item items[4];
+    struct spa_param_info param = SPA_PARAM_INFO(SPA_PARAM_Format, SPA_PARAM_INFO_READ);
 
     GetNodeInfo(FindNode(proxy->id), &info, &props, items);
+    info.params = &param;
+    info.n_params = 1;
     spa_hook_list_call(&proxy->listeners, struct pw_node_events, info, 0, &info);
+}
+
+static void SendNodeFormat(const Job *job)
+{
+    struct pw_proxy *proxy = (struct pw_proxy *)job->object;
+    struct spa_audio_info_raw format = SPA_AUDIO_INFO_RAW_INIT(.format = FindNode(proxy->id)->format, .rate = 48000, .channels = 2);
+    Uint8 buffer[1024];
+    struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
+
+    spa_hook_list_call(&proxy->listeners, struct pw_node_events, param, 0, job->seq, SPA_PARAM_Format, 0, 1,
+                       spa_format_audio_raw_build(&builder, SPA_PARAM_Format, &format));
 }
 
 static void SendMetadataProperty(const Job *job)
@@ -375,7 +389,19 @@ void pw_proxy_destroy(struct pw_proxy *proxy)
     free(proxy);
 }
 
-static const struct pw_node_methods node_methods = { PW_VERSION_NODE_METHODS };
+static int NodeEnumParams(void *object, int seq, uint32_t id, uint32_t start, uint32_t num, const struct spa_pod *filter)
+{
+    const struct pw_proxy *proxy = (const struct pw_proxy *)object;
+    Job job = { SendNodeFormat, object };
+
+    if (id == SPA_PARAM_Format && FindNode(proxy->id)->format != SPA_AUDIO_FORMAT_UNKNOWN) {
+        job.seq = seq;
+        SendEvent(&job);
+    }
+    return 0;
+}
+
+static const struct pw_node_methods node_methods = { PW_VERSION_NODE_METHODS, .enum_params = NodeEnumParams };
 static const struct pw_metadata_methods metadata_methods = { PW_VERSION_METADATA_METHODS };
 
 static int RegistryAddListener(void *object, struct spa_hook *listener, const struct pw_registry_events *events, void *data)
