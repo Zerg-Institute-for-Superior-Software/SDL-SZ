@@ -2723,6 +2723,81 @@ static int SDLCALL audio_readWholeNoCopyBuffer(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that converted data can be read into a buffer that isn't aligned to the size of a sample
+ *
+ * \sa SDL_GetAudioStreamData
+ */
+static int SDLCALL audio_convertToUnalignedBuffer(void *arg)
+{
+    static const SDL_AudioFormat formats[] = {
+        SDL_AUDIO_S8, SDL_AUDIO_U8,
+        SDL_AUDIO_S16LE, SDL_AUDIO_S16BE,
+        SDL_AUDIO_S32LE, SDL_AUDIO_S32BE,
+        SDL_AUDIO_F32LE, SDL_AUDIO_F32BE
+    };
+    const SDL_AudioSpec float_spec = { SDL_AUDIO_F32, 1, 48000 };
+    float input[600];
+    float expected[SDL_arraysize(input)];
+    float buffer[SDL_arraysize(input) + 16];
+    int i, j, k, offset;
+
+    for (i = 0; i < SDL_arraysize(input); ++i) {
+        input[i] = 0.9f * SDL_sinf((float)i * 0.05f);
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_AudioSpec src_spec = { formats[i], 1, 48000 };
+        Uint8 *src = NULL;
+        int src_len = 0;
+        const bool converted = SDL_ConvertAudioSamples(&float_spec, (const Uint8 *)input, sizeof(input), &src_spec, &src, &src_len);
+
+        SDLTest_AssertCheck(converted == true, "Convert the input to %s", SDL_GetAudioFormatName(formats[i]));
+        if (!converted) {
+            return TEST_ABORTED;
+        }
+
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            const SDL_AudioSpec dst_spec = { formats[j], 1, 48000 };
+            const int len = (int)SDL_arraysize(input) * SDL_AUDIO_BYTESIZE(formats[j]);
+            SDL_AudioStream *stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+
+            SDLTest_AssertCheck(stream != NULL, "Create a stream from %s to %s", SDL_GetAudioFormatName(formats[i]), SDL_GetAudioFormatName(formats[j]));
+            if (!stream) {
+                SDL_free(src);
+                return TEST_ABORTED;
+            }
+
+            for (offset = 0; offset < (int)SDL_AUDIO_BYTESIZE(formats[j]); ++offset) {
+                Uint8 *output = (Uint8 *)buffer + 16 + offset;
+                int result;
+                int damaged = 0;
+
+                SDL_memset(buffer, 0xA5, sizeof(buffer));
+                SDL_PutAudioStreamData(stream, src, src_len);
+                result = SDL_GetAudioStreamData(stream, output, len);
+                SDLTest_AssertCheck(result == len, "Reading to offset %d should return %d bytes, got %d", offset, len, result);
+
+                if (offset == 0) {
+                    SDL_memcpy(expected, output, len);
+                } else {
+                    SDLTest_AssertCheck(SDL_memcmp(output, expected, len) == 0, "The data at offset %d should be the same as at offset 0", offset);
+                }
+                for (k = 0; k < (int)sizeof(buffer); ++k) {
+                    if ((k < 16 + offset || k >= 16 + offset + len) && ((const Uint8 *)buffer)[k] != 0xA5) {
+                        ++damaged;
+                    }
+                }
+                SDLTest_AssertCheck(damaged == 0, "Nothing should be written outside of the output, got %d bytes", damaged);
+            }
+            SDL_DestroyAudioStream(stream);
+        }
+        SDL_free(src);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2864,6 +2939,10 @@ static const SDLTest_TestCaseReference audioTestReadWholeNoCopyBuffer = {
     audio_readWholeNoCopyBuffer, "audio_readWholeNoCopyBuffer", "Reuse a buffer after all of it was read from the stream.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestConvertToUnalignedBuffer = {
+    audio_convertToUnalignedBuffer, "audio_convertToUnalignedBuffer", "Read converted data into a buffer that isn't aligned.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2881,6 +2960,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestQueryFromCompleteCallback,
     &audioTestInputChannelMapResample,
     &audioTestReadWholeNoCopyBuffer,
+    &audioTestConvertToUnalignedBuffer,
     NULL
 };
 

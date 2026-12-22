@@ -846,8 +846,27 @@ static void (*SDL_Convert_F32_to_S32)(Sint32 *dst, const float *src, int num_sam
 static void (*SDL_Convert_Swap16)(Uint16 *dst, const Uint16 *src, int num_samples) = NULL;
 static void (*SDL_Convert_Swap32)(Uint32 *dst, const Uint32 *src, int num_samples) = NULL;
 
+// The converters need a dst that is aligned to the size of a sample, but apps can give us any buffer.
+// These samples are converted in a small buffer on the stack.
+#define UNALIGNED_CHUNK_SAMPLES 256
+
 void ConvertAudioToFloat(float *dst, const void *src, int num_samples, SDL_AudioFormat src_fmt)
 {
+    if ((uintptr_t)dst % sizeof(*dst)) {
+        float chunk[UNALIGNED_CHUNK_SAMPLES];
+        const size_t src_size = SDL_AUDIO_BYTESIZE(src_fmt);
+
+        // Convert backwards, because dst can be the same as src.
+        while (num_samples > 0) {
+            const int count = SDL_min(num_samples, UNALIGNED_CHUNK_SAMPLES);
+            num_samples -= count;
+            SDL_memcpy(chunk, (const Uint8 *)src + num_samples * src_size, count * src_size);
+            ConvertAudioToFloat(chunk, chunk, count, src_fmt);
+            SDL_memcpy((Uint8 *)dst + num_samples * sizeof(*dst), chunk, count * sizeof(*dst));
+        }
+        return;
+    }
+
     switch (src_fmt) {
         case SDL_AUDIO_S8:
             SDL_Convert_S8_to_F32(dst, (const Sint8 *) src, num_samples);
@@ -885,6 +904,23 @@ void ConvertAudioToFloat(float *dst, const void *src, int num_samples, SDL_Audio
 
 void ConvertAudioFromFloat(void *dst, const float *src, int num_samples, SDL_AudioFormat dst_fmt)
 {
+    const size_t dst_size = SDL_AUDIO_BYTESIZE(dst_fmt);
+
+    if ((uintptr_t)dst % dst_size) {
+        float chunk[UNALIGNED_CHUNK_SAMPLES];
+        int i = 0;
+
+        // Convert forwards, because dst can be the same as src.
+        while (i < num_samples) {
+            const int count = SDL_min(num_samples - i, UNALIGNED_CHUNK_SAMPLES);
+            SDL_memcpy(chunk, (const Uint8 *)src + i * sizeof(*src), count * sizeof(*src));
+            ConvertAudioFromFloat(chunk, chunk, count, dst_fmt);
+            SDL_memcpy((Uint8 *)dst + i * dst_size, chunk, count * dst_size);
+            i += count;
+        }
+        return;
+    }
+
     switch (dst_fmt) {
         case SDL_AUDIO_S8:
             SDL_Convert_F32_to_S8((Sint8 *) dst, src, num_samples);
@@ -922,6 +958,22 @@ void ConvertAudioFromFloat(void *dst, const float *src, int num_samples, SDL_Aud
 
 void ConvertAudioSwapEndian(void *dst, const void *src, int num_samples, int bitsize)
 {
+    const size_t size = bitsize / 8;
+
+    if ((uintptr_t)dst % size) {
+        Uint32 chunk[UNALIGNED_CHUNK_SAMPLES];
+        int i = 0;
+
+        while (i < num_samples) {
+            const int count = SDL_min(num_samples - i, UNALIGNED_CHUNK_SAMPLES);
+            SDL_memcpy(chunk, (const Uint8 *)src + i * size, count * size);
+            ConvertAudioSwapEndian(chunk, chunk, count, bitsize);
+            SDL_memcpy((Uint8 *)dst + i * size, chunk, count * size);
+            i += count;
+        }
+        return;
+    }
+
     switch (bitsize) {
         case 16: SDL_Convert_Swap16((Uint16 *)dst, (const Uint16 *)src, num_samples); break;
         case 32: SDL_Convert_Swap32((Uint32 *)dst, (const Uint32 *)src, num_samples); break;
