@@ -441,6 +441,15 @@ static bool PULSEAUDIO_WaitDevice(SDL_AudioDevice *device)
     return result;
 }
 
+static void PULSEAUDIO_UnblockWaitDevice(SDL_AudioDevice *device)
+{
+    // A suspended sink or source doesn't signal the device thread, so do it here. Hold the lock,
+    // so this can't happen after the thread checked device->shutdown but before it waits.
+    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
+    PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
+}
+
 static bool PULSEAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buffer_size)
 {
     struct SDL_PrivateAudioData *h = device->hidden;
@@ -1114,6 +1123,7 @@ static bool PULSEAUDIO_Init(SDL_AudioDriverImpl *impl)
     impl->OpenDevice = PULSEAUDIO_OpenDevice;
     impl->PlayDevice = PULSEAUDIO_PlayDevice;
     impl->WaitDevice = PULSEAUDIO_WaitDevice;
+    impl->UnblockWaitDevice = PULSEAUDIO_UnblockWaitDevice;
     impl->GetDeviceBuf = PULSEAUDIO_GetDeviceBuf;
     impl->CloseDevice = PULSEAUDIO_CloseDevice;
     impl->DeinitializeStart = PULSEAUDIO_DeinitializeStart;

@@ -28,6 +28,8 @@ struct pa_threaded_mainloop
     SDL_Condition *cond;
     SDL_Thread *thread;
     bool quit;
+    int waiting;      /* threads in pa_threaded_mainloop_wait() that haven't been signaled */
+    int num_signals;
 };
 
 struct pa_mainloop_api
@@ -166,7 +168,7 @@ static void RunStream(pa_stream *s)
     if (s->state == PA_STREAM_CREATING) {
         s->state = PA_STREAM_READY;
         s->state_callback(s, s->state_userdata);
-    } else if (s->state != PA_STREAM_READY) {
+    } else if (s->state != PA_STREAM_READY || fakepulse.suspended) {
         return;
     } else if (s->recording) {
         if (s->readable == 0) {
@@ -236,6 +238,16 @@ void FakePulse_SendEvent(pa_subscription_event_type_t type, uint32_t index)
     pa_threaded_mainloop_unlock(&mainloop);
 }
 
+int FakePulse_GetNumWaitingThreads(void)
+{
+    int result;
+
+    pa_threaded_mainloop_lock(&mainloop);
+    result = mainloop.waiting;
+    pa_threaded_mainloop_unlock(&mainloop);
+    return result;
+}
+
 /* The client library */
 
 const char *pa_get_library_version(void)
@@ -277,6 +289,7 @@ pa_threaded_mainloop *pa_threaded_mainloop_new(void)
     mainloop.lock = SDL_CreateMutex();
     mainloop.cond = SDL_CreateCondition();
     mainloop.quit = false;
+    mainloop.waiting = 0;
     return &mainloop;
 }
 
@@ -316,11 +329,18 @@ void pa_threaded_mainloop_unlock(pa_threaded_mainloop *m)
 
 void pa_threaded_mainloop_wait(pa_threaded_mainloop *m)
 {
-    SDL_WaitCondition(m->cond, m->lock);
+    const int num_signals = m->num_signals;
+
+    m->waiting++;
+    while (m->num_signals == num_signals) {
+        SDL_WaitCondition(m->cond, m->lock);
+    }
 }
 
 void pa_threaded_mainloop_signal(pa_threaded_mainloop *m, int wait_for_accept)
 {
+    m->waiting = 0;
+    m->num_signals++;
     SDL_BroadcastCondition(m->cond);
 }
 

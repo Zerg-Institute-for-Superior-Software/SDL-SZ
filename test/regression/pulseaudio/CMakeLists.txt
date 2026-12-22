@@ -8,4 +8,6 @@ add_sdl_regression_test(pulseaudio
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}"
     CASES
         remove_source_with_index_of_sink
+        close_suspended_sink
+        close_suspended_source
 )

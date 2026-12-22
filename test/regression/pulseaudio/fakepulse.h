@@ -34,6 +34,7 @@ typedef struct FakePulseServer
     FakePulseDevice sources[FAKEPULSE_MAX_DEVICES];
     const char *default_sink;
     const char *default_source;
+    bool suspended; /* sinks and sources don't transfer data, like after "pactl suspend-sink" */
 } FakePulseServer;
 
 /* Hold the lock to change this once SDL is initialized. */
@@ -44,5 +45,8 @@ extern void FakePulse_Unlock(void);
 
 /* Tells the clients about a change, for example PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW */
 extern void FakePulse_SendEvent(pa_subscription_event_type_t type, uint32_t index);
+
+/* The number of threads that wait for a signal of the main loop and won't return before they get one */
+extern int FakePulse_GetNumWaitingThreads(void);
 
 #endif /* fakepulse_h_ */

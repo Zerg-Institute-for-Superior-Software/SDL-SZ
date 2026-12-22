@@ -112,8 +112,64 @@ static void remove_source_with_index_of_sink(void)
     SDL_Quit();
 }
 
+static int SDLCALL CloseDeviceThread(void *data)
+{
+    SDL_CloseAudioDevice((SDL_AudioDeviceID)(uintptr_t)data);
+    return 0;
+}
+
+/* Returns false if the device doesn't close, instead of blocking the test. */
+static bool CloseDevice(SDL_AudioDeviceID devid)
+{
+    SDL_Thread *thread = SDL_CreateThread(CloseDeviceThread, "CloseDevice", (void *)(uintptr_t)devid);
+
+    REQUIRE(thread != NULL);
+    WAIT_FOR(SDL_GetThreadState(thread) == SDL_THREAD_COMPLETE);
+    if (SDL_GetThreadState(thread) != SDL_THREAD_COMPLETE) {
+        return false;
+    }
+    SDL_WaitThread(thread, NULL);
+    return true;
+}
+
+static void CloseSuspendedDevice(SDL_AudioDeviceID default_devid)
+{
+    SDL_AudioDeviceID devid;
+
+    SetupServer();
+    InitAudio();
+
+    /* while the audio is running */
+    devid = SDL_OpenAudioDevice(default_devid, NULL);
+    REQUIRE(devid != 0);
+    REQUIRE(CloseDevice(devid));
+
+    devid = SDL_OpenAudioDevice(default_devid, NULL);
+    REQUIRE(devid != 0);
+    FakePulse_Lock();
+    fakepulse.suspended = true;
+    FakePulse_Unlock();
+    WAIT_FOR(FakePulse_GetNumWaitingThreads() == 2); /* the device's thread and the hotplug thread */
+    REQUIRE(FakePulse_GetNumWaitingThreads() == 2);
+    REQUIRE(CloseDevice(devid));
+
+    SDL_Quit();
+}
+
+static void close_suspended_sink(void)
+{
+    CloseSuspendedDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+}
+
+static void close_suspended_source(void)
+{
+    CloseSuspendedDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
+}
+
 static const RegressionCase cases[] = {
     { "remove_source_with_index_of_sink", remove_source_with_index_of_sink },
+    { "close_suspended_sink", close_suspended_sink },
+    { "close_suspended_source", close_suspended_source },
     { NULL, NULL }
 };
 
