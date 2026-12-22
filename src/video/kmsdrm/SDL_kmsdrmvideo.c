@@ -1219,7 +1219,8 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
     }
 
     if (!encoder) {
-        ret = SDL_SetError("No connected encoder found for connector.");
+        SDL_SetError("No connected encoder found for connector.");
+        ret = -1;
         goto cleanup;
     }
 
@@ -1239,7 +1240,8 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
     }
 
     if (!crtc) {
-        ret = SDL_SetError("No CRTC found for connector.");
+        SDL_SetError("No CRTC found for connector.");
+        ret = -1;
         goto cleanup;
     }
 
@@ -1279,7 +1281,8 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
     }
 
     if (mode_index == -1) {
-        ret = SDL_SetError("Failed to find index of mode attached to the CRTC.");
+        SDL_SetError("Failed to find index of mode attached to the CRTC.");
+        ret = -1;
         goto cleanup;
     }
 
@@ -1299,7 +1302,8 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
     dispdata->fullscreen_mode = crtc->mode;
 
     if (dispdata->mode.hdisplay == 0 || dispdata->mode.vdisplay == 0) {
-        ret = SDL_SetError("Couldn't get a valid connector videomode.");
+        SDL_SetError("Couldn't get a valid connector videomode.");
+        ret = -1;
         goto cleanup;
     }
 
@@ -1327,7 +1331,7 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
     dispdata->crtc.props = KMSDRM_drmModeObjectGetProperties(viddata->drm_fd, crtc->crtc_id, DRM_MODE_OBJECT_CRTC);
     dispdata->crtc.props_info = SDL_calloc(dispdata->crtc.props->count_props, sizeof(*dispdata->crtc.props_info));
     if (!dispdata->crtc.props_info) {
-        ret = false;
+        ret = -1;
         goto cleanup;
     }
 
@@ -1339,7 +1343,7 @@ static void KMSDRM_AddDisplay(SDL_VideoDevice *_this, drmModeConnector *conn, dr
     dispdata->connector.props = KMSDRM_drmModeObjectGetProperties(viddata->drm_fd, conn->connector_id, DRM_MODE_OBJECT_CONNECTOR);
     dispdata->connector.props_info = SDL_calloc(dispdata->connector.props->count_props, sizeof(*dispdata->connector.props_info));
     if (!dispdata->connector.props_info) {
-        ret = false;
+        ret = -1;
         goto cleanup;
     }
 
@@ -1395,17 +1399,16 @@ cleanup:
     if (ret) {
         // Error (complete) cleanup
         if (dispdata) {
-            if (dispdata->connector.connector) {
-                KMSDRM_drmModeFreeConnector(dispdata->connector.connector);
-            }
-            if (dispdata->crtc.crtc) {
-                KMSDRM_drmModeFreeCrtc(dispdata->crtc.crtc);
-            }
             free_props(&dispdata->connector.props, &dispdata->connector.props_info);
             free_props(&dispdata->crtc.props, &dispdata->crtc.props_info);
             SDL_free(dispdata->display_plane);
             SDL_free(dispdata);
         }
+        SDL_free(modedata);
+        if (crtc) {
+            KMSDRM_drmModeFreeCrtc(crtc);
+        }
+        KMSDRM_drmModeFreeConnector(conn);
     }
 } // NOLINT(clang-analyzer-unix.Malloc): If no error `dispdata` is saved in the display
 

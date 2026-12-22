@@ -66,6 +66,8 @@ typedef struct FakeKMS
     int failing_swaps;        /* for eglSwapBuffers() */
     bool lost_flips;          /* no more events come from page flips */
     bool no_plane;            /* no plane works with any CRTC */
+    bool no_encoder;          /* for the last display */
+    bool no_crtc;             /* that works with the encoder of the last display */
     bool no_gbm_device;
     bool no_gbm_surface;
     bool no_egl_library;

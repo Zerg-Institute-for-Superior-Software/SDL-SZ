@@ -1280,6 +1280,38 @@ static void shared_planes(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* Starts and stops the video subsystem and returns how many blocks of memory are left */
+static int FindDisplays(int expected_displays)
+{
+    int num_displays = 0;
+
+    Init(SWAP_DOUBLE_BUFFERED);
+    SDL_free(SDL_GetDisplays(&num_displays));
+    CHECK_INT(num_displays, expected_displays);
+    Quit();
+    CHECK_INT(fakekms.num_drm_objects, 0);
+    return num_blocks;
+}
+
+/* The driver skips displays that it can't use. */
+static void unusable_displays(void)
+{
+    int num_blocks_before;
+
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
+    SDL_SetError("The buffer for error messages is kept");
+    fakekms.num_displays = 2;
+    FindDisplays(2);
+    num_blocks_before = FindDisplays(2);
+
+    fakekms.no_encoder = true;
+    CHECK_INT(FindDisplays(1), num_blocks_before);
+    fakekms.no_encoder = false;
+    fakekms.no_crtc = true;
+    CHECK_INT(FindDisplays(1), num_blocks_before);
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1307,6 +1339,7 @@ int main(int argc, char *argv[])
         { "cursor_after_vt_switch", cursor_after_vt_switch },
         { "reconfigured_window_properties", reconfigured_window_properties },
         { "shared_planes", shared_planes },
+        { "unusable_displays", unusable_displays },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

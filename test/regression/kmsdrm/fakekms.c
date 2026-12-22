@@ -482,6 +482,10 @@ drmModeConnectorPtr drmModeGetConnector(int fd, uint32_t connector_id)
     conn->count_encoders = 1;
     conn->encoders = (uint32_t *)AllocArray(1, sizeof(uint32_t));
     conn->encoders[0] = conn->encoder_id;
+    if (fakekms.no_encoder && connector_id == CONNECTOR_ID + (uint32_t)fakekms.num_displays - 1) {
+        conn->encoder_id = 0;
+        conn->count_encoders = 0;
+    }
     return conn;
 }
 
@@ -510,6 +514,10 @@ drmModeEncoderPtr drmModeGetEncoder(int fd, uint32_t encoder_id)
     encoder->encoder_id = encoder_id;
     encoder->crtc_id = CRTC_ID + (encoder_id - ENCODER_ID);
     encoder->possible_crtcs = 1u << (encoder_id - ENCODER_ID);
+    if (fakekms.no_crtc && encoder_id == ENCODER_ID + (uint32_t)fakekms.num_displays - 1) {
+        encoder->crtc_id = 0;
+        encoder->possible_crtcs = 0;
+    }
     return encoder;
 }
 
