@@ -100,6 +100,8 @@ static int num_contexts;
 static HGLRC current_context;
 static HDC current_dc;
 static bool can_create_context = true;
+static bool can_create_context_attribs = true;
+static int failing_make_current; /* counts down to 1 */
 
 static bool IsContext(HGLRC context)
 {
@@ -144,6 +146,13 @@ static BOOL WINAPI fake_wglDeleteContext(HGLRC context)
 static BOOL WINAPI fake_wglMakeCurrent(HDC hdc, HGLRC context)
 {
     CHECK(!context || IsContext(context));
+    if (failing_make_current > 0 && --failing_make_current == 0) {
+        /* This is documented: the old context isn't current anymore after an error */
+        current_context = NULL;
+        current_dc = NULL;
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
     current_context = context;
     current_dc = context ? hdc : NULL;
     return TRUE;
@@ -159,8 +168,22 @@ static const GLubyte *APIENTRY fake_glGetString(GLenum name)
     return (const GLubyte *)(name == GL_VERSION ? "2.1" : "");
 }
 
+static HGLRC WINAPI fake_wglCreateContextAttribsARB(HDC hdc, HGLRC share_context, const int *attribs)
+{
+    CHECK(!share_context || IsContext(share_context));
+    CHECK(attribs != NULL);
+    if (!can_create_context_attribs) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    return fake_wglCreateContext(hdc);
+}
+
 static PROC WINAPI fake_wglGetProcAddress(LPCSTR name)
 {
+    if (SDL_strcmp(name, "wglCreateContextAttribsARB") == 0) {
+        return (PROC)(void *)fake_wglCreateContextAttribsARB;
+    }
     if (SDL_strcmp(name, "glGetString") == 0) {
         return (PROC)(void *)fake_glGetString;
     }
@@ -246,9 +269,106 @@ static void load_without_context(void)
     SDL_Quit();
 }
 
+static HDC GetDCFromWindow(SDL_Window *window)
+{
+    return (HDC)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HDC_POINTER, NULL);
+}
+
+static void failed_context_keeps_current(void)
+{
+    static const struct
+    {
+        const char *name;
+        int major_version;
+        bool can_create_context;
+        bool can_create_context_attribs;
+        int failing_make_current;
+        const char *error; /* NULL if this works */
+    } tests[] = {
+        { "3.3", 3, true, true, 0, NULL },
+        { "3.3, no temporary context", 3, false, true, 0, "Could not create GL context" },
+        { "3.3, temporary context not current", 3, true, true, 1, "wglMakeCurrent()" },
+        { "3.3, not supported", 3, true, false, 0, "Could not create GL context" },
+        { "3.3, not current", 3, true, true, 2, "wglMakeCurrent()" },
+        { "2.1", 2, true, true, 0, NULL },
+        { "2.1, no context", 2, false, true, 0, "Could not create GL context" },
+        { "2.1, not current", 2, true, true, 1, "wglMakeCurrent()" }
+    };
+    SDL_Window *window, *other_window;
+    SDL_GLContext first, second;
+    int i, j;
+
+    InitVideo();
+    window = SDL_CreateWindow("win_opengl", 320, 240, SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
+    REQUIRE(window != NULL);
+    other_window = SDL_CreateWindow("win_opengl 2", 320, 240, SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
+    REQUIRE(other_window != NULL);
+    REQUIRE(GetDCFromWindow(window) != GetDCFromWindow(other_window));
+
+    /* With and without a current context */
+    for (i = 0; i < 2; ++i) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+        first = NULL;
+        if (i == 0) {
+            first = SDL_GL_CreateContext(window);
+            REQUIRE(first != NULL);
+        }
+
+        for (j = 0; j < (int)SDL_arraysize(tests); ++j) {
+            printf("%s, %s\n", first ? "current context" : "no current context", tests[j].name);
+            CHECK((SDL_GLContext)current_context == first);
+
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, tests[j].major_version);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, tests[j].major_version == 3 ? 3 : 1);
+            can_create_context = tests[j].can_create_context;
+            can_create_context_attribs = tests[j].can_create_context_attribs;
+            failing_make_current = tests[j].failing_make_current;
+            SDL_ClearError();
+            second = SDL_GL_CreateContext(other_window);
+            CHECK_INT(failing_make_current, 0);
+            can_create_context = can_create_context_attribs = true;
+
+            if (!tests[j].error) {
+                CHECK(second != NULL);
+                CHECK((SDL_GLContext)current_context == second);
+                CHECK(current_dc == GetDCFromWindow(other_window));
+                CHECK(SDL_GL_DestroyContext(second));
+                CHECK(SDL_GL_MakeCurrent(first ? window : NULL, first));
+            } else {
+                CHECK(second == NULL);
+                CHECK(SDL_strncmp(SDL_GetError(), tests[j].error, SDL_strlen(tests[j].error)) == 0);
+            }
+
+            /* The same for SDL and for the driver */
+            CHECK(SDL_GL_GetCurrentContext() == first);
+            CHECK(SDL_GL_GetCurrentWindow() == (first ? window : NULL));
+            CHECK((SDL_GLContext)current_context == first);
+            CHECK(current_dc == (first ? GetDCFromWindow(window) : NULL));
+            CHECK_INT(CountContexts(), first ? 1 : 0);
+
+            /* Only report a wrong context once */
+            fake_wglMakeCurrent(GetDCFromWindow(window), (HGLRC)first);
+        }
+
+        if (first) {
+            CHECK(SDL_GL_DestroyContext(first));
+        }
+    }
+
+    SDL_DestroyWindow(other_window);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 #else
 
 static void load_without_context(void)
+{
+    SKIP("SDL was built without WGL");
+}
+
+static void failed_context_keeps_current(void)
 {
     SKIP("SDL was built without WGL");
 }
@@ -257,6 +377,7 @@ static void load_without_context(void)
 
 static const RegressionCase cases[] = {
     { "load_without_context", load_without_context },
+    { "failed_context_keeps_current", failed_context_keeps_current },
     { NULL, NULL }
 };
 
