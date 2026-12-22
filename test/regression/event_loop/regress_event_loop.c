@@ -504,6 +504,81 @@ static void push_event_while_video_quits(void)
     SDL_Quit();
 }
 
+/* Finds the memory of the list of event watches. */
+static SDL_realloc_func original_realloc;
+static SDL_AtomicInt in_event_watch;
+static bool freed_in_event_watch;
+
+static void *SDLCALL WatchingRealloc(void *mem, size_t size)
+{
+    mem = original_realloc(mem, size);
+    watched_memory = mem;
+    return mem;
+}
+
+static void SDLCALL CheckEventWatchFree(void *mem)
+{
+    if (mem && mem == watched_memory && SDL_GetAtomicInt(&in_event_watch)) {
+        freed_in_event_watch = true;
+    }
+    original_free(mem);
+}
+
+static SDL_AtomicInt callback_queued;
+
+static void CallbackQueuedHook(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_SetAtomicInt(&callback_queued, 1);
+}
+
+static void SDLCALL DoNothing(void *userdata)
+{
+}
+
+/* Runs in late_thread and waits for the main thread, which quits instead and has to cancel the callback. */
+static bool SDLCALL SlowEventWatch(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_USER) {
+        SDL_SetAtomicInt(&in_event_watch, 1);
+        CHECK(!SDL_RunOnMainThread(DoNothing, NULL, true));
+        SDL_Delay(50);
+        SDL_SetAtomicInt(&in_event_watch, 0);
+    }
+    return true;
+}
+
+/* SDL_QuitSubSystem() would keep the events for the video subsystem, which is only here to tell when the callback is queued. */
+static void QuitDuringEventWatch(int count)
+{
+    StartLateThread();
+    while (!SDL_GetAtomicInt(&callback_queued)) {
+        SDL_Delay(1);
+    }
+    SDL_QuitEvents();
+}
+
+static void events_quit_during_event_watch(void)
+{
+    SDL_Event event;
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+
+    InitWaitingVideo(QuitDuringEventWatch);
+    video->SendWakeupEvent = CallbackQueuedHook;
+    CreateHiddenWindow();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, WatchingRealloc, CheckEventWatchFree));
+    REQUIRE(SDL_AddEventWatch(SlowEventWatch, NULL));
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, original_realloc, CheckEventWatchFree));
+
+    CHECK(!SDL_WaitEvent(&event));
+    CHECK_INT(num_waits, 1);
+    CHECK(!freed_in_event_watch);
+    CheckLateThread();
+}
+
 static bool SDLCALL RejectEventType(void *userdata, SDL_Event *event)
 {
     return event->type != *(const Uint32 *)userdata;
@@ -634,6 +709,7 @@ static const RegressionCase cases[] = {
     { "window_destroyed_during_wakeup", window_destroyed_during_wakeup },
     { "window_destroyed_in_wait_during_wakeup", window_destroyed_in_wait_during_wakeup },
     { "push_event_while_video_quits", push_event_while_video_quits },
+    { "events_quit_during_event_watch", events_quit_during_event_watch },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },
     { NULL, NULL }

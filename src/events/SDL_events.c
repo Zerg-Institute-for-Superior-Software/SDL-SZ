@@ -1096,11 +1096,17 @@ void SDL_StopEventLoop(void)
         SDL_disabled_events[i] = NULL;
     }
 
-    SDL_QuitEventWatchList(&SDL_event_watchers);
-    SDL_QuitWindowEventWatch();
-
     // Other threads may be waiting for the lock, so it's only destroyed in SDL_DestroyEventLock()
     SDL_UnlockMutex(SDL_EventQ.lock);
+}
+
+static void SDL_QuitEventWatches(void)
+{
+    // Another thread may be calling the event watches, this waits until it's done
+    SDL_LockMutex(SDL_event_lock);
+    SDL_QuitEventWatchList(&SDL_event_watchers);
+    SDL_QuitWindowEventWatch();
+    SDL_UnlockMutex(SDL_event_lock);
 }
 
 // This function (and associated calls) may be called more than once
@@ -2226,6 +2232,7 @@ void SDL_QuitEvents(void)
     SDL_QuitQuit();
     SDL_StopEventLoop();
     SDL_QuitMainThreadCallbacks();
+    SDL_QuitEventWatches(); // After the callbacks are canceled, because an event watch in another thread may wait for one
     SDL_RemoveHintCallback(SDL_HINT_POLL_SENTINEL, SDL_PollSentinelChanged, NULL);
     SDL_RemoveHintCallback(SDL_HINT_EVENT_LOGGING, SDL_EventLoggingChanged, NULL);
 #ifndef SDL_JOYSTICK_DISABLED
