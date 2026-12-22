@@ -6335,24 +6335,25 @@ bool SDL_SetRenderVSync(SDL_Renderer *renderer, int vsync)
     renderer->wanted_vsync = vsync ? true : false;
 
     // for the software renderer, forward the call to the presentation renderer
+    bool vsync_set = false;
 #ifdef SDL_VIDEO_RENDER_SW
     if (renderer->software) {
-        if (!renderer->window) {
-            if (!vsync) {
-                return true;
-            } else {
-                return SDL_Unsupported();
-            }
+        if (renderer->window) {
+            vsync_set = SDL_SetWindowSurfaceVSync(renderer->window, vsync);
+        } else if (!vsync) {
+            vsync_set = true;
+        } else {
+            return SDL_Unsupported();
         }
-        if (SDL_SetWindowSurfaceVSync(renderer->window, vsync)) {
+        if (vsync_set) {
             renderer->simulate_vsync = false;
-            return true;
         }
     }
 #endif
 
-    if (!renderer->SetVSync ||
-        !renderer->SetVSync(renderer, vsync)) {
+    if (!vsync_set &&
+        (!renderer->SetVSync ||
+         !renderer->SetVSync(renderer, vsync))) {
         switch (vsync) {
         case 0:
             renderer->simulate_vsync = false;

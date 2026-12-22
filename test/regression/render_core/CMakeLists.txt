@@ -1,0 +1,11 @@
+if(NOT SDL_RENDER OR NOT SDL_DUMMYVIDEO)
+    return()
+endif()
+
+add_sdl_regression_test(render_core
+    SOURCES regress_render_core.c
+    ENVIRONMENT
+        SDL_VIDEO_DRIVER=dummy
+    CASES
+        vsync_of_window_surface
+)
