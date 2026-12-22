@@ -1103,6 +1103,24 @@ void windows_ShowFolderDialog(void *ptr)
         }
     }
 
+    wchar_t *default_folder_w = NULL;
+
+    if (default_folder) {
+        default_folder_w = WIN_UTF8ToStringW(default_folder);
+        if (!default_folder_w) {
+            SDL_free(title_w);
+            callback(userdata, NULL, -1);
+            return;
+        }
+
+        // The shell doesn't support forward slashes in paths
+        for (wchar_t *chrptr = default_folder_w; *chrptr; chrptr++) {
+            if (*chrptr == L'/') {
+                *chrptr = L'\\';
+            }
+        }
+    }
+
     wchar_t buffer[MAX_PATH];
 
     BROWSEINFOW dialog;
@@ -1112,11 +1130,12 @@ void windows_ShowFolderDialog(void *ptr)
     dialog.lpszTitle = title_w;
     dialog.ulFlags = BIF_USENEWUI;
     dialog.lpfn = browse_callback_proc;
-    dialog.lParam = (LPARAM)args->default_folder;
+    dialog.lParam = (LPARAM)default_folder_w;
     dialog.iImage = 0;
 
     LPITEMIDLIST lpItem = SHBrowseForFolderW(&dialog);
 
+    SDL_free(default_folder_w);
     SDL_free(title_w);
 
     if (lpItem != NULL) {

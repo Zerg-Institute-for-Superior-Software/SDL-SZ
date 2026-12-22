@@ -3,5 +3,6 @@ if(WIN32)
         SOURCES regress_windialog.c
         CASES
             forward_slashes
+            old_folder_location
     )
 endif()

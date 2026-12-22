@@ -10,7 +10,9 @@
   freely.
 */
 
-/* The dialog object is a fake that remembers its settings and acts as if the user cancelled, so no dialog is shown. */
+/* The dialog object is a fake that remembers its settings and acts as if the user cancelled, so no dialog is shown.
+ * The functions for the dialogs of older Windows versions are fakes, too. SDL uses them if it can't create the object.
+ */
 #include "SDL_internal.h"
 
 #include "core/windows/SDL_windows.h"
@@ -18,10 +20,16 @@
 
 static HRESULT WINAPI FakeCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, void **object);
 #define CoCreateInstance FakeCoCreateInstance
+#include <shlobj.h>
+static LPITEMIDLIST WINAPI FakeSHBrowseForFolderW(BROWSEINFOW *info);
+#undef SHBrowseForFolderW
+#define SHBrowseForFolderW FakeSHBrowseForFolderW
 #include "../../../src/dialog/windows/SDL_windowsdialog.c"
 #undef CoCreateInstance
 
 #include "regression.h"
+
+static bool use_old_dialogs;
 
 static WCHAR dialog_folder[1024];
 static WCHAR dialog_file[1024];
@@ -87,6 +95,9 @@ static HRESULT WINAPI FakeCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWOR
     (void)outer;
     (void)context;
     (void)iid;
+    if (use_old_dialogs) {
+        return REGDB_E_CLASSNOTREG;
+    }
     fake_vtbl.QueryInterface = Fake_QueryInterface;
     fake_vtbl.Release = Fake_Release;
     fake_vtbl.Show = Fake_Show;
@@ -157,8 +168,55 @@ static void forward_slashes(void)
     check_location(SDL_FILEDIALOG_OPENFOLDER, folder, "/", false, L"");
 }
 
+/* Stands in for the window of the old folder dialog */
+static LRESULT CALLBACK FolderDialogProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == BFFM_SETSELECTIONW && wparam) {
+        SDL_wcslcpy(dialog_folder, (const WCHAR *)lparam, SDL_arraysize(dialog_folder));
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+static LPITEMIDLIST WINAPI FakeSHBrowseForFolderW(BROWSEINFOW *info)
+{
+    HWND hwnd = CreateWindowExW(0, L"STATIC", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+
+    REQUIRE(hwnd != NULL);
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)FolderDialogProc);
+    info->lpfn(hwnd, BFFM_INITIALIZED, 0, info->lParam);
+    DestroyWindow(hwnd);
+    return NULL; /* cancelled */
+}
+
+static void check_old_folder_location(const char *location, const WCHAR *expected)
+{
+    int calls = 0;
+    winFArgs args;
+
+    SDL_zero(args);
+    args.callback = dialog_callback;
+    args.userdata = &calls;
+    args.default_folder = (char *)location;
+
+    dialog_folder[0] = L'\0';
+    windows_ShowFolderDialog(&args);
+    CHECK_INT(calls, 1);
+    CHECK(SDL_wcscmp(dialog_folder, expected) == 0);
+}
+
+static void old_folder_location(void)
+{
+    use_old_dialogs = true;
+    check_old_folder_location("C:\\Program Files", L"C:\\Program Files");
+    check_old_folder_location("C:\\caf\xc3\xa9\\\xe6\x97\xa5\xe6\x9c\xac", L"C:\\caf\x00e9\\\x65e5\x672c");
+    check_old_folder_location("C:/Program Files", L"C:\\Program Files");
+    check_old_folder_location(NULL, L"");
+}
+
 static const RegressionCase cases[] = {
     { "forward_slashes", forward_slashes },
+    { "old_folder_location", old_folder_location },
     { NULL, NULL }
 };
 
