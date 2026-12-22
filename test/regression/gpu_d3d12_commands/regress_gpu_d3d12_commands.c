@@ -290,7 +290,7 @@ static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, co
 }
 
 /* The shader's main function has to have numthreads(1, 1, 1). */
-static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const char *source, Uint32 write_textures, Uint32 write_buffers)
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const char *source, Uint32 write_textures, Uint32 write_buffers, Uint32 uniform_buffers)
 {
     ID3DBlob *code = CompileShader(source, "cs_5_1");
     SDL_GPUComputePipelineCreateInfo info;
@@ -303,6 +303,7 @@ static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, cons
     info.format = SDL_GPU_SHADERFORMAT_DXBC;
     info.num_readwrite_storage_textures = write_textures;
     info.num_readwrite_storage_buffers = write_buffers;
+    info.num_uniform_buffers = uniform_buffers;
     info.threadcount_x = 1;
     info.threadcount_y = 1;
     info.threadcount_z = 1;
@@ -527,8 +528,8 @@ static void compute_pass_with_extra_bindings(void)
         "}\n";
     void (*volatile dirty_stack)(void) = DirtyStack;
     SDL_GPUDevice *device = CreateDevice();
-    SDL_GPUComputePipeline *all = CreateComputePipeline(device, all_source, 8, 8);
-    SDL_GPUComputePipeline *one = CreateComputePipeline(device, one_source, 1, 1);
+    SDL_GPUComputePipeline *all = CreateComputePipeline(device, all_source, 8, 8, 0);
+    SDL_GPUComputePipeline *one = CreateComputePipeline(device, one_source, 1, 1, 0);
     SDL_GPUStorageTextureReadWriteBinding textures[8];
     SDL_GPUStorageBufferReadWriteBinding buffers[8];
     SDL_GPUCommandBuffer *commands;
@@ -1425,6 +1426,73 @@ static void claim_window_without_swapchain_parent(void)
     DestroyDevice(device);
 }
 
+/* Data that doesn't fit into a uniform buffer is an error, and doesn't change the data of any slot. */
+static void large_uniform_data(void)
+{
+    static const char source[] =
+        "cbuffer First : register(b0, space2) { uint4 first[2048]; };\n"
+        "cbuffer Second : register(b1, space2) { uint4 second[2048]; };\n"
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.Store4(0, uint4(first[0].x, first[2047].w, second[0].x, second[2047].w));\n"
+        "}\n";
+    static const Uint32 bad_lengths[] = { UNIFORM_BUFFER_SIZE + 1, 4 * UNIFORM_BUFFER_SIZE, SDL_MAX_UINT32 };
+    static Uint32 data[2][UNIFORM_BUFFER_SIZE / sizeof(Uint32)];
+    static Uint8 large_data[4 * UNIFORM_BUFFER_SIZE];
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device, source, 0, 1, 2);
+    SDL_GPUStorageBufferReadWriteBinding binding;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUComputePass *pass;
+    Uint32 results[4];
+    Uint32 i, slot;
+
+    /* The whole buffer can be used */
+    for (i = 0; i < SDL_arraysize(data[0]); ++i) {
+        data[0][i] = 0x10000 + i;
+        data[1][i] = 0x20000 + i;
+    }
+    commands = AcquireCommandBuffer(device);
+    SDL_ClearError();
+    for (slot = 0; slot < 2; ++slot) {
+        SDL_PushGPUVertexUniformData(commands, slot, data[slot], sizeof(data[slot]));
+        SDL_PushGPUFragmentUniformData(commands, slot, data[slot], sizeof(data[slot]));
+        SDL_PushGPUComputeUniformData(commands, slot, data[slot], sizeof(data[slot]));
+    }
+    CHECK(*SDL_GetError() == '\0');
+
+    SDL_memset(large_data, 0xDD, sizeof(large_data));
+    for (i = 0; i < SDL_arraysize(bad_lengths); ++i) {
+        SDL_ClearError();
+        SDL_PushGPUVertexUniformData(commands, 0, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUFragmentUniformData(commands, 0, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUComputeUniformData(commands, 0, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+    }
+
+    SDL_zero(binding);
+    binding.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(results));
+    pass = SDL_BeginGPUComputePass(commands, NULL, 0, &binding, 1);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    ReadBuffer(device, binding.buffer, results, sizeof(results));
+    CHECK_INT(results[0], 0x10000);
+    CHECK_INT(results[1], 0x10000 + 8191);
+    CHECK_INT(results[2], 0x20000);
+    CHECK_INT(results[3], 0x20000 + 8191);
+    SDL_ReleaseGPUBuffer(device, binding.buffer);
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1447,6 +1515,7 @@ static const RegressionCase cases[] = {
     { "claim_window_without_swapchain_parent", claim_window_without_swapchain_parent },
     { "memory_after_failed_submission", memory_after_failed_submission },
     { "window_after_failed_submission", window_after_failed_submission },
+    { "large_uniform_data", large_uniform_data },
     { NULL, NULL }
 };
 

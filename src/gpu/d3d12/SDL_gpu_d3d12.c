@@ -4931,8 +4931,13 @@ static void D3D12_INTERNAL_PushUniformData(
     const void *data,
     Uint32 length)
 {
+    D3D12Renderer *renderer = commandBuffer->renderer;
     D3D12UniformBuffer *uniformBuffer;
     Uint32 blockSize;
+
+    if (length > UNIFORM_BUFFER_SIZE) {
+        SET_STRING_ERROR_AND_RETURN("Uniform data is too large!", );
+    }
 
     if (shaderStage == SDL_GPU_SHADERSTAGE_VERTEX) {
         if (commandBuffer->vertexUniformBuffers[slotIndex] == NULL) {

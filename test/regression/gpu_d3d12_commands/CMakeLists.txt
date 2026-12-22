@@ -26,4 +26,5 @@ add_sdl_regression_test(gpu_d3d12_commands
         claim_window_without_swapchain_parent
         memory_after_failed_submission
         window_after_failed_submission
+        large_uniform_data
 )
