@@ -110,6 +110,13 @@ static SDL_hapticlist_item *OpenHaptic(SDL_Haptic *haptic, SDL_hapticlist_item *
         return NULL;
     }
 
+    haptic->effects = (struct haptic_effect *)SDL_calloc(1, sizeof(struct haptic_effect));
+    if (!haptic->effects) {
+        return NULL;
+    }
+    haptic->neffects = 1;
+    haptic->nplaying = haptic->neffects;
+
     haptic->hwdata = (struct haptic_hwdata *)item;
     item->haptic = haptic;
 
@@ -118,12 +125,6 @@ static SDL_hapticlist_item *OpenHaptic(SDL_Haptic *haptic, SDL_hapticlist_item *
         haptic->name = SDL_strdup(item->name);
     }
     haptic->supported = SDL_HAPTIC_LEFTRIGHT;
-    haptic->neffects = 1;
-    haptic->nplaying = haptic->neffects;
-    haptic->effects = (struct haptic_effect *)SDL_calloc(haptic->neffects, sizeof(struct haptic_effect));
-    if (!haptic->effects) {
-        return NULL;
-    }
     return item;
 }
 

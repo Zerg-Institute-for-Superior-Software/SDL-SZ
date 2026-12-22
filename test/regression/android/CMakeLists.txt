@@ -25,6 +25,7 @@ if(SDL_HAPTIC)
             close_frees_memory
             create_second_effect
             destroy_running_effect
+            open_after_failure
             stop_all_effects
     )
 endif()

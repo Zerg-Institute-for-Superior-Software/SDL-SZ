@@ -105,6 +105,7 @@ static SDL_calloc_func original_calloc;
 static SDL_realloc_func original_realloc;
 static SDL_free_func original_free;
 static int num_blocks;
+static bool fail_effects;
 
 static void *SDLCALL counting_malloc(size_t size)
 {
@@ -114,6 +115,9 @@ static void *SDLCALL counting_malloc(size_t size)
 
 static void *SDLCALL counting_calloc(size_t nmemb, size_t size)
 {
+    if (fail_effects && size == sizeof(struct haptic_effect)) {
+        return NULL;
+    }
     ++num_blocks;
     return original_calloc(nmemb, size);
 }
@@ -155,6 +159,34 @@ static void test_close_frees_memory(void)
         }
     }
     CHECK_INT(num_blocks, blocks_before);
+
+    SDL_Quit();
+    REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+}
+
+static void test_open_after_failure(void)
+{
+    SDL_Haptic *haptic;
+    int blocks_before;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+    REQUIRE(SDL_Init(SDL_INIT_HAPTIC));
+
+    /* This is for what SDL allocates once */
+    haptic = open_vibrator();
+    REQUIRE(haptic != NULL);
+    SDL_CloseHaptic(haptic);
+    blocks_before = num_blocks;
+
+    fail_effects = true;
+    CHECK(open_vibrator() == NULL);
+    fail_effects = false;
+    CHECK_INT(num_blocks, blocks_before);
+
+    haptic = open_vibrator();
+    CHECK(haptic != NULL);
+    SDL_CloseHaptic(haptic);
 
     SDL_Quit();
     REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
@@ -226,6 +258,7 @@ static const RegressionCase cases[] = {
     { "close_frees_memory", test_close_frees_memory },
     { "create_second_effect", test_create_second_effect },
     { "destroy_running_effect", test_destroy_running_effect },
+    { "open_after_failure", test_open_after_failure },
     { "stop_all_effects", test_stop_all_effects },
     { NULL, NULL }
 };
