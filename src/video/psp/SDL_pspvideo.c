@@ -45,6 +45,7 @@ static bool PSP_initialized = false;
 
 static void PSP_Destroy(SDL_VideoDevice *device)
 {
+    SDL_free(device->gl_data);
     SDL_free(device->internal);
     SDL_free(device);
 }
@@ -391,6 +392,8 @@ void PSP_RestoreWindow(SDL_VideoDevice *_this, SDL_Window *window)
 }
 void PSP_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
+    SDL_free(window->internal);
+    window->internal = NULL;
 }
 
 bool PSP_HasScreenKeyboardSupport(SDL_VideoDevice *_this)

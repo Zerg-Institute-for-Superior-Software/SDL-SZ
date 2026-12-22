@@ -20,6 +20,7 @@ if(SDL_DUMMYVIDEO)
         CASES
             message_box_buttons
             message_box_errors
+            windows_free_memory
     )
 endif()
 

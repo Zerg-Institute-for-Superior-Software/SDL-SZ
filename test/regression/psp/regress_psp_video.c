@@ -240,9 +240,83 @@ static void message_box_errors(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt allocations;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *memory = real_malloc(size);
+    if (memory) {
+        SDL_AddAtomicInt(&allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *memory = real_calloc(count, size);
+    if (memory) {
+        SDL_AddAtomicInt(&allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_realloc(void *old_memory, size_t size)
+{
+    void *memory = real_realloc(old_memory, size);
+    if (memory && !old_memory) {
+        SDL_AddAtomicInt(&allocations, 1);
+    }
+    return memory;
+}
+
+static void SDLCALL counting_free(void *memory)
+{
+    if (memory) {
+        SDL_AddAtomicInt(&allocations, -1);
+    }
+    real_free(memory);
+}
+
+static void windows_free_memory(void)
+{
+    int before[3];
+    int i;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    /* Some memory might only be allocated once */
+    for (i = 0; i < (int)SDL_arraysize(before); ++i) {
+        SDL_Window *window;
+
+        before[i] = SDL_GetAtomicInt(&allocations);
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "psp", SDL_HINT_OVERRIDE);
+        REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+        window = SDL_CreateWindow("", 480, 272, 0);
+        REQUIRE(window != NULL);
+        CHECK(SDL_GetKeyboardFocus() == window);
+
+        /* The renderer of the window has already set up the GU */
+        CheckMessageBoxes();
+        CHECK_INT(fake_psp_gu_contexts, 0);
+
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+    CHECK_INT(SDL_GetAtomicInt(&allocations), before[2]);
+    CHECK_INT(before[2], before[1]);
+
+    CHECK(SDL_SetMemoryFunctions(real_malloc, real_calloc, real_realloc, real_free));
+}
+
 static const RegressionCase cases[] = {
     { "message_box_buttons", message_box_buttons },
     { "message_box_errors", message_box_errors },
+    { "windows_free_memory", windows_free_memory },
     { NULL, NULL }
 };
 
