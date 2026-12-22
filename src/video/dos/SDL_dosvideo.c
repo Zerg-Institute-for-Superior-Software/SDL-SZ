@@ -35,6 +35,20 @@
 #include "SDL_dosmouse.h"
 #include "SDL_dosvideo.h"
 
+// Get the largest mode. INDEX8 modes are only used if there is nothing else,
+// because the screen stays black if the app doesn't set a palette.
+static SDL_DisplayMode *DOSVESA_GetLargestMode(SDL_VideoDisplay *display)
+{
+    SDL_DisplayMode *largest = NULL;
+    for (int i = 0; i < display->num_fullscreen_modes; i++) {
+        SDL_DisplayMode *mode = &display->fullscreen_modes[i]; // sorted, the largest is first
+        if (!largest || (largest->format == SDL_PIXELFORMAT_INDEX8 && mode->format != SDL_PIXELFORMAT_INDEX8)) {
+            largest = mode;
+        }
+    }
+    return largest;
+}
+
 // Apply a display mode for a window: set the hardware mode, store it as
 // the window's requested fullscreen mode, and update window dimensions.
 static void DOSVESA_ApplyModeForWindow(SDL_VideoDisplay *display, SDL_Window *window, const SDL_DisplayMode *requested)
@@ -89,6 +103,8 @@ static bool DOSVESA_CreateWindow(SDL_VideoDevice *device, SDL_Window *window, SD
         } else if (window->floating.w > 0 && window->floating.h > 0) {
             if (SDL_GetClosestFullscreenDisplayMode(display->id, window->floating.w, window->floating.h, 0.0f, false, &closest)) {
                 mode = &closest;
+            } else {
+                mode = DOSVESA_GetLargestMode(display); // None is large enough.
             }
         }
         if (!mode) {

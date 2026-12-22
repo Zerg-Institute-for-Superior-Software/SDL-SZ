@@ -58,6 +58,7 @@ static const struct
     Uint8 bpp;
 } vbe_modes[] = {
     { 0x101, 640, 480, 8 },
+    { 0x105, 1024, 768, 8 },
     { 0x111, 640, 480, 16 },
     { 0x112, 640, 480, 32 },
     { 0x114, 800, 600, 16 },
@@ -88,7 +89,7 @@ void dosmemput(const void *buffer, size_t length, unsigned long offset)
 {
     REQUIRE(card.mode != TEXT_MODE);
     REQUIRE(offset >= BANK_ADDRESS && offset + length <= BANK_ADDRESS + BANK_SIZE);
-    offset += card.bank * BANK_SIZE - BANK_ADDRESS;
+    offset = offset - BANK_ADDRESS + card.bank * BANK_SIZE;
     REQUIRE(offset + length <= VRAM_SIZE);
     memcpy(fake_memory + LFB_ADDRESS + offset, buffer, length);
 }
@@ -290,8 +291,65 @@ static void current_mode_pointer(void)
     SDL_Quit();
 }
 
+/* Fills the window with a color and checks that all of it can be seen on the screen */
+static void check_drawing(SDL_Window *window)
+{
+    static int color = 0x10;
+    SDL_Surface *surface = SDL_GetWindowSurface(window);
+    const Uint8 *vram = fake_memory + LFB_ADDRESS;
+    int i, wrong = 0;
+
+    REQUIRE(surface != NULL);
+    CHECK_INT(surface->w, card.w);
+    CHECK_INT(surface->h, card.h);
+    CHECK_INT(SDL_BITSPERPIXEL(surface->format), card.bpp);
+
+    ++color;
+    memset(surface->pixels, color, (size_t)surface->pitch * surface->h);
+    CHECK(SDL_UpdateWindowSurface(window));
+    for (i = 0; i < card.w * card.h * (card.bpp / 8); ++i) {
+        wrong += (vram[i] != color);
+    }
+    CHECK_INT(wrong, 0);
+}
+
+/* 1024x768 has only 256 colors, and a program has to ask for such a mode */
+static void window_larger_than_modes(void)
+{
+    static const struct
+    {
+        int w, h;
+        SDL_WindowFlags flags;
+    } tests[] = {
+        { 1280, 720, 0 },
+        { 1280, 720, SDL_WINDOW_FULLSCREEN },
+        { 640, 1000, 0 },
+        { 800, 600, 0 },
+        { 700, 500, 0 },
+    };
+    int i, w, h;
+
+    init_video(true, false);
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *window = SDL_CreateWindow("", tests[i].w, tests[i].h, tests[i].flags);
+
+        printf("%dx%d\n", tests[i].w, tests[i].h);
+        REQUIRE(window != NULL);
+        CHECK_INT(card.w, 800);
+        CHECK_INT(card.h, 600);
+        check_current_mode(800, 600);
+        SDL_GetWindowSize(window, &w, &h);
+        CHECK_INT(w, 800);
+        CHECK_INT(h, 600);
+        check_drawing(window);
+        SDL_DestroyWindow(window);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
+    { "window_larger_than_modes", window_larger_than_modes },
     { NULL, NULL }
 };
 
