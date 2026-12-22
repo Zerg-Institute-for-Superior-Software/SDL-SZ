@@ -9237,6 +9237,79 @@ static int SDLCALL surface_testConvertWhitePoint(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that nothing is drawn for a colorkey after linear scaling, with all blend modes
+ */
+static int SDLCALL surface_testScaleLinearColorkey(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_ARGB4444, SDL_PIXELFORMAT_XRGB8888
+    };
+    const struct
+    {
+        SDL_BlendMode mode;
+        const char *name;
+        SDL_Color expected; /* The result of red on the background */
+    } modes[] = {
+        { SDL_BLENDMODE_NONE, "NONE", { 0xff, 0x00, 0x00, 0xff } },
+        { SDL_BLENDMODE_BLEND, "BLEND", { 0xff, 0x00, 0x00, 0xff } },
+        { SDL_BLENDMODE_ADD, "ADD", { 0xff, 0xc0, 0x00, 0xff } },
+        { SDL_BLENDMODE_MOD, "MOD", { 0x40, 0x00, 0x00, 0xff } },
+        { SDL_BLENDMODE_MUL, "MUL", { 0x40, 0x00, 0x00, 0xff } }
+    };
+    const SDL_Color background = { 0x40, 0xc0, 0x00, 0xff };
+    const SDL_Rect left = { 0, 0, 4, 2 }, right = { 4, 0, 4, 2 };
+    SDL_Surface *surface, *scaled, *dst;
+    Uint32 key;
+    Uint8 r, g, b;
+    int i, j;
+
+    dst = SDL_CreateSurface(16, 4, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!dst) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        surface = SDL_CreateSurface(8, 2, formats[i]);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(%s)", name);
+        if (!surface) {
+            continue;
+        }
+        key = SDL_MapSurfaceRGB(surface, 0xff, 0x00, 0xff);
+        CHECK_FUNC(SDL_FillSurfaceRect, (surface, &left, key));
+        CHECK_FUNC(SDL_FillSurfaceRect, (surface, &right, SDL_MapSurfaceRGB(surface, 0xff, 0x00, 0x00)));
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, key));
+
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, modes[j].mode));
+            scaled = SDL_ScaleSurface(surface, dst->w, dst->h, SDL_SCALEMODE_LINEAR);
+            SDLTest_AssertCheck(scaled != NULL, "SDL_ScaleSurface(%s) with SDL_BLENDMODE_%s", name, modes[j].name);
+            if (!scaled) {
+                continue;
+            }
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, background.r, background.g, background.b)));
+            CHECK_FUNC(SDL_BlitSurface, (scaled, NULL, dst, NULL));
+
+            /* The two colors are mixed in the center, so just look at pixels that aren't near to it */
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 2, 1, &r, &g, &b, NULL));
+            SDLTest_AssertCheck(r == background.r && g == background.g && b == background.b, "%s with SDL_BLENDMODE_%s, pixel with the colorkey, expected: %d,%d,%d, got: %d,%d,%d",
+                                name, modes[j].name, background.r, background.g, background.b, r, g, b);
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 13, 1, &r, &g, &b, NULL));
+            SDLTest_AssertCheck(SDL_abs(r - modes[j].expected.r) <= 1 && SDL_abs(g - modes[j].expected.g) <= 1 && SDL_abs(b - modes[j].expected.b) <= 1,
+                                "%s with SDL_BLENDMODE_%s, other pixel, expected: %d,%d,%d, got: %d,%d,%d",
+                                name, modes[j].name, modes[j].expected.r, modes[j].expected.g, modes[j].expected.b, r, g, b);
+            SDL_DestroySurface(scaled);
+        }
+        SDL_DestroySurface(surface);
+    }
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9786,6 +9859,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertWhitePoint = {
     surface_testConvertWhitePoint, "surface_testConvertWhitePoint", "Test the SDR white point of converted surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestScaleLinearColorkey = {
+    surface_testScaleLinearColorkey, "surface_testScaleLinearColorkey", "Test linear scaling of surfaces with a colorkey.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9906,6 +9983,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertUnusedPalette,
     &surfaceTestConvertLargePalette,
     &surfaceTestConvertWhitePoint,
+    &surfaceTestScaleLinearColorkey,
     &surfaceTest16BitTo32Bit,
     NULL
 };

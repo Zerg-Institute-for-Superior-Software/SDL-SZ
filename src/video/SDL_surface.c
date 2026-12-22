@@ -2743,10 +2743,15 @@ SDL_Surface *SDL_ScaleSurface(SDL_Surface *surface, int width, int height, SDL_S
         return NULL;
     }
 
+    // Premultiplying turns the colorkey into alpha, that doesn't work with the blend modes that ignore it
+    const bool keep_colorkey = (surface->map.info.flags & SDL_COPY_COLORKEY) &&
+                               !(surface->map.info.flags & (SDL_COPY_BLEND | SDL_COPY_ADD | SDL_COPY_MUL));
+
     SDL_Surface *scaled;
     if (scaleMode != SDL_SCALEMODE_LINEAR ||
         (!surface->pixels && !SDL_MUSTLOCK(surface)) ||
         !SDL_ISPIXELFORMAT_ALPHA(surface->format) ||
+        keep_colorkey ||
         (surface->map.info.flags & (SDL_COPY_BLEND_PREMULTIPLIED | SDL_COPY_ADD_PREMULTIPLIED))) {
         scaled = SDL_ScaleSurfaceInternal(surface, width, height, scaleMode);
         if (!scaled) {
