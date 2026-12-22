@@ -23,4 +23,6 @@ add_sdl_regression_test(render_gl
         same_clip_rect_on_target
         new_texture_in_old_memory
         texture_without_alpha_on_target
+        yuv_texture_on_target
+        external_texture_on_target
 )

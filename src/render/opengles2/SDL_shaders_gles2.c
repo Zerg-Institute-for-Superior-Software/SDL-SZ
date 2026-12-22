@@ -490,6 +490,17 @@ static const char GLES2_Fragment_TextureExternalOES[] =
 "    gl_FragColor *= v_color;\n"
 "}\n"
 ;
+static const char GLES2_Fragment_TextureExternalOES_Colorswap[] =
+"uniform samplerExternalOES u_texture;\n"
+"varying mediump vec4 v_color;\n"
+"varying SDL_TEXCOORD_PRECISION vec2 v_texCoord;\n"
+"\n"
+"void main()\n"
+"{\n"
+"    gl_FragColor = texture2D(u_texture, v_texCoord).bgra;\n"
+"    gl_FragColor *= v_color;\n"
+"}\n"
+;
 
 /* *INDENT-ON* */ // clang-format on
 
@@ -501,6 +512,7 @@ const char *GLES2_GetShaderPrologue(GLES2_ShaderType type)
 {
     switch (type) {
     case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP:
         return GLES2_Fragment_TextureExternalOES_Prologue;
     default:
         return "";
@@ -588,6 +600,8 @@ const char *GLES2_GetShader(GLES2_ShaderType type)
         return GLES2_Fragment_TextureNV21_RG;
     case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES:
         return GLES2_Fragment_TextureExternalOES;
+    case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP:
+        return GLES2_Fragment_TextureExternalOES_Colorswap;
     default:
         return NULL;
     }

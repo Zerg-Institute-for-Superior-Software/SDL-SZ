@@ -600,6 +600,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
     const bool colorswap = (data->drawstate.target && (data->drawstate.target->format == SDL_PIXELFORMAT_BGRA32 || data->drawstate.target->format == SDL_PIXELFORMAT_BGRX32));
     const float *shader_params = NULL;
     int shader_params_len = 0;
+    float swapped_params[16];
 
     // Select an appropriate shader pair for the specified modes
     vtype = GLES2_SHADER_VERTEX_DEFAULT;
@@ -711,11 +712,24 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         shader_params_len = 16 * sizeof(float);
         break;
     case GLES2_IMAGESOURCE_TEXTURE_EXTERNAL_OES:
-        ftype = GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES;
+        if (colorswap) {
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP;
+        } else {
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES;
+        }
         break;
     default:
         SDL_assert(!"Unknown image source");
         goto fault;
+    }
+
+    if (colorswap && ftype >= GLES2_SHADER_FRAGMENT_TEXTURE_YUV && shader_params) {
+        // Swap Rcoeff and Bcoeff in the YUV shader params
+        SDL_memcpy(&swapped_params[0], &shader_params[0], 4 * sizeof(float));
+        SDL_memcpy(&swapped_params[4], &shader_params[12], 4 * sizeof(float));
+        SDL_memcpy(&swapped_params[8], &shader_params[8], 4 * sizeof(float));
+        SDL_memcpy(&swapped_params[12], &shader_params[4], 4 * sizeof(float));
+        shader_params = swapped_params;
     }
 
     // Load the requested shaders
@@ -2469,7 +2483,8 @@ static bool GLES2_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
 #ifdef GL_TEXTURE_EXTERNAL_OES
     if (SDL_GL_ExtensionSupported("GL_OES_EGL_image_external")) {
         data->GL_OES_EGL_image_external_supported = true;
-        if (!GLES2_CacheShader(data, GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES, GL_FRAGMENT_SHADER)) {
+        if (!GLES2_CacheShader(data, GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES, GL_FRAGMENT_SHADER) ||
+            !GLES2_CacheShader(data, GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP, GL_FRAGMENT_SHADER)) {
             goto error;
         }
         SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_EXTERNAL_OES);

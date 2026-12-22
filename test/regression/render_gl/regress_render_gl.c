@@ -858,7 +858,7 @@ typedef struct
     int size;
     GLint internalformat;
     GLenum gl_format;
-    Uint8 pixel[3];
+    Uint8 pixel[4];
 } WrappedPlane;
 
 /* The planes have other formats than the ones that SDL would choose, so an upload without pixels replaces them */
@@ -893,8 +893,8 @@ static void LoadAppFunctions(void)
 /* Creates a texture like an application or a video decoder does */
 static GLuint CreateAppTexture(const WrappedPlane *plane)
 {
-    const int channels = (plane->gl_format == GL_RGB) ? 3 : (plane->gl_format == GL_RG) ? 2 : 1;
-    Uint8 pixels[16 * 16 * 3];
+    const int channels = (plane->gl_format == GL_RGBA) ? 4 : (plane->gl_format == GL_RGB) ? 3 : (plane->gl_format == GL_RG) ? 2 : 1;
+    Uint8 pixels[16 * 16 * 4];
     GLuint texture = 0;
     int i;
 
@@ -1197,6 +1197,103 @@ static void texture_without_alpha_on_target(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckOpaqueFormats);
 }
 
+/* Draws a red texture on the window, on render targets, and on the window again */
+static void CheckRedTextureOnTargets(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    static const SDL_PixelFormat target_formats[] = { SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_RGBX32, SDL_PIXELFORMAT_BGRX32 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(target_formats); ++i) {
+        SDL_Texture *target = SDL_CreateTexture(renderer, target_formats[i], SDL_TEXTUREACCESS_TARGET, 16, 16);
+        const int before = regression_failures;
+
+        REQUIRE(target != NULL);
+        Clear(renderer, 0x000000);
+        REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+        REQUIRE(SDL_SetRenderTarget(renderer, target));
+        Clear(renderer, 0x000000);
+        REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+        REQUIRE(SDL_SetRenderTarget(renderer, NULL));
+        Clear(renderer, 0x000000);
+        REQUIRE(SDL_RenderTexture(renderer, target, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+        Clear(renderer, 0x000000);
+        REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+        if (regression_failures != before) {
+            printf("    for %s on %s\n", SDL_GetPixelFormatName(texture->format), SDL_GetPixelFormatName(target_formats[i]));
+        }
+        SDL_DestroyTexture(target);
+    }
+}
+
+static void CheckYUVTargets(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < SDL_arraysize(yuv_formats); ++i) {
+        SDL_Texture *texture = CreateYUVTexture(renderer, yuv_formats[i], SDL_COLORSPACE_BT601_LIMITED, SDL_TEXTUREACCESS_STATIC, 16, 16, YUV_RED);
+        CheckRedTextureOnTargets(renderer, texture);
+        SDL_DestroyTexture(texture);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* Red and blue were swapped with the targets that have blue in the first byte */
+static void yuv_texture_on_target(void)
+{
+    RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckYUVTargets);
+}
+
+#ifndef EGL_GL_TEXTURE_2D_KHR
+#define EGL_GL_TEXTURE_2D_KHR 0x30B1
+#endif
+
+/* Creates an EGL image from a texture of the application, and an SDL texture from the image like a video decoder does */
+static void CheckExternalTexture(void)
+{
+    static const WrappedPlane red = { SDL_PIXELFORMAT_RGBA32, NULL, NULL, 16, GL_RGBA, GL_RGBA, { 255, 0, 0, 255 } };
+    SDL_Renderer *renderer = CreateRenderer();
+    void *(APIENTRY *create_image)(void *display, void *context, unsigned int target, void *buffer, const int *attribs) = (void *(APIENTRY *)(void *, void *, unsigned int, void *, const int *))SDL_EGL_GetProcAddress("eglCreateImageKHR");
+    unsigned int (APIENTRY *destroy_image)(void *display, void *image) = (unsigned int (APIENTRY *)(void *, void *))SDL_EGL_GetProcAddress("eglDestroyImageKHR");
+    void (APIENTRY *set_image)(GLenum target, void *image) = (void (APIENTRY *)(GLenum, void *))SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES");
+    void *display = SDL_EGL_GetCurrentDisplay();
+    void *image;
+    SDL_Texture *texture;
+    SDL_PropertiesID props;
+
+    if (!SDL_GL_ExtensionSupported("GL_OES_EGL_image_external") || !create_image || !destroy_image || !set_image) {
+        SKIP("external textures are not supported");
+    }
+    LoadAppFunctions();
+    image = create_image(display, SDL_GL_GetCurrentContext(), EGL_GL_TEXTURE_2D_KHR, (void *)(uintptr_t)CreateAppTexture(&red), NULL);
+    if (!image) {
+        SKIP("a texture can't be used as an EGL image");
+    }
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_EXTERNAL_OES, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    REQUIRE(texture != NULL);
+    props = SDL_GetTextureProperties(texture);
+    AppBindTexture((GLenum)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_TARGET_NUMBER, 0),
+                   (GLuint)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_NUMBER, 0));
+    set_image((GLenum)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_TARGET_NUMBER, 0), image);
+    REQUIRE(AppGetError() == GL_NO_ERROR);
+
+    CheckRedTextureOnTargets(renderer, texture);
+
+    SDL_DestroyTexture(texture);
+    destroy_image(display, image);
+    DestroyRenderer(renderer);
+}
+
+/* The same as above for textures that a video decoder fills, for example on Android */
+static void external_texture_on_target(void)
+{
+    RunWithDrivers(OPENGLES2, CheckExternalTexture);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1212,6 +1309,8 @@ int main(int argc, char *argv[])
         { "same_clip_rect_on_target", same_clip_rect_on_target },
         { "new_texture_in_old_memory", new_texture_in_old_memory },
         { "texture_without_alpha_on_target", texture_without_alpha_on_target },
+        { "yuv_texture_on_target", yuv_texture_on_target },
+        { "external_texture_on_target", external_texture_on_target },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

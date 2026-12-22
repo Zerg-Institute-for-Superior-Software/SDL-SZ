@@ -60,6 +60,7 @@ typedef enum
     GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RG,
     // Shaders beyond this point are optional and not cached at render creation
     GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES,
+    GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP,
     GLES2_SHADER_COUNT
 } GLES2_ShaderType;
 
