@@ -391,18 +391,15 @@ bool SDL_RemoveTimer(SDL_TimerID id)
             } else {
                 data->timermap = entry->next;
             }
+
+            // SDL_CreateTimer() takes this lock before it reuses a timer, so this is still the right one
+            canceled = SDL_CompareAndSwapAtomicInt(&entry->timer->canceled, 0, 1);
             break;
         }
     }
     SDL_UnlockMutex(data->timermap_lock);
 
-    if (entry) {
-        if (!SDL_GetAtomicInt(&entry->timer->canceled)) {
-            SDL_SetAtomicInt(&entry->timer->canceled, 1);
-            canceled = true;
-        }
-        SDL_free(entry);
-    }
+    SDL_free(entry);
     if (canceled) {
         return true;
     } else {

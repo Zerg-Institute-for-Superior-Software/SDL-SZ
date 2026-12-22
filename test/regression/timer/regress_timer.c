@@ -205,9 +205,43 @@ static void id_if_timer_is_reused(void)
     end_test();
 }
 
+/* The memory of the first timer is reused for the second one while it's being removed */
+static void remove_finished_timer(void)
+{
+    SDL_TimerID id;
+
+    start_test();
+    id = SDL_AddTimer(0, one_shot_callback, &first);
+    CHECK(id != 0);
+    wait_for_first();
+    wait_for_free_timer();
+    after_unlock = add_second;
+    CHECK(!SDL_RemoveTimer(id));
+    CHECK(second_id != 0 && second_id != id);
+    CHECK(SDL_WaitSemaphoreTimeout(second.called, 5000));
+    end_test();
+}
+
+static void remove_timer_while_another_is_added(void)
+{
+    SDL_TimerID id;
+
+    start_test();
+    id = SDL_AddTimer(500, one_shot_callback, &first);
+    CHECK(id != 0);
+    after_unlock = add_second;
+    CHECK(SDL_RemoveTimer(id));
+    CHECK(second_id != 0 && second_id != id);
+    CHECK(SDL_WaitSemaphoreTimeout(second.called, 5000));
+    CHECK_INT(first.id, 0);
+    end_test();
+}
+
 static const RegressionCase cases[] = {
     { "id_if_callback_removes_timer", id_if_callback_removes_timer },
     { "id_if_timer_is_reused", id_if_timer_is_reused },
+    { "remove_finished_timer", remove_finished_timer },
+    { "remove_timer_while_another_is_added", remove_timer_while_another_is_added },
     { NULL, NULL }
 };
 
