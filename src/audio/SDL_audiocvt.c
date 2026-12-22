@@ -479,7 +479,7 @@ SDL_AudioStream *SDL_CreateAudioStream(const SDL_AudioSpec *src_spec, const SDL_
 
     result->lock = SDL_CreateMutex();
     if (!result->lock) {
-        SDL_free(result->queue);
+        SDL_DestroyAudioQueue(result->queue);
         SDL_free(result);
         return NULL;
     }

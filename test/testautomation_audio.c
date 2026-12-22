@@ -2280,6 +2280,44 @@ static int SDLCALL audio_getCallbackAdditionalAmount(void *arg)
 }
 
 /**
+ * Check that nothing is leaked if there isn't enough memory to create a stream
+ *
+ * \sa SDL_CreateAudioStream
+ */
+static int SDLCALL audio_createStreamOutOfMemory(void *arg)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    int i;
+
+    SDL_SetError("Allocate the error buffer of this thread");
+    SDL_ClearError();
+
+    for (i = 0; i < 100; ++i) {
+        SDL_AudioStream *stream;
+        int num_leaks;
+        bool failed;
+
+        audio_startCountingAllocations();
+        FailAllocation(i);
+        stream = SDL_CreateAudioStream(&spec, &spec);
+        failed = RestoreAllocations();
+        num_leaks = audio_stopCountingAllocations();
+
+        if (!failed) {
+            SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed with enough memory");
+            SDL_DestroyAudioStream(stream);
+            break;
+        }
+        SDLTest_AssertCheck(stream == NULL, "SDL_CreateAudioStream() should fail if allocation #%d fails", i);
+        SDLTest_AssertCheck(num_leaks == 0, "Nothing should be leaked if allocation #%d fails, %d allocations are left", i, num_leaks);
+        SDL_DestroyAudioStream(stream);
+    }
+    SDLTest_AssertCheck(i > 0 && i < 100, "SDL_CreateAudioStream() should need some allocations, got %d", i);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -4622,6 +4660,10 @@ static const SDLTest_TestCaseReference audioTestGetCallbackAdditionalAmount = {
     audio_getCallbackAdditionalAmount, "audio_getCallbackAdditionalAmount", "Supply exactly the data that a get callback is asked for.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestCreateStreamOutOfMemory = {
+    audio_createStreamOutOfMemory, "audio_createStreamOutOfMemory", "Run out of memory when creating a stream.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4750,6 +4792,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestFrequencyRatioLength,
     &audioTestInvalidRatioAndGain,
     &audioTestGetCallbackAdditionalAmount,
+    &audioTestCreateStreamOutOfMemory,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
