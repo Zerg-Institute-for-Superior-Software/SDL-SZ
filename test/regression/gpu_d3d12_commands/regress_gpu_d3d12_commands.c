@@ -527,6 +527,43 @@ static void wait_for_idle_with_recycled_fence(void)
     DestroyDevice(device);
 }
 
+/* Windows can only wait for 64 objects at once. */
+static void wait_for_many_fences(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    ID3D12Fence *gates[3];
+    SDL_GPUFence *fences[65];
+    const int last = SDL_arraysize(fences) - 1;
+    int i;
+
+    /* The first gate is for the last fence in the array, and the other two are for one half of the rest each. */
+    gates[0] = CloseGate();
+    fences[last] = SubmitAndAcquireFence(device);
+    gates[1] = CloseGate();
+    for (i = 0; i < last / 2; ++i) {
+        fences[i] = SubmitAndAcquireFence(device);
+    }
+    gates[2] = CloseGate();
+    for (; i < last; ++i) {
+        fences[i] = SubmitAndAcquireFence(device);
+    }
+
+    WaitForGate(device, gates[0], false, fences, SDL_arraysize(fences));
+    CHECK(SDL_QueryGPUFence(device, fences[last]));
+    CHECK(!SDL_QueryGPUFence(device, fences[0]));
+
+    OpenGate(gates[1]);
+    WaitForGate(device, gates[2], true, fences, SDL_arraysize(fences));
+    for (i = 0; i <= last; ++i) {
+        CHECK(SDL_QueryGPUFence(device, fences[i]));
+        SDL_ReleaseGPUFence(device, fences[i]);
+    }
+    for (i = 0; i < SDL_arraysize(gates); ++i) {
+        ID3D12Fence_Release(gates[i]);
+    }
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -534,6 +571,7 @@ static const RegressionCase cases[] = {
     { "other_thread_after_failed_wait_for_idle", other_thread_after_failed_wait_for_idle },
     { "wait_for_recycled_fence", wait_for_recycled_fence },
     { "wait_for_idle_with_recycled_fence", wait_for_idle_with_recycled_fence },
+    { "wait_for_many_fences", wait_for_many_fences },
     { NULL, NULL }
 };
 

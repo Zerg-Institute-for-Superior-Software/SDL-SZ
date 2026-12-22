@@ -9458,12 +9458,30 @@ static bool D3D12_WaitForFences(
 {
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     D3D12Fence *fence;
-    HANDLE *events = SDL_stack_alloc(HANDLE, numFences);
+    HANDLE event;
     HRESULT res;
 
     SDL_LockMutex(renderer->submitLock);
 
-    // The events may still be set from an earlier use of the fences, so only
+    // Windows can't wait for more than 64 events at once, so use a single one
+    // that is set by every fence.
+    event = ((D3D12Fence *)fences[0])->event;
+    for (Uint32 i = 0; i < numFences; i += 1) {
+        fence = (D3D12Fence *)fences[i];
+
+        if (D3D12_INTERNAL_IsFencePending(fence)) {
+            res = ID3D12Fence_SetEventOnCompletion(
+                fence->handle,
+                D3D12_FENCE_SIGNAL_VALUE,
+                event);
+            if (FAILED(res)) {
+                SDL_UnlockMutex(renderer->submitLock);
+                CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+            }
+        }
+    }
+
+    // The event may still be set from an earlier use of the fences, so only
     // the fences themselves tell if we're done.
     for (;;) {
         Uint32 numPending = 0;
@@ -9478,27 +9496,7 @@ static bool D3D12_WaitForFences(
             break;
         }
 
-        for (Uint32 i = 0; i < numFences; i += 1) {
-            fence = (D3D12Fence *)fences[i];
-
-            res = ID3D12Fence_SetEventOnCompletion(
-                fence->handle,
-                D3D12_FENCE_SIGNAL_VALUE,
-                fence->event);
-            if (FAILED(res)) {
-                SDL_UnlockMutex(renderer->submitLock);
-                CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
-            }
-
-            events[i] = fence->event;
-        }
-
-        DWORD waitResult = WaitForMultipleObjects(
-            numFences,
-            events,
-            waitAll,
-            INFINITE);
-
+        DWORD waitResult = WaitForSingleObject(event, INFINITE);
         if (waitResult == WAIT_FAILED) {
             SDL_UnlockMutex(renderer->submitLock);
             SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
@@ -9521,8 +9519,6 @@ static bool D3D12_WaitForFences(
     }
 
     D3D12_INTERNAL_PerformPendingDestroys(renderer);
-
-    SDL_stack_free(events);
 
     SDL_UnlockMutex(renderer->submitLock);
 
