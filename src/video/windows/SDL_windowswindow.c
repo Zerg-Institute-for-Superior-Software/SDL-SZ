@@ -773,7 +773,11 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
         hwnd = CreateWindowEx(styleEx, SDL_Appname, TEXT(""), style,
                               x, y, w, h, parent, NULL, SDL_Instance, NULL);
         if (!hwnd) {
-            return WIN_SetError("Couldn't create window");
+            WIN_SetError("Couldn't create window");
+            if (parent && !window->parent) {
+                DestroyWindow(parent);
+            }
+            return false;
         }
 
         WIN_UpdateDarkModeForHWND(hwnd);

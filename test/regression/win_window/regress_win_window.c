@@ -206,10 +206,47 @@ static void failed_child_window(void)
     SDL_Quit();
 }
 
+/* A hook that doesn't let Windows create a window. */
+static int native_windows_until_failure;
+
+static LRESULT CALLBACK FailCreateWindow(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (code == HCBT_CREATEWND && --native_windows_until_failure == 0) {
+        return 1;
+    }
+    return CallNextHookEx(NULL, code, wParam, lParam);
+}
+
+static void failed_utility_window(void)
+{
+    HHOOK hook;
+
+    InitVideo();
+    CreateTestWindow(SDL_WINDOW_HIDDEN, NULL);
+    hook = SetWindowsHookExW(WH_CBT, FailCreateWindow, NULL, GetCurrentThreadId());
+    REQUIRE(hook != NULL);
+
+    /* The first window is the hidden owner */
+    native_windows_until_failure = 2;
+    CHECK(TryCreateWindow(SDL_WINDOW_UTILITY | SDL_WINDOW_HIDDEN, NULL) == NULL);
+    CHECK_INT(native_windows_until_failure, 0);
+    CHECK_INT(CountNativeWindows(), 1);
+
+    /* A real parent stays */
+    native_windows_until_failure = 1;
+    CHECK(TryCreateWindow(SDL_WINDOW_UTILITY | SDL_WINDOW_HIDDEN, SDL_GetVideoDevice()->windows) == NULL);
+    CHECK_INT(native_windows_until_failure, 0);
+    CHECK_INT(CountNativeWindows(), 1);
+
+    UnhookWindowsHookEx(hook);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
     { "failed_child_window", failed_child_window },
+    { "failed_utility_window", failed_utility_window },
     { NULL, NULL }
 };
 
