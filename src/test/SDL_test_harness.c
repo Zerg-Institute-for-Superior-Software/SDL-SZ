@@ -524,8 +524,9 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
 
     arraySuites = SDL_malloc(nbSuites * sizeof(int));
     if (!arraySuites) {
+        SDLTest_LogError("Unable to allocate list of test suites");
         SDL_free((void *)failedTests);
-        return SDL_OutOfMemory();
+        return -1;
     }
     for (i = 0; i < nbSuites; i++) {
         arraySuites[i] = i;
@@ -598,9 +599,10 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
 
             arrayTestCases = SDL_malloc(nbTestCases * sizeof(int));
             if (!arrayTestCases) {
+                SDLTest_LogError("Unable to allocate list of test cases");
                 SDL_free(arraySuites);
                 SDL_free((void *)failedTests);
-                return SDL_OutOfMemory();
+                return -1;
             }
             for (j = 0; j < nbTestCases; j++) {
                 arrayTestCases[j] = j;

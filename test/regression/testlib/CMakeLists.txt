@@ -5,6 +5,7 @@ add_sdl_regression_test(testlib/harness
         random_order_of_empty_suite
         destroy_runner
         final_result_of_iterations
+        out_of_memory
 )
 
 add_sdl_regression_test(testlib/memory

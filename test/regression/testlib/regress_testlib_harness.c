@@ -18,6 +18,7 @@
 
 #include "test/SDL_test_harness.c"
 
+#include "../../testautomation_memory.h"
 #include "regression.h"
 
 /* An allocator that puts guard values around each block */
@@ -349,11 +350,46 @@ static void final_result_of_iterations(void)
     CHECK(strstr(log, test_passed) == NULL);
 }
 
+/* A run can't be successful if it was cut short, or if its only test failed */
+static void out_of_memory(void)
+{
+    SDLTest_TestSuiteReference *suites[] = { &planned_suite, NULL };
+    char *argv[] = { "harness", NULL };
+    static const int failed[] = { TEST_RESULT_FAILED };
+    bool reached = true;
+    int i;
+
+    for (i = 0; reached; ++i) {
+        SDLTest_CommonState *state = SDLTest_CommonCreateState(argv, 0);
+        SDLTest_TestSuiteRunner *runner;
+        int result;
+
+        REQUIRE(state != NULL);
+        runner = SDLTest_CreateTestSuiteRunner(state, suites);
+        REQUIRE(runner != NULL);
+
+        planned_result = failed;
+        FailAllocation(i);
+        result = SDLTest_ExecuteTestSuiteRunner(runner);
+        reached = RestoreAllocations();
+        printf("allocation %d %s: result %d\n", i, reached ? "failed" : "was not made", result);
+        CHECK(result != 0);
+
+        SDLTest_DestroyTestSuiteRunner(runner);
+        SDLTest_CommonDestroyState(state);
+    }
+
+    /* At least the lists of failed tests, suites and tests are allocated */
+    CHECK(i > 3);
+    CHECK_INT(planned_result - failed, 1);
+}
+
 static const RegressionCase cases[] = {
     { "random_order_of_one_suite", random_order_of_one_suite },
     { "random_order_of_empty_suite", random_order_of_empty_suite },
     { "destroy_runner", destroy_runner },
     { "final_result_of_iterations", final_result_of_iterations },
+    { "out_of_memory", out_of_memory },
     { NULL, NULL }
 };
 
