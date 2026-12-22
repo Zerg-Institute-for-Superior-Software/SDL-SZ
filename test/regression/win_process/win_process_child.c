@@ -29,6 +29,13 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    /* The exit code tells which of the standard handles refer to a process */
+    if (strcmp(mode, "handles") == 0) {
+        return (GetProcessId(GetStdHandle(STD_INPUT_HANDLE)) ? 1 : 0) |
+               (GetProcessId(GetStdHandle(STD_OUTPUT_HANDLE)) ? 2 : 0) |
+               (GetProcessId(GetStdHandle(STD_ERROR_HANDLE)) ? 4 : 0);
+    }
+
     /* Runs until the end of its input */
     if (strcmp(mode, "wait") == 0) {
         while (getchar() != EOF) {

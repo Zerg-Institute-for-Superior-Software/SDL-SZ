@@ -358,6 +358,51 @@ static void inherited_pipes(void)
     SDL_DestroySemaphore(second_is_created);
 }
 
+static int RunHandlesChild(bool stderr_to_stdout)
+{
+    const char *args[] = { GetChildPath(), "handles", NULL };
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+    int exit_code = -1;
+
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_INHERITED);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, stderr_to_stdout);
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (process) {
+        CHECK(SDL_WaitProcess(process, true, &exit_code));
+        SDL_DestroyProcess(process);
+    }
+    return exit_code;
+}
+
+static void invalid_standard_handles(void)
+{
+    static const DWORD ids[] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    HANDLE saved[SDL_arraysize(ids)];
+    int valid, invalid, redirected;
+    int i;
+
+    valid = RunHandlesChild(false);
+
+    /* A launcher can start an application like this. The value is also the pseudo handle of the current process. */
+    for (i = 0; i < SDL_arraysize(ids); ++i) {
+        saved[i] = GetStdHandle(ids[i]);
+        SetStdHandle(ids[i], INVALID_HANDLE_VALUE);
+    }
+    invalid = RunHandlesChild(false);
+    redirected = RunHandlesChild(true);
+    for (i = 0; i < SDL_arraysize(ids); ++i) {
+        SetStdHandle(ids[i], saved[i]);
+    }
+
+    /* The exit code has a bit for every standard handle that is a handle to a process */
+    CHECK_INT(valid, 0);
+    CHECK_INT(invalid, 0);
+    CHECK_INT(redirected, 0);
+}
+
 /* A console event goes to every process of a console, so this part runs in a console of its own. */
 static int StopConsoleChild(void)
 {
@@ -418,6 +463,7 @@ static const RegressionCase cases[] = {
     { "batch_separators", batch_separators },
     { "batch_trailing_dots", batch_trailing_dots },
     { "inherited_pipes", inherited_pipes },
+    { "invalid_standard_handles", invalid_standard_handles },
     { NULL, NULL }
 };
 

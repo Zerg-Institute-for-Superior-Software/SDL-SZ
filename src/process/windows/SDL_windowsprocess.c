@@ -406,7 +406,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     case SDL_PROCESS_STDIO_INHERITED:
     default:
         handle = GetStdHandle(STD_INPUT_HANDLE);
-        if (!handle) {
+        if (!handle || handle == INVALID_HANDLE_VALUE) {
             startup_info.hStdInput = NULL;
         } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                              GetCurrentProcess(), &startup_info.hStdInput,
@@ -446,7 +446,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     case SDL_PROCESS_STDIO_INHERITED:
     default:
         handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (!handle) {
+        if (!handle || handle == INVALID_HANDLE_VALUE) {
             startup_info.hStdOutput = NULL;
         } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                              GetCurrentProcess(), &startup_info.hStdOutput,
@@ -460,7 +460,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
 
     if (redirect_stderr) {
         handle = startup_info.hStdOutput;
-        if (!handle) {
+        if (!handle || handle == INVALID_HANDLE_VALUE) {
             startup_info.hStdError = NULL;
         } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                              GetCurrentProcess(), &startup_info.hStdError,
@@ -498,7 +498,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         case SDL_PROCESS_STDIO_INHERITED:
         default:
             handle = GetStdHandle(STD_ERROR_HANDLE);
-            if (!handle) {
+            if (!handle || handle == INVALID_HANDLE_VALUE) {
                 startup_info.hStdError = NULL;
             } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                                  GetCurrentProcess(), &startup_info.hStdError,
