@@ -690,18 +690,22 @@ static void PopMappingChangeTracking(void)
             SDL_Gamepad *gamepad = SDL_GetGamepadFromID(joystick);
             GamepadMapping_t *new_mapping = SDL_PrivateGetGamepadMapping(joystick, false);
             GamepadMapping_t *old_mapping = gamepad ? gamepad->mapping : tracker->joystick_mappings[i];
+            const bool was_gamepad = (tracker->joystick_mappings[i] != NULL); // an open gamepad keeps its mapping when it's gone from the database
 
-            if (new_mapping && !old_mapping) {
+            if (new_mapping && !was_gamepad) {
                 if (s_gamepadInstanceIDs) {
                     SDL_InsertIntoHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)joystick, (const void *)true, true);
                 }
+                if (gamepad) {
+                    SDL_PrivateLoadButtonMapping(gamepad, new_mapping);
+                }
                 SDL_PrivateGamepadAdded(joystick);
-            } else if (old_mapping && !new_mapping) {
+            } else if (was_gamepad && !new_mapping) {
                 if (s_gamepadInstanceIDs) {
                     SDL_InsertIntoHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)joystick, (const void *)false, true);
                 }
                 SDL_PrivateGamepadRemoved(joystick);
-            } else if (old_mapping != new_mapping || HasMappingChangeTracking(tracker, new_mapping)) {
+            } else if (new_mapping && (old_mapping != new_mapping || HasMappingChangeTracking(tracker, new_mapping))) {
                 if (gamepad) {
                     SDL_PrivateLoadButtonMapping(gamepad, new_mapping);
                 }

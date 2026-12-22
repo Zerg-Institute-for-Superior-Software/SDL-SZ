@@ -1655,6 +1655,58 @@ static int SDLCALL joystick_testGuideButtonPressedAgain(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * An open gamepad that lost its mapping is a gamepad again when there is a new one.
+ */
+static int SDLCALL joystick_testRestoreMappingOfOpenGamepad(void *arg)
+{
+    SDL_JoystickID device_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_FLIGHT_STICK);
+    const SDL_GUID guid = SDL_GetJoystickGUIDForID(device_id);
+    SDL_Gamepad *gamepad;
+    GamepadEvents events;
+    const char *name;
+
+    AddMappingForGUID(guid, "Old Name,a:b0,b:b1,");
+    gamepad = SDL_OpenGamepad(device_id);
+    SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad()");
+    GetGamepadEvents(device_id, &events);
+
+    SDL_ReloadGamepadMappings();
+    GetGamepadEvents(device_id, &events);
+    SDLTest_AssertCheck(events.removed == 1, "Removing the mapping: %d SDL_EVENT_GAMEPAD_REMOVED (expected 1)", events.removed);
+    SDLTest_AssertCheck(!SDL_IsGamepad(device_id), "The device should not be a gamepad without a mapping");
+
+    SDL_AddGamepadMapping("03000000341200000050000011010000,Another Gamepad,a:b0,b:b1,");
+    GetGamepadEvents(device_id, &events);
+    SDLTest_AssertCheck(events.removed == 0 && events.added == 0 && events.remapped == 0, "Adding a mapping for another device: %d removed, %d added, %d remapped events (expected 0, 0, 0)",
+                        events.removed, events.added, events.remapped);
+
+    AddMappingForGUID(guid, "New Name,a:b1,b:b0,");
+    GetGamepadEvents(device_id, &events);
+    SDLTest_AssertCheck(events.removed == 0 && events.added == 1 && events.remapped == 0, "Adding a mapping for the device: %d removed, %d added, %d remapped events (expected 0, 1, 0)",
+                        events.removed, events.added, events.remapped);
+    SDLTest_AssertCheck(SDL_IsGamepad(device_id), "The device should be a gamepad with the new mapping");
+    if (gamepad) {
+        name = SDL_GetGamepadName(gamepad);
+        SDLTest_AssertCheck(name && SDL_strcmp(name, "New Name") == 0, "SDL_GetGamepadName() -> \"%s\" (expected \"New Name\")", name);
+        SDL_SetJoystickVirtualButton(SDL_GetGamepadJoystick(gamepad), 1, true);
+        SDL_UpdateJoysticks();
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH), "Joystick button 1 should press button \"a\"");
+    }
+
+    AddMappingForGUID(guid, "Newer Name,a:b0,b:b1,");
+    GetGamepadEvents(device_id, &events);
+    SDLTest_AssertCheck(events.removed == 0 && events.added == 0 && events.remapped == 1, "Changing the mapping of the device: %d removed, %d added, %d remapped events (expected 0, 0, 1)",
+                        events.removed, events.added, events.remapped);
+
+    SDL_DetachVirtualJoystick(device_id);
+    GetGamepadEvents(device_id, &events);
+    SDLTest_AssertCheck(events.removed == 1, "Detaching the device: %d SDL_EVENT_GAMEPAD_REMOVED (expected 1)", events.removed);
+    SDL_CloseGamepad(gamepad);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1731,6 +1783,9 @@ static const SDLTest_TestCaseReference joystickTestMappingFilePlatform = {
 static const SDLTest_TestCaseReference joystickTestGuideButtonPressedAgain = {
     joystick_testGuideButtonPressedAgain, "joystick_testGuideButtonPressedAgain", "Test pressing the guide button twice in a short time", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestRestoreMappingOfOpenGamepad = {
+    joystick_testRestoreMappingOfOpenGamepad, "joystick_testRestoreMappingOfOpenGamepad", "Test adding a mapping for an open gamepad that lost its mapping", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1758,6 +1813,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestMappingLabelHintPosition,
     &joystickTestMappingFilePlatform,
     &joystickTestGuideButtonPressedAgain,
+    &joystickTestRestoreMappingOfOpenGamepad,
     NULL
 };
 
