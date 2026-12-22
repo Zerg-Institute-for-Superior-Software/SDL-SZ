@@ -1,3 +1,12 @@
+add_sdl_regression_test(thread/condition
+    SOURCES regress_thread_condition.c
+    CASES
+        signal_before_late_waiter
+        broadcast_before_late_waiter
+        signal_after_timeout
+        broadcast_with_polling_threads
+)
+
 if(SDL_THREAD_PTHREAD)
     add_sdl_regression_test(thread/tls
         SOURCES regress_thread_tls.c
