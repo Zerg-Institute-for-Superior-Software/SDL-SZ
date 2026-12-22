@@ -2029,6 +2029,57 @@ static int SDLCALL audio_boundStreamChannelMap(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a device reports the same preferred format before it was opened and after it was closed
+ *
+ * \sa SDL_GetAudioDeviceFormat
+ */
+static int SDLCALL audio_closedDeviceFormat(void *arg)
+{
+    const SDL_AudioSpec request = { SDL_AUDIO_U8, 1, 8000 };
+    SDL_AudioDeviceID *devices;
+    SDL_AudioDeviceID opened;
+    SDL_AudioSpec before, after;
+    int frames_before = 0;
+    int frames_after = 0;
+    int count = 0;
+    bool result;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    /* the test program may have the playback device open, but not this one */
+    devices = SDL_GetAudioRecordingDevices(&count);
+    SDLTest_AssertCheck(devices != NULL && count > 0, "There should be a recording device");
+    if (!devices || count <= 0) {
+        SDL_free(devices);
+        return TEST_ABORTED;
+    }
+
+    SDL_zero(before);
+    SDL_zero(after);
+    result = SDL_GetAudioDeviceFormat(devices[0], &before, &frames_before);
+    SDLTest_AssertCheck(result == true, "SDL_GetAudioDeviceFormat() should succeed before opening the device");
+    SDLTest_AssertCheck(frames_before > 0, "The device should have a buffer size before opening it, got %d", frames_before);
+
+    opened = SDL_OpenAudioDevice(devices[0], &request);
+    SDLTest_AssertCheck(opened != 0, "SDL_OpenAudioDevice() should succeed: %s", opened ? "ok" : SDL_GetError());
+    SDL_CloseAudioDevice(opened);
+
+    result = SDL_GetAudioDeviceFormat(devices[0], &after, &frames_after);
+    SDLTest_AssertCheck(result == true, "SDL_GetAudioDeviceFormat() should succeed after closing the device");
+    SDLTest_AssertCheck(after.format == before.format && after.channels == before.channels && after.freq == before.freq,
+                        "The format should be the same as before, %s, %d channels, %d Hz, got %s, %d channels, %d Hz",
+                        SDL_GetAudioFormatName(before.format), before.channels, before.freq,
+                        SDL_GetAudioFormatName(after.format), after.channels, after.freq);
+    SDLTest_AssertCheck(frames_after == frames_before, "The buffer size should be the same as before, %d, got %d", frames_before, frames_after);
+
+    SDL_free(devices);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2142,6 +2193,10 @@ static const SDLTest_TestCaseReference audioTestBoundStreamChannelMap = {
     audio_boundStreamChannelMap, "audio_boundStreamChannelMap", "Change devices that have a stream with a channel map.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestClosedDeviceFormat = {
+    audio_closedDeviceFormat, "audio_closedDeviceFormat", "Get the format of a device that was opened and closed.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2152,7 +2207,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
-    &audioTestBoundStreamChannelMap,
+    &audioTestBoundStreamChannelMap, &audioTestClosedDeviceFormat,
     NULL
 };
 

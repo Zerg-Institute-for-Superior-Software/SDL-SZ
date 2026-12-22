@@ -1841,7 +1841,7 @@ static void ClosePhysicalAudioDevice(SDL_AudioDevice *device)
     device->postmix_buffer = NULL;
 
     SDL_copyp(&device->spec, &device->default_spec);
-    device->sample_frames = 0;
+    device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
     device->silence_value = SDL_GetSilenceValueForFormat(device->spec.format);
 }
 
