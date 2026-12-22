@@ -6058,6 +6058,10 @@ static bool WEBGPU_SupportsSampleCount(SDL_GPURenderer *driverData, SDL_GPUTextu
 static void WEBGPU_DownloadFromBuffer(SDL_GPUCommandBuffer *commandBuffer, const SDL_GPUBufferRegion *source, const SDL_GPUTransferBufferLocation *destination)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
+
+    WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)source->buffer)->activeBuffer);
+    WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)destination->transfer_buffer)->activeBuffer);
+
     WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf->encoder, (WebGPUBufferContainer *)source->buffer, source->offset,
                                        (WebGPUBufferContainer *)destination->transfer_buffer, destination->offset,
                                        ALIGN_VALUE(source->size, 4));

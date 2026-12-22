@@ -2675,6 +2675,59 @@ static void indirect_buffer_cycle(void)
     DestroyDevice(device);
 }
 
+/* A recorded download is not changed by cycling its buffers before it is submitted */
+static void download_buffer_cycle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, 16);
+    const WebGPUBuffer *first = ((WebGPUBufferContainer *)transfer_buffer)->activeBuffer;
+    SDL_GPUTransferBufferLocation destination;
+    SDL_GPUBufferRegion source;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUCopyPass *pass;
+    const Uint8 *data;
+
+    UploadNumbers(device, buffer, 16, 10, false);
+    SDL_zero(source);
+    source.buffer = buffer;
+    source.size = 16;
+    SDL_zero(destination);
+    destination.transfer_buffer = transfer_buffer;
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_DownloadFromGPUBuffer(pass, &source, &destination);
+    SDL_EndGPUCopyPass(pass);
+
+    UploadNumbers(device, buffer, 16, 100, true);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CheckBuffer(buffer, 0, 16, 100);
+    data = (const Uint8 *)SDL_MapGPUTransferBuffer(device, transfer_buffer, false);
+    REQUIRE(data != NULL);
+    CHECK_INT(data[0], 10);
+    CHECK_INT(data[15], 25);
+    SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+
+    /* Nothing uses the transfer buffer now, but the next download does */
+    CHECK(SDL_MapGPUTransferBuffer(device, transfer_buffer, true) != NULL);
+    SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+    CHECK(((WebGPUBufferContainer *)transfer_buffer)->activeBuffer == first);
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_DownloadFromGPUBuffer(pass, &source, &destination);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_MapGPUTransferBuffer(device, transfer_buffer, true) != NULL);
+    SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+    CHECK(((WebGPUBufferContainer *)transfer_buffer)->activeBuffer != first);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2732,6 +2785,7 @@ static const RegressionCase cases[] = {
     { "graphics_storage_read_mips", graphics_storage_read_mips },
     { "sample_depth_stencil", sample_depth_stencil },
     { "indirect_buffer_cycle", indirect_buffer_cycle },
+    { "download_buffer_cycle", download_buffer_cycle },
     { NULL, NULL }
 };
 
