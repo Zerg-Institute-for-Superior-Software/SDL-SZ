@@ -94,7 +94,7 @@ static bool QSA_WaitDevice(SDL_AudioDevice *device)
     // it doesn't exist !
     const int result = SDL_IOReady(device->hidden->audio_fd,
                                    device->recording ? SDL_IOR_READ : SDL_IOR_WRITE,
-                                   2 * 1000);
+                                   SDL_MS_TO_NS(2 * 1000));
     switch (result) {
     case -1:
         SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "QSA: SDL_IOReady() failed: %s", strerror(errno));

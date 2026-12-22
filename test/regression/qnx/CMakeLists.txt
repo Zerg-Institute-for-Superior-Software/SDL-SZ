@@ -37,6 +37,7 @@ if(SDL_DUMMYAUDIO)
         INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
         CASES
             partial_writes
+            busy_device
     )
 endif()
 

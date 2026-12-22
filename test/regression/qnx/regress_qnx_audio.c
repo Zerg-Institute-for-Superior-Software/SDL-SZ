@@ -40,6 +40,9 @@ static SDL_Mutex *hardware_lock; /* SDL's audio thread writes to the device, and
 static int ready_pipe[2];        /* SDL waits until it can write to this */
 static struct snd_pcm *playing;
 static size_t max_write_size;
+static size_t busy_after; /* The device has no space left after this many bytes */
+static bool busy;
+static int num_busy_writes;
 static Uint8 played[128 * 1024];
 static size_t num_played;
 
@@ -147,6 +150,22 @@ int snd_pcm_plugin_flush(snd_pcm_t *handle, int channel)
     return EOK;
 }
 
+/* Fills the pipe or empties it, so that SDL can't write to it or can */
+static void set_busy(bool value)
+{
+    char block[4096];
+
+    memset(block, 0, sizeof(block));
+    busy = value;
+    if (busy) {
+        while (write(ready_pipe[1], block, sizeof(block)) > 0) {
+        }
+    } else {
+        while (read(ready_pipe[0], block, sizeof(block)) > 0) {
+        }
+    }
+}
+
 /* Returns the number of bytes that were written, with an error if there was no space for the rest */
 ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, size_t size)
 {
@@ -162,9 +181,17 @@ ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, size_t size)
     if (max_write_size > 0) {
         written = SDL_min(written, max_write_size);
     }
+    if (busy) {
+        written = 0;
+        ++num_busy_writes;
+    }
     written = SDL_min(written, sizeof(played) - num_played);
     memcpy(&played[num_played], buffer, written);
     num_played += written;
+    if (busy_after > 0 && num_played >= busy_after) {
+        busy_after = 0;
+        set_busy(true);
+    }
     SDL_UnlockMutex(hardware_lock);
     if (written < size) {
         errno = EAGAIN;
@@ -259,8 +286,35 @@ static void test_partial_writes(void)
     close_audio(stream);
 }
 
+/* SDL waits for a device that has no space left, and plays all of the sound afterwards. */
+static void test_busy_device(void)
+{
+    const Uint64 deadline = SDL_GetTicks() + TIMEOUT_MS;
+    SDL_AudioStream *stream;
+    bool was_busy = false;
+
+    busy_after = sizeof(played) / 2;
+    stream = open_audio();
+    CHECK(SDL_ResumeAudioStreamDevice(stream));
+    while (!was_busy && SDL_GetTicks() < deadline) {
+        SDL_Delay(1);
+        SDL_LockMutex(hardware_lock);
+        was_busy = busy;
+        SDL_UnlockMutex(hardware_lock);
+    }
+    REQUIRE(was_busy);
+    SDL_Delay(100);
+    SDL_LockMutex(hardware_lock);
+    set_busy(false);
+    CHECK_INT(num_busy_writes, 0);
+    SDL_UnlockMutex(hardware_lock);
+    check_played_sound();
+    close_audio(stream);
+}
+
 static const RegressionCase cases[] = {
     { "partial_writes", test_partial_writes },
+    { "busy_device", test_busy_device },
     { NULL, NULL }
 };
 
