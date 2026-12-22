@@ -240,6 +240,12 @@ static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureType t
     return texture;
 }
 
+/* For tests that make mistakes which are reported in debug mode */
+static SDL_AssertState SDLCALL IgnoreAssertion(const SDL_AssertData *data, void *userdata)
+{
+    return SDL_ASSERTION_IGNORE;
+}
+
 /* Blits from a whole layer or slice to the first level of a 2D texture */
 static void BlitLayer(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *source, Uint32 mip_level, Uint32 layer_or_depth_plane, SDL_GPUFilter filter, SDL_GPUTexture *destination)
 {
@@ -498,10 +504,76 @@ static void shader_without_createinfo(void)
     SDL_Quit();
 }
 
+/* Textures with integer formats can't be sampled, which is checked in debug mode */
+static void sampled_integer_formats(void)
+{
+    static const SDL_GPUTextureFormat integer_formats[] = {
+        SDL_GPU_TEXTUREFORMAT_R8_UINT,
+        SDL_GPU_TEXTUREFORMAT_R8G8_UINT,
+        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UINT,
+        SDL_GPU_TEXTUREFORMAT_R16_UINT,
+        SDL_GPU_TEXTUREFORMAT_R16G16_UINT,
+        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UINT,
+        SDL_GPU_TEXTUREFORMAT_R32_UINT,
+        SDL_GPU_TEXTUREFORMAT_R32G32_UINT,
+        SDL_GPU_TEXTUREFORMAT_R32G32B32A32_UINT,
+        SDL_GPU_TEXTUREFORMAT_R8_INT,
+        SDL_GPU_TEXTUREFORMAT_R8G8_INT,
+        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_INT,
+        SDL_GPU_TEXTUREFORMAT_R16_INT,
+        SDL_GPU_TEXTUREFORMAT_R16G16_INT,
+        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_INT,
+        SDL_GPU_TEXTUREFORMAT_R32_INT,
+        SDL_GPU_TEXTUREFORMAT_R32G32_INT,
+        SDL_GPU_TEXTUREFORMAT_R32G32B32A32_INT
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    int format, i;
+
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+    for (format = SDL_GPU_TEXTUREFORMAT_INVALID + 1; format < SDL_GPU_TEXTUREFORMAT_MAX_ENUM_VALUE; ++format) {
+        SDL_GPUTextureCreateInfo info;
+        SDL_GPUTexture *texture;
+        bool is_integer = false;
+
+        for (i = 0; i < SDL_arraysize(integer_formats); ++i) {
+            if (integer_formats[i] == (SDL_GPUTextureFormat)format) {
+                is_integer = true;
+            }
+        }
+
+        SDL_zero(info);
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = (SDL_GPUTextureFormat)format;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width = 16;
+        info.height = 16;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        texture = SDL_CreateGPUTexture(device, &info);
+        if ((texture == NULL) != is_integer) {
+            printf("wrong result for format %d\n", format);
+        }
+        CHECK((texture == NULL) == is_integer);
+        SDL_ReleaseGPUTexture(device, texture);
+
+        if (is_integer) {
+            info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ;
+            texture = SDL_CreateGPUTexture(device, &info);
+            CHECK(texture != NULL);
+            SDL_ReleaseGPUTexture(device, texture);
+        }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_from_layers_and_slices", blit_from_layers_and_slices },
     { "shader_without_createinfo", shader_without_createinfo },
+    { "sampled_integer_formats", sampled_integer_formats },
     { NULL, NULL }
 };
 
