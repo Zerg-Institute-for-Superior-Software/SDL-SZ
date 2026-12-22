@@ -328,6 +328,7 @@ static struct
     /* Set these to change the behavior of the implementation */
     WGPUFeatureName missing_features[FAKE_MAX_FEATURES]; /* what the adapter doesn't have */
     size_t num_missing_features;
+    const char *failing_function; /* "wgpuCreateInstance", "wgpuInstanceRequestAdapter" or "wgpuAdapterRequestDevice" */
     bool fail_finish;   /* command encoders can't be finished */
     int hold_queue;     /* the queue finishes its work after this many waits, or never if this is negative */
     bool no_storage_limits; /* a shader stage can have any number of storage buffers and textures */
@@ -915,9 +916,17 @@ static WGPUFuture FakeAddFuture(const FakeFuture *future)
     return result;
 }
 
+static bool FakeFails(const char *function)
+{
+    return fake.failing_function && strcmp(fake.failing_function, function) == 0;
+}
+
 WGPUInstance wgpuCreateInstance(const WGPUInstanceDescriptor *descriptor)
 {
     (void)descriptor;
+    if (FakeFails("wgpuCreateInstance")) {
+        return NULL;
+    }
     return (WGPUInstance)FakeCreate(FAKE_INSTANCE, sizeof(struct WGPUInstanceImpl));
 }
 
@@ -933,7 +942,9 @@ WGPUFuture wgpuInstanceRequestAdapter(WGPUInstance instance, const WGPURequestAd
     (void)options;
     FakeUse(instance, FAKE_INSTANCE);
     memset(&future, 0, sizeof(future));
-    future.adapter = (WGPUAdapter)FakeCreate(FAKE_ADAPTER, sizeof(struct WGPUAdapterImpl));
+    if (!FakeFails("wgpuInstanceRequestAdapter")) {
+        future.adapter = (WGPUAdapter)FakeCreate(FAKE_ADAPTER, sizeof(struct WGPUAdapterImpl));
+    }
     future.request_adapter = callback;
     return FakeAddFuture(&future);
 }
@@ -966,14 +977,17 @@ void wgpuAdapterInfoFreeMembers(WGPUAdapterInfo info)
 
 WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter adapter, const WGPUDeviceDescriptor *descriptor, WGPURequestDeviceCallbackInfo callback)
 {
-    WGPUDevice device = (WGPUDevice)FakeCreate(FAKE_DEVICE, sizeof(*device));
+    WGPUDevice device = NULL;
     FakeFuture future;
     size_t i;
 
     FakeUse(adapter, FAKE_ADAPTER);
-    for (i = 0; i < descriptor->requiredFeatureCount; ++i) {
-        FakeCheck(wgpuAdapterHasFeature(adapter, descriptor->requiredFeatures[i]), "the adapter has no feature 0x%x", (unsigned int)descriptor->requiredFeatures[i]);
-        device->features[device->num_features++] = descriptor->requiredFeatures[i];
+    if (!FakeFails("wgpuAdapterRequestDevice")) {
+        device = (WGPUDevice)FakeCreate(FAKE_DEVICE, sizeof(*device));
+        for (i = 0; i < descriptor->requiredFeatureCount; ++i) {
+            FakeCheck(wgpuAdapterHasFeature(adapter, descriptor->requiredFeatures[i]), "the adapter has no feature 0x%x", (unsigned int)descriptor->requiredFeatures[i]);
+            device->features[device->num_features++] = descriptor->requiredFeatures[i];
+        }
     }
 
     memset(&future, 0, sizeof(future));
@@ -1039,9 +1053,9 @@ WGPUWaitStatus wgpuInstanceWaitAny(WGPUInstance instance, size_t count, WGPUFutu
                 copy.map_buffer->map_state = WGPUBufferMapState_Mapped;
                 copy.map.callback(WGPUMapAsyncStatus_Success, message, copy.map.userdata1, copy.map.userdata2);
             } else if (copy.request_adapter.callback) {
-                copy.request_adapter.callback(WGPURequestAdapterStatus_Success, copy.adapter, message, copy.request_adapter.userdata1, copy.request_adapter.userdata2);
+                copy.request_adapter.callback(copy.adapter ? WGPURequestAdapterStatus_Success : WGPURequestAdapterStatus_Unavailable, copy.adapter, message, copy.request_adapter.userdata1, copy.request_adapter.userdata2);
             } else if (copy.request_device.callback) {
-                copy.request_device.callback(WGPURequestDeviceStatus_Success, copy.device, message, copy.request_device.userdata1, copy.request_device.userdata2);
+                copy.request_device.callback(copy.device ? WGPURequestDeviceStatus_Success : WGPURequestDeviceStatus_Error, copy.device, message, copy.request_device.userdata1, copy.request_device.userdata2);
             } else {
                 copy.work_done.callback(WGPUQueueWorkDoneStatus_Success, message, copy.work_done.userdata1, copy.work_done.userdata2);
             }

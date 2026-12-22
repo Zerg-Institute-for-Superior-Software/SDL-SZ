@@ -3172,6 +3172,85 @@ static void strip_indices(void)
     TestStripIndices(SDL_GPU_PRIMITIVETYPE_TRIANGLELIST);
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int num_allocations; /* that weren't freed yet */
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *memory = original_malloc(size);
+    if (memory) {
+        ++num_allocations;
+    }
+    return memory;
+}
+
+static void *SDLCALL CountingCalloc(size_t count, size_t size)
+{
+    void *memory = original_calloc(count, size);
+    if (memory) {
+        ++num_allocations;
+    }
+    return memory;
+}
+
+static void *SDLCALL CountingRealloc(void *memory, size_t size)
+{
+    void *new_memory = original_realloc(memory, size);
+    if (new_memory && !memory) {
+        ++num_allocations;
+    }
+    return new_memory;
+}
+
+static void SDLCALL CountingFree(void *memory)
+{
+    if (memory) {
+        --num_allocations;
+    }
+    original_free(memory);
+}
+
+/* Nothing is left of a device that couldn't be created, or that was destroyed */
+static void failed_device(void)
+{
+    static const char * const failing_functions[] = {
+        NULL,
+        "wgpuCreateInstance",
+        "wgpuInstanceRequestAdapter",
+        "wgpuAdapterRequestDevice"
+    };
+    int i, j;
+
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+
+    for (i = 0; i < SDL_arraysize(failing_functions); ++i) {
+        int allocations = 0;
+
+        /* The first time also allocates what SDL keeps, like the error message */
+        for (j = 0; j < 2; ++j) {
+            SDL_GPUDevice *device;
+
+            allocations = num_allocations;
+            fake.failing_function = failing_functions[i];
+            device = WebGPUDriver.CreateDevice(false, false, 0);
+            CHECK((device != NULL) == (failing_functions[i] == NULL));
+            if (device) {
+                SDL_DestroyGPUDevice(device);
+            }
+            CHECK_INT(FakeWebGPU_CountObjects(), 0);
+            CHECK_INT(fake.num_errors, 0);
+            FakeWebGPU_Quit();
+        }
+        printf("%s\n", failing_functions[i] ? failing_functions[i] : "no failure");
+        CHECK_INT(num_allocations - allocations, 0);
+    }
+    CHECK(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3237,6 +3316,7 @@ static const RegressionCase cases[] = {
     { "supported_formats", supported_formats },
     { "depth_bias_lines", depth_bias_lines },
     { "strip_indices", strip_indices },
+    { "failed_device", failed_device },
     { NULL, NULL }
 };
 

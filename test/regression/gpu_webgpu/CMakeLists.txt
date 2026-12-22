@@ -65,4 +65,5 @@ add_sdl_regression_test(gpu_webgpu
         supported_formats
         depth_bias_lines
         strip_indices
+        failed_device
 )

@@ -6537,11 +6537,6 @@ static SDL_GPUDevice *WEBGPU_CreateDevice(bool debugMode, bool preferLowPower, S
     renderer->pseudoMapBufferSizeThreshold = pseudoMapThreshold;
     renderer->maxFramesInFlight = 2; // Default
 
-    renderer->bindGroupHashTable = SDL_CreateHashTable(512, true, WEBGPU_INTERNAL_HashBindGroupKey, WEBGPU_INTERNAL_MatchHashedBindGroupKey, WEBGPU_INTERNAL_DestroyCachedBindGroupAndKey, NULL);
-
-    renderer->destroyingSelfLock = SDL_CreateMutex();
-    renderer->submittingCommandBufferLock = SDL_CreateMutex();
-
     renderer->instance = wgpuCreateInstance(NULL);
 
     if (!renderer->instance) {
@@ -6569,6 +6564,11 @@ static SDL_GPUDevice *WEBGPU_CreateDevice(bool debugMode, bool preferLowPower, S
     }
 
     renderer->queue = wgpuDeviceGetQueue(renderer->device);
+
+    renderer->bindGroupHashTable = SDL_CreateHashTable(512, true, WEBGPU_INTERNAL_HashBindGroupKey, WEBGPU_INTERNAL_MatchHashedBindGroupKey, WEBGPU_INTERNAL_DestroyCachedBindGroupAndKey, NULL);
+
+    renderer->destroyingSelfLock = SDL_CreateMutex();
+    renderer->submittingCommandBufferLock = SDL_CreateMutex();
 
     WEBGPU_INTERNAL_InitDeviceProperties(renderer);
     WEBGPU_INTERNAL_InitUniformResources(renderer);
