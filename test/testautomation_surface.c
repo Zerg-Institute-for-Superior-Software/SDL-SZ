@@ -11067,6 +11067,70 @@ static int SDLCALL surface_testRotateClipRect(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests rotating a surface with more than 2 GB between the first and the last row
+ */
+static int SDLCALL surface_testRotateLargePitch(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_INDEX8 };
+    const float angles[] = { 0.0f, 10.0f, 90.0f, 180.0f, 270.0f };
+    Uint8 *pixels = AllocateLargePitchPixels();
+    int i, j, x, y;
+
+    if (!pixels) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int row_size = 4 * SDL_BYTESPERPIXEL(formats[i]);
+        SDL_Surface *large = SDL_CreateSurfaceFrom(4, LARGE_PITCH_ROWS, formats[i], pixels, LARGE_PITCH);
+        SDL_Surface *small = SDL_CreateSurface(4, LARGE_PITCH_ROWS, formats[i]);
+
+        SDLTest_AssertCheck(large != NULL && small != NULL, "Create %s surfaces", SDL_GetPixelFormatName(formats[i]));
+        if (!large || !small) {
+            SDL_DestroySurface(large);
+            SDL_DestroySurface(small);
+            continue;
+        }
+
+        if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+            DitherPalette(SDL_CreateSurfacePalette(small));
+            CHECK_FUNC(SDL_SetSurfacePalette, (large, SDL_GetSurfacePalette(small)));
+            /* Only INDEX8 surfaces with a colorkey are rotated without a conversion */
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (small, true, 0));
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (large, true, 0));
+        }
+        for (y = 0; y < LARGE_PITCH_ROWS; ++y) {
+            Uint8 *row = (Uint8 *)small->pixels + y * small->pitch;
+            for (x = 0; x < row_size; ++x) {
+                row[x] = (Uint8)(1 + y * row_size + x);
+            }
+            SDL_memcpy(GetLargePitchRow(pixels, y), row, row_size);
+        }
+
+        for (j = 0; j < SDL_arraysize(angles); ++j) {
+            SDL_Surface *expected = SDL_RotateSurface(small, angles[j]);
+            SDL_Surface *rotated = SDL_RotateSurface(large, angles[j]);
+
+            SDLTest_AssertCheck(expected != NULL && rotated != NULL, "SDL_RotateSurface()");
+            if (expected && rotated) {
+                bool equal = (rotated->w == expected->w && rotated->h == expected->h);
+                for (y = 0; equal && y < expected->h; ++y) {
+                    equal = (SDL_memcmp((Uint8 *)rotated->pixels + y * rotated->pitch, (Uint8 *)expected->pixels + y * expected->pitch, expected->w * SDL_BYTESPERPIXEL(formats[i])) == 0);
+                }
+                SDLTest_AssertCheck(equal, "Rotate %s by %g degrees, the pitch should not change the result", SDL_GetPixelFormatName(formats[i]), angles[j]);
+            }
+            SDL_DestroySurface(expected);
+            SDL_DestroySurface(rotated);
+        }
+        SDL_DestroySurface(large);
+        SDL_DestroySurface(small);
+    }
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -13133,6 +13197,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateClipRect = {
     surface_testRotateClipRect, "surface_testRotateClipRect", "Test the clipping rectangle of rotated surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateLargePitch = {
+    surface_testRotateLargePitch, "surface_testRotateLargePitch", "Test rotating with more than 2 GB between the rows.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -13357,6 +13425,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateLine,
     &surfaceTestRotateColorspace,
     &surfaceTestRotateClipRect,
+    &surfaceTestRotateLargePitch,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

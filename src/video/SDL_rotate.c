@@ -166,9 +166,9 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
 
 // Computes source pointer X/Y increments for a rotation that's a multiple of 90 degrees.
 static void computeSourceIncrements90(SDL_Surface *src, int bpp, int angle, int flipx, int flipy,
-                                      int *sincx, int *sincy, int *signx, int *signy)
+                                      intptr_t *sincx, intptr_t *sincy, int *signx, int *signy)
 {
-    int pitch = flipy ? -src->pitch : src->pitch;
+    const intptr_t pitch = flipy ? -src->pitch : src->pitch;
     if (flipx) {
         bpp = -bpp;
     }
@@ -207,14 +207,15 @@ static void computeSourceIncrements90(SDL_Surface *src, int bpp, int angle, int 
 
 // Performs a relatively fast rotation/flip when the angle is a multiple of 90 degrees.
 #define TRANSFORM_SURFACE_90(pixelType)                                                                     \
-    int dy, dincy = dst->pitch - dst->w * sizeof(pixelType), sincx, sincy, signx, signy;                    \
+    int dy, dincy = dst->pitch - dst->w * sizeof(pixelType), signx, signy;                                  \
+    intptr_t sincx, sincy;                                                                                  \
     Uint8 *sp = (Uint8 *)src->pixels, *dp = (Uint8 *)dst->pixels, *de;                                      \
                                                                                                             \
     computeSourceIncrements90(src, sizeof(pixelType), angle, flipx, flipy, &sincx, &sincy, &signx, &signy); \
     if (signx < 0)                                                                                          \
         sp += (src->w - 1) * sizeof(pixelType);                                                             \
     if (signy < 0)                                                                                          \
-        sp += (src->h - 1) * src->pitch;                                                                    \
+        sp += (size_t)(src->h - 1) * src->pitch;                                                            \
                                                                                                             \
     for (dy = 0; dy < dst->h; sp += sincy, dp += dincy, dy++) {                                             \
         if (sincx == sizeof(pixelType)) { /* if advancing src and dest equally, use SDL_memcpy */           \
@@ -305,7 +306,7 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                 if ((dx > -1) && (dy > -1) && (dx < (src->w - 1)) && (dy < (src->h - 1))) {
                     int ex, ey;
                     int t1, t2;
-                    sp = (tColorRGBA *)((Uint8 *)src->pixels + src->pitch * dy) + dx;
+                    sp = (tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * dy) + dx;
                     c00 = *sp;
                     sp += 1;
                     c01 = *sp;
@@ -371,7 +372,7 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                     if (flipy) {
                         dy = sh - dy;
                     }
-                    *pc = *((tColorRGBA *)((Uint8 *)src->pixels + src->pitch * dy) + dx);
+                    *pc = *((tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * dy) + dx);
                 }
                 sdx += icos;
                 sdy += isin;
@@ -444,7 +445,7 @@ static void transformSurfaceY(SDL_Surface *src, SDL_Surface *dst, int isin, int 
                 if (flipy) {
                     dy = sh - dy;
                 }
-                *pc = *((tColorY *)src->pixels + src->pitch * dy + dx);
+                *pc = *((tColorY *)src->pixels + (size_t)src->pitch * dy + dx);
             }
             sdx += icos;
             sdy += isin;
