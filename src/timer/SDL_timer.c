@@ -438,11 +438,26 @@ static SDL_TimerData SDL_timer_data;
 static void SDL_Emscripten_TimerHelper(void *userdata)
 {
     SDL_TimerMap *entry = (SDL_TimerMap *)userdata;
+    const SDL_TimerID timerID = entry->timerID;
+    Uint64 interval;
+
     if (entry->callback_ms) {
-        entry->interval = SDL_MS_TO_NS(entry->callback_ms(entry->userdata, entry->timerID, (Uint32)SDL_NS_TO_MS(entry->interval)));
+        interval = SDL_MS_TO_NS(entry->callback_ms(entry->userdata, timerID, (Uint32)SDL_NS_TO_MS(entry->interval)));
     } else {
-        entry->interval = entry->callback_ns(entry->userdata, entry->timerID, entry->interval);
+        interval = entry->callback_ns(entry->userdata, timerID, entry->interval);
     }
+
+    // The callback may have removed the timer, so look it up again
+    for (entry = SDL_timer_data.timermap; entry; entry = entry->next) {
+        if (entry->timerID == timerID) {
+            break;
+        }
+    }
+    if (!entry) {
+        return;
+    }
+
+    entry->interval = interval;
     if (entry->interval > 0) {
         entry->timeoutID = emscripten_set_timeout(&SDL_Emscripten_TimerHelper,
                                                   SDL_NS_TO_MS(entry->interval),
