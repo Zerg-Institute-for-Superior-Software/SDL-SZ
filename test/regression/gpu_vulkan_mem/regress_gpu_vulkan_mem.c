@@ -255,7 +255,8 @@ static PFN_vkVoidFunction GetFunction(const char *name)
     return NULL;
 }
 
-/* An allocator whose memory isn't zero by chance */
+/* An allocator that counts, and whose memory isn't zero by chance */
+static SDL_AtomicInt num_allocations;
 static SDL_malloc_func original_malloc;
 static SDL_calloc_func original_calloc;
 static SDL_realloc_func original_realloc;
@@ -266,6 +267,7 @@ static void *SDLCALL FillingMalloc(size_t size)
     void *memory = original_malloc(size);
     if (memory) {
         SDL_memset(memory, 0xBE, size);
+        SDL_AddAtomicInt(&num_allocations, 1);
     }
     if (loader.object) {
         StopLoader("malloc");
@@ -278,6 +280,7 @@ static void *SDLCALL StoppingCalloc(size_t count, size_t size)
     if (loader.object) {
         StopLoader("calloc");
     }
+    SDL_AddAtomicInt(&num_allocations, 1);
     return original_calloc(count, size);
 }
 
@@ -286,13 +289,22 @@ static void *SDLCALL StoppingRealloc(void *memory, size_t size)
     if (loader.object) {
         StopLoader("realloc");
     }
+    if (!memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
     return original_realloc(memory, size);
+}
+
+static void SDLCALL CountingFree(void *memory)
+{
+    SDL_AddAtomicInt(&num_allocations, -1);
+    original_free(memory);
 }
 
 static void InstallAllocator(void)
 {
     SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
-    REQUIRE(SDL_SetMemoryFunctions(FillingMalloc, StoppingCalloc, StoppingRealloc, original_free));
+    REQUIRE(SDL_SetMemoryFunctions(FillingMalloc, StoppingCalloc, StoppingRealloc, CountingFree));
 }
 
 static void UninstallAllocator(void)
@@ -1267,6 +1279,41 @@ static void blit_during_defragmentation(void)
     }
 }
 
+/* When there is no memory for a buffer, everything that was made for it is freed */
+static void FailToAllocate(const char *function)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUBufferCreateInfo info;
+    int i, expected_allocations = 0, num_blocks = 0;
+
+    InstallAllocator();
+    device = CreateDevice();
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    info.size = 3 * MEBIBYTE; /* too large for the block that exists */
+    fake.failing_function = function;
+    for (i = 0; i < 5; ++i) {
+        CHECK(SDL_CreateGPUBuffer(device, &info) == NULL);
+        if (i == 0) {
+            expected_allocations = SDL_GetAtomicInt(&num_allocations);
+            num_blocks = CountObjects(VK_OBJECT_TYPE_DEVICE_MEMORY);
+        }
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected_allocations);
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_DEVICE_MEMORY), num_blocks);
+
+    fake.failing_function = NULL;
+    SDL_ReleaseGPUBuffer(device, CreateBuffer(device, info.usage, info.size));
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_DEVICE_MEMORY), num_blocks + 1);
+    DestroyDevice(device);
+    UninstallAllocator();
+}
+
+static void failed_memory_allocation(void)
+{
+    FailToAllocate("vkAllocateMemory");
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1279,6 +1326,7 @@ static const RegressionCase cases[] = {
     { "mipmaps", mipmaps },
     { "cycled_blit", cycled_blit },
     { "blit_during_defragmentation", blit_during_defragmentation },
+    { "failed_memory_allocation", failed_memory_allocation },
     { NULL, NULL }
 };
 
