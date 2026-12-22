@@ -837,12 +837,11 @@ static void FillTriangle(TUint16 *aPixels, TInt aStride,
                 bRight = bLong;
             }
 
-            // Clamp X to bitmap width.
-            if (xLeft < 0) {
-                xLeft = 0;
-            }
-            if (xRight >= aBmpW) {
-                xRight = aBmpW - 1;
+            // Clamp X to bitmap width. The colors still depend on the whole span.
+            TInt xFirst = SDL_max(xLeft, 0);
+            TInt xLast = SDL_min(xRight, aBmpW - 1);
+            if (xFirst > xLast) {
+                continue;
             }
 
             TInt spanWidth = xRight - xLeft;
@@ -851,13 +850,13 @@ static void FillTriangle(TUint16 *aPixels, TInt aStride,
             // Compute per-pixel color deltas once per span (one division each)
             // then step incrementally; avoids a division per pixel.
             if (spanWidth > 0) {
-                TInt dr = ((rRight - rLeft) << 16) / spanWidth;
-                TInt dg = ((gRight - gLeft) << 16) / spanWidth;
-                TInt db = ((bRight - bLeft) << 16) / spanWidth;
-                TInt r = rLeft << 16;
-                TInt g = gLeft << 16;
-                TInt b = bLeft << 16;
-                for (TInt x = xLeft; x <= xRight; ++x) {
+                TInt dr = ((rRight - rLeft) * 65536) / spanWidth;
+                TInt dg = ((gRight - gLeft) * 65536) / spanWidth;
+                TInt db = ((bRight - bLeft) * 65536) / spanWidth;
+                TInt r = (rLeft << 16) + dr * (xFirst - xLeft);
+                TInt g = (gLeft << 16) + dg * (xFirst - xLeft);
+                TInt b = (bLeft << 16) + db * (xFirst - xLeft);
+                for (TInt x = xFirst; x <= xLast; ++x) {
                     // Pack to XRGB4444.
                     row[x] = (TUint16)((((r >> 16) >> 4) << 8) | (((g >> 16) >> 4) << 4) | ((b >> 16) >> 4));
                     r += dr;

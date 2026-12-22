@@ -384,11 +384,71 @@ static void clip_rect(void)
     SDL_Quit();
 }
 
+static void draw_triangle(const SDL_FPoint *points, float x)
+{
+    static const SDL_FColor colors[3] = {
+        { 1.0f, 0.0f, 0.5f, 1.0f }, { 0.0f, 1.0f, 0.5f, 1.0f }, { 0.5f, 0.5f, 1.0f, 1.0f }
+    };
+    SDL_Vertex vertices[3];
+    int i;
+
+    SDL_zeroa(vertices);
+    for (i = 0; i < 3; ++i) {
+        vertices[i].position.x = points[i].x + x;
+        vertices[i].position.y = points[i].y;
+        vertices[i].color = colors[i];
+    }
+    CHECK(SDL_RenderGeometry(renderer, NULL, vertices, 3, NULL, 0));
+}
+
+/* The part of a triangle that is on the screen must look like that part of the whole triangle */
+static void triangles_off_screen(void)
+{
+    static const struct
+    {
+        const char *name;
+        SDL_FPoint points[3];
+    } tests[] = {
+        { "on the screen", { { 20.0f, 20.0f }, { 150.0f, 60.0f }, { 60.0f, 200.0f } } },
+        { "partly left", { { -80.0f, 20.0f }, { 100.0f, 60.0f }, { 10.0f, 200.0f } } },
+        { "partly right", { { 120.0f, 20.0f }, { 300.0f, 60.0f }, { 200.0f, 200.0f } } },
+        { "on both sides", { { -100.0f, 20.0f }, { 300.0f, 60.0f }, { 50.0f, 200.0f } } },
+        { "left", { { -100.0f, 20.0f }, { -20.0f, 60.0f }, { -10.0f, 200.0f } } },
+        { "right", { { 200.0f, 20.0f }, { 340.0f, 60.0f }, { 200.0f, 200.0f } } },
+    };
+    SDL_Texture *whole;
+    int i, x, y;
+
+    create_renderer();
+    whole = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB4444, SDL_TEXTUREACCESS_TARGET, NGAGE_SCREEN_WIDTH * 3, NGAGE_SCREEN_HEIGHT);
+    REQUIRE(whole != NULL);
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        printf("%s\n", tests[i].name);
+        CHECK(SDL_SetRenderTarget(renderer, whole));
+        clear();
+        draw_triangle(tests[i].points, (float)NGAGE_SCREEN_WIDTH);
+        CHECK(SDL_FlushRenderer(renderer));
+        for (y = 0; y < NGAGE_SCREEN_HEIGHT; ++y) {
+            for (x = 0; x < NGAGE_SCREEN_WIDTH; ++x) {
+                expected[y][x] = *gRenderer->GetCurrentBitmap()->FakePixel(x + NGAGE_SCREEN_WIDTH, y);
+            }
+        }
+
+        CHECK(SDL_SetRenderTarget(renderer, NULL));
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE));
+        CHECK(SDL_RenderClear(renderer));
+        draw_triangle(tests[i].points, 0.0f);
+        check_pixels();
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "fill_rects_in_viewport", fill_rects_in_viewport },
     { "read_pixels", read_pixels },
     { "connected_lines", connected_lines },
     { "color_mod", color_mod },
+    { "triangles_off_screen", triangles_off_screen },
     { "clip_rect", clip_rect },
     { NULL, NULL }
 };
