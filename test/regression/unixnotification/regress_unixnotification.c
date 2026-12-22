@@ -161,8 +161,54 @@ static SDL_NotificationID show_with_id(SDL_NotificationID id)
     return result;
 }
 
+/* What the portal tells about the click, in addition to the action */
+typedef enum PlatformData
+{
+    PLATFORM_DATA_NONE,
+    PLATFORM_DATA_STRING, /* not a dictionary */
+    PLATFORM_DATA_OTHER,
+    PLATFORM_DATA_NUMBER_AS_TOKEN,
+    PLATFORM_DATA_TOKEN
+} PlatformData;
+
+static void append_dict_entry(DBusMessageIter *dict, const char *key, int type, const char *signature, const void *value)
+{
+    DBusMessageIter entry, variant;
+
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, signature, &variant);
+    dbus_message_iter_append_basic(&variant, type, value);
+    dbus_message_iter_close_container(&entry, &variant);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+static void append_platform_data(DBusMessageIter *parameters, PlatformData platform_data)
+{
+    const char *token = "token";
+    const dbus_uint32_t number = 5;
+    DBusMessageIter parameter, dict;
+
+    if (platform_data == PLATFORM_DATA_STRING) {
+        dbus_message_iter_open_container(parameters, DBUS_TYPE_VARIANT, "s", &parameter);
+        dbus_message_iter_append_basic(&parameter, DBUS_TYPE_STRING, &token);
+    } else {
+        dbus_message_iter_open_container(parameters, DBUS_TYPE_VARIANT, "a{sv}", &parameter);
+        dbus_message_iter_open_container(&parameter, DBUS_TYPE_ARRAY, "{sv}", &dict);
+        append_dict_entry(&dict, "other", DBUS_TYPE_UINT32, "u", &number);
+        if (platform_data == PLATFORM_DATA_NUMBER_AS_TOKEN) {
+            append_dict_entry(&dict, "activation-token", DBUS_TYPE_UINT32, "u", &number);
+        } else if (platform_data == PLATFORM_DATA_TOKEN) {
+            append_dict_entry(&dict, "activation-token", DBUS_TYPE_STRING, "s", &token);
+        }
+        append_dict_entry(&dict, "last", DBUS_TYPE_UINT32, "u", &number);
+        dbus_message_iter_close_container(&parameter, &dict);
+    }
+    dbus_message_iter_close_container(parameters, &parameter);
+}
+
 /* The user clicks on the notification that the portal got last */
-static void invoke_portal_action(const char *action)
+static void invoke_portal_action(const char *action, PlatformData platform_data)
 {
     DBusMessage *signal = dbus_message_new_signal(NOTIFICATION_PORTAL_PATH, NOTIFICATION_PORTAL_INTERFACE, "ActionInvoked");
     DBusMessageIter iter, parameters, parameter, target;
@@ -180,6 +226,9 @@ static void invoke_portal_action(const char *action)
     dbus_message_iter_close_container(&parameter, &target);
     dbus_message_iter_close_container(&parameters, &parameter);
 
+    if (platform_data != PLATFORM_DATA_NONE) {
+        append_platform_data(&parameters, platform_data);
+    }
     dbus_message_iter_close_container(&iter, &parameters);
     SendSignalToSDL(NOTIFICATION_PORTAL_NODE, signal);
 }
@@ -273,7 +322,7 @@ static void portal_action(void)
         if (ids[i]) {
             CHECK_INT(id, ids[i]);
         }
-        invoke_portal_action("reply");
+        invoke_portal_action("reply", PLATFORM_DATA_NONE);
         events = get_action_events();
         CHECK_INT(events.count, 1);
         CHECK_INT(events.which, id);
@@ -282,8 +331,29 @@ static void portal_action(void)
 
     /* This isn't an ID of SDL */
     SDL_strlcpy(request.id, SDL_NOTIFICATION_PREAMBLE, sizeof(request.id));
-    invoke_portal_action("reply");
+    invoke_portal_action("reply", PLATFORM_DATA_NONE);
     CHECK_INT(get_action_events().count, 0);
+
+    stop();
+}
+
+/* A window on Wayland can only be raised with the token that comes with the click */
+static void portal_activation_token(void)
+{
+    int i;
+
+    start(NOTIFICATION_PORTAL_NODE, handle_portal_call);
+    CHECK_INT(show_with_id(7), 7);
+
+    for (i = PLATFORM_DATA_NONE; i < PLATFORM_DATA_TOKEN; ++i) {
+        invoke_portal_action("default", (PlatformData)i);
+        CHECK_INT(get_action_events().count, 1);
+        CHECK(activation_token == NULL);
+    }
+
+    invoke_portal_action("default", PLATFORM_DATA_TOKEN);
+    CHECK_INT(get_action_events().count, 1);
+    CHECK(activation_token && SDL_strcmp(activation_token, "token") == 0);
 
     stop();
 }
@@ -293,6 +363,7 @@ static const RegressionCase cases[] = {
     { "portal_without_message", portal_without_message },
     { "portal_refuses", portal_refuses },
     { "portal_action", portal_action },
+    { "portal_activation_token", portal_activation_token },
     { NULL, NULL }
 };
 

@@ -842,35 +842,43 @@ static DBusHandlerResult PortalNotificationFilter(DBusConnection *conn, DBusMess
             }
 
             // System properties array.
-            if (dbus->message_iter_get_arg_type(&param_iter) == DBUS_TYPE_ARRAY) {
-                DBusMessageIter pdata_iter;
+            if (dbus->message_iter_get_arg_type(&param_iter) == DBUS_TYPE_VARIANT) {
+                DBusMessageIter pdata_variant, pdata_iter;
 
-                dbus->message_iter_recurse(&param_iter, &pdata_iter);
-                while (dbus->message_iter_get_arg_type(&pdata_iter) == DBUS_TYPE_DICT_ENTRY) {
-                    DBusMessageIter dict_entry_iter;
+                dbus->message_iter_recurse(&param_iter, &pdata_variant);
+                if (dbus->message_iter_get_arg_type(&pdata_variant) == DBUS_TYPE_ARRAY) {
+                    dbus->message_iter_recurse(&pdata_variant, &pdata_iter);
+                    while (dbus->message_iter_get_arg_type(&pdata_iter) == DBUS_TYPE_DICT_ENTRY) {
+                        DBusMessageIter dict_entry_iter;
 
-                    // Enter the dictionary entry.
-                    dbus->message_iter_recurse(&param_iter, &dict_entry_iter);
+                        // Enter the dictionary entry.
+                        dbus->message_iter_recurse(&pdata_iter, &dict_entry_iter);
 
-                    // Get the key
-                    const char *key = NULL;
-                    dbus->message_iter_get_basic(&dict_entry_iter, &key);
-
-                    // Get the activation token string.
-                    if (SDL_strcmp(key, "activation-token") == 0) {
-                        DBusMessageIter dict_val_iter;
-                        // Enter the value variant.
-                        dbus->message_iter_recurse(&dict_entry_iter, &dict_val_iter);
-
-                        if (dbus->message_iter_get_arg_type(&dict_val_iter) == DBUS_TYPE_STRING) {
-                            dbus->message_iter_get_basic(&dict_val_iter, &token);
+                        // Get the key
+                        const char *key = NULL;
+                        if (dbus->message_iter_get_arg_type(&dict_entry_iter) == DBUS_TYPE_STRING) {
+                            dbus->message_iter_get_basic(&dict_entry_iter, &key);
                         }
 
-                        // Found the activation token, nothing else to do.
-                        break;
-                    }
+                        // Get the activation token string.
+                        if (key && SDL_strcmp(key, "activation-token") == 0) {
+                            DBusMessageIter dict_val_iter;
 
-                    dbus->message_iter_next(&pdata_iter);
+                            // Enter the value variant.
+                            dbus->message_iter_next(&dict_entry_iter);
+                            if (dbus->message_iter_get_arg_type(&dict_entry_iter) == DBUS_TYPE_VARIANT) {
+                                dbus->message_iter_recurse(&dict_entry_iter, &dict_val_iter);
+                                if (dbus->message_iter_get_arg_type(&dict_val_iter) == DBUS_TYPE_STRING) {
+                                    dbus->message_iter_get_basic(&dict_val_iter, &token);
+                                }
+                            }
+
+                            // Found the activation token, nothing else to do.
+                            break;
+                        }
+
+                        dbus->message_iter_next(&pdata_iter);
+                    }
                 }
             }
         }
