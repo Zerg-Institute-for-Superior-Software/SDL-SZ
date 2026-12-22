@@ -24,6 +24,7 @@
 #ifdef SDL_VIDEO_DRIVER_WAYLAND
 
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include "../SDL_sysvideo.h"
 #include "../../events/SDL_events_c.h"
@@ -3183,6 +3184,7 @@ bool Wayland_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
     data->wm_caps = WAYLAND_WM_CAPS_ALL;
 
     data->scale_factor = 1.0;
+    data->icc_fd = -1;
 
     if (SDL_WINDOW_IS_POPUP(window)) {
         data->scale_to_display = window->parent->internal->scale_to_display;
@@ -3896,6 +3898,10 @@ void Wayland_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
         if (wind->wp_color_management_surface_feedback) {
             Wayland_FreeColorInfoState(wind->color_info_state);
             wp_color_management_surface_feedback_v1_destroy(wind->wp_color_management_surface_feedback);
+        }
+
+        if (wind->icc_fd >= 0) {
+            close(wind->icc_fd);
         }
 
         SDL_free(wind->outputs);

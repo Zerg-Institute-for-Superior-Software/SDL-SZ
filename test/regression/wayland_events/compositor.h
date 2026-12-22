@@ -75,6 +75,9 @@ struct wl_resource *FindObjectByID(uint32_t id);
 /* Creates an object for an event that introduces one. */
 struct wl_resource *CreateServerObject(const struct wl_interface *interface, int version);
 
+/* The ICC profile of all image descriptions, or -1 and 0 for none. The file still belongs to the caller. */
+void SetICCProfile(int fd, uint32_t size);
+
 /* Sends an event, with int32_t, uint32_t, double (for wl_fixed_t), const char *, struct wl_resource *,
  * struct wl_array * and int (for file descriptors) arguments. Does nothing if the object is too old for the event. */
 void SendEvent(struct wl_resource *resource, const char *event, ...);

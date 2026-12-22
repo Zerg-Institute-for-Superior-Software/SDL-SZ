@@ -22,4 +22,5 @@ add_sdl_regression_test(wayland_window
         disconnect_before_show
         disconnect_before_open_url
         disconnect_during_color_request
+        icc_profile_files
 )

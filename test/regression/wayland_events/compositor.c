@@ -72,6 +72,8 @@ static CompositorGlobal *first_output;
 static Object *objects;
 static RequestHook request_hook;
 static uint32_t last_serial;
+static int icc_fd = -1;
+static uint32_t icc_size;
 static pthread_mutex_t mutex;
 static pthread_t thread;
 static bool stopping;
@@ -109,6 +111,12 @@ uint32_t CompositorTime(void)
 void SetRequestHook(RequestHook hook)
 {
     request_hook = hook;
+}
+
+void SetICCProfile(int fd, uint32_t size)
+{
+    icc_fd = fd;
+    icc_size = size;
 }
 
 static Object *LookUp(const char *interface, int index)
@@ -367,6 +375,9 @@ static int HandleRequest(const void *implementation, void *target, uint32_t opco
     } else if (strcmp(request, "get_image_description") == 0 || strcmp(request, "get_preferred") == 0) {
         SendEvent(created->resource, "ready", 1u);
     } else if (strcmp(request, "get_information") == 0) {
+        if (icc_fd >= 0) {
+            SendEvent(created->resource, "icc_file", icc_fd, icc_size);
+        }
         SendEvent(created->resource, "done");
         wl_resource_destroy(created->resource);
     } else if (strcmp(request, "lock_pointer") == 0) {

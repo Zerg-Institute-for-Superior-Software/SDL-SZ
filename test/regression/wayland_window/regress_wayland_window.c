@@ -14,6 +14,7 @@
 
 #include "SDL_internal.h"
 
+#include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -283,6 +284,80 @@ static void disconnect_during_color_request(void)
     quit_after_disconnect(window);
 }
 
+/* Counts the file descriptors of this process that refer to the same file. */
+static int count_descriptors(int fd)
+{
+    struct stat file, other;
+    int count = 0;
+
+    REQUIRE(fstat(fd, &file) == 0);
+    LockCompositor(); /* It closes its copies when it has sent them */
+    for (int i = 0; i < 1024; ++i) {
+        if (fstat(i, &other) == 0 && other.st_dev == file.st_dev && other.st_ino == file.st_ino) {
+            ++count;
+        }
+    }
+    UnlockCompositor();
+    return count;
+}
+
+static void check_icc_profile(SDL_Window *window, const char *expected)
+{
+    size_t size = 0;
+    void *profile = SDL_GetWindowICCProfile(window, &size);
+
+    CHECK_INT(size, strlen(expected));
+    CHECK(profile && size == strlen(expected) && memcmp(profile, expected, size) == 0);
+    SDL_free(profile);
+}
+
+/* The compositor sends every ICC profile as a file descriptor that SDL has to close. */
+static void icc_profile_files(void)
+{
+    static const char *const profiles[] = { "first profile", "second" };
+    FILE *files[SDL_arraysize(profiles)];
+    SDL_Window *window;
+
+    for (int i = 0; i < SDL_arraysize(files); ++i) {
+        files[i] = tmpfile();
+        REQUIRE(files[i] != NULL);
+        fputs(profiles[i], files[i]);
+        fflush(files[i]);
+    }
+
+    AddGlobal(&wp_color_manager_v1_interface, 1);
+    SetICCProfile(fileno(files[0]), (uint32_t)strlen(profiles[0]));
+    start_video();
+    window = create_window(320, 240);
+    check_icc_profile(window, profiles[0]);
+    CHECK_INT(take_events(SDL_EVENT_WINDOW_ICCPROF_CHANGED), 1);
+    CHECK(count_descriptors(fileno(files[0])) <= 2); /* The one of this test, and one for the window */
+
+    LockCompositor();
+    SetICCProfile(fileno(files[1]), (uint32_t)strlen(profiles[1]));
+    UnlockCompositor();
+    for (int i = 0; i < 3; ++i) {
+        LockCompositor();
+        SendEvent(FindObject("wp_color_management_output_v1", 0), "image_description_changed");
+        SendEvent(FindObject("wp_color_management_surface_feedback_v1", 0), "preferred_changed", 1u);
+        UnlockCompositor();
+        settle();
+        CHECK_INT(take_events(SDL_EVENT_WINDOW_ICCPROF_CHANGED), 1);
+        check_icc_profile(window, profiles[1]);
+        CHECK_INT(count_descriptors(fileno(files[0])), 1);
+        CHECK(count_descriptors(fileno(files[1])) <= 2);
+    }
+
+    SDL_DestroyWindow(window);
+    settle();
+    CHECK_INT(count_descriptors(fileno(files[1])), 1);
+
+    stop_video();
+    for (int i = 0; i < SDL_arraysize(files); ++i) {
+        fclose(files[i]);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -291,6 +366,7 @@ static const RegressionCase cases[] = {
     { "disconnect_before_show", disconnect_before_show },
     { "disconnect_before_open_url", disconnect_before_open_url },
     { "disconnect_during_color_request", disconnect_during_color_request },
+    { "icc_profile_files", icc_profile_files },
     { NULL, NULL }
 };
 
