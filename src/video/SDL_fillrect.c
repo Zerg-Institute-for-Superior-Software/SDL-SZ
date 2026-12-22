@@ -359,7 +359,18 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
             if (r->x == 0 && r->y == 0 && r->w == dst->w && r->h == dst->h) {
                 if (SDL_BITSPERPIXEL(dst->format) == 4) {
                     Uint8 b = (((Uint8)color << 4) | (Uint8)color);
-                    SDL_memset(dst->pixels, b, (size_t)dst->h * dst->pitch);
+                    const int bytes = dst->w / 2;
+                    const Uint8 last_mask = (SDL_PIXELORDER(dst->format) == SDL_BITMAPORDER_1234) ? 0xF0 : 0x0F;
+
+                    pixels = (Uint8 *)dst->pixels;
+                    for (i = 0; i < dst->h; ++i) {
+                        SDL_memset(pixels, b, bytes);
+                        if (dst->w & 1) {
+                            // The other half of this byte isn't part of the surface
+                            pixels[bytes] = (Uint8)((pixels[bytes] & ~last_mask) | (b & last_mask));
+                        }
+                        pixels += dst->pitch;
+                    }
                     return true;
                 }
             }

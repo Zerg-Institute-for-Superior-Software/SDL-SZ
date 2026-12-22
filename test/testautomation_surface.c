@@ -8212,6 +8212,51 @@ static int SDLCALL surface_testFillIndex4ClipRect(void *arg)
 }
 
 /**
+ * Tests that filling a surface that is a part of a larger image with 4 bits per pixel only changes the pixels of the surface
+ */
+static int SDLCALL surface_testFillIndex4View(void *arg)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB };
+    enum { PITCH = 8, ROWS = 4, X_BYTES = 2, Y = 1, HEIGHT = 2 };
+    Uint8 image[PITCH * ROWS];
+    int i, w, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const bool msb = (formats[i] == SDL_PIXELFORMAT_INDEX4MSB);
+
+        for (w = 1; w <= 9; ++w) {
+            SDL_Surface *surface = SDL_CreateSurfaceFrom(w, HEIGHT, formats[i], &image[Y * PITCH + X_BYTES], PITCH);
+            int wrong_inside = 0, wrong_outside = 0;
+
+            SDLTest_AssertCheck(surface != NULL, "Create a surface with format %s and %dx%d pixels", SDL_GetPixelFormatName(formats[i]), w, HEIGHT);
+            if (surface == NULL) {
+                return TEST_ABORTED;
+            }
+            SDL_memset(image, 0x11, sizeof(image));
+            CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 0x5));
+            for (y = 0; y < ROWS; ++y) {
+                for (x = 0; x < PITCH * 2; ++x) {
+                    const Uint8 byte = image[y * PITCH + x / 2];
+                    const bool high = ((x & 1) == 0) == msb;
+                    const Uint8 pixel = high ? (byte >> 4) : (byte & 0x0F);
+
+                    if (x >= X_BYTES * 2 && x < X_BYTES * 2 + w && y >= Y && y < Y + HEIGHT) {
+                        wrong_inside += (pixel != 0x5);
+                    } else {
+                        wrong_outside += (pixel != 0x1);
+                    }
+                }
+            }
+            SDLTest_AssertCheck(wrong_inside == 0, "%s, width %d, expected: 0 pixels that were not filled, got: %d", SDL_GetPixelFormatName(formats[i]), w, wrong_inside);
+            SDLTest_AssertCheck(wrong_outside == 0, "%s, width %d, expected: 0 changed pixels outside of the surface, got: %d", SDL_GetPixelFormatName(formats[i]), w, wrong_outside);
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -10592,6 +10637,10 @@ static const SDLTest_TestCaseReference surfaceTestFillIndex4ClipRect = {
     surface_testFillIndex4ClipRect, "surface_testFillIndex4ClipRect", "Test filling surfaces with 4 bits per pixel and a clipping rectangle.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFillIndex4View = {
+    surface_testFillIndex4View, "surface_testFillIndex4View", "Test filling a part of a larger image with 4 bits per pixel.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -10800,6 +10849,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLESameSurface,
     &surfaceTestRLEUnusedBit,
     &surfaceTestFillIndex4ClipRect,
+    &surfaceTestFillIndex4View,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestBlitLargePitch,
