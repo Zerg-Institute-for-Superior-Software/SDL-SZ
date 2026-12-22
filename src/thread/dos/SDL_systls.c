@@ -34,7 +34,7 @@ static SDL_TLSData *tls_data[DOS_MAX_THREADS];
 
 void SDL_SYS_InitTLSData(void)
 {
-    SDL_zeroa(tls_data);
+    // This is called for every SDL_SetTLS(), so it must keep the existing data.
 }
 
 SDL_TLSData *SDL_SYS_GetTLSData(void)
