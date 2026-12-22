@@ -6660,6 +6660,88 @@ static int SDLCALL render_testColorScaleChange(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helper: Create a palette with the same color, given as 0xRRGGBB, in every entry
+ */
+static SDL_Palette *createSolidPalette(Uint32 color)
+{
+    const SDL_Color entry = { (Uint8)(color >> 16), (Uint8)(color >> 8), (Uint8)color, 255 };
+    SDL_Palette *palette = SDL_CreatePalette(256);
+    int i;
+
+    SDLTest_AssertCheck(palette != NULL, "Verify SDL_CreatePalette() result");
+    for (i = 0; palette && i < palette->ncolors; ++i) {
+        if (!SDL_SetPaletteColors(palette, &entry, i, 1)) {
+            SDLTest_AssertCheck(false, "Verify SDL_SetPaletteColors() result: %s", SDL_GetError());
+        }
+    }
+    return palette;
+}
+
+/**
+ * Helper: Create an 8x8 texture with a palette
+ */
+static SDL_Texture *createPaletteTexture(SDL_Renderer *target, SDL_Palette *palette)
+{
+    static const Uint8 pixels[8 * 8];
+    SDL_Texture *texture = SDL_CreateTexture(target, SDL_PIXELFORMAT_INDEX8, SDL_TEXTUREACCESS_STATIC, 8, 8);
+
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+    if (texture) {
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, 8))
+        CHECK_FUNC(SDL_SetTexturePalette, (texture, palette))
+    }
+    return texture;
+}
+
+/**
+ * Tests that SDL_SetTexturePalette() doesn't change what was drawn before
+ *
+ * \sa SDL_SetTexturePalette
+ */
+static int SDLCALL render_testSetTexturePaletteAfterDraw(void *arg)
+{
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(24, 8, &surface);
+    int i;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    /* The old palette is only used by one texture in the first pass, and by two in the second one */
+    for (i = 0; i < 2; ++i) {
+        const SDL_FRect left = { 0.0f, 0.0f, 8.0f, 8.0f };
+        const SDL_FRect middle = { 8.0f, 0.0f, 8.0f, 8.0f };
+        const SDL_FRect right = { 16.0f, 0.0f, 8.0f, 8.0f };
+        SDL_Palette *red = createSolidPalette(0xFF0000);
+        SDL_Palette *green = createSolidPalette(0x00FF00);
+        SDL_Texture *texture = createPaletteTexture(software, red);
+        SDL_Texture *other = createPaletteTexture(software, (i == 0) ? green : red);
+
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &left))
+        CHECK_FUNC(SDL_SetTexturePalette, (texture, green))
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &middle))
+        CHECK_FUNC(SDL_RenderTexture, (software, other, NULL, &right))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        checkBlendedPixel(surface, 4, 4, 255, 0, 0, "the texture that was drawn with the old palette");
+        checkBlendedPixel(surface, 12, 4, 0, 255, 0, "the texture that was drawn with the new palette");
+        checkBlendedPixel(surface, 20, 4, (i == 0) ? 0 : 255, (i == 0) ? 255 : 0, 0, "the other texture");
+
+        SDL_DestroyTexture(texture);
+        SDL_DestroyTexture(other);
+        SDL_DestroyPalette(red);
+        SDL_DestroyPalette(green);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -6935,6 +7017,10 @@ static const SDLTest_TestCaseReference renderTestColorScaleChange = {
     render_testColorScaleChange, "render_testColorScaleChange", "Tests changing the color scale between draw calls", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSetTexturePaletteAfterDraw = {
+    render_testSetTexturePaletteAfterDraw, "render_testSetTexturePaletteAfterDraw", "Tests changing the palette of a texture that was drawn before", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7017,6 +7103,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestReadPixelsOutsideOutput,
     &renderTestFlushInvalidRenderer,
     &renderTestColorScaleChange,
+    &renderTestSetTexturePaletteAfterDraw,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

@@ -2128,6 +2128,9 @@ bool SDL_SetTexturePalette(SDL_Texture *texture, SDL_Palette *palette)
     if (palette != texture->public_palette) {
         SDL_Renderer *renderer = texture->renderer;
 
+        // Queued commands look up the palette when they are run
+        FlushRenderCommandsIfTextureNeeded(texture);
+
         if (texture->public_palette) {
             SDL_DestroyPalette(texture->public_palette);
 

@@ -1645,6 +1645,35 @@ static void draw_after_failed_target(void)
     RunWithDrivers(ALL_GL, CheckDrawAfterFailedTarget);
 }
 
+static void CheckDestroyedIndexedTexture(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    int shared;
+
+    for (shared = 0; shared < 2; ++shared) {
+        SDL_Palette *red = CreateSolidPalette(255, 0, 0);
+        SDL_Palette *blue = CreateSolidPalette(0, 0, 255);
+        SDL_Texture *texture = CreateIndexedTexture(renderer, red);
+        SDL_Texture *other = CreateIndexedTexture(renderer, shared ? red : blue);
+
+        Clear(renderer, 0x00ff00);
+        REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+        SDL_DestroyTexture(texture);
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+
+        SDL_DestroyTexture(other);
+        SDL_DestroyPalette(red);
+        SDL_DestroyPalette(blue);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The palette was removed before the texture was drawn, unless it was the last texture with this palette */
+static void destroy_indexed_texture_after_draw(void)
+{
+    RunWithDrivers(SOFTWARE | ALL_GL, CheckDestroyedIndexedTexture);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1670,6 +1699,7 @@ int main(int argc, char *argv[])
         { "draw_after_failed_yuv_texture", draw_after_failed_yuv_texture },
         { "untextured_draw_after_update", untextured_draw_after_update },
         { "draw_after_failed_target", draw_after_failed_target },
+        { "destroy_indexed_texture_after_draw", destroy_indexed_texture_after_draw },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
