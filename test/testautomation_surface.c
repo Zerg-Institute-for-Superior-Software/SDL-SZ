@@ -3957,6 +3957,382 @@ static int SDLCALL surface_testLoadBMPTruncated(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A JPEG file, each block of 8x8 samples of a component has a single value */
+typedef struct {
+    int width;
+    int height;
+    int num_components;     /* 1 for grayscale, 3 for YCbCr */
+    int h[3];               /* The sampling factors, a component with the largest ones has the full size of the image */
+    int v[3];
+} JPEGLayout;
+
+static void GetJPEGSubsampling(const JPEGLayout *layout, int component, int *hs, int *vs)
+{
+    int i, max_h = 1, max_v = 1;
+
+    for (i = 0; i < layout->num_components; ++i) {
+        max_h = SDL_max(max_h, layout->h[i]);
+        max_v = SDL_max(max_v, layout->v[i]);
+    }
+    *hs = max_h / layout->h[component];
+    *vs = max_v / layout->v[component];
+}
+
+/* The value of a block, the neighbors of a block are very different */
+static Uint8 GetJPEGBlock(int component, int block_x, int block_y)
+{
+    return (Uint8)(20 + component * 75 + block_x * 37 + block_y * 101);
+}
+
+/* The value of a component at a pixel of the image */
+static Uint8 GetJPEGSample(const JPEGLayout *layout, int component, int x, int y)
+{
+    int hs, vs;
+
+    if (component >= layout->num_components) {
+        return 128; /* no color */
+    }
+    GetJPEGSubsampling(layout, component, &hs, &vs);
+    return GetJPEGBlock(component, x / (8 * hs), y / (8 * vs));
+}
+
+typedef struct {
+    SDL_IOStream *stream;
+    Uint32 bits;
+    int num_bits;
+} JPEGBitWriter;
+
+static void WriteJPEGBits(JPEGBitWriter *writer, int value, int num_bits)
+{
+    while (num_bits--) {
+        writer->bits = (writer->bits << 1) | ((value >> num_bits) & 1);
+        if (++writer->num_bits == 8) {
+            SDL_WriteU8(writer->stream, (Uint8)writer->bits);
+            if ((writer->bits & 0xFF) == 0xFF) {
+                SDL_WriteU8(writer->stream, 0);
+            }
+            writer->num_bits = 0;
+        }
+    }
+}
+
+/**
+ * Helper that creates a JPEG file, returns its size
+ */
+static int WriteJPEG(const JPEGLayout *layout, Uint8 *buffer, int buffer_size)
+{
+    SDL_IOStream *stream = SDL_IOFromMem(buffer, buffer_size);
+    JPEGBitWriter writer;
+    int dc[3] = { 0, 0, 0 };
+    int max_h = 1, max_v = 1;
+    int i, x, y, mcu_x, mcu_y;
+    int size;
+
+    SDL_WriteU16BE(stream, 0xFFD8);     /* start of image */
+
+    SDL_WriteU16BE(stream, 0xFFDB);     /* quantization table: all 8, so the first coefficient of a block is the average minus 128 */
+    SDL_WriteU16BE(stream, 2 + 1 + 64);
+    SDL_WriteU8(stream, 0);
+    for (i = 0; i < 64; ++i) {
+        SDL_WriteU8(stream, 8);
+    }
+
+    SDL_WriteU16BE(stream, 0xFFC0);     /* start of frame */
+    SDL_WriteU16BE(stream, (Uint16)(8 + 3 * layout->num_components));
+    SDL_WriteU8(stream, 8);
+    SDL_WriteU16BE(stream, (Uint16)layout->height);
+    SDL_WriteU16BE(stream, (Uint16)layout->width);
+    SDL_WriteU8(stream, (Uint8)layout->num_components);
+    for (i = 0; i < layout->num_components; ++i) {
+        SDL_WriteU8(stream, (Uint8)(i + 1));
+        SDL_WriteU8(stream, (Uint8)((layout->h[i] << 4) | layout->v[i]));
+        SDL_WriteU8(stream, 0);
+        max_h = SDL_max(max_h, layout->h[i]);
+        max_v = SDL_max(max_v, layout->v[i]);
+    }
+
+    SDL_WriteU16BE(stream, 0xFFC4);     /* Huffman table for the first coefficient: 12 codes with 4 bits */
+    SDL_WriteU16BE(stream, 2 + 1 + 16 + 12);
+    SDL_WriteU8(stream, 0x00);
+    for (i = 1; i <= 16; ++i) {
+        SDL_WriteU8(stream, (i == 4) ? 12 : 0);
+    }
+    for (i = 0; i < 12; ++i) {
+        SDL_WriteU8(stream, (Uint8)i);
+    }
+
+    SDL_WriteU16BE(stream, 0xFFC4);     /* Huffman table for the other coefficients: only "end of block" with 1 bit */
+    SDL_WriteU16BE(stream, 2 + 1 + 16 + 1);
+    SDL_WriteU8(stream, 0x10);
+    for (i = 1; i <= 16; ++i) {
+        SDL_WriteU8(stream, (i == 1) ? 1 : 0);
+    }
+    SDL_WriteU8(stream, 0x00);
+
+    SDL_WriteU16BE(stream, 0xFFDA);     /* start of scan */
+    SDL_WriteU16BE(stream, (Uint16)(6 + 2 * layout->num_components));
+    SDL_WriteU8(stream, (Uint8)layout->num_components);
+    for (i = 0; i < layout->num_components; ++i) {
+        SDL_WriteU8(stream, (Uint8)(i + 1));
+        SDL_WriteU8(stream, 0x00);
+    }
+    SDL_WriteU8(stream, 0);
+    SDL_WriteU8(stream, 63);
+    SDL_WriteU8(stream, 0);
+
+    SDL_zero(writer);
+    writer.stream = stream;
+    for (mcu_y = 0; mcu_y * 8 * max_v < layout->height; ++mcu_y) {
+        for (mcu_x = 0; mcu_x * 8 * max_h < layout->width; ++mcu_x) {
+            for (i = 0; i < layout->num_components; ++i) {
+                for (y = 0; y < layout->v[i]; ++y) {
+                    for (x = 0; x < layout->h[i]; ++x) {
+                        const int value = GetJPEGBlock(i, mcu_x * layout->h[i] + x, mcu_y * layout->v[i] + y) - 128;
+                        const int diff = value - dc[i];
+                        int num_bits = 0;
+                        while (SDL_abs(diff) >> num_bits) {
+                            ++num_bits;
+                        }
+                        WriteJPEGBits(&writer, num_bits, 4);
+                        WriteJPEGBits(&writer, (diff >= 0) ? diff : (diff + (1 << num_bits) - 1), num_bits);
+                        WriteJPEGBits(&writer, 0, 1);
+                        dc[i] = value;
+                    }
+                }
+            }
+        }
+    }
+    WriteJPEGBits(&writer, 0x7F, 7);    /* padding */
+
+    SDL_WriteU16BE(stream, 0xFFD9);     /* end of image */
+
+    size = (int)SDL_TellIO(stream);
+    SDLTest_AssertCheck(SDL_GetIOStatus(stream) == SDL_IO_STATUS_READY, "Verify that the JPEG file was written, %d bytes", size);
+    SDL_CloseIO(stream);
+    return size;
+}
+
+/**
+ * Helper that checks the pixels of an image in a YUV format that was converted from a JPEG file
+ */
+static void CheckJPEGPixels(const JPEGLayout *layout, SDL_PixelFormat format, const Uint8 *pixels, int pitch, const char *description)
+{
+    int wrong[3] = { 0, 0, 0 };
+    int i, x, y;
+
+    for (y = 0; y < layout->height; ++y) {
+        for (x = 0; x < layout->width; ++x) {
+            const Uint8 *row = pixels + y * pitch;
+            const Uint8 *chroma = pixels + layout->height * pitch;
+            const Uint8 *sample[3];
+
+            switch (format) {
+            case SDL_PIXELFORMAT_NV12:
+            case SDL_PIXELFORMAT_NV21:
+                chroma += (y / 2) * (2 * ((pitch + 1) / 2)) + (x / 2) * 2;
+                sample[0] = row + x;
+                sample[1] = chroma + ((format == SDL_PIXELFORMAT_NV12) ? 0 : 1);
+                sample[2] = chroma + ((format == SDL_PIXELFORMAT_NV12) ? 1 : 0);
+                break;
+            case SDL_PIXELFORMAT_IYUV:
+                chroma += (y / 2) * ((pitch + 1) / 2) + (x / 2);
+                sample[0] = row + x;
+                sample[1] = chroma;
+                sample[2] = chroma + ((layout->height + 1) / 2) * ((pitch + 1) / 2);
+                break;
+            case SDL_PIXELFORMAT_YUY2:
+                sample[0] = row + x * 2;
+                sample[1] = row + (x / 2) * 4 + 1;
+                sample[2] = row + (x / 2) * 4 + 3;
+                break;
+            case SDL_PIXELFORMAT_YVYU:
+                sample[0] = row + x * 2;
+                sample[1] = row + (x / 2) * 4 + 3;
+                sample[2] = row + (x / 2) * 4 + 1;
+                break;
+            case SDL_PIXELFORMAT_UYVY:
+                sample[0] = row + x * 2 + 1;
+                sample[1] = row + (x / 2) * 4 + 0;
+                sample[2] = row + (x / 2) * 4 + 2;
+                break;
+            default:
+                SDLTest_AssertCheck(false, "%s: format isn't supported by the test", description);
+                return;
+            }
+            for (i = 0; i < 3; ++i) {
+                /* Pixels with the same U and V are always in the same block */
+                const int expected = GetJPEGSample(layout, i, x, y);
+                if (SDL_abs(*sample[i] - expected) > 1) {
+                    if (wrong[i]++ == 0) {
+                        SDLTest_Log("%s: %c of pixel %d,%d is %d, expected %d", description, "YUV"[i], x, y, *sample[i], expected);
+                    }
+                }
+            }
+        }
+    }
+    SDLTest_AssertCheck(wrong[0] == 0 && wrong[1] == 0 && wrong[2] == 0, "%s: verify pixels, expected: 0,0,0 wrong values for Y,U,V, got: %d,%d,%d",
+                        description, wrong[0], wrong[1], wrong[2]);
+}
+
+/* Memory functions that check whether this thread writes past the end of its memory blocks */
+#define GUARD_SIZE 16384
+static SDL_ThreadID guard_thread;
+static int damaged_guards;
+static struct {
+    Uint8 *mem;
+    size_t size;
+} guarded_blocks[32];
+
+static void *SDLCALL GuardMalloc(size_t size)
+{
+    int i;
+
+    if (SDL_GetCurrentThreadID() == guard_thread) {
+        for (i = 0; i < SDL_arraysize(guarded_blocks); ++i) {
+            if (!guarded_blocks[i].mem) {
+                Uint8 *mem = (Uint8 *)original_malloc(size + GUARD_SIZE);
+                if (mem) {
+                    SDL_memset(mem + size, 0xA5, GUARD_SIZE);
+                    guarded_blocks[i].mem = mem;
+                    guarded_blocks[i].size = size;
+                }
+                return mem;
+            }
+        }
+    }
+    return original_malloc(size);
+}
+
+static void *SDLCALL GuardCalloc(size_t nmemb, size_t size)
+{
+    void *mem = GuardMalloc(nmemb * size);
+    if (mem) {
+        SDL_memset(mem, 0, nmemb * size);
+    }
+    return mem;
+}
+
+static void SDLCALL GuardFree(void *mem)
+{
+    int i, j;
+
+    if (mem && SDL_GetCurrentThreadID() == guard_thread) {
+        for (i = 0; i < SDL_arraysize(guarded_blocks); ++i) {
+            if (guarded_blocks[i].mem == mem) {
+                for (j = 0; j < GUARD_SIZE; ++j) {
+                    if (guarded_blocks[i].mem[guarded_blocks[i].size + j] != 0xA5) {
+                        ++damaged_guards;
+                        break;
+                    }
+                }
+                guarded_blocks[i].mem = NULL;
+                break;
+            }
+        }
+    }
+    original_free(mem);
+}
+
+static void *SDLCALL GuardRealloc(void *mem, size_t size)
+{
+    int i;
+
+    if (!mem) {
+        return GuardMalloc(size);
+    }
+    if (SDL_GetCurrentThreadID() == guard_thread) {
+        for (i = 0; i < SDL_arraysize(guarded_blocks); ++i) {
+            if (guarded_blocks[i].mem == mem) {
+                void *newmem = GuardMalloc(size);
+                if (newmem) {
+                    SDL_memcpy(newmem, mem, SDL_min(size, guarded_blocks[i].size));
+                    GuardFree(mem);
+                }
+                return newmem;
+            }
+        }
+    }
+    return original_realloc(mem, size);
+}
+
+static void BeginMemoryGuards(void)
+{
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    guard_thread = SDL_GetCurrentThreadID();
+    damaged_guards = 0;
+    SDL_zeroa(guarded_blocks);
+    SDL_SetMemoryFunctions(GuardMalloc, GuardCalloc, GuardRealloc, GuardFree);
+}
+
+/* Blocks that are still allocated can be checked with GuardFree() */
+static void EndMemoryGuards(void)
+{
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+}
+
+static Uint8 jpeg_buffer[65536];
+
+/**
+ * Helper that converts an MJPG image to a YUV format with padding after each row, and checks the pixels and all writes to memory
+ */
+static void CheckMJPGConversion(const JPEGLayout *layout, SDL_PixelFormat format, int padding)
+{
+    const bool packed = (format == SDL_PIXELFORMAT_YUY2 || format == SDL_PIXELFORMAT_UYVY || format == SDL_PIXELFORMAT_YVYU);
+    const int pitch = (packed ? ((layout->width + 1) / 2) * 4 : layout->width) + padding;
+    const int chroma_size = packed ? 0 : 2 * ((pitch + 1) / 2) * ((layout->height + 1) / 2);
+    const int jpeg_size = WriteJPEG(layout, jpeg_buffer, sizeof(jpeg_buffer));
+    char description[128];
+    Uint8 *pixels;
+    bool result = false;
+
+    (void)SDL_snprintf(description, sizeof(description), "%dx%d JPEG with %d components, sampling %dx%d,%dx%d,%dx%d to %s with pitch %d",
+                       layout->width, layout->height, layout->num_components,
+                       layout->h[0], layout->v[0], layout->h[1], layout->v[1], layout->h[2], layout->v[2],
+                       SDL_GetPixelFormatName(format), pitch);
+
+    BeginMemoryGuards();
+    pixels = (Uint8 *)SDL_calloc(1, layout->height * pitch + chroma_size);
+    if (pixels) {
+        /* Conversions between YUV formats need the same colorspace on both sides */
+        result = SDL_ConvertPixelsAndColorspace(layout->width, layout->height,
+                                                SDL_PIXELFORMAT_MJPG, SDL_COLORSPACE_JPEG, 0, jpeg_buffer, jpeg_size,
+                                                format, SDL_COLORSPACE_JPEG, 0, pixels, pitch);
+    }
+    EndMemoryGuards();
+    SDLTest_AssertCheck(result == true, "%s: verify result from SDL_ConvertPixelsAndColorspace, expected: true, got: %i, %s", description, result, SDL_GetError());
+    if (result) {
+        CheckJPEGPixels(layout, format, pixels, pitch, description);
+    }
+
+    GuardFree(pixels);
+    SDLTest_AssertCheck(damaged_guards == 0, "%s: verify memory, expected: 0 blocks with writes past their end, got: %d", description, damaged_guards);
+}
+
+/**
+ * Tests converting MJPG images to packed YUV formats
+ */
+static int SDLCALL surface_testConvertMJPGToPacked(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21, SDL_PIXELFORMAT_IYUV,
+        SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU
+    };
+    static const JPEGLayout layouts[] = {
+        { 64, 48, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+        { 64, 48, 3, { 2, 1, 1 }, { 1, 1, 1 } },
+        { 64, 48, 1, { 1 }, { 1 } },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(layouts); ++i) {
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            CheckMJPGConversion(&layouts[i], formats[j], 0);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests blitting from a zero sized source rectangle
  */
@@ -6768,6 +7144,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadBMPTruncated = {
     surface_testLoadBMPTruncated, "surface_testLoadBMPTruncated", "Tests that loading an incomplete BMP file sets an error message.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertMJPGToPacked = {
+    surface_testConvertMJPGToPacked, "surface_testConvertMJPGToPacked", "Tests converting MJPG images to packed YUV formats.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7064,6 +7444,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSaveBMPImageSize,
     &surfaceTestSaveBMPHuge,
     &surfaceTestLoadBMPTruncated,
+    &surfaceTestConvertMJPGToPacked,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
