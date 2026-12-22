@@ -339,10 +339,29 @@ static void old_folder_result(void)
 }
 
 /* Stands in for GetOpenFileNameW() and GetSaveFileNameW() */
+static const WCHAR *selected_file_folder; /* NULL if the user cancels the dialog */
+static const WCHAR *selected_files;       /* separated with '|' */
+
 static BOOL WINAPI FakeGetAnyFileNameW(LPOPENFILENAMEW dialog)
 {
     SDL_wcslcpy(dialog_folder, dialog->lpstrInitialDir ? dialog->lpstrInitialDir : L"", SDL_arraysize(dialog_folder));
     SDL_wcslcpy(dialog_file, dialog->lpstrFile, SDL_arraysize(dialog_file));
+
+    if (selected_file_folder) {
+        /* A single file has a complete path, more of them are a list with the folder at the start */
+        const bool single = (SDL_wcsstr(selected_files, L"|") == NULL);
+        WCHAR *c;
+
+        SDL_swprintf(dialog->lpstrFile, dialog->nMaxFile, L"%ls%ls%ls", selected_file_folder, single ? L"\\" : L"|", selected_files);
+        for (c = dialog->lpstrFile; *c; ++c) {
+            if (*c == L'|') {
+                *c = L'\0';
+            }
+        }
+        c[1] = L'\0';
+        dialog->nFilterIndex = 1;
+        return TRUE;
+    }
     return FALSE;
 }
 
@@ -398,6 +417,70 @@ static void old_file_location(void)
     VirtualFree(pages, 0, MEM_RELEASE);
 }
 
+/* Selects files in a folder with a name of this many characters */
+static void check_old_file_result(WCHAR character, int length, const char *suffix)
+{
+    WCHAR folder[MAX_PATH];
+    char folder_utf8[1024];
+    char expected[4096];
+    char results[4096];
+    char *text;
+    winArgs args;
+    int i;
+
+    SDL_wcslcpy(folder, L"C:\\", SDL_arraysize(folder));
+    for (i = 3; i < 3 + length; ++i) {
+        folder[i] = character;
+    }
+    folder[i] = L'\0';
+    text = WIN_StringToUTF8W(folder);
+    REQUIRE(text != NULL);
+    SDL_snprintf(folder_utf8, sizeof(folder_utf8), "%s%s", text, suffix);
+    SDL_free(text);
+    text = NULL;
+    for (i = 0; suffix[i]; ++i) {
+        folder[3 + length + i] = (WCHAR)suffix[i];
+    }
+    folder[3 + length + i] = L'\0';
+
+    SDL_zero(args);
+    args.callback = result_callback;
+    args.userdata = results;
+    args.allow_many = true;
+    args.flags = OFN_ALLOWMULTISELECT;
+    selected_file_folder = folder;
+
+    results[0] = '\0';
+    selected_files = L"a.txt";
+    windows_ShowFileDialog(&args);
+    SDL_snprintf(expected, sizeof(expected), "%s\\a.txt|", folder_utf8);
+    CHECK(SDL_strcmp(results, expected) == 0);
+
+    results[0] = '\0';
+    selected_files = L"a.txt|caf\x00e9.txt|c";
+    windows_ShowFileDialog(&args);
+    SDL_snprintf(expected, sizeof(expected), "%s\\a.txt|%s\\caf\xc3\xa9.txt|%s\\c|", folder_utf8, folder_utf8, folder_utf8);
+    CHECK(SDL_strcmp(results, expected) == 0);
+    if (SDL_strcmp(results, expected) != 0) {
+        printf("folder with %d characters: %s\n", (int)SDL_wcslen(folder), results);
+    }
+
+    selected_file_folder = NULL;
+}
+
+static void old_file_result(void)
+{
+    use_old_dialogs = true;
+    check_old_file_result(L'a', 6, "");
+    check_old_file_result(L'a', 200, "");
+
+    /* Windows has a limit of MAX_PATH characters, but these have three bytes each in UTF-8 */
+    check_old_file_result(0x65e5, 80, "");
+    check_old_file_result(0x65e5, 85, "");
+    check_old_file_result(0x65e5, 85, "x"); /* 259 bytes */
+    check_old_file_result(0x65e5, 200, "");
+}
+
 static void SDLCALL count_callback(void *userdata, const char * const *files, int filter)
 {
     int *calls = (int *)userdata;
@@ -448,6 +531,7 @@ static const RegressionCase cases[] = {
     { "forward_slashes", forward_slashes },
     { "old_file_location", old_file_location },
     { "old_file_out_of_memory", old_file_out_of_memory },
+    { "old_file_result", old_file_result },
     { "old_folder_location", old_folder_location },
     { "old_folder_result", old_folder_result },
     { NULL, NULL }

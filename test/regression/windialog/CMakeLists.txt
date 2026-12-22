@@ -6,6 +6,7 @@ if(WIN32)
             forward_slashes
             old_file_location
             old_file_out_of_memory
+            old_file_result
             old_folder_location
             old_folder_result
     )
