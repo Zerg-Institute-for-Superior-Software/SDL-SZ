@@ -490,6 +490,63 @@ static int SDLCALL hints_testAddCallbackOutOfMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a hint keeps its value if SDL_SetHint() runs out of memory
+ */
+static int SDLCALL hints_testSetHintOutOfMemory(void *arg)
+{
+    const char *testHint = "SDL_AUTOMATED_TEST_CHANGED_HINT";
+    const char *newHint = "SDL_AUTOMATED_TEST_NEW_HINT";
+    const char *value, *expected;
+    bool result, failed;
+    int calls;
+    int i = 0;
+
+    /* Change an existing hint */
+    SDL_AddHintCallback(testHint, hints_countCalls, &calls);
+    do {
+        SDL_SetHint(testHint, "old");
+        calls = 0;
+        FailAllocation(i);
+        result = SDL_SetHint(testHint, "new");
+        failed = RestoreAllocations();
+        SDLTest_AssertPass("Call to SDL_SetHint() for an existing hint, allocation %d %s", i, failed ? "fails" : "is not reached");
+        SDLTest_AssertCheck(result == !failed, "Verify result, got %d, expected %d", result, !failed);
+        value = SDL_GetHint(testHint);
+        expected = result ? "new" : "old";
+        SDLTest_AssertCheck(value && SDL_strcmp(value, expected) == 0,
+            "Verify hint, got \"%s\", expected \"%s\"", value, expected);
+        SDLTest_AssertCheck(calls == (result ? 1 : 0),
+            "Callback was called %d times, expected %d", calls, result ? 1 : 0);
+        ++i;
+    } while (failed);
+    SDLTest_AssertCheck(i > 1, "Verify that an allocation failed");
+    SDL_RemoveHintCallback(testHint, hints_countCalls, &calls);
+    SDL_ResetHint(testHint);
+
+    /* Add a new hint */
+    i = 0;
+    do {
+        FailAllocation(i);
+        result = SDL_SetHint(newHint, "new");
+        failed = RestoreAllocations();
+        SDLTest_AssertPass("Call to SDL_SetHint() for a new hint, allocation %d %s", i, failed ? "fails" : "is not reached");
+        SDLTest_AssertCheck(result == !failed, "Verify result, got %d, expected %d", result, !failed);
+        value = SDL_GetHint(newHint);
+        if (result) {
+            SDLTest_AssertCheck(value && SDL_strcmp(value, "new") == 0,
+                "Verify hint, got \"%s\", expected \"new\"", value);
+        } else {
+            SDLTest_AssertCheck(!value, "Verify hint, got \"%s\", expected NULL", value);
+        }
+        ++i;
+    } while (failed);
+    SDLTest_AssertCheck(i > 1, "Verify that an allocation failed");
+    SDL_ResetHint(newHint);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Hints test cases */
@@ -513,6 +570,10 @@ static const SDLTest_TestCaseReference hintsTestAddCallbackOutOfMemory = {
     hints_testAddCallbackOutOfMemory, "hints_testAddCallbackOutOfMemory", "Call to SDL_AddHintCallback without enough memory", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference hintsTestSetHintOutOfMemory = {
+    hints_testSetHintOutOfMemory, "hints_testSetHintOutOfMemory", "Call to SDL_SetHint without enough memory", TEST_ENABLED
+};
+
 /* Sequence of Hints test cases */
 static const SDLTest_TestCaseReference *hintsTests[] = {
     &hintsGetHint,
@@ -520,6 +581,7 @@ static const SDLTest_TestCaseReference *hintsTests[] = {
     &hintsTestCallbackGetHint,
     &hintsTestRemoveCallbackFromCallback,
     &hintsTestAddCallbackOutOfMemory,
+    &hintsTestSetHintOutOfMemory,
     NULL
 };
 

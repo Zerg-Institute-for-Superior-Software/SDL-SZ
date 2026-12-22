@@ -151,9 +151,14 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
         if (priority >= hint->priority) {
             if (hint->value != value && (!value || !hint->value || SDL_strcmp(hint->value, value) != 0)) {
                 char *old_value = hint->value;
+                char *new_value = value ? SDL_strdup(value) : NULL;
+                if (value && !new_value) {
+                    SDL_UnlockProperties(hints);
+                    return false;
+                }
 
                 // Update the hint first, the callbacks might call SDL_GetHint()
-                hint->value = value ? SDL_strdup(value) : NULL;
+                hint->value = new_value;
                 hint->priority = priority;
                 CallHintCallbacks(hint, name, old_value, value);
                 SDL_free(old_value);
@@ -166,6 +171,11 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
         hint = (SDL_Hint *)SDL_malloc(sizeof(*hint));
         if (hint) {
             hint->value = value ? SDL_strdup(value) : NULL;
+            if (value && !hint->value) {
+                SDL_free(hint);
+                SDL_UnlockProperties(hints);
+                return false;
+            }
             hint->priority = priority;
             hint->callbacks = NULL;
             hint->iterators = NULL;
