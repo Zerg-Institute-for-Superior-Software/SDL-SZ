@@ -12,6 +12,7 @@
 
 /* The DirectInput drivers for joysticks and haptic devices with fake devices, see fakedinput.h */
 #include "SDL_internal.h"
+#include "joystick/SDL_joystick_c.h"
 #include "joystick/usb_ids.h"
 
 #include "fakedinput.h"
@@ -325,6 +326,93 @@ static void effect_repeat_interval(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt num_allocations;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *mem = real_malloc(size);
+
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = real_calloc(nmemb, size);
+
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingRealloc(void *old_mem, size_t size)
+{
+    void *mem = real_realloc(old_mem, size);
+
+    if (mem && !old_mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    real_free(mem);
+}
+
+static int CountHaptics(void)
+{
+    int count = -1;
+
+    SDL_free(SDL_GetHaptics(&count));
+    return count;
+}
+
+static void PlugWheel(bool attached)
+{
+    FakeDInput_Attach(&fake_wheel, attached);
+    SDL_RequestJoystickDeviceUpdate(true);
+    SDL_UpdateJoysticks();
+    CHECK_INT(CountHaptics(), attached ? 1 : 0);
+}
+
+/* SDL keeps the names of all joysticks until it quits, so nothing can be said about the allocations before that */
+static int CountAllocationsAfterQuit(int times_plugged_in)
+{
+    int i;
+
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    CHECK_INT(CountHaptics(), 1);
+    for (i = 0; i < times_plugged_in; ++i) {
+        PlugWheel(false);
+        PlugWheel(true);
+    }
+    SDL_Quit();
+    return SDL_GetAtomicInt(&num_allocations);
+}
+
+static void unplug_frees_haptic(void)
+{
+    int expected;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+    CountAllocationsAfterQuit(1);  /* The first time, SDL also allocates things that it keeps */
+    expected = CountAllocationsAfterQuit(0);
+    CHECK_INT(CountAllocationsAfterQuit(5), expected);
+    CHECK(SDL_SetMemoryFunctions(real_malloc, real_calloc, real_realloc, real_free));
+}
+
 static const RegressionCase cases[] = {
     { "open_haptic_next_to_hidapi", open_haptic_next_to_hidapi },
     { "effects_are_released", effects_are_released },
@@ -332,6 +420,7 @@ static const RegressionCase cases[] = {
     { "more_than_128_buttons", more_than_128_buttons },
     { "effect_duration", effect_duration },
     { "effect_repeat_interval", effect_repeat_interval },
+    { "unplug_frees_haptic", unplug_frees_haptic },
     { NULL, NULL }
 };
 
