@@ -1109,6 +1109,9 @@ SDL_NotificationID SDL_SYS_ShowNotification(SDL_PropertiesID props)
     }
 
 cleanup:
+    if (FAILED(hr)) {
+        WIN_SetErrorFromHRESULT("Couldn't show the notification", hr);
+    }
     if (pToastNotification) {
         pToastNotification->lpVtbl->Release(pToastNotification);
     }

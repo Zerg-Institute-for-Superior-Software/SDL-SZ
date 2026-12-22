@@ -10,8 +10,9 @@
   freely.
 */
 
-/* This only calls the functions that prepare a toast. InitToastSystem() and SDL_SYS_ShowNotification() are never
- * called, so the test doesn't change the registry and doesn't show a notification.
+/* This only calls the functions that prepare a toast, and SDL_SYS_ShowNotification() with objects that stand in for
+ * the ones of Windows. InitToastSystem() is never called, so the test doesn't change the registry and doesn't show a
+ * notification.
  */
 #include "SDL_internal.h"
 
@@ -603,6 +604,14 @@ typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification ToastNotificatio
 typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotificationVtbl ToastNotificationVtbl;
 typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification2 ToastNotification2;
 typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification2Vtbl ToastNotification2Vtbl;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification4 ToastNotification4;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotification4Vtbl ToastNotification4Vtbl;
+typedef __x_ABI_CWindows_CUI_CNotifications_CToastNotificationPriority ToastPriority;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotificationFactory ToastNotificationFactory;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotificationFactoryVtbl ToastNotificationFactoryVtbl;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotifier ToastNotifier;
+typedef __x_ABI_CWindows_CUI_CNotifications_CIToastNotifierVtbl ToastNotifierVtbl;
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlDocument XmlDocument;
 typedef __x_ABI_CWindows_CUI_CNotifications_CIToastActivatedEventArgs ToastActivatedEventArgs;
 typedef __x_ABI_CWindows_CUI_CNotifications_CIToastActivatedEventArgsVtbl ToastActivatedEventArgsVtbl;
 typedef __FITypedEventHandler_2_Windows__CUI__CNotifications__CToastNotification_IInspectable ToastActivatedHandler;
@@ -645,18 +654,43 @@ static HRESULT STDMETHODCALLTYPE FakeToast2_get_Tag(ToastNotification2 *_this, H
     return S_OK;
 }
 
+static HRESULT STDMETHODCALLTYPE FakeToast2_put_String(ToastNotification2 *_this, HSTRING value)
+{
+    (void)_this;
+    (void)value;
+    return S_OK;
+}
+
 static ToastNotification2Vtbl fake_toast2_vtbl = {
     .AddRef = (void *)Fake_AddRef,
     .Release = (void *)Fake_Release,
-    .get_Tag = FakeToast2_get_Tag
+    .put_Tag = FakeToast2_put_String,
+    .get_Tag = FakeToast2_get_Tag,
+    .put_Group = FakeToast2_put_String
 };
 static ToastNotification2 fake_toast2 = { &fake_toast2_vtbl };
+
+static HRESULT STDMETHODCALLTYPE FakeToast4_put_Priority(ToastNotification4 *_this, ToastPriority value)
+{
+    (void)_this;
+    (void)value;
+    return S_OK;
+}
+
+static ToastNotification4Vtbl fake_toast4_vtbl = {
+    .AddRef = (void *)Fake_AddRef,
+    .Release = (void *)Fake_Release,
+    .put_Priority = FakeToast4_put_Priority
+};
+static ToastNotification4 fake_toast4 = { &fake_toast4_vtbl };
 
 static HRESULT STDMETHODCALLTYPE FakeToast_QueryInterface(ToastNotification *_this, REFIID riid, void **object)
 {
     (void)_this;
     if (WIN_IsEqualGUID(riid, &IID_IToastNotification2)) {
         *object = &fake_toast2;
+    } else if (WIN_IsEqualGUID(riid, &IID_IToastNotification4)) {
+        *object = &fake_toast4;
     } else {
         *object = NULL;
         return E_NOINTERFACE;
@@ -665,10 +699,19 @@ static HRESULT STDMETHODCALLTYPE FakeToast_QueryInterface(ToastNotification *_th
     return S_OK;
 }
 
+static HRESULT STDMETHODCALLTYPE FakeToast_add_Activated(ToastNotification *_this, ToastActivatedHandler *handler, EventRegistrationToken *token)
+{
+    (void)_this;
+    (void)handler;
+    token->value = 1;
+    return S_OK;
+}
+
 static ToastNotificationVtbl fake_toast_vtbl = {
     .QueryInterface = FakeToast_QueryInterface,
     .AddRef = (void *)Fake_AddRef,
-    .Release = (void *)Fake_Release
+    .Release = (void *)Fake_Release,
+    .add_Activated = FakeToast_add_Activated
 };
 static ToastNotification fake_toast = { &fake_toast_vtbl };
 
@@ -705,6 +748,88 @@ static IInspectableVtbl fake_inspectable_vtbl = {
     .Release = (void *)Fake_Release
 };
 static IInspectable fake_inspectable = { &fake_inspectable_vtbl };
+
+static HRESULT create_toast_result;
+
+static HRESULT STDMETHODCALLTYPE FakeFactory_CreateToastNotification(ToastNotificationFactory *_this, XmlDocument *content, ToastNotification **value)
+{
+    (void)_this;
+    (void)content;
+    if (SUCCEEDED(create_toast_result)) {
+        *value = &fake_toast;
+        ++fake_references;
+    }
+    return create_toast_result;
+}
+
+static ToastNotificationFactoryVtbl fake_factory_vtbl = {
+    .AddRef = (void *)Fake_AddRef,
+    .Release = (void *)Fake_Release,
+    .CreateToastNotification = FakeFactory_CreateToastNotification
+};
+static ToastNotificationFactory fake_factory = { &fake_factory_vtbl };
+
+static HRESULT show_result;
+static int shown_toasts;
+
+static HRESULT STDMETHODCALLTYPE FakeNotifier_Show(ToastNotifier *_this, ToastNotification *notification)
+{
+    (void)_this;
+    CHECK(notification == &fake_toast);
+    ++shown_toasts;
+    return show_result;
+}
+
+static ToastNotifierVtbl fake_notifier_vtbl = {
+    .AddRef = (void *)Fake_AddRef,
+    .Release = (void *)Fake_Release,
+    .Show = FakeNotifier_Show
+};
+static ToastNotifier fake_notifier = { &fake_notifier_vtbl };
+
+static void check_show(HRESULT create_result, HRESULT result, bool expected)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_NotificationID id;
+
+    create_toast_result = create_result;
+    show_result = result;
+    shown_toasts = 0;
+
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_TITLE_STRING, "Title");
+    SDL_ClearError();
+    id = SDL_SYS_ShowNotification(props);
+    if (expected) {
+        CHECK(id != 0);
+        CHECK_INT(shown_toasts, 1);
+    } else {
+        printf("0x%08lx, 0x%08lx: %s\n", (unsigned long)create_result, (unsigned long)result, SDL_GetError());
+        CHECK_INT(id, 0);
+        CHECK(*SDL_GetError() != '\0');
+    }
+    CHECK_INT(fake_references, 0);
+    SDL_DestroyProperties(props);
+}
+
+/* A notification that Windows doesn't accept needs an error message */
+static void show_error(void)
+{
+    init_windows_runtime();
+    WIN_WindowsCreateStringReference = (WindowsCreateStringReference_t)WIN_LoadComBaseFunction("WindowsCreateStringReference");
+    REQUIRE(WIN_WindowsCreateStringReference != NULL);
+    pNotificationFactory = &fake_factory;
+    pToastNotifier = &fake_notifier;
+    initialization_status = WIN32_NOTIFICATIONS_INITIALIZED;
+
+    check_show(S_OK, S_OK, true);
+    check_show(S_OK, E_ACCESSDENIED, false);
+    check_show(S_OK, HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE), false);
+    check_show(E_OUTOFMEMORY, S_OK, false);
+
+    pNotificationFactory = NULL;
+    pToastNotifier = NULL;
+    initialization_status = WIN32_NOTIFICATIONS_UNINITIALIZED;
+}
 
 /* Clicks on a button with this ID and checks the event */
 static void click_button(const char *action_id)
@@ -850,6 +975,7 @@ static const RegressionCase cases[] = {
     { "no_message", no_message },
     { "special_characters", special_characters },
     { "special_characters_in_paths", special_characters_in_paths },
+    { "show_error", show_error },
     { "sound_in_package", sound_in_package },
     { "temporary_files", temporary_files },
     { NULL, NULL }
