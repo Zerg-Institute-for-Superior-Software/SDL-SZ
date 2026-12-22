@@ -12099,6 +12099,62 @@ static int SDLCALL surface_testPixelColorspace(void *arg)
 }
 
 /**
+ * Tests that reading a pixel of an indexed surface gives the color of the palette, also if the surface has another colorspace
+ */
+static int SDLCALL surface_testPixelColorspaceIndexed(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX1LSB, SDL_PIXELFORMAT_INDEX1MSB, SDL_PIXELFORMAT_INDEX2LSB, SDL_PIXELFORMAT_INDEX2MSB,
+        SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_INDEX8
+    };
+    const SDL_Colorspace colorspaces[] = { SDL_COLORSPACE_SRGB, SDL_COLORSPACE_SRGB_LINEAR, SDL_COLORSPACE_HDR10 };
+    const SDL_Color colors[2] = { { 0x20, 0xc0, 0x60, 0xff }, { 0xc8, 0x10, 0x80, 0x80 } };
+    const int w = 9;
+    int i, j, x;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        SDL_Surface *surface = SDL_CreateSurface(w, 1, formats[i]);
+        SDL_Palette *palette = surface ? SDL_CreateSurfacePalette(surface) : NULL;
+
+        SDLTest_AssertCheck(palette != NULL, "Create a %s surface with a palette", name);
+        if (!palette) {
+            SDL_DestroySurface(surface);
+            continue;
+        }
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+
+        for (j = 0; j < SDL_arraysize(colorspaces); ++j) {
+            const unsigned int colorspace = (unsigned int)colorspaces[j];
+
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (surface, colorspaces[j]));
+            for (x = 0; x < w; ++x) {
+                const SDL_Color *color = &colors[(x / 2 + j) % 2];
+                CHECK_FUNC(SDL_WriteSurfacePixel, (surface, x, 0, color->r, color->g, color->b, color->a));
+            }
+            for (x = 0; x < w; ++x) {
+                const SDL_Color *color = &colors[(x / 2 + j) % 2];
+                Uint8 r = 0, g = 0, b = 0, a = 0;
+                float fr = 0.0f, fg = 0.0f, fb = 0.0f, fa = 0.0f;
+
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, 0, &r, &g, &b, &a));
+                SDLTest_AssertCheck(r == color->r && g == color->g && b == color->b && a == color->a,
+                                    "%s in colorspace 0x%x, pixel %d, expected: %d,%d,%d,%d, got: %d,%d,%d,%d",
+                                    name, colorspace, x, color->r, color->g, color->b, color->a, r, g, b, a);
+                CHECK_FUNC(SDL_ReadSurfacePixelFloat, (surface, x, 0, &fr, &fg, &fb, &fa));
+                SDLTest_AssertCheck(SDL_fabsf(fr - color->r / 255.0f) < 0.001f && SDL_fabsf(fg - color->g / 255.0f) < 0.001f &&
+                                    SDL_fabsf(fb - color->b / 255.0f) < 0.001f && SDL_fabsf(fa - color->a / 255.0f) < 0.001f,
+                                    "Read as float, expected: %g,%g,%g,%g, got: %g,%g,%g,%g",
+                                    color->r / 255.0f, color->g / 255.0f, color->b / 255.0f, color->a / 255.0f, fr, fg, fb, fa);
+            }
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests functions that access the pixels of a surface after it has been RLE encoded by a blit
  */
 static int SDLCALL surface_testRLEPixelAccess(void *arg)
@@ -13445,6 +13501,10 @@ static const SDLTest_TestCaseReference surfaceTestPixelColorspace = {
     surface_testPixelColorspace, "surface_testPixelColorspace", "Test reading and writing pixels with different colorspaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestPixelColorspaceIndexed = {
+    surface_testPixelColorspaceIndexed, "surface_testPixelColorspaceIndexed", "Test reading and writing pixels of indexed surfaces with different colorspaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestRLEPixelAccess = {
     surface_testRLEPixelAccess, "surface_testRLEPixelAccess", "Test pixel access functions with RLE encoded surfaces.", TEST_ENABLED
 };
@@ -13642,6 +13702,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateColorkey,
     &surfaceTestDuplicateIdentical,
     &surfaceTestPixelColorspace,
+    &surfaceTestPixelColorspaceIndexed,
     &surfaceTestRLEPixelAccess,
     &surfaceTestConvertColorkeyNULLPixels,
     &surfaceTestConvertUnusedPalette,
