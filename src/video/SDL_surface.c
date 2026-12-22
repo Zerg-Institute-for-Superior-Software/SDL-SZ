@@ -2007,10 +2007,11 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     } else if (SDL_ISPIXELFORMAT_INDEXED(format)) {
         // Create a dither palette for conversion
         temp_palette = SDL_CreatePalette(1 << SDL_BITSPERPIXEL(format));
-        if (temp_palette) {
-            SDL_DitherPalette(temp_palette);
-            palette = temp_palette;
+        if (!temp_palette) {
+            goto error;
         }
+        SDL_DitherPalette(temp_palette);
+        palette = temp_palette;
     }
 
     src_colorspace = surface->colorspace;

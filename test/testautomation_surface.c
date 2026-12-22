@@ -1693,6 +1693,44 @@ static int SDLCALL surface_testConvertToPaletteOutOfMemory(void *arg)
 }
 
 /**
+ *  Tests that converting between formats with a palette never gives a surface without one.
+ */
+static int SDLCALL surface_testConvertPaletteAllocationFailure(void *arg)
+{
+    SDL_Surface *src, *dst;
+    bool failed = true;
+    bool converted, has_palette;
+    int i;
+
+    src = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_INDEX4LSB);
+    SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface()");
+    if (!src) {
+        return TEST_ABORTED;
+    }
+    SDLTest_AssertCheck(SDL_CreateSurfacePalette(src) != NULL, "SDL_CreateSurfacePalette()");
+
+    for (i = 0; failed && i < 1000; ++i) {
+        BeginFailingMemory(i);
+        dst = SDL_ConvertSurface(src, SDL_PIXELFORMAT_INDEX8);
+        converted = (dst != NULL);
+        has_palette = (SDL_GetSurfacePalette(dst) != NULL);
+        SDL_DestroySurface(dst);
+        failed = EndFailingMemory();
+
+        if (failed) {
+            SDLTest_AssertCheck(!converted || has_palette, "Convert with failing allocation %d, expected an error or a surface with a palette", i);
+        } else {
+            SDLTest_AssertCheck(converted && has_palette, "Convert without failing allocations, expected a surface with a palette");
+        }
+    }
+    SDLTest_AssertCheck(!failed, "The conversion should work when no allocation fails");
+
+    SDL_DestroySurface(src);
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -4791,6 +4829,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertToPaletteOutOfMemory = 
     surface_testConvertToPaletteOutOfMemory, "surface_testConvertToPaletteOutOfMemory", "Tests converting to a format with a palette without enough memory.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertPaletteAllocationFailure = {
+    surface_testConvertPaletteAllocationFailure, "surface_testConvertPaletteAllocationFailure", "Tests that converted surfaces have a palette if memory runs out.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitTiledEmptySource = {
     surface_testBlitTiledEmptySource, "surface_testBlitTiledEmptySource", "Tests tiled blitting from an empty surface.", TEST_ENABLED
 };
@@ -4969,6 +5011,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertColorkeyIndexed,
     &surfaceTestConvertKeepsPalette,
     &surfaceTestConvertToPaletteOutOfMemory,
+    &surfaceTestConvertPaletteAllocationFailure,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
