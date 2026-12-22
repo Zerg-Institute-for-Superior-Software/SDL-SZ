@@ -12,6 +12,7 @@ add_sdl_regression_test(alsa
         card_unplugged_during_scan
         card_list_fails
         replug_while_open
+        subdevices
         unsupported_channel_count
         unsupported_channel_map
         channel_map_order

@@ -375,6 +375,41 @@ static void replug_while_open(void)
     QuitAudio();
 }
 
+/* A device that can play several streams at once is still one device. */
+static void subdevices(void)
+{
+    static const FakeALSACard mixer = { "Mixer", "Hardware Mixer", 2, 8, 2 };
+    static const FakeALSACard microphone = { "Mic", "USB Microphone", 1, 0, 1 };
+    SDL_AudioDeviceID playback[2] = { 0, 0 };
+    int i;
+
+    SetupCards();
+    fakealsa.cards[1] = mixer;
+    fakealsa.cards[2] = microphone;
+    InitAudio();
+
+    for (i = 0; i < 3; i++) {
+        CHECK_INT(FindDevices(false, "Hardware Mixer:PCM 0", &playback[0]), 1);
+        CHECK_INT(FindDevices(false, "Hardware Mixer:PCM 1", &playback[1]), 1);
+        CHECK_INT(FindDevices(true, "Hardware Mixer:PCM 0", NULL), 1);
+        CHECK_INT(FindDevices(true, "Hardware Mixer:PCM 1", NULL), 1);
+        CHECK_INT(FindDevices(false, "Built-in", NULL), 1);
+        CHECK_INT(FindDevices(true, "Built-in", NULL), 1);
+        CHECK_INT(FindDevices(false, "USB Microphone", NULL), 0);
+        CHECK_INT(FindDevices(true, "USB Microphone", NULL), 1);
+        ScanCards();
+    }
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    FakeALSA_Unplug(1);
+    ScanCards();
+    CHECK_INT(FindDevices(false, "Hardware Mixer", NULL), 0);
+    CHECK_INT(FindDevices(true, "Hardware Mixer", NULL), 0);
+    CHECK_INT(CountRemovedEvents(playback[0]), 1);
+    CHECK_INT(CountRemovedEvents(playback[1]), 1);
+    QuitAudio();
+}
+
 /* Opens a device and returns how many channels it has, or 0 if it doesn't work. */
 static int GetOpenedChannels(SDL_AudioDeviceID devid, int channels)
 {
@@ -528,6 +563,7 @@ static const RegressionCase cases[] = {
     { "card_unplugged_during_scan", card_unplugged_during_scan },
     { "card_list_fails", card_list_fails },
     { "replug_while_open", replug_while_open },
+    { "subdevices", subdevices },
     { "unsupported_channel_count", unsupported_channel_count },
     { "unsupported_channel_map", unsupported_channel_map },
     { "channel_map_order", channel_map_order },

@@ -101,7 +101,6 @@ static int (*ALSA_snd_ctl_open)(snd_ctl_t **,const char *,int);
 static int (*ALSA_snd_ctl_close)(snd_ctl_t *);
 static int (*ALSA_snd_ctl_card_info)(snd_ctl_t *, snd_ctl_card_info_t *);
 static int (*ALSA_snd_ctl_pcm_next_device)(snd_ctl_t *, int *);
-static unsigned int (*ALSA_snd_pcm_info_get_subdevices_count)(const snd_pcm_info_t *);
 static void (*ALSA_snd_pcm_info_set_device)(snd_pcm_info_t *, unsigned int);
 static void (*ALSA_snd_pcm_info_set_subdevice)(snd_pcm_info_t *, unsigned int);
 static void (*ALSA_snd_pcm_info_set_stream)(snd_pcm_info_t *, snd_pcm_stream_t);
@@ -196,12 +195,10 @@ static bool load_alsa_syms(void)
     SDL_ALSA_SYM(snd_ctl_close);
     SDL_ALSA_SYM(snd_ctl_card_info);
     SDL_ALSA_SYM(snd_ctl_pcm_next_device);
-    SDL_ALSA_SYM(snd_pcm_info_get_subdevices_count);
     SDL_ALSA_SYM(snd_pcm_info_set_device);
     SDL_ALSA_SYM(snd_pcm_info_set_subdevice);
     SDL_ALSA_SYM(snd_pcm_info_set_stream);
     SDL_ALSA_SYM(snd_ctl_pcm_info);
-    SDL_ALSA_SYM(snd_pcm_info_get_subdevices_count);
     SDL_ALSA_SYM(snd_ctl_card_info_get_id);
     SDL_ALSA_SYM(snd_pcm_info_get_name);
     SDL_ALSA_SYM(snd_pcm_info_get_subdevice_name);
@@ -1335,109 +1332,92 @@ static ALSA_Device *hotplug_devices = NULL;
 static int hotplug_device_process(snd_ctl_t *ctl, snd_ctl_card_info_t *ctl_card_info, int dev_idx,
                                   snd_pcm_stream_t direction, ALSA_Device **unseen, ALSA_Device **seen)
 {
-    unsigned int subdevs_n = 1; // we have at least one subdevice (substream since the direction is a stream in alsa terminology)
-    unsigned int subdev_idx = 0;
     const bool recording = direction == SND_PCM_STREAM_CAPTURE ? true : false; // used for the unicity of the device
     bool isstack;
     snd_pcm_info_t *pcm_info = (snd_pcm_info_t *)SDL_small_alloc(Uint8, ALSA_snd_pcm_info_sizeof(), &isstack);
     SDL_memset(pcm_info, 0, ALSA_snd_pcm_info_sizeof());
 
-    while (true) {
-        ALSA_snd_pcm_info_set_stream(pcm_info, direction);
-        ALSA_snd_pcm_info_set_device(pcm_info, dev_idx);
-        ALSA_snd_pcm_info_set_subdevice(pcm_info, subdev_idx); // we have at least one subdevice (substream) of index 0
+    ALSA_snd_pcm_info_set_stream(pcm_info, direction);
+    ALSA_snd_pcm_info_set_device(pcm_info, dev_idx);
+    // There can be several subdevices (substreams), but we don't tell them apart: alsa picks a free one when the device is opened.
+    ALSA_snd_pcm_info_set_subdevice(pcm_info, 0); // we have at least one subdevice (substream) of index 0
 
-        const int r = ALSA_snd_ctl_pcm_info(ctl, pcm_info);
-        if (r < 0) {
-            SDL_small_free(pcm_info, isstack);
-            // first call to ALSA_snd_ctl_pcm_info
-            if (subdev_idx == 0 && r == -ENOENT) { // no such direction/stream for this device
-                return 0;
+    const int r = ALSA_snd_ctl_pcm_info(ctl, pcm_info);
+    if (r < 0) {
+        SDL_small_free(pcm_info, isstack);
+        if (r == -ENOENT) { // no such direction/stream for this device
+            return 0;
+        }
+        return -1;
+    }
+
+    // building the unseen list scanning the list of hotplug devices, if it is already there
+    // using the id, move it to the seen list.
+    ALSA_Device *unseen_prev_adev = NULL;
+    ALSA_Device *adev;
+    for (adev = *unseen; adev; adev = adev->next) {
+        // the unicity key is the triple (id,device_index,recording)
+        if ((SDL_strcmp(adev->id, ALSA_snd_ctl_card_info_get_id(ctl_card_info)) == 0) && (adev->device_index == dev_idx) && (adev->recording == recording)) {
+            // unchain from unseen
+            if (*unseen == adev) { // head
+                *unseen = adev->next;
+            } else {
+                unseen_prev_adev->next = adev->next;
             }
+            // chain to seen
+            adev->next = *seen;
+            *seen = adev;
+            break;
+        }
+        unseen_prev_adev = adev;
+    }
+
+    if (adev == NULL) { // newly seen device
+        adev = SDL_calloc(1, sizeof(*adev));
+        if (adev == NULL) {
+            SDL_small_free(pcm_info, isstack);
             return -1;
         }
 
-        if (subdev_idx == 0) {
-            subdevs_n = ALSA_snd_pcm_info_get_subdevices_count(pcm_info);
-        }
-
-        // building the unseen list scanning the list of hotplug devices, if it is already there
-        // using the id, move it to the seen list.
-        ALSA_Device *unseen_prev_adev = NULL;
-        ALSA_Device *adev;
-        for (adev = *unseen; adev; adev = adev->next) {
-            // the unicity key is the triple (id,device_index,recording)
-            if ((SDL_strcmp(adev->id, ALSA_snd_ctl_card_info_get_id(ctl_card_info)) == 0) && (adev->device_index == dev_idx) && (adev->recording == recording)) {
-                // unchain from unseen
-                if (*unseen == adev) { // head
-                    *unseen = adev->next;
-                } else {
-                    unseen_prev_adev->next = adev->next;
-                }
-                // chain to seen
-                adev->next = *seen;
-                *seen = adev;
-                break;
-            }
-            unseen_prev_adev = adev;
-        }
-
-        if (adev == NULL) { // newly seen device
-            adev = SDL_calloc(1, sizeof(*adev));
-            if (adev == NULL) {
-                SDL_small_free(pcm_info, isstack);
-                return -1;
-            }
-
-            adev->id = SDL_strdup(ALSA_snd_ctl_card_info_get_id(ctl_card_info));
-            if (adev->id == NULL) {
-                SDL_small_free(pcm_info, isstack);
-                SDL_free(adev);
-                return -1;
-            }
-
-            if (SDL_asprintf(&adev->name, "%s:%s", ALSA_snd_ctl_card_info_get_name(ctl_card_info), ALSA_snd_pcm_info_get_name(pcm_info)) == -1) {
-                SDL_small_free(pcm_info, isstack);
-                SDL_free(adev->id);
-                SDL_free(adev);
-                return -1;
-            }
-
-            adev->device_index = dev_idx;
-            adev->recording = (direction == SND_PCM_STREAM_CAPTURE);
-            SDL_SetAtomicInt(&adev->refcount, 2);
-
-            char *container_id = NULL;
-#ifdef SDL_PLATFORM_LINUX
-            container_id = SDL_GetContainerIDFromALSACard(ALSA_snd_ctl_card_info_get_card(ctl_card_info));
-#endif
-            SDL_AudioDevice *device = SDL_AddAudioDevice(recording, adev->name, container_id, NULL, NULL, adev);
-            SDL_free(container_id);
-
-            if (device == NULL) {
-                SDL_small_free(pcm_info, isstack);
-                SDL_free(adev->id);
-                SDL_free(adev->name);
-                SDL_free(adev);
-                return -1;
-            }
-
-            adev->next = *seen;
-            *seen = adev;
-        }
-
-        subdev_idx++;
-        if (subdev_idx == subdevs_n) {
+        adev->id = SDL_strdup(ALSA_snd_ctl_card_info_get_id(ctl_card_info));
+        if (adev->id == NULL) {
             SDL_small_free(pcm_info, isstack);
-            return 0;
+            SDL_free(adev);
+            return -1;
         }
 
-        SDL_memset(pcm_info, 0, ALSA_snd_pcm_info_sizeof());
+        if (SDL_asprintf(&adev->name, "%s:%s", ALSA_snd_ctl_card_info_get_name(ctl_card_info), ALSA_snd_pcm_info_get_name(pcm_info)) == -1) {
+            SDL_small_free(pcm_info, isstack);
+            SDL_free(adev->id);
+            SDL_free(adev);
+            return -1;
+        }
+
+        adev->device_index = dev_idx;
+        adev->recording = (direction == SND_PCM_STREAM_CAPTURE);
+        SDL_SetAtomicInt(&adev->refcount, 2);
+
+        char *container_id = NULL;
+#ifdef SDL_PLATFORM_LINUX
+        container_id = SDL_GetContainerIDFromALSACard(ALSA_snd_ctl_card_info_get_card(ctl_card_info));
+#endif
+        SDL_AudioDevice *device = SDL_AddAudioDevice(recording, adev->name, container_id, NULL, NULL, adev);
+        SDL_free(container_id);
+
+        if (device == NULL) {
+            SDL_small_free(pcm_info, isstack);
+            SDL_free(adev->id);
+            SDL_free(adev->name);
+            SDL_free(adev);
+            return -1;
+        }
+
+        adev->next = *seen;
+        *seen = adev;
     }
 
     SDL_small_free(pcm_info, isstack);
-    SDL_assert(!"Shouldn't reach this code");
-    return -1;
+    return 0;
 }
 
 static void ALSA_HotplugIteration(bool *has_default_output, bool *has_default_recording)
