@@ -4,6 +4,7 @@
 #include "testautomation_suites.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
+#include <time.h>
 
 /* 1970-01-01T00:00:00.00 UTC */
 #define JAN_1_1970_NS 0
@@ -236,6 +237,67 @@ static int SDLCALL time_dateTimeUtilities(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test the conversion to an SDL_DateTime at the limits of an SDL_Time.
+ */
+static int SDLCALL time_dateTimeLimits(void *arg)
+{
+    static const struct
+    {
+        SDL_Time ticks;
+        const char *desc;
+
+        /* Expected values */
+        int year;
+        int month;
+        int day;
+        int hour;
+        int minute;
+        int second;
+        int nanosecond;
+        int day_of_week;
+    } limits[] = {
+        { SDL_MIN_TIME, "SDL_MIN_TIME", 1677, 9, 21, 0, 12, 43, 145224192, 2 },
+        { SDL_MIN_TIME + SDL_NS_PER_SECOND - 1, "SDL_MIN_TIME + 0.999999999 s", 1677, 9, 21, 0, 12, 44, 145224191, 2 },
+        { SDL_MIN_TIME + SDL_NS_PER_SECOND, "SDL_MIN_TIME + 1 s", 1677, 9, 21, 0, 12, 44, 145224192, 2 },
+        { SDL_MAX_TIME, "SDL_MAX_TIME", 2262, 4, 11, 23, 47, 16, 854775807, 5 }
+    };
+    SDL_Time ticks;
+    SDL_DateTime dt;
+    bool result;
+    int i;
+
+    if (sizeof(time_t) < sizeof(Sint64)) {
+        SDLTest_Log("The C library of this platform might not support these dates");
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(limits); ++i) {
+        SDL_zero(dt);
+        result = SDL_TimeToDateTime(limits[i].ticks, &dt, false);
+        SDLTest_AssertPass("Call to SDL_TimeToDateTime() with %s", limits[i].desc);
+        SDLTest_AssertCheck(result == true, "Check result value, expected true, got: %i", result);
+        SDLTest_AssertCheck(dt.year == limits[i].year && dt.month == limits[i].month && dt.day == limits[i].day,
+                            "Check date, expected %i-%02i-%02i, got: %i-%02i-%02i",
+                            limits[i].year, limits[i].month, limits[i].day, dt.year, dt.month, dt.day);
+        SDLTest_AssertCheck(dt.hour == limits[i].hour && dt.minute == limits[i].minute && dt.second == limits[i].second,
+                            "Check time, expected %02i:%02i:%02i, got: %02i:%02i:%02i",
+                            limits[i].hour, limits[i].minute, limits[i].second, dt.hour, dt.minute, dt.second);
+        SDLTest_AssertCheck(dt.nanosecond == limits[i].nanosecond, "Check nanosecond value, expected %i, got: %i", limits[i].nanosecond, dt.nanosecond);
+        SDLTest_AssertCheck(dt.day_of_week == limits[i].day_of_week, "Check day of week, expected %i, got: %i", limits[i].day_of_week, dt.day_of_week);
+    }
+
+    /* A Windows file time of zero is often used for "no time" */
+    ticks = SDL_TimeFromWindows(0, 0);
+    SDL_zero(dt);
+    result = SDL_TimeToDateTime(ticks, &dt, false);
+    SDLTest_AssertPass("Call to SDL_TimeToDateTime() with the result of SDL_TimeFromWindows(0, 0)");
+    SDLTest_AssertCheck(result == true, "Check result value, expected true, got: %i", result);
+    SDLTest_AssertCheck(dt.year == 1677, "Check year value, expected 1677, got: %i", dt.year);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Time test cases */
@@ -251,9 +313,13 @@ static const SDLTest_TestCaseReference timeTest3 = {
     time_dateTimeUtilities, "time_dateTimeUtilities", "Call to SDL_TimeToDateTime/SDL_DateTimeToTime", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference timeTest4 = {
+    time_dateTimeLimits, "time_dateTimeLimits", "Call to SDL_TimeToDateTime at the limits of an SDL_Time", TEST_ENABLED
+};
+
 /* Sequence of Timer test cases */
 static const SDLTest_TestCaseReference *timeTests[] = {
-    &timeTest1, &timeTest2, &timeTest3, NULL
+    &timeTest1, &timeTest2, &timeTest3, &timeTest4, NULL
 };
 
 /* Time test suite (global) */

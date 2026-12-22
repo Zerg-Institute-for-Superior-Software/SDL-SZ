@@ -164,13 +164,14 @@ bool SDL_TimeToDateTime(SDL_Time ticks, SDL_DateTime *dt, bool localTime)
         return SDL_InvalidParamError("dt");
     }
 
+    // Round towards the past, the remaining nanoseconds must not be negative for times before 1970.
+    Sint64 seconds = SDL_NS_TO_SECONDS(ticks);
     int rem_ns = (int)(ticks % SDL_NS_PER_SECOND);
     if (rem_ns < 0) {
-        // Prevent rounding errors if the remaining nanoseconds are less than one unit of system time.
-        ticks -= SDL_NS_PER_SECOND;
+        --seconds;
         rem_ns += SDL_NS_PER_SECOND;
     }
-    const time_t tval = (time_t)SDL_NS_TO_SECONDS(ticks);
+    const time_t tval = (time_t)seconds;
 
     if (localTime) {
 #ifdef HAVE_LOCALTIME_R
