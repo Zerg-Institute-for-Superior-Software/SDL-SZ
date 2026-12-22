@@ -2029,6 +2029,14 @@ static bool D3D12_UpdateTextureInternal(D3D12_RenderData *rendererData, ID3D12Re
              &uploadDesc.Width);
     RowPitch = placedTextureDesc.Footprint.RowPitch;
 
+    if (plane == 0 && w > 0) {
+        // The size of NV12 and P010 textures is rounded up, but their luma plane can be updated to the pixel
+        NumRows = h;
+        RowLength = RowLength / textureDesc.Width * w;
+        placedTextureDesc.Footprint.Width = w;
+        placedTextureDesc.Footprint.Height = h;
+    }
+
     SDL_zero(heapProps);
     heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
     heapProps.CreationNodeMask = 1;
@@ -2115,6 +2123,33 @@ static bool D3D12_UpdateTextureInternal(D3D12_RenderData *rendererData, ID3D12Re
     return true;
 }
 
+static bool D3D12_UpdateLumaNV(D3D12_RenderData *rendererData, SDL_Texture *texture,
+                               const SDL_Rect *rect, const Uint8 *pixels, int pitch)
+{
+    D3D12_TextureData *textureData = (D3D12_TextureData *)texture->internal;
+    ID3D12Resource *mainTexture = textureData->mainTexture;
+    D3D12_RESOURCE_STATES *resourceState = &textureData->mainResourceState;
+    const Uint8 *lastColumn = pixels + (rect->w - 1) * SDL_BYTESPERPIXEL(texture->format);
+    const int lastRow = (rect->h - 1) * pitch;
+    // If the size was rounded up, filtering at the edge reads the extra pixels, so they repeat the last ones
+    const bool extraColumn = (texture->w < textureData->w && rect->x + rect->w == texture->w);
+    const bool extraRow = (texture->h < textureData->h && rect->y + rect->h == texture->h);
+
+    if (!D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, rect->x, rect->y, rect->w, rect->h, pixels, pitch, resourceState)) {
+        return false;
+    }
+    if (extraColumn && !D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, texture->w, rect->y, 1, rect->h, lastColumn, pitch, resourceState)) {
+        return false;
+    }
+    if (extraRow && !D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, rect->x, texture->h, rect->w, 1, pixels + lastRow, pitch, resourceState)) {
+        return false;
+    }
+    if (extraColumn && extraRow && !D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, texture->w, texture->h, 1, 1, lastColumn + lastRow, pitch, resourceState)) {
+        return false;
+    }
+    return true;
+}
+
 static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                                const SDL_Rect *rect, const void *srcPixels,
                                int srcPitch)
@@ -2126,7 +2161,11 @@ static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
         return SDL_SetError("Texture is not currently available");
     }
 
-    if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 0, rect->x, rect->y, rect->w, rect->h, srcPixels, srcPitch, &textureData->mainResourceState)) {
+    if (textureData->nv12) {
+        if (!D3D12_UpdateLumaNV(rendererData, texture, rect, (const Uint8 *)srcPixels, srcPitch)) {
+            return false;
+        }
+    } else if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 0, rect->x, rect->y, rect->w, rect->h, srcPixels, srcPitch, &textureData->mainResourceState)) {
         return false;
     }
     if (textureData->yuv) {
@@ -2230,7 +2269,7 @@ static bool D3D12_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         return SDL_SetError("Texture is not currently available");
     }
 
-    if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 0, rect->x, rect->y, rect->w, rect->h, Yplane, Ypitch, &textureData->mainResourceState)) {
+    if (!D3D12_UpdateLumaNV(rendererData, texture, rect, Yplane, Ypitch)) {
         return false;
     }
     if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 1, rect->x / 2, rect->y / 2, (rect->w + 1) & ~1, (rect->h + 1) & ~1, UVplane, UVpitch, &textureData->mainResourceState)) {

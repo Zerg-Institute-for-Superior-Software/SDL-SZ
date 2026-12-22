@@ -233,6 +233,7 @@ static void CheckPartialUpdate(SDL_PixelFormat format, int x, int y, int w, int 
     YUVImage *image = CreateImage(1);
     YUVImage *changed = CreateImage(2);
     Uint8 *pixels = AllocateGuarded(size);
+    Uint8 *luma = AllocateGuarded((size_t)w * h);
     const Uint8 *plane1 = pixels + w * h;
     const Uint8 *plane2 = plane1 + chroma_size;
     SDL_Texture *texture1 = CreateImageTexture(image, format);
@@ -242,15 +243,16 @@ static void CheckPartialUpdate(SDL_PixelFormat format, int x, int y, int w, int 
     fflush(stdout);
 
     REQUIRE(PackPart(changed, format, &rect, pixels, w) == size);
+    SDL_memcpy(luma, pixels, (size_t)w * h);
     CopyPart(image, changed, &rect);
 
     CHECK(SDL_UpdateTexture(texture1, &rect, pixels, w));
     CHECK_INT(CountDifferences(texture1, image), 0);
 
     if (HasInterleavedChroma(format)) {
-        CHECK(SDL_UpdateNVTexture(texture2, &rect, pixels, w, plane1, chroma_w * 2));
+        CHECK(SDL_UpdateNVTexture(texture2, &rect, luma, w, plane1, chroma_w * 2));
     } else {
-        CHECK(SDL_UpdateYUVTexture(texture2, &rect, pixels, w,
+        CHECK(SDL_UpdateYUVTexture(texture2, &rect, luma, w,
                                    swapped ? plane2 : plane1, chroma_w, swapped ? plane1 : plane2, chroma_w));
     }
     CHECK_INT(CountDifferences(texture2, image), 0);
@@ -285,11 +287,163 @@ static void d3d12_update_nv12_position(void)
     CloseRenderer();
 }
 
+/* Draws a texture with an odd size and a single color, magnified and filtered */
+static void CheckOddSizeEdges(SDL_PixelFormat format)
+{
+    Uint8 *luma = AllocateGuarded(5 * 5);
+    Uint8 *chroma = AllocateGuarded(6 * 3);
+    SDL_Texture *texture = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STREAMING, 5, 5);
+    SDL_Surface *surface;
+    int x, y;
+    int differences = 0;
+
+    REQUIRE(texture != NULL);
+    SDL_memset(luma, 200, 5 * 5);
+    SDL_memset(chroma, 128, 6 * 3);
+    CHECK(SDL_UpdateNVTexture(texture, NULL, luma, 5, chroma, 6));
+    REQUIRE(SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR));
+    REQUIRE(SDL_RenderClear(renderer));
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    surface = ReadPixels();
+    for (y = 0; y < surface->h; ++y) {
+        for (x = 0; x < surface->w; ++x) {
+            if (GetSurfacePixel(surface, x, y) != GetSurfacePixel(surface, 0, 0)) {
+                ++differences;
+            }
+        }
+    }
+    CHECK_INT(differences, 0);
+    SDL_DestroySurface(surface);
+    SDL_DestroyTexture(texture);
+}
+
+#define P010_SIZE 16
+
+static SDL_Texture *CreateP010Texture(const Uint16 *luma, const Uint16 *chroma)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Texture *texture;
+
+    REQUIRE(props != 0);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_P010);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_BT709_LIMITED);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, P010_SIZE);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, P010_SIZE);
+    texture = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    if (texture) {
+        REQUIRE(SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST));
+        REQUIRE(SDL_UpdateNVTexture(texture, NULL, (const Uint8 *)luma, P010_SIZE * 2, (const Uint8 *)chroma, P010_SIZE * 2));
+    }
+    return texture;
+}
+
+/* P010 is like NV12 with two bytes per sample. Compares a partial update with a texture that was updated as a whole. */
+static void CheckOddP010Update(void)
+{
+    static const SDL_Rect rect = { 1, 7, 7, 3 };
+    Uint16 luma[P010_SIZE * P010_SIZE];
+    Uint16 chroma[P010_SIZE * P010_SIZE / 2];
+    Uint16 *part = (Uint16 *)AllocateGuarded(7 * 3 * sizeof(*part));
+    Uint16 *part_chroma = (Uint16 *)AllocateGuarded(8 * 2 * sizeof(*part_chroma));
+    SDL_Texture *texture, *reference;
+    SDL_Surface *actual, *expected;
+    Uint64 seed = 1;
+    int differences = 0;
+    int i, x, y;
+
+    for (i = 0; i < (int)SDL_arraysize(luma); ++i) {
+        luma[i] = (Uint16)((256 + SDL_rand_r(&seed, 512)) << 6);
+    }
+    for (i = 0; i < (int)SDL_arraysize(chroma); ++i) {
+        chroma[i] = 512 << 6;
+    }
+    texture = CreateP010Texture(luma, chroma);
+    if (!texture) {
+        printf("P010 is not supported: %s\n", SDL_GetError());
+        return;
+    }
+
+    for (y = 0; y < rect.h; ++y) {
+        for (x = 0; x < rect.w; ++x) {
+            part[y * rect.w + x] = (Uint16)((256 + SDL_rand_r(&seed, 512)) << 6);
+            luma[(rect.y + y) * P010_SIZE + rect.x + x] = part[y * rect.w + x];
+        }
+    }
+    for (i = 0; i < 8 * 2; ++i) {
+        part_chroma[i] = 512 << 6;
+    }
+    CHECK(SDL_UpdateNVTexture(texture, &rect, (const Uint8 *)part, rect.w * 2, (const Uint8 *)part_chroma, 8 * 2));
+    reference = CreateP010Texture(luma, chroma);
+    REQUIRE(reference != NULL);
+
+    actual = DrawTexture(texture);
+    expected = DrawTexture(reference);
+    for (y = 0; y < P010_SIZE; ++y) {
+        for (x = 0; x < P010_SIZE; ++x) {
+            if (GetSurfacePixel(actual, x, y) != GetSurfacePixel(expected, x, y)) {
+                ++differences;
+            }
+        }
+    }
+    CHECK_INT(differences, 0);
+    SDL_DestroySurface(actual);
+    SDL_DestroySurface(expected);
+    SDL_DestroyTexture(texture);
+    SDL_DestroyTexture(reference);
+}
+
+/* Locking an empty part may fail, but it must not change anything */
+static void CheckEmptyLocks(SDL_PixelFormat format)
+{
+    static const SDL_Rect rects[] = { { 8, 8, 0, 4 }, { 8, 8, 4, 0 }, { 8, 8, 0, 0 } };
+    YUVImage *image = CreateImage(1);
+    SDL_Texture *texture = CreateImageTexture(image, format);
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(rects); ++i) {
+        void *pixels;
+        int pitch;
+
+        if (SDL_LockTexture(texture, &rects[i], &pixels, &pitch)) {
+            SDL_UnlockTexture(texture);
+        }
+    }
+    CHECK_INT(CountDifferences(texture, image), 0);
+    SDL_DestroyTexture(texture);
+    SDL_free(image);
+}
+
+/* Updates parts of NV12 textures where the luma needs padding, because such textures have an even size */
+static void CheckOddUpdates(void)
+{
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 0, 8, IMAGE_W, 3);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 0, 57, IMAGE_W, 7);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 8, 0, 3, IMAGE_H);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV21, 8, 8, 5, 7);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 9, 11, 7, 3);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 9, 11, 8, 4);
+    CheckPartialUpdate(SDL_PIXELFORMAT_NV12, 9, 12, 1, 1);
+    CheckOddSizeEdges(SDL_PIXELFORMAT_NV12);
+    CheckOddP010Update();
+    CheckEmptyLocks(SDL_PIXELFORMAT_NV12);
+}
+
+/* The padding was read from behind the caller's pixels, and overwrote pixels next to the updated part */
+static void d3d12_update_nv12_odd_size(void)
+{
+    OpenRenderer("direct3d12");
+    CheckOddUpdates();
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "d3d9_update_odd_row", d3d9_update_odd_row },
         { "d3d12_update_nv12_position", d3d12_update_nv12_position },
+        { "d3d12_update_nv12_odd_size", d3d12_update_nv12_odd_size },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
