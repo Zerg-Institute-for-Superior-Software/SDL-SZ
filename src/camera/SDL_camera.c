@@ -22,6 +22,7 @@
 
 #include "SDL_syscamera.h"
 #include "SDL_camera_c.h"
+#include "../SDL_list.h"
 #include "../video/SDL_pixels_c.h"
 #include "../video/SDL_surface_c.h"
 #include "../thread/SDL_systhread.h"
@@ -63,6 +64,9 @@ static const CameraBootStrap *const bootstrap[] = {
 };
 
 static SDL_CameraDriver camera_driver;
+
+// The structs of the cameras that were destroyed. See DestroyCameraHashItem(). The device_hash_lock protects this list.
+static SDL_ListNode *destroyed_cameras;
 
 
 int SDL_GetNumCameraDrivers(void)
@@ -405,6 +409,19 @@ void RefPhysicalCamera(SDL_Camera *device)
     SDL_AtomicIncRef(&device->refcount);
 }
 
+// Take a reference, unless the last one is gone already.
+static bool RefPhysicalCameraIfAlive(SDL_Camera *device)
+{
+    int refcount;
+    do {
+        refcount = SDL_GetAtomicInt(&device->refcount);
+        if (refcount == 0) {
+            return false;
+        }
+    } while (!SDL_CompareAndSwapAtomicInt(&device->refcount, refcount, refcount + 1));
+    return true;
+}
+
 static void ObtainPhysicalCameraObj(SDL_Camera *device) SDL_NO_THREAD_SAFETY_ANALYSIS  // !!! FIXME: SDL_ACQUIRE
 {
     if (device) {
@@ -649,7 +666,11 @@ void SDL_CameraDisconnected(SDL_Camera *device)
     pending.next = NULL;
     SDL_PendingCameraEvent *pending_tail = &pending;
 
-    ObtainPhysicalCameraObj(device);
+    // If the backend found this camera in the list, another thread may have disconnected and destroyed it since.
+    if (!RefPhysicalCameraIfAlive(device)) {
+        return;
+    }
+    SDL_LockMutex(device->lock);
 
     const bool first_disconnect = SDL_CompareAndSwapAtomicInt(&device->zombie, 0, 1);
     if (first_disconnect) {   // if already disconnected this device, don't do it twice.
@@ -1679,6 +1700,12 @@ void SDL_QuitCamera(void)
     // Free the driver data
     camera_driver.impl.Deinitialize();
 
+    // The backend can't have a pointer to a camera anymore.
+    for (SDL_ListNode *i = destroyed_cameras; i; i = i->next) {
+        SDL_free(i->entry);
+    }
+    SDL_ListClear(&destroyed_cameras);
+
     // Drop these last, the threads of open cameras could still add events until now.
     SDL_PendingCameraEvent *pending_next = NULL;
     for (SDL_PendingCameraEvent *i = camera_driver.pending_events.next; i; i = pending_next) {
@@ -1706,7 +1733,12 @@ static void SDLCALL DestroyCameraHashItem(void *userdata, const void *key, const
     SDL_DestroyMutex(device->lock);
     SDL_free(device->all_specs);
     SDL_free(device->name);
-    SDL_free(device);
+
+    // A thread of the backend may have found this camera just before it was taken out of the list, to report that it was
+    //  disconnected. Keep the struct, so SDL_CameraDisconnected() can see that there are no references left.
+    if (!SDL_ListAdd(&destroyed_cameras, device)) {
+        SDL_free(device);
+    }
 }
 
 bool SDL_InitCamera(const char *driver_name)

@@ -717,6 +717,68 @@ static void lookup_and_release_before_removal(void)
     SDL_free(wanted_camera.pixels);
 }
 
+static bool FindCameraByHandle(void *userdata, SDL_Camera *device)
+{
+    return device->handle == userdata;
+}
+
+/* The thread of the camera gets an error because the camera is gone, and then the app closes it */
+static void LoseAndCloseWantedCamera(void)
+{
+    SDL_Camera *device = wanted_camera.device;
+    const Uint64 end = SDL_GetTicks() + 5000;
+
+    SDL_SetAtomicInt(&wanted_camera.lost, 1);
+    while (!SDL_GetAtomicInt(&device->zombie) && SDL_GetTicks() < end) {
+        SDL_Delay(1);
+    }
+    REQUIRE(SDL_GetAtomicInt(&device->zombie));
+    SDL_CloseCamera(device);
+    CHECK_INT(wanted_camera.num_freed, 1);
+}
+
+/* The backend gets the message that a camera was unplugged, and looks for it in the list. Before it can do anything with
+   it, the camera is gone. */
+static void unplug_reported_twice(void)
+{
+    int blocks = 0;
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        SDL_Camera *device;
+
+        StartCameras();
+        SDL_SetAtomicInt(&wanted_camera.lost, 0);
+        wanted_camera.num_freed = 0;
+        wanted_camera_id = PlugCamera(&wanted_camera);
+        device = SDL_OpenCamera(wanted_camera_id, NULL);
+        REQUIRE(device != NULL);
+        keep_freed_blocks = true;
+        after_unlock_hook = LoseAndCloseWantedCamera;
+        SDL_CameraDisconnected(SDL_FindPhysicalCameraByCallback(FindCameraByHandle, &wanted_camera));
+        CHECK_INT(CountChangedFreedBlocks(), 0);
+        CHECK_INT(wanted_camera.num_freed, 1);
+        CHECK_INT(CountEvents(SDL_EVENT_CAMERA_DEVICE_REMOVED), 1);
+        CHECK(!IsCameraListed(wanted_camera_id));
+
+        /* It can be plugged in again */
+        wanted_camera_id = PlugCamera(&wanted_camera);
+        CHECK(IsCameraListed(wanted_camera_id));
+        SDL_CameraDisconnected(SDL_FindPhysicalCameraByCallback(FindCameraByHandle, &wanted_camera));
+        CHECK_INT(wanted_camera.num_freed, 2);
+        CHECK_INT(CountEvents(SDL_EVENT_CAMERA_DEVICE_REMOVED), 1);
+        CHECK(!IsCameraListed(wanted_camera_id));
+
+        SDL_Quit();
+        CHECK_INT(CountChangedFreedBlocks(), 0);
+        if (i == 0) {
+            blocks = SDL_GetAtomicInt(&num_blocks);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_blocks), blocks);
+    }
+    SDL_free(wanted_camera.pixels);
+}
+
 static FakeCamera hub_cameras[2] = {
     { "Camera 1", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } },
     { "Camera 2", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } }
@@ -1042,6 +1104,7 @@ static const RegressionCase cases[] = {
     { "lookup_during_unplug", lookup_during_unplug },
     { "lookup_before_removal", lookup_before_removal },
     { "lookup_and_release_before_removal", lookup_and_release_before_removal },
+    { "unplug_reported_twice", unplug_reported_twice },
     { "unplug_during_quit", unplug_during_quit },
     { "properties_after_reopen", properties_after_reopen },
     { "blank_frames", blank_frames },
