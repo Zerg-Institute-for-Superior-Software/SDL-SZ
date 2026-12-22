@@ -659,9 +659,19 @@ static void FreeCursor(struct gbm_bo *bo)
     }
 }
 
+static void HideCursor(int display)
+{
+    struct gbm_bo *cursor = fakekms.screens[display].cursor;
+
+    if (cursor) {
+        --cursor->num_screens;
+        FreeCursor(cursor);
+        fakekms.screens[display].cursor = NULL;
+    }
+}
+
 static int SetCursor(int fd, uint32_t crtc_id, uint32_t bo_handle)
 {
-    struct gbm_bo **cursor;
 
     if (!IsDevice(fd)) {
         return -errno;
@@ -675,15 +685,10 @@ static int SetCursor(int fd, uint32_t crtc_id, uint32_t bo_handle)
     if (bo_handle && (bo_handle >= SDL_arraysize(buffer_objects) || !buffer_objects[bo_handle])) {
         return -ENOENT;
     }
-    cursor = &fakekms.screens[crtc_id - CRTC_ID].cursor;
-    if (*cursor) {
-        --(*cursor)->num_screens;
-        FreeCursor(*cursor);
-        *cursor = NULL;
-    }
+    HideCursor((int)(crtc_id - CRTC_ID));
     if (bo_handle) {
-        *cursor = buffer_objects[bo_handle];
-        ++(*cursor)->num_screens;
+        fakekms.screens[crtc_id - CRTC_ID].cursor = buffer_objects[bo_handle];
+        ++buffer_objects[bo_handle]->num_screens;
     }
     return 0;
 }
@@ -1903,6 +1908,8 @@ void FakeKMS_SetVTSwitchCallbacks(void (*release_callback)(void *), void *releas
 
 void FakeKMS_LeaveVT(void)
 {
+    int i;
+
     vt_release_callback(vt_release_callback_data);
     if (FakeKMS_IsMaster()) {
         ReportError("the card isn't free for the program on the other terminal");
@@ -1910,6 +1917,10 @@ void FakeKMS_LeaveVT(void)
     }
     other_is_master = true;
     ShowConsole();
+    /* The console turns all planes off that it doesn't need */
+    for (i = 0; i < FAKEKMS_MAX_DISPLAYS; ++i) {
+        HideCursor(i);
+    }
 }
 
 void FakeKMS_EnterVT(void)

@@ -1175,6 +1175,44 @@ static void cursor_hot_spot(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void cursor_after_vt_switch(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window;
+        SDL_Cursor *cursor;
+
+        Init((SwapMethod)method);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        CheckCursorWorks(window, 0);
+        cursor = CreateCursorWithHotSpot(3, 4);
+        CHECK(SDL_SetCursor(cursor));
+
+        FakeKMS_LeaveVT();
+        CHECK(fakekms.screens[0].cursor == NULL);
+        SDL_SendMouseMotion(0, window, SDL_DEFAULT_MOUSE_ID, false, 60.0f, 40.0f);
+        FakeKMS_EnterVT();
+        CHECK(fakekms.screens[0].cursor != NULL);
+        CHECK_INT(fakekms.screens[0].cursor_x, 57);
+        CHECK_INT(fakekms.screens[0].cursor_y, 36);
+
+        /* A cursor that the app has hidden stays hidden. */
+        CHECK(SDL_HideCursor());
+        FakeKMS_LeaveVT();
+        FakeKMS_EnterVT();
+        CHECK(fakekms.screens[0].cursor == NULL);
+        CHECK(SDL_ShowCursor());
+        CHECK(fakekms.screens[0].cursor != NULL);
+
+        SDL_DestroyCursor(cursor);
+        SDL_DestroyWindow(window);
+        CheckCardIsUnused();
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1199,6 +1237,7 @@ int main(int argc, char *argv[])
         { "vulkan_planes_in_use", vulkan_planes_in_use },
         { "windows_of_different_sizes", windows_of_different_sizes },
         { "cursor_hot_spot", cursor_hot_spot },
+        { "cursor_after_vt_switch", cursor_after_vt_switch },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

@@ -2028,6 +2028,9 @@ static void KMSDRM_AcquireVT(void *userdata)
             KMSDRM_CreateSurfaces(_this, window);
         }
     }
+
+    // The console or the program on the other VT has turned the cursor off
+    SDL_RedrawCursor();
 }
 #endif // defined SDL_INPUT_LINUXEV
 
