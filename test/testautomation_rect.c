@@ -1527,6 +1527,54 @@ static int SDLCALL rect_testEnclosePointsWithLargeClipping(void *arg)
 }
 
 /**
+ * Tests SDL_GetRectEnclosingPoints() with points that are so far apart that the rectangle is larger than an int
+ *
+ * \sa SDL_GetRectEnclosingPoints
+ */
+static int SDLCALL rect_testEnclosePointsTooFarApart(void *arg)
+{
+    const int max = SDL_MAX_SINT32, min = SDL_MIN_SINT32;
+    const struct
+    {
+        SDL_Point points[2];
+        bool ok;
+        SDL_Rect result;
+    } tests[] = {
+        { { { 1, 5 }, { max, 6 } }, true, { 1, 5, max, 2 } },
+        { { { min, 5 }, { -2, 6 } }, true, { min, 5, max, 2 } },
+        { { { 5, 1 }, { 6, max } }, true, { 5, 1, 2, max } },
+        /* The size is max + 1 */
+        { { { 0, 5 }, { max, 6 } }, false, { 0, 0, 0, 0 } },
+        { { { 5, 0 }, { 6, max } }, false, { 0, 0, 0, 0 } },
+        { { { min, 5 }, { -1, 6 } }, false, { 0, 0, 0, 0 } },
+        { { { max, max }, { min, min } }, false, { 0, 0, 0, 0 } },
+    };
+    const SDL_Rect clip = { 10, 0, max, 10 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_Point *points = tests[i].points;
+        SDL_Rect result = { 0, 0, 0, 0 };
+        bool ok = SDL_GetRectEnclosingPoints(points, 2, NULL, &result);
+
+        SDLTest_AssertCheck(ok == tests[i].ok, "Enclose (%d,%d) and (%d,%d), expected: %s, got: %s", points[0].x, points[0].y, points[1].x, points[1].y, tests[i].ok ? "true" : "false", ok ? "true" : "false");
+        SDLTest_AssertCheck(SDL_RectsEqual(&result, &tests[i].result), "Check the result, expected: (%d,%d,%d,%d), got: (%d,%d,%d,%d)",
+                            tests[i].result.x, tests[i].result.y, tests[i].result.w, tests[i].result.h, result.x, result.y, result.w, result.h);
+    }
+
+    /* Points outside of the clipping rectangle don't matter */
+    {
+        const SDL_Point points[] = { { min, 5 }, { 11, 5 }, { max, 6 } };
+        SDL_Rect result = { 0, 0, 0, 0 };
+        bool ok = SDL_GetRectEnclosingPoints(points, 3, &clip, &result);
+        SDLTest_AssertCheck(ok && result.x == 11 && result.y == 5 && result.w == max - 10 && result.h == 2, "Enclose clipped points, expected: true (11,5,%d,2), got: %s (%d,%d,%d,%d)",
+                            max - 10, ok ? "true" : "false", result.x, result.y, result.w, result.h);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Negative tests against SDL_GetRectEnclosingPoints() with invalid parameters
  *
  * \sa SDL_GetRectEnclosingPoints
@@ -2394,6 +2442,10 @@ static const SDLTest_TestCaseReference rectTestEnclosePointsWithLargeClipping = 
     rect_testEnclosePointsWithLargeClipping, "rect_testEnclosePointsWithLargeClipping", "Tests SDL_GetRectEnclosingPoints with a clipping rectangle that ends after the largest int", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference rectTestEnclosePointsTooFarApart = {
+    rect_testEnclosePointsTooFarApart, "rect_testEnclosePointsTooFarApart", "Tests SDL_GetRectEnclosingPoints where the result doesn't fit into a rect", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference rectTestEnclosePointsParam = {
     rect_testEnclosePointsParam, "rect_testEnclosePointsParam", "Negative tests against SDL_GetRectEnclosingPoints with invalid parameters", TEST_ENABLED
 };
@@ -2498,6 +2550,7 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestEnclosePoints,
     &rectTestEnclosePointsWithClipping,
     &rectTestEnclosePointsWithLargeClipping,
+    &rectTestEnclosePointsTooFarApart,
     &rectTestEnclosePointsRepeatedInput,
     &rectTestEnclosePointsParam,
     &rectTestUnionRectInside,

@@ -296,6 +296,10 @@ bool SDL_ENCLOSEPOINTS(const POINTTYPE *points, int count, const RECTTYPE *clip,
     }
 
     if (result) {
+        if (((BIGSCALARTYPE)maxx - minx + ENCLOSEPOINTS_EPSILON) > SCALARTYPE_MAX ||
+            ((BIGSCALARTYPE)maxy - miny + ENCLOSEPOINTS_EPSILON) > SCALARTYPE_MAX) {
+            return SDL_SetError("Potential rect math overflow");
+        }
         result->x = minx;
         result->y = miny;
         result->w = (maxx - minx) + ENCLOSEPOINTS_EPSILON;
