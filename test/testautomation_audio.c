@@ -3594,6 +3594,58 @@ static int SDLCALL audio_loadWaveManyChannels(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a stream that owns its device can't be unbound, and still closes the device when it is destroyed
+ *
+ * \sa SDL_OpenAudioDeviceStream
+ * \sa SDL_UnbindAudioStream
+ */
+static int SDLCALL audio_unbindDeviceStream(void *arg)
+{
+    static const SDL_AudioDeviceID devices[] = { SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_DEVICE_DEFAULT_RECORDING };
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    int i;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        const char *type = (devices[i] == SDL_AUDIO_DEVICE_DEFAULT_RECORDING) ? "recording" : "playback";
+        SDL_AudioStream *streams[2] = { NULL, NULL };
+        SDL_AudioDeviceID owned, opened, bound;
+        float gain;
+
+        streams[0] = SDL_OpenAudioDeviceStream(devices[i], &spec, NULL, NULL);
+        SDLTest_AssertCheck(streams[0] != NULL, "Open a %s device with a stream: %s", type, streams[0] ? "ok" : SDL_GetError());
+        owned = SDL_GetAudioStreamDevice(streams[0]);
+        SDLTest_AssertCheck(owned != 0, "The stream should be bound to a device");
+
+        opened = SDL_OpenAudioDevice(devices[i], &spec);
+        streams[1] = SDL_CreateAudioStream(&spec, &spec);
+        SDLTest_AssertCheck(SDL_BindAudioStream(opened, streams[1]), "Bind another stream to its own device");
+
+        SDL_UnbindAudioStreams(streams, SDL_arraysize(streams));
+        SDLTest_AssertPass("Call to SDL_UnbindAudioStreams()");
+        bound = SDL_GetAudioStreamDevice(streams[0]);
+        SDLTest_AssertCheck(bound == owned, "The stream that owns its device should still be bound to %" SDL_PRIu32 ", got %" SDL_PRIu32, owned, bound);
+        bound = SDL_GetAudioStreamDevice(streams[1]);
+        SDLTest_AssertCheck(bound == 0, "The other stream shouldn't be bound anymore, got %" SDL_PRIu32, bound);
+
+        SDL_DestroyAudioStream(streams[0]);
+        gain = SDL_GetAudioDeviceGain(owned);
+        SDLTest_AssertCheck(gain == -1.0f, "The device should be closed together with its stream, SDL_GetAudioDeviceGain() should return -1, got %f", gain);
+        gain = SDL_GetAudioDeviceGain(opened);
+        SDLTest_AssertCheck(gain == 1.0f, "The other device should still be open, SDL_GetAudioDeviceGain() should return 1, got %f", gain);
+
+        SDL_DestroyAudioStream(streams[1]);
+        SDL_CloseAudioDevice(owned);  /* in case that it is still open, so its thread stops */
+        SDL_CloseAudioDevice(opened);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3779,6 +3831,10 @@ static const SDLTest_TestCaseReference audioTestLoadWaveManyChannels = {
     audio_loadWaveManyChannels, "audio_loadWaveManyChannels", "Load WAVE files with many channels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestUnbindDeviceStream = {
+    audio_unbindDeviceStream, "audio_unbindDeviceStream", "Try to unbind a stream that owns its device.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3807,6 +3863,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadMSADPCMLargePrediction,
     &audioTestLoadWaveWithoutRIFF,
     &audioTestLoadWaveManyChannels,
+    &audioTestUnbindDeviceStream,
     NULL
 };
 

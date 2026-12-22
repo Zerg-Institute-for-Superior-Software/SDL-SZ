@@ -2398,7 +2398,9 @@ void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
         SDL_AudioStream *stream = streams[i];
         if (stream) {
             SDL_LogicalAudioDevice *logdev = stream->bound_device;
-            stream->bound_device = NULL;
+            if (logdev && !logdev->simplified) {
+                stream->bound_device = NULL;
+            }
             SDL_UnlockMutex(stream->lock);
             if (logdev) {
                 UpdateAudioStreamFormatsPhysical(logdev->physical_device);
