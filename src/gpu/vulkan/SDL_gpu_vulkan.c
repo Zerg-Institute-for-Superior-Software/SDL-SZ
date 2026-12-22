@@ -9378,6 +9378,18 @@ static void VULKAN_BindComputeSamplers(
     }
 }
 
+static bool VULKAN_INTERNAL_IsComputeStorageTextureBound(
+    VulkanCommandBuffer *commandBuffer,
+    VulkanTexture *texture)
+{
+    for (Uint32 i = 0; i < MAX_STORAGE_TEXTURES_PER_STAGE; i += 1) {
+        if (commandBuffer->readOnlyComputeStorageTextures[i] == texture) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void VULKAN_BindComputeStorageTextures(
     SDL_GPUCommandBuffer *commandBuffer,
     Uint32 firstSlot,
@@ -9389,23 +9401,28 @@ static void VULKAN_BindComputeStorageTextures(
 
     for (Uint32 i = 0; i < numBindings; i += 1) {
         VulkanTextureContainer *textureContainer = (VulkanTextureContainer *)storageTextures[i];
+        VulkanTexture *previousTexture = vulkanCommandBuffer->readOnlyComputeStorageTextures[firstSlot + i];
 
-        if (vulkanCommandBuffer->readOnlyComputeStorageTextures[firstSlot + i] != textureContainer->activeTexture) {
-            /* If a different texture as in this slot, transition it back to its default usage */
-            if (vulkanCommandBuffer->readOnlyComputeStorageTextures[firstSlot + i] != NULL) {
+        if (previousTexture != textureContainer->activeTexture) {
+            /* If a different texture was in this slot, transition it back to its default usage, unless another slot has it, too */
+            vulkanCommandBuffer->readOnlyComputeStorageTextures[firstSlot + i] = NULL;
+            if (previousTexture != NULL &&
+                !VULKAN_INTERNAL_IsComputeStorageTextureBound(vulkanCommandBuffer, previousTexture)) {
                 VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
                     renderer,
                     vulkanCommandBuffer,
                     VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
-                    vulkanCommandBuffer->readOnlyComputeStorageTextures[firstSlot + i]);
+                    previousTexture);
             }
 
             /* Then transition the new texture and prepare it for binding */
-            VULKAN_INTERNAL_TextureTransitionFromDefaultUsage(
-                renderer,
-                vulkanCommandBuffer,
-                VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
-                textureContainer->activeTexture);
+            if (!VULKAN_INTERNAL_IsComputeStorageTextureBound(vulkanCommandBuffer, textureContainer->activeTexture)) {
+                VULKAN_INTERNAL_TextureTransitionFromDefaultUsage(
+                    renderer,
+                    vulkanCommandBuffer,
+                    VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
+                    textureContainer->activeTexture);
+            }
 
             VULKAN_INTERNAL_TrackTexture(
                 vulkanCommandBuffer,
@@ -9848,14 +9865,16 @@ static void VULKAN_EndComputePass(
     }
 
     for (i = 0; i < MAX_STORAGE_TEXTURES_PER_STAGE; i += 1) {
-        if (vulkanCommandBuffer->readOnlyComputeStorageTextures[i] != NULL) {
+        VulkanTexture *texture = vulkanCommandBuffer->readOnlyComputeStorageTextures[i];
+
+        vulkanCommandBuffer->readOnlyComputeStorageTextures[i] = NULL;
+        if (texture != NULL &&
+            !VULKAN_INTERNAL_IsComputeStorageTextureBound(vulkanCommandBuffer, texture)) {
             VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
                 vulkanCommandBuffer->renderer,
                 vulkanCommandBuffer,
                 VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
-                vulkanCommandBuffer->readOnlyComputeStorageTextures[i]);
-
-            vulkanCommandBuffer->readOnlyComputeStorageTextures[i] = NULL;
+                texture);
         }
     }
 

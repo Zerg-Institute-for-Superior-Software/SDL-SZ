@@ -16,6 +16,7 @@
 #include "regression.h"
 
 #include "fake_vulkan.h"
+#include "tracked_vulkan.h"
 
 #include "gpu/SDL_sysgpu.h"
 
@@ -71,24 +72,73 @@ static VKAPI_ATTR VkResult VKAPI_CALL test_vkBindImageMemory(VkDevice device, Vk
     return result;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo *info, const VkAllocationCallbacks *allocator, VkBuffer *buffer)
+{
+    const VkResult result = fake_vkCreateBuffer(device, info, allocator, buffer);
+    if (result == VK_SUCCESS) {
+        TrackNewBuffer(*buffer);
+    }
+    return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkCreateImage(VkDevice device, const VkImageCreateInfo *info, const VkAllocationCallbacks *allocator, VkImage *image)
+{
+    const VkResult result = fake_vkCreateImage(device, info, allocator, image);
+    if (result == VK_SUCCESS) {
+        TrackNewImage(*image, info);
+    }
+    return result;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL test_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo *info, const VkAllocationCallbacks *allocator, VkImageView *view)
 {
+    VkResult result;
+
     StopLoader("vkCreateImageView");
-    return fake_vkCreateImageView(device, info, allocator, view);
+    result = fake_vkCreateImageView(device, info, allocator, view);
+    if (result == VK_SUCCESS) {
+        TrackNewImageView(*view, info);
+    }
+    return result;
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer command_buffer, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, VkDependencyFlags flags, uint32_t num_memory_barriers, const VkMemoryBarrier *memory_barriers, uint32_t num_buffer_barriers, const VkBufferMemoryBarrier *buffer_barriers, uint32_t num_image_barriers, const VkImageMemoryBarrier *image_barriers)
 {
+    Uint32 i;
+
     if (num_image_barriers == 1 && image_barriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
         StopLoader("vkCmdPipelineBarrier");
     }
-    fake_vkCmdPipelineBarrier(command_buffer, src_stages, dst_stages, flags, num_memory_barriers, memory_barriers, num_buffer_barriers, buffer_barriers, num_image_barriers, image_barriers);
+    for (i = 0; i < num_buffer_barriers; ++i) {
+        TrackBufferBarrier(&buffer_barriers[i], src_stages, dst_stages);
+    }
+    for (i = 0; i < num_image_barriers; ++i) {
+        TrackImageBarrier(&image_barriers[i], src_stages, dst_stages);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBuffer(VkCommandBuffer command_buffer, VkBuffer source, VkBuffer destination, uint32_t count, const VkBufferCopy *regions)
+{
+    TrackBufferUse(source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBuffer");
+    TrackBufferUse(destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyBuffer");
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_buffer, VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkImageCopy *regions)
 {
-    FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(source));
-    FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
+    Uint32 i;
+
+    for (i = 0; i < count; ++i) {
+        TrackImageCopy(source, &regions[i].srcSubresource, source_layout, false, "vkCmdCopyImage");
+        TrackImageCopy(destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdCopyImage");
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdDispatch(VkCommandBuffer command_buffer, uint32_t x, uint32_t y, uint32_t z)
+{
+    fake_vkCmdDispatch(command_buffer, x, y, z);
+    TrackDescriptorSet(fake.bound_sets[0], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, "vkCmdDispatch");
+    TrackDescriptorSet(fake.bound_sets[1], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true, "vkCmdDispatch");
+    TrackDescriptorSet(fake.bound_sets[2], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, "vkCmdDispatch");
 }
 
 /* The offsets of the uniform buffers that are bound */
@@ -112,8 +162,12 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkBindBufferMemory),
         TEST_FUNCTION(vkBindImageMemory),
         TEST_FUNCTION(vkCmdBindDescriptorSets),
+        TEST_FUNCTION(vkCmdCopyBuffer),
         TEST_FUNCTION(vkCmdCopyImage),
+        TEST_FUNCTION(vkCmdDispatch),
         TEST_FUNCTION(vkCmdPipelineBarrier),
+        TEST_FUNCTION(vkCreateBuffer),
+        TEST_FUNCTION(vkCreateImage),
         TEST_FUNCTION(vkCreateImageView),
 #undef TEST_FUNCTION
     };
@@ -652,11 +706,77 @@ static void large_uniform_data(void)
     DestroyDevice(device);
 }
 
+/* A texture can be bound to several slots, and to other slots than before */
+static void compute_storage_textures_bound_again(void)
+{
+    static const char *const bindings_of_dispatches[][3] = {
+        { "ABC" },
+        { "ABC", "ABC" },
+        { "ABC", "DEF" },
+        { "ABC", "BAC" },
+        { "ABC", "BCA", "CAB" },
+        { "ABC", "CDA", "ABC" },
+        { "AAA" },
+        { "ABB", "ABA", "BBB" },
+        { "AAA", "AAB", "CAB" },
+        { "AAA", "BAA", "BBB" }
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipelineCreateInfo bindings;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUTexture *textures[6];
+    int i, j, k;
+
+    SDL_zero(bindings);
+    bindings.num_readonly_storage_textures = 3;
+    pipeline = CreateComputePipeline(device, &bindings);
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ;
+        if (i % 2) {
+            usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER; /* the layout is another one outside of the pass */
+        }
+        textures[i] = CreateTexture(device, usage);
+    }
+
+    for (i = 0; i < SDL_arraysize(bindings_of_dispatches); ++i) {
+        SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+        const int num_errors = fake.num_errors;
+        int pass;
+
+        /* The second pass finds the textures as the first one has left them */
+        for (pass = 0; pass < 2; ++pass) {
+            SDL_GPUComputePass *compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+            SDL_BindGPUComputePipeline(compute_pass, pipeline);
+            for (j = 0; j < 3 && bindings_of_dispatches[i][j]; ++j) {
+                SDL_GPUTexture *bound[3];
+                for (k = 0; k < SDL_arraysize(bound); ++k) {
+                    bound[k] = textures[bindings_of_dispatches[i][j][k] - 'A'];
+                }
+                SDL_BindGPUComputeStorageTextures(compute_pass, 0, bound, SDL_arraysize(bound));
+                SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+            }
+            SDL_EndGPUComputePass(compute_pass);
+        }
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        if (fake.num_errors != num_errors) {
+            printf("with bindings %s %s\n", bindings_of_dispatches[i][0], bindings_of_dispatches[i][1] ? bindings_of_dispatches[i][1] : "");
+        }
+        CHECK_INT(fake.num_errors, num_errors);
+    }
+
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        SDL_ReleaseGPUTexture(device, textures[i]);
+    }
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "uniform_data_during_defragmentation", uniform_data_during_defragmentation },
     { "large_uniform_data", large_uniform_data },
+    { "compute_storage_textures_bound_again", compute_storage_textures_bound_again },
     { NULL, NULL }
 };
 

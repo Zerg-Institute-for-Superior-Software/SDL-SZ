@@ -55,6 +55,8 @@ typedef struct FakeObject
 
     Uint32 num_sets; /* pipeline layouts, and pipelines of that layout */
     struct FakeObject *set_layouts[4];
+
+    void *user_data; /* a test can put something here that is freed with the object */
 } FakeObject;
 
 static struct
@@ -141,6 +143,7 @@ static void FakeDestroy(VkObjectType type, Uint64 handle)
         if (candidate == object || candidate->owner == object) {
             *link = candidate->next;
             if (candidate != object) {
+                free(candidate->user_data);
                 free(candidate);
             }
         } else {
@@ -148,6 +151,7 @@ static void FakeDestroy(VkObjectType type, Uint64 handle)
         }
     }
     free(object->memory);
+    free(object->user_data);
     free(object);
 }
 
