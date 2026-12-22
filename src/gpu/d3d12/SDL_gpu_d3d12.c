@@ -2556,7 +2556,7 @@ static void D3D12_INTERNAL_ReturnGPUDescriptorHeapToPool(
  * The root signature has a maximum size of 64 DWORDs.
  * A descriptor table uses 1 DWORD.
  * A root descriptor uses 2 DWORDS.
- * This means our biggest root signature uses 24 DWORDs total, well under the limit.
+ * This means our biggest root signature uses 28 DWORDs total, well under the limit.
  *
  * The root parameter indices are created dynamically and stored in the D3D12GraphicsRootSignature struct.
  */
@@ -2565,8 +2565,8 @@ static D3D12GraphicsRootSignature *D3D12_INTERNAL_CreateGraphicsRootSignature(
     D3D12Shader *vertexShader,
     D3D12Shader *fragmentShader)
 {
-    D3D12_ROOT_PARAMETER rootParameters[16];    // 2 stages * (1 sampler + 3 srvs + 4 cbvs)
-    D3D12_DESCRIPTOR_RANGE descriptorRanges[8]; // 2 stages * (1 sampler + 3 srvs)
+    D3D12_ROOT_PARAMETER rootParameters[20];     // 2 stages * (1 sampler + 3 srvs + 2 uavs + 4 cbvs)
+    D3D12_DESCRIPTOR_RANGE descriptorRanges[12]; // 2 stages * (1 sampler + 3 srvs + 2 uavs)
     Uint32 parameterCount = 0;
     Uint32 rangeCount = 0;
     D3D12_DESCRIPTOR_RANGE descriptorRange;
