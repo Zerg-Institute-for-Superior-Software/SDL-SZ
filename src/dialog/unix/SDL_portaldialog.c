@@ -48,6 +48,7 @@ typedef struct {
     SDL_DialogFileCallback callback;
     void *userdata;
     const char *path;
+    char *match_rule;
 } SignalCallback;
 
 static bool IsValidUTF8(const char *str)
@@ -309,6 +310,7 @@ invalid_response:
 
 done:
         dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data);
+        dbus->bus_remove_match(conn, signal_data->match_rule, NULL);
 
         if (path) {
             for (size_t i = 0; i < current; ++i) {
@@ -316,6 +318,7 @@ done:
             }
             SDL_free(path);
         }
+        SDL_free(signal_data->match_rule);
         SDL_free((void *)signal_data->path);
         SDL_free(signal_data);
         return DBUS_HANDLER_RESULT_HANDLED;
@@ -544,24 +547,29 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
 
     SDL_snprintf(filter, filter_len, SIGNAL_FILTER"%s'", signal_id);
     dbus->bus_add_match(dbus->session_conn, filter, &error);
-    SDL_free(filter);
 
     if (dbus->error_is_set(&error)) {
         SDL_SetError("Failed to set up DBus listener for dialog, %s: %s", error.name, error.message);
         dbus->error_free(&error);
+        SDL_free(filter);
         callback(userdata, NULL, -1);
         goto cleanup;
     }
 
     SignalCallback *data = SDL_malloc(sizeof(SignalCallback));
     if (!data) {
+        dbus->bus_remove_match(dbus->session_conn, filter, NULL);
+        SDL_free(filter);
         callback(userdata, NULL, -1);
         goto cleanup;
     }
     data->callback = callback;
     data->userdata = userdata;
     data->path = SDL_strdup(signal_id);
+    data->match_rule = filter;
     if (!data->path) {
+        dbus->bus_remove_match(dbus->session_conn, filter, NULL);
+        SDL_free(filter);
         SDL_free(data);
         callback(userdata, NULL, -1);
         goto cleanup;

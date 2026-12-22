@@ -18,5 +18,6 @@ add_sdl_regression_test(unixdialog
         portal_uris
         portal_response_without_uris
         portal_request_fails
+        portal_match_rules
         portal_save_name
 )

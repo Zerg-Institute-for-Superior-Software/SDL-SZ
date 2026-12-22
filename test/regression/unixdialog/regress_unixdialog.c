@@ -150,6 +150,9 @@ static dbus_bool_t count_removed_filter(DBusConnection *connection, DBusHandleMe
     return TRUE;
 }
 
+/* The rules that tell the bus which signals SDL wants to get */
+static char match_rules[8][256];
+static int match_rule_count;
 static bool refuse_match_rules;
 
 static void add_match(DBusConnection *connection, const char *rule, DBusError *error)
@@ -157,8 +160,22 @@ static void add_match(DBusConnection *connection, const char *rule, DBusError *e
     if (refuse_match_rules) {
         dbus_set_error_const(error, DBUS_ERROR_LIMITS_EXCEEDED, "There are too many match rules");
     } else {
+        REQUIRE(match_rule_count < (int)SDL_arraysize(match_rules));
+        SDL_strlcpy(match_rules[match_rule_count++], rule, sizeof(match_rules[0]));
         dbus_bus_add_match(connection, rule, error);
     }
+}
+
+static void remove_match(DBusConnection *connection, const char *rule, DBusError *error)
+{
+    int i;
+
+    for (i = 0; i < match_rule_count && SDL_strcmp(match_rules[i], rule) != 0; ++i) {
+    }
+    REQUIRE(i < match_rule_count);
+    --match_rule_count;
+    SDL_memmove(match_rules[i], match_rules[match_rule_count], sizeof(match_rules[0]));
+    dbus_bus_remove_match(connection, rule, error);
 }
 
 static void start(void)
@@ -170,6 +187,7 @@ static void start(void)
     test_dbus->connection_add_filter = count_added_filter;
     test_dbus->connection_remove_filter = count_removed_filter;
     test_dbus->bus_add_match = add_match;
+    test_dbus->bus_remove_match = remove_match;
 }
 
 static void stop(void)
@@ -389,6 +407,32 @@ static void portal_request_fails(void)
     stop();
 }
 
+/* The bus has a limit for the number of rules, and checks all of them for every signal */
+static void portal_match_rules(void)
+{
+    static const char *const uris[] = { "file:///tmp/1", NULL };
+    char first_request[sizeof(request_path)];
+
+    start();
+
+    SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, NULL, false);
+    CHECK_INT(match_rule_count, 1);
+    SDL_strlcpy(first_request, request_path, sizeof(first_request));
+    SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, NULL, false);
+    CHECK_INT(match_rule_count, 2);
+
+    /* SDL still gets the response of the first dialog when the second one is closed */
+    choose_uris(uris);
+    CHECK_INT(result.count, 1);
+    CHECK_INT(match_rule_count, 1);
+    SDL_strlcpy(request_path, first_request, sizeof(request_path));
+    choose_uris(uris);
+    CHECK_INT(result.count, 2);
+    CHECK_INT(match_rule_count, 0);
+
+    stop();
+}
+
 /* File names can have any bytes, but strings of D-Bus have to be UTF-8 */
 static void portal_save_name(void)
 {
@@ -469,6 +513,7 @@ static const RegressionCase cases[] = {
     { "portal_uris", portal_uris },
     { "portal_response_without_uris", portal_response_without_uris },
     { "portal_request_fails", portal_request_fails },
+    { "portal_match_rules", portal_match_rules },
     { "portal_save_name", portal_save_name },
     { NULL, NULL }
 };
