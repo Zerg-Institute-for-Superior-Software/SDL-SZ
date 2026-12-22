@@ -15,3 +15,14 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         out_of_memory_acquire
         surface_lost_during_recreation
 )
+
+# SDL_stack_alloc() uses the heap here
+add_sdl_regression_test(gpu_vulkan_swapchain/no_alloca
+    SOURCES
+        regress_gpu_vulkan_swapchain.c
+        "${SDL3_SOURCE_DIR}/src/gpu/vulkan/SDL_gpu_vulkan.c"
+    DEFINITIONS SDL_DISABLE_ALLOCA
+    CASES
+        incomplete_swapchain
+        out_of_memory_swapchain
+)

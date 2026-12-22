@@ -5132,14 +5132,14 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
     windowData->renderFinishedSemaphore = SDL_calloc(
         windowData->imageCount,
         sizeof(VkSemaphore));
+    swapchainImages = SDL_stack_alloc(VkImage, windowData->imageCount);
 
-    if (!windowData->textureContainers || !windowData->renderFinishedSemaphore) { // OOM
+    if (!windowData->textureContainers || !windowData->renderFinishedSemaphore || !swapchainImages) { // OOM
+        SDL_stack_free(swapchainImages);
         windowData->imageCount = 0;
         VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
         return false;
     }
-
-    swapchainImages = SDL_stack_alloc(VkImage, windowData->imageCount);
 
     vulkanResult = renderer->vkGetSwapchainImagesKHR(
         renderer->logicalDevice,
@@ -5147,6 +5147,7 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
         &windowData->imageCount,
         swapchainImages);
     if (vulkanResult != VK_SUCCESS) {
+        SDL_stack_free(swapchainImages);
         windowData->imageCount = 0;
         VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetSwapchainImagesKHR, false);
@@ -5169,6 +5170,7 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
 
         windowData->textureContainers[i].activeTexture = SDL_calloc(1, sizeof(VulkanTexture));
         if (!windowData->textureContainers[i].activeTexture) { // OOM
+            SDL_stack_free(swapchainImages);
             VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
             return false;
         }
@@ -5191,6 +5193,7 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
         windowData->textureContainers[i].activeTexture->subresourceCount = 1;
         windowData->textureContainers[i].activeTexture->subresources = SDL_calloc(1, sizeof(VulkanTextureSubresource));
         if (!windowData->textureContainers[i].activeTexture->subresources) { // OOM
+            SDL_stack_free(swapchainImages);
             VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
             return false;
         }
@@ -5207,6 +5210,7 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
                 windowData->format,
                 windowData->swapchainSwizzle,
                 &windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews[0])) {
+            SDL_stack_free(swapchainImages);
             VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
             return false;
         }
