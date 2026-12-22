@@ -323,6 +323,9 @@ static void SDL_TransferTemporaryMemoryToEvent(SDL_EventEntry *event)
     case SDL_EVENT_CLIPBOARD_UPDATE:
         SDL_LinkTemporaryMemoryToEvent(event, event->event.clipboard.mime_types);
         break;
+    case SDL_EVENT_NOTIFICATION_ACTION_INVOKED:
+        SDL_LinkTemporaryMemoryToEvent(event, event->event.notification.action_id);
+        break;
     case SDL2_SYSWMEVENT:
         // We need to copy the stack pointer into temporary memory
         SDL_TransferSysWMMemoryToEvent(event);
