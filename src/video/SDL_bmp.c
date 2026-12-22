@@ -71,7 +71,7 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
     int pitch = surface->pitch;
     int height = surface->h;
     Uint8 *start = (Uint8 *)surface->pixels;
-    Uint8 *end = start + (height * pitch);
+    Uint8 *end = start + ((size_t)height * pitch);
     Uint8 *bits = end - pitch, *spot;
     int ofs = 0;
     Uint8 ch;
@@ -128,7 +128,7 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
                 if (!SDL_ReadU8(src, &ch)) {
                     return false;
                 }
-                bits -= (ch * pitch);
+                bits -= ((size_t)ch * pitch);
                 break;
             default: // no compression
                 // !!! FIXME: this needsPad calculation can probably be simpler than this.
@@ -168,7 +168,7 @@ static void CorrectAlphaChannel(SDL_Surface *surface)
     int alphaChannelOffset = 3;
 #endif
     Uint8 *alpha = ((Uint8 *)surface->pixels) + alphaChannelOffset;
-    Uint8 *end = alpha + surface->h * surface->pitch;
+    Uint8 *end = alpha + (size_t)surface->h * surface->pitch;
 
     while (alpha < end) {
         if (*alpha != 0) {
@@ -527,7 +527,7 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
         goto done;
     }
     top = (Uint8 *)surface->pixels;
-    end = (Uint8 *)surface->pixels + (surface->h * surface->pitch);
+    end = (Uint8 *)surface->pixels + ((size_t)surface->h * surface->pitch);
     pad = ((surface->pitch % 4) ? (4 - (surface->pitch % 4)) : 0);
     if (topDown) {
         bits = top;

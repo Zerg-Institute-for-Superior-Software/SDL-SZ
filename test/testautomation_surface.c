@@ -2032,6 +2032,115 @@ static int SDLCALL surface_testLoadBMPRLEUnsetPixels(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A stream with a BMP file of any size that only sets the first pixel of the first and the last row, to keep the memory of the surface unused */
+typedef struct {
+    Uint8 header[14 + 40];
+    Sint64 last_row;
+    Sint64 position;
+} HugeBMPStream;
+
+static Sint64 SDLCALL HugeBMPStreamSeek(void *userdata, Sint64 offset, SDL_IOWhence whence)
+{
+    HugeBMPStream *data = (HugeBMPStream *)userdata;
+    if (whence == SDL_IO_SEEK_CUR) {
+        offset += data->position;
+    }
+    data->position = offset;
+    return data->position;
+}
+
+static size_t SDLCALL HugeBMPStreamRead(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    static const Uint8 pixel[4] = { 0x11, 0x22, 0x33, 0x44 };
+    HugeBMPStream *data = (HugeBMPStream *)userdata;
+    if (data->position < (Sint64)sizeof(data->header)) {
+        size = SDL_min(size, sizeof(data->header) - (size_t)data->position);
+        SDL_memcpy(ptr, data->header + data->position, size);
+    } else if (data->position == (Sint64)sizeof(data->header) || data->position == data->last_row) {
+        SDL_memcpy(ptr, pixel, SDL_min(size, sizeof(pixel)));
+    }
+    data->position += size;
+    return size;
+}
+
+/**
+ * Tests loading BMP files with 2 GB of pixels or more
+ */
+static int SDLCALL surface_testLoadBMPHuge(void *arg)
+{
+    static const struct {
+        int width;
+        int height;
+        int bpp;
+    } truncated[] = {
+        { 1024, 16, 32 },
+        { 26760, 26760, 24 },
+        { 32768, 16384, 32 },
+    };
+    static const Uint8 rle8_data[] = {
+        4, 7,           /* 4 pixels */
+        0, 1            /* end of bitmap */
+    };
+    SDL_IOStreamInterface iface;
+    HugeBMPStream data;
+    SDL_Surface *surface;
+    SDL_IOStream *stream;
+    int i;
+
+    /* These files end after the header. If there isn't enough memory for the surface, loading them has to fail as well. */
+    for (i = 0; i < SDL_arraysize(truncated); ++i) {
+        stream = CreateBMPStream(truncated[i].width, truncated[i].height, truncated[i].bpp, BMP_RGB, NULL, 0);
+        if (stream == NULL) {
+            return TEST_ABORTED;
+        }
+        surface = SDL_LoadBMP_IO(stream, true);
+        SDLTest_AssertCheck(surface == NULL, "Verify that a %dx%d BMP with %d bpp and without pixels can't be loaded",
+                            truncated[i].width, truncated[i].height, truncated[i].bpp);
+        SDL_DestroySurface(surface);
+    }
+
+    /* A complete file */
+    stream = CreateBMPStream(32768, 16384, 32, BMP_RGB, NULL, 0);
+    if (stream == NULL) {
+        return TEST_ABORTED;
+    }
+    SDL_zero(data);
+    SDL_ReadIO(stream, data.header, sizeof(data.header));
+    SDL_CloseIO(stream);
+    data.last_row = sizeof(data.header) + (Sint64)16383 * 32768 * 4;
+    SDL_INIT_INTERFACE(&iface);
+    iface.seek = HugeBMPStreamSeek;
+    iface.read = HugeBMPStreamRead;
+    surface = SDL_LoadBMP_IO(SDL_OpenIO(&iface, &data), true);
+    if (surface != NULL) {
+        const Sint64 expected = sizeof(data.header) + (Sint64)16384 * 32768 * 4;
+        const Uint32 top = *(const Uint32 *)surface->pixels;
+        const Uint32 bottom = *(const Uint32 *)((const Uint8 *)surface->pixels + (size_t)(surface->h - 1) * surface->pitch);
+        SDLTest_AssertCheck(data.position == expected, "Verify how much of a 32768x16384 bitmap was read, expected: %" SDL_PRIs64 " bytes, got: %" SDL_PRIs64, expected, data.position);
+        SDLTest_AssertCheck(top == 0x44332211 && bottom == 0x44332211, "Verify first pixel in the top and bottom row, expected: 0x44332211,0x44332211, got: 0x%08" SDL_PRIx32 ",0x%08" SDL_PRIx32, top, bottom);
+        SDL_DestroySurface(surface);
+    } else {
+        SDLTest_Log("Not enough memory for a 32768x16384 surface: %s", SDL_GetError());
+    }
+
+    stream = CreateBMPStream(65536, 32768, 8, BMP_RLE8, rle8_data, sizeof(rle8_data));
+    if (stream == NULL) {
+        return TEST_ABORTED;
+    }
+    surface = SDL_LoadBMP_IO(stream, true);
+    if (surface != NULL) {
+        const Uint8 *row = (const Uint8 *)surface->pixels + (size_t)(surface->h - 1) * surface->pitch;
+        SDLTest_AssertCheck(row[0] == 7 && row[1] == 7 && row[2] == 7 && row[3] == 7 && row[4] == 0,
+                            "Verify pixels of a 65536x32768 RLE8 bitmap, expected: 7,7,7,7,0, got: %d,%d,%d,%d,%d",
+                            row[0], row[1], row[2], row[3], row[4]);
+        SDL_DestroySurface(surface);
+    } else {
+        SDLTest_Log("Not enough memory for a 65536x32768 surface: %s", SDL_GetError());
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests blitting from a zero sized source rectangle
  */
@@ -3085,6 +3194,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadBMPRLEUnsetPixels = {
     surface_testLoadBMPRLEUnsetPixels, "surface_testLoadBMPRLEUnsetPixels", "Tests that pixels left out by an RLE compressed BMP are cleared.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLoadBMPHuge = {
+    surface_testLoadBMPHuge, "surface_testLoadBMPHuge", "Tests loading BMP files with 2 GB of pixels or more.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3213,6 +3326,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestIndex4SaveLoad,
     &surfaceTestIndex1SaveLoad,
     &surfaceTestLoadBMPRLEUnsetPixels,
+    &surfaceTestLoadBMPHuge,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
