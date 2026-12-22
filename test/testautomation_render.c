@@ -2006,6 +2006,114 @@ static int SDLCALL render_testUVWrapping(void *arg)
 }
 
 /**
+ * Create a software renderer that draws to its own surface, for tests of code that the other renderers don't use
+ */
+static SDL_Renderer *createSurfaceRenderer(int w, int h, SDL_Surface **surface)
+{
+    SDL_Renderer *software = NULL;
+
+    *surface = SDL_CreateSurface(w, h, RENDER_COMPARE_FORMAT);
+    SDLTest_AssertCheck(*surface != NULL, "Check SDL_CreateSurface result: %s", *surface != NULL ? "success" : SDL_GetError());
+    if (*surface) {
+        software = SDL_CreateSoftwareRenderer(*surface);
+        SDLTest_AssertCheck(software != NULL, "Check SDL_CreateSoftwareRenderer result: %s", software != NULL ? "success" : SDL_GetError());
+        if (!software) {
+            SDL_DestroySurface(*surface);
+            *surface = NULL;
+        }
+    }
+    return software;
+}
+
+/**
+ * Count the pixels of a color, given as 0xRRGGBB, in a part of a surface
+ */
+static int countPixels(SDL_Surface *surface, int x, int y, int w, int h, Uint32 color)
+{
+    int count = 0;
+    int i, j;
+
+    for (j = y; j < y + h; ++j) {
+        for (i = x; i < x + w; ++i) {
+            Uint8 r = 0, g = 0, b = 0, a = 0;
+            CHECK_FUNC(SDL_ReadSurfacePixel, (surface, i, j, &r, &g, &b, &a))
+            if ((((Uint32)r << 16) | ((Uint32)g << 8) | b) == color) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+/**
+ * Create a black 16x16 texture with a red last column or a red last row
+ */
+static SDL_Texture *createEdgeTexture(SDL_Renderer *target, bool red_row)
+{
+    const SDL_Rect column = { 15, 0, 1, 16 };
+    const SDL_Rect row = { 0, 15, 16, 1 };
+    SDL_Texture *texture = NULL;
+    SDL_Surface *surface = SDL_CreateSurface(16, 16, RENDER_COMPARE_FORMAT);
+
+    if (surface) {
+        SDL_FillSurfaceRect(surface, NULL, 0xFF000000);
+        SDL_FillSurfaceRect(surface, red_row ? &row : &column, 0xFFFF0000);
+        texture = SDL_CreateTextureFromSurface(target, surface);
+        SDL_DestroySurface(surface);
+    }
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureFromSurface() result");
+    return texture;
+}
+
+/**
+ * Tests SDL_RenderGeometryRaw() with separate arrays that have different strides
+ */
+static int SDLCALL render_testGeometryRawStrides(void *arg)
+{
+    /* The corners are top left, top right, bottom left and bottom right */
+    const SDL_FPoint xy[4] = { { 0.0f, 0.0f }, { 64.0f, 0.0f }, { 0.0f, 4.0f }, { 64.0f, 4.0f } };
+    const SDL_FColor color[4] = { { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } };
+    /* There are 4 extra elements at the end, which are not used by any vertex */
+    const SDL_FPoint uv[8] = { { 0.0f, 0.0f }, { 2.0f, 0.0f }, { 0.0f, 1.0f }, { 2.0f, 1.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+    const int indices[6] = { 0, 1, 3, 0, 3, 2 };
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+    int i, count;
+
+    software = createSurfaceRenderer(64, 4, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = createEdgeTexture(software, false);
+    CHECK_FUNC(SDL_SetRenderTextureAddressMode, (software, SDL_TEXTURE_ADDRESS_CLAMP, SDL_TEXTURE_ADDRESS_CLAMP))
+
+    /* Each texel is 2 pixels wide, and from texel 15 on everything is clamped to the red column: 64 - 15 * 2 = 34 */
+    CHECK_FUNC(SDL_RenderGeometryRaw, (software, texture, &xy[0].x, sizeof(xy[0]), color, sizeof(color[0]), &uv[0].x, sizeof(uv[0]), 4, indices, 6, sizeof(indices[0])))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    count = countPixels(surface, 0, 0, 64, 4, 0xFF0000);
+    SDLTest_AssertCheck(count == 34 * 4, "Validate red pixels with separate arrays, expected: %d, got: %d", 34 * 4, count);
+
+    /* The same with interleaved data */
+    for (i = 0; i < 4; ++i) {
+        vertices[i].position = xy[i];
+        vertices[i].color = color[i];
+        vertices[i].tex_coord = uv[i];
+    }
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, indices, 6))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    count = countPixels(surface, 0, 0, 64, 4, 0xFF0000);
+    SDLTest_AssertCheck(count == 34 * 4, "Validate red pixels with interleaved data, expected: %d, got: %d", 34 * 4, count);
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -2446,6 +2554,10 @@ static const SDLTest_TestCaseReference renderTestUVWrapping = {
     render_testUVWrapping, "render_testUVWrapping", "Tests geometry UV wrapping", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryRawStrides = {
+    render_testGeometryRawStrides, "render_testGeometryRawStrides", "Tests geometry with separate arrays", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -2486,6 +2598,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestLogicalSize,
     &renderTestUVClamping,
     &renderTestUVWrapping,
+    &renderTestGeometryRawStrides,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,
