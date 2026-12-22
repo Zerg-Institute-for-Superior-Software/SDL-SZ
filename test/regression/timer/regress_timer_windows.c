@@ -54,6 +54,7 @@ static Uint64 waited;
 static Uint64 timer_remaining;
 static int timer_object;
 static int event_object;
+static bool fail_set_timer;
 
 static BOOL QueryPerformanceCounter(LARGE_INTEGER *counter)
 {
@@ -111,6 +112,10 @@ static HANDLE CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES attributes, LPCWSTR n
 /* The due time is relative if it's negative, otherwise it's a point in time */
 static BOOL SetWaitableTimerEx(HANDLE timer, const LARGE_INTEGER *due_time, LONG period, PTIMERAPCROUTINE routine, LPVOID arg, void *context, ULONG tolerable_delay)
 {
+    if (fail_set_timer) {
+        return FALSE;
+    }
+
     if (due_time->QuadPart < 0) {
         timer_remaining = (Uint64)-due_time->QuadPart;
     } else if (due_time->QuadPart > system_time) {
@@ -155,8 +160,21 @@ static void delays(void)
     SDL_Quit();
 }
 
+static void timer_cannot_be_set(void)
+{
+    SDL_DelayNS(5 * SDL_NS_PER_MS);
+    CHECK_INT(waited, 5 * UNITS_PER_MS);
+
+    waited = 0;
+    fail_set_timer = true;
+    SDL_DelayNS(5 * SDL_NS_PER_MS);
+    CHECK_INT(waited, 5 * UNITS_PER_MS);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "delays", delays },
+    { "timer_cannot_be_set", timer_cannot_be_set },
     { NULL, NULL }
 };
 

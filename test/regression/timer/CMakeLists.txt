@@ -14,5 +14,6 @@ if(NOT WIN32)
         SOURCES regress_timer_windows.c
         CASES
             delays
+            timer_cannot_be_set
     )
 endif()

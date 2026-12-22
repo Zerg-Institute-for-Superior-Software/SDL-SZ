@@ -127,10 +127,11 @@ void SDL_SYS_DelayNS(Uint64 ns)
     if (timer) {
         LARGE_INTEGER due_time;
         due_time.QuadPart = -(LONGLONG)(ns / 100);
-        if ((pSetWaitableTimerEx && pSetWaitableTimerEx(timer, &due_time, 0, NULL, NULL, NULL, 0)) || pSetWaitableTimer(timer, &due_time, 0, NULL, NULL, 0)) {
+        if ((pSetWaitableTimerEx && pSetWaitableTimerEx(timer, &due_time, 0, NULL, NULL, NULL, 0)) ||
+            (pSetWaitableTimer && pSetWaitableTimer(timer, &due_time, 0, NULL, NULL, 0))) {
             WaitForSingleObject(timer, INFINITE);
+            return;
         }
-        return;
     }
 
     const Uint64 max_delay = 0xffffffffLL * SDL_NS_PER_MS;
