@@ -693,6 +693,7 @@ SDL_Surface *SDL_LoadBMP(const char *file)
 static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool closeio)
 {
     bool was_error = true;
+    bool locked = false;
     Sint64 fp_offset, new_offset;
     int i, pad;
     Uint8 *bits;
@@ -736,6 +737,8 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
 
     if (SDL_LockSurface(state->intermediate_surface)) {
         const size_t bw = (state->intermediate_surface->w * SDL_BITSPERPIXEL(state->intermediate_surface->format) + 7) / 8;
+
+        locked = true;
 
         // Set the BMP file header values
         bfSize = 0; // We'll write this when we're done
@@ -901,13 +904,14 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
             goto done;
         }
 
-        // Close it up..
-        SDL_UnlockSurface(state->intermediate_surface);
-
         was_error = false;
     }
 
 done:
+    // Close it up..
+    if (locked) {
+        SDL_UnlockSurface(state->intermediate_surface);
+    }
     if (closeio && dst) {
         if (!SDL_CloseIO(dst)) {
             was_error = true;

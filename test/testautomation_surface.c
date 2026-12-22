@@ -2253,6 +2253,71 @@ static int SDLCALL surface_testLoadBMPRLE(void *arg)
 }
 
 /**
+ * Tests that a surface can still be used after saving it has failed
+ */
+static int SDLCALL surface_testSaveBMPWriteError(void *arg)
+{
+    /* These formats are saved directly, without a converted copy of the surface */
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_INDEX8
+    };
+    static Uint8 buffer[14 + 124 + 256 * 4 + 4 * 4 * 4];
+    SDL_Surface *dst;
+    int i;
+
+    dst = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "Verify dst surface is not NULL");
+    if (dst == NULL) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        int size, needed;
+        int saved = 0;
+        int locked = 0;
+        SDL_IOStream *stream;
+        bool result;
+        SDL_Surface *src = SDL_CreateSurface(4, 4, formats[i]);
+        SDLTest_AssertCheck(src != NULL, "Verify %s surface is not NULL", name);
+        if (src == NULL) {
+            break;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            SDL_CreateSurfacePalette(src);
+        }
+
+        stream = SDL_IOFromMem(buffer, sizeof(buffer));
+        result = SDL_SaveBMP_IO(src, stream, false);
+        SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveBMP_IO with a %s surface, expected: true, got: %i", name, result);
+        needed = (int)SDL_SeekIO(stream, 0, SDL_IO_SEEK_CUR);
+        SDL_CloseIO(stream);
+        SDLTest_AssertCheck(!SDL_MUSTLOCK(src), "Verify that the %s surface is unlocked after saving it", name);
+
+        /* Let the stream run full at each possible position */
+        for (size = 1; size < needed; ++size) {
+            result = SDL_SaveBMP_IO(src, SDL_IOFromMem(buffer, size), true);
+            if (result) {
+                ++saved;
+            }
+            if (SDL_MUSTLOCK(src)) {
+                ++locked;
+            }
+        }
+        SDLTest_AssertCheck(saved == 0, "Verify that saving to a stream with less than %d bytes fails, got: %d successful calls", needed, saved);
+        SDLTest_AssertCheck(locked == 0, "Verify that the %s surface is unlocked after a failed save, got: locked after %d calls", name, locked);
+        result = SDL_BlitSurface(src, NULL, dst, NULL);
+        SDLTest_AssertCheck(result == true, "Verify result from SDL_BlitSurface after a failed save, expected: true, got: %i, %s", result, SDL_GetError());
+
+        SDL_DestroySurface(src);
+    }
+
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -3313,6 +3378,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadBMPRLE = {
     surface_testLoadBMPRLE, "surface_testLoadBMPRLE", "Tests loading RLE compressed BMP files.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSaveBMPWriteError = {
+    surface_testSaveBMPWriteError, "surface_testSaveBMPWriteError", "Tests that a surface can still be used after saving it has failed.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3443,6 +3512,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadBMPRLEUnsetPixels,
     &surfaceTestLoadBMPHuge,
     &surfaceTestLoadBMPRLE,
+    &surfaceTestSaveBMPWriteError,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
