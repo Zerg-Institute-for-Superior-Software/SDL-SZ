@@ -8,4 +8,6 @@ add_sdl_regression_test(hid_drivers
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../hid_xbox"
     CASES
         ps5_short_bluetooth_report
+        ps4_rumble_and_led_usb
+        ps4_rumble_and_led_bluetooth
 )
