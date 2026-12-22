@@ -1828,7 +1828,7 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
         }
     } else if (RIFFchunk.fourcc == WAVE) {
         // RIFF chunk missing or skipped. Length unknown.
-        RIFFchunk.position = 0;
+        RIFFchunk.position = RIFFstart;
         RIFFchunk.length = 0;
     } else {
         return SDL_SetError("Could not find RIFF or WAVE identifiers (not a Waveform file)");

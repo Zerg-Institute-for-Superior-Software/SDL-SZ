@@ -3492,6 +3492,68 @@ static int SDLCALL audio_loadMSADPCMLargePrediction(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that WAVE data without a RIFF header can be anywhere in a stream
+ *
+ * \sa SDL_LoadWAV_IO
+ */
+static int SDLCALL audio_loadWaveWithoutRIFF(void *arg)
+{
+    const int riff_header_size = 8;
+    const char junk[] = "This is something else.";
+    Uint8 data[2][400];
+    audio_Wave waves[2];
+    SDL_IOStream *io;
+    int with_junk, i;
+
+    audio_fillNoise(data[0], sizeof(data));
+    SDL_zeroa(waves);
+    for (i = 0; i < SDL_arraysize(waves); ++i) {
+        waves[i].format = WAVE_FORMAT_PCM;
+        waves[i].channels = (Uint16)(1 + i);
+        waves[i].block_align = (Uint16)(2 * (1 + i));
+        waves[i].bits = 16;
+        waves[i].data = data[i];
+        waves[i].data_len = 200 * (1 + i);
+    }
+
+    for (with_junk = 0; with_junk <= 1; ++with_junk) {
+        io = SDL_IOFromDynamicMem();
+        SDLTest_AssertCheck(io != NULL, "SDL_IOFromDynamicMem() should succeed");
+        if (!io) {
+            return TEST_ABORTED;
+        }
+        if (with_junk) {
+            SDL_WriteIO(io, junk, sizeof(junk));
+        }
+        for (i = 0; i < SDL_arraysize(waves); ++i) {
+            size_t size = 0;
+            Uint8 *file = (Uint8 *)SDL_LoadFile_IO(audio_openWave(&waves[i]), &size, true);
+            if (file) {
+                SDL_WriteIO(io, file + riff_header_size, size - riff_header_size);
+                SDL_free(file);
+            }
+        }
+
+        SDL_SeekIO(io, with_junk ? sizeof(junk) : 0, SDL_IO_SEEK_SET);
+        for (i = 0; i < SDL_arraysize(waves); ++i) {
+            const int position = (int)SDL_TellIO(io);
+            SDL_AudioSpec spec;
+            Uint8 *output = NULL;
+            Uint32 output_len = 0;
+            const bool result = SDL_LoadWAV_IO(io, false, &spec, &output, &output_len);
+
+            SDLTest_AssertCheck(result == true, "Loading sound %d at position %d should succeed: %s", i, position, result ? "ok" : SDL_GetError());
+            SDLTest_AssertCheck(spec.channels == waves[i].channels, "It should have %d channels, got %d", waves[i].channels, spec.channels);
+            SDLTest_AssertCheck(output_len == (Uint32)waves[i].data_len && SDL_memcmp(output, data[i], output_len) == 0, "It should have the %d bytes of this sound, got %d", waves[i].data_len, (int)output_len);
+            SDL_free(output);
+        }
+        SDL_CloseIO(io);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3669,6 +3731,10 @@ static const SDLTest_TestCaseReference audioTestLoadMSADPCMLargePrediction = {
     audio_loadMSADPCMLargePrediction, "audio_loadMSADPCMLargePrediction", "Load MS ADPCM files with extreme coefficients.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadWaveWithoutRIFF = {
+    audio_loadWaveWithoutRIFF, "audio_loadWaveWithoutRIFF", "Load WAVE data without a RIFF header from the middle of a stream.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3695,6 +3761,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadIMAADPCMDropFrameInHeader,
     &audioTestLoadMSADPCMCoefficientIndex,
     &audioTestLoadMSADPCMLargePrediction,
+    &audioTestLoadWaveWithoutRIFF,
     NULL
 };
 
