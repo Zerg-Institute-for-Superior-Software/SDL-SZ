@@ -3896,10 +3896,20 @@ bool SDL_RenderLine(SDL_Renderer *renderer, float x1, float y1, float x2, float 
     return SDL_RenderLines(renderer, points, 2);
 }
 
+// Get how many points of a line fit in a number of output pixels. A scale below 1 puts several points in a pixel.
+static int GetMaxVisiblePoints(int pixels, float scale)
+{
+    // The upper limit keeps integer math with the result from overflowing
+    const float points = SDL_ceilf((float)pixels / SDL_min(scale, 1.0f));
+    return (int)SDL_max(SDL_min(points, (float)(1 << 27)), 0.0f);
+}
+
 static bool RenderLineBresenham(SDL_Renderer *renderer, int x1, int y1, int x2, int y2, bool draw_last)
 {
     const SDL_RenderViewState *view = renderer->view;
-    const int MAX_PIXELS = SDL_max(view->pixel_w, view->pixel_h) * 4;
+    const float scale_x = view->current_scale.x;
+    const float scale_y = view->current_scale.y;
+    const int MAX_PIXELS = SDL_max(GetMaxVisiblePoints(view->pixel_w, scale_x), GetMaxVisiblePoints(view->pixel_h, scale_y)) * 4;
     int i, deltax, deltay, numpixels;
     int d, dinc1, dinc2;
     int x, xinc1, xinc2;
@@ -3912,9 +3922,10 @@ static bool RenderLineBresenham(SDL_Renderer *renderer, int x1, int y1, int x2, 
     /* the backend might clip this further to the clipping rect, but we
        just want a basic safety against generating millions of points for
        massive lines. */
-    viewport = view->pixel_viewport;
     viewport.x = 0;
     viewport.y = 0;
+    viewport.w = GetMaxVisiblePoints(view->pixel_viewport.w, scale_x);
+    viewport.h = GetMaxVisiblePoints(view->pixel_viewport.h, scale_y);
     if (!SDL_GetRectAndLineIntersection(&viewport, &x1, &y1, &x2, &y2)) {
         return true;
     }
