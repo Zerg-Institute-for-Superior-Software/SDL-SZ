@@ -237,11 +237,32 @@ static void condition_timeout(void)
     SDL_DestroyMutex(mutex);
 }
 
+/* This process has no semaphore yet, so nothing has selected one of the implementations */
+static void null_before_first_semaphore(void)
+{
+    REQUIRE(SDL_sem_impl_active.Create == NULL);
+
+    SDL_DestroySemaphore(NULL);
+    SDL_SignalSemaphore(NULL);
+    SDL_WaitSemaphore(NULL);
+    CHECK(SDL_TryWaitSemaphore(NULL));
+    CHECK(SDL_WaitSemaphoreTimeout(NULL, 10));
+    CHECK_INT(SDL_GetSemaphoreValue(NULL), 0);
+
+    /* It's the same afterwards */
+    SDL_DestroySemaphore(SDL_CreateSemaphore(0));
+    SDL_DestroySemaphore(NULL);
+    SDL_SignalSemaphore(NULL);
+    CHECK(SDL_TryWaitSemaphore(NULL));
+    CHECK_INT(SDL_GetSemaphoreValue(NULL), 0);
+}
+
 static const RegressionCase cases[] = {
     { "try_wait_during_change", try_wait_during_change },
     { "semaphore_timeout", semaphore_timeout },
     { "kernel_semaphore_timeout", kernel_semaphore_timeout },
     { "condition_timeout", condition_timeout },
+    { "null_before_first_semaphore", null_before_first_semaphore },
     { NULL, NULL }
 };
 

@@ -28,5 +28,6 @@ if(WIN32)
             semaphore_timeout
             kernel_semaphore_timeout
             condition_timeout
+            null_before_first_semaphore
     )
 endif()
