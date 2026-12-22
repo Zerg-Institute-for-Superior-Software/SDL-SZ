@@ -447,7 +447,7 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         }
         rect = &clipped;
 
-        pixels = (Uint8 *)dst->pixels + rect->y * dst->pitch +
+        pixels = (Uint8 *)dst->pixels + (size_t)rect->y * dst->pitch +
                  rect->x * SDL_BYTESPERPIXEL(dst->format);
 
         fill_function(pixels, dst->pitch, color, rect->w, rect->h);

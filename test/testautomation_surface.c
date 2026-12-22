@@ -8315,6 +8315,54 @@ static int SDLCALL surface_testFlipLargePitch(void *arg)
 }
 
 /**
+ * Tests filling pixels that are more than 2 GB after the start of the surface
+ */
+static int SDLCALL surface_testFillLargePitch(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_RGB332, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_ARGB8888
+    };
+    Uint8 *pixels = AllocateLargePitchPixels();
+    int i, row, last_only;
+
+    if (!pixels) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int bytes = SDL_max(SDL_BYTESPERPIXEL(formats[i]), 1);
+        SDL_Surface *surface = SDL_CreateSurfaceFrom((bytes == 1 && SDL_BITSPERPIXEL(formats[i]) == 4) ? 2 : 1, LARGE_PITCH_ROWS, formats[i], pixels, LARGE_PITCH);
+
+        SDLTest_AssertCheck(surface != NULL, "Create a surface with format %s", SDL_GetPixelFormatName(formats[i]));
+        if (!surface) {
+            break;
+        }
+        for (last_only = 0; last_only < 2; ++last_only) {
+            const SDL_Rect last_row = { 0, LARGE_PITCH_ROWS - 1, 1, 1 };
+
+            if (last_only && SDL_BITSPERPIXEL(formats[i]) < 8) {
+                continue; /* Only the whole surface can be filled */
+            }
+            for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+                SDL_memset(GetLargePitchRow(pixels, row), 0x11, 16);
+            }
+            CHECK_FUNC(SDL_FillSurfaceRect, (surface, last_only ? &last_row : NULL, 0x55555555));
+            for (row = 0; row < LARGE_PITCH_ROWS; ++row) {
+                const Uint8 *data = GetLargePitchRow(pixels, row);
+                const Uint8 expected = (last_only && row != last_row.y) ? 0x11 : 0x55;
+                SDLTest_AssertCheck(data[0] == expected && data[bytes - 1] == expected && data[bytes] == 0x11,
+                                    "%s, %s, row %d, expected: 0x%02x,0x%02x,0x11, got: 0x%02x,0x%02x,0x%02x", SDL_GetPixelFormatName(formats[i]),
+                                    last_only ? "fill the last row" : "fill all rows", row, expected, expected, data[0], data[bytes - 1], data[bytes]);
+            }
+        }
+        SDL_DestroySurface(surface);
+    }
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests accessing pixels that are more than 2 GB after the start of the surface
  */
 static int SDLCALL surface_testPixelAccessLargePitch(void *arg)
@@ -10649,6 +10697,10 @@ static const SDLTest_TestCaseReference surfaceTestSavePNGLargePitch = {
     surface_testSavePNGLargePitch, "surface_testSavePNGLargePitch", "Test saving a surface with more than 2 GB between the rows as PNG.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFillLargePitch = {
+    surface_testFillLargePitch, "surface_testFillLargePitch", "Test filling pixels more than 2 GB after the start of a surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPixelAccessLargePitch = {
     surface_testPixelAccessLargePitch, "surface_testPixelAccessLargePitch", "Test accessing pixels more than 2 GB after the start of a surface.", TEST_ENABLED
 };
@@ -10851,6 +10903,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFillIndex4ClipRect,
     &surfaceTestFillIndex4View,
     &surfaceTestFlipLargePitch,
+    &surfaceTestFillLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestBlitLargePitch,
     &surfaceTestSavePNGLargePitch,
