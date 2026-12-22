@@ -314,6 +314,27 @@ static void click_item(dbus_int32_t id)
     dbus_message_unref(reply);
 }
 
+/* Some panels put events together, for example the clicks on several items */
+static void click_items(const dbus_int32_t *ids, int count)
+{
+    DBusMessage *call = new_call(MENU_PATH, MENU_INTERFACE, "EventGroup");
+    DBusMessage *reply;
+    DBusMessageIter iter, events, event;
+    int i;
+
+    dbus_message_iter_init_append(call, &iter);
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "(isvu)", &events);
+    for (i = 0; i < count; ++i) {
+        dbus_message_iter_open_container(&events, DBUS_TYPE_STRUCT, NULL, &event);
+        append_click(&event, ids[i]);
+        dbus_message_iter_close_container(&events, &event);
+    }
+    dbus_message_iter_close_container(&iter, &events);
+    reply = send_call(call);
+    CHECK(dbus_message_has_signature(reply, "ai"));
+    dbus_message_unref(reply);
+}
+
 /* The application */
 
 static SDL_Tray *create_tray(void)
@@ -564,6 +585,135 @@ static void item_get_all_with_wrong_types(void)
     destroy_tray(tray);
 }
 
+static void event_group(void)
+{
+    static const dbus_int32_t ids[] = { 3, 100, 1, 2, 1 };
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *entries[3];
+    int clicks[3] = { 0, 0, 0 };
+
+    entries[0] = add_entry(menu, "Button", SDL_TRAYENTRY_BUTTON);
+    entries[1] = add_entry(menu, "Without callback", SDL_TRAYENTRY_BUTTON);
+    entries[2] = add_entry(menu, "Checkbox", SDL_TRAYENTRY_CHECKBOX);
+    SDL_SetTrayEntryCallback(entries[0], count_click, &clicks[0]);
+    SDL_SetTrayEntryCallback(entries[2], count_click, &clicks[2]);
+
+    click_items(ids, SDL_arraysize(ids));
+    CHECK_INT(clicks[0], 2);
+    CHECK_INT(clicks[2], 1);
+    CHECK_INT(SDL_GetTrayEntryChecked(entries[2]), true);
+
+    destroy_tray(tray);
+}
+
+typedef struct RemoveData
+{
+    SDL_TrayEntry *entries[4];
+    int count;
+    int clicks;
+} RemoveData;
+
+static void SDLCALL remove_entries(void *userdata, SDL_TrayEntry *entry)
+{
+    RemoveData *data = (RemoveData *)userdata;
+    int i;
+
+    CHECK(entry == data->entries[0]);
+    ++data->clicks;
+    for (i = 0; i < data->count; ++i) {
+        SDL_RemoveTrayEntry(data->entries[i]);
+    }
+}
+
+static void event_group_removes_entries(void)
+{
+    static const dbus_int32_t ids[] = { 1, 2, 3, 4, 1 };
+    int removed;
+
+    /* The callback of the first entry removes that one and up to all of the others */
+    for (removed = 1; removed <= 4; ++removed) {
+        SDL_Tray *tray = create_tray();
+        RemoveData data;
+        int clicks[4] = { 0, 0, 0, 0 };
+        int i;
+
+        SDL_zero(data);
+        data.count = removed;
+        for (i = 0; i < (int)SDL_arraysize(data.entries); ++i) {
+            data.entries[i] = add_entry(SDL_GetTrayMenu(tray), "Entry", SDL_TRAYENTRY_BUTTON);
+            SDL_SetTrayEntryCallback(data.entries[i], count_click, &clicks[i]);
+        }
+        SDL_SetTrayEntryCallback(data.entries[0], remove_entries, &data);
+
+        click_items(ids, SDL_arraysize(ids));
+        CHECK_INT(data.clicks, 1);
+        for (i = 1; i < (int)SDL_arraysize(clicks); ++i) {
+            CHECK_INT(clicks[i], (i < removed) ? 0 : 1);
+        }
+        SDL_DestroyTray(tray);
+    }
+    SDL_Quit();
+}
+
+static void SDLCALL destroy_tray_on_click(void *userdata, SDL_TrayEntry *entry)
+{
+    SDL_Tray **tray = (SDL_Tray **)userdata;
+
+    (void)entry;
+    CHECK(*tray != NULL);
+    SDL_DestroyTray(*tray);
+    *tray = NULL;
+}
+
+static void event_group_destroys_tray(void)
+{
+    static const dbus_int32_t ids[] = { 1, 2, 1 };
+    SDL_Tray *other_tray = create_tray();
+    SDL_Tray *tray;
+    int i;
+
+    /* With another tray, and with the only one */
+    for (i = 0; i < 2; ++i) {
+        SDL_TrayEntry *quit, *other;
+        int clicks = 0;
+
+        tray = create_tray();
+        quit = add_entry(SDL_GetTrayMenu(tray), "Quit", SDL_TRAYENTRY_BUTTON);
+        other = add_entry(SDL_GetTrayMenu(tray), "Other", SDL_TRAYENTRY_BUTTON);
+        SDL_SetTrayEntryCallback(quit, destroy_tray_on_click, &tray);
+        SDL_SetTrayEntryCallback(other, count_click, &clicks);
+
+        click_items(ids, SDL_arraysize(ids));
+        CHECK(tray == NULL);
+        CHECK_INT(clicks, 0);
+
+        SDL_DestroyTray(other_tray);
+        other_tray = NULL;
+    }
+    SDL_Quit();
+}
+
+static void SDLCALL quit_on_click(void *userdata, SDL_TrayEntry *entry)
+{
+    count_click(userdata, entry);
+    SDL_Quit();
+}
+
+static void event_group_quits(void)
+{
+    static const dbus_int32_t ids[] = { 1, 2, 1 };
+    SDL_Tray *tray = create_tray();
+    int quit_clicks = 0, clicks = 0;
+
+    SDL_SetTrayEntryCallback(add_entry(SDL_GetTrayMenu(tray), "Quit", SDL_TRAYENTRY_BUTTON), quit_on_click, &quit_clicks);
+    SDL_SetTrayEntryCallback(add_entry(SDL_GetTrayMenu(tray), "Other", SDL_TRAYENTRY_BUTTON), count_click, &clicks);
+
+    click_items(ids, SDL_arraysize(ids));
+    CHECK_INT(quit_clicks, 1);
+    CHECK_INT(clicks, 0);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -571,6 +721,10 @@ static const RegressionCase cases[] = {
     { "event_with_wrong_types", event_with_wrong_types },
     { "item_get_with_wrong_types", item_get_with_wrong_types },
     { "item_get_all_with_wrong_types", item_get_all_with_wrong_types },
+    { "event_group", event_group },
+    { "event_group_removes_entries", event_group_removes_entries },
+    { "event_group_destroys_tray", event_group_destroys_tray },
+    { "event_group_quits", event_group_quits },
     { NULL, NULL }
 };
 

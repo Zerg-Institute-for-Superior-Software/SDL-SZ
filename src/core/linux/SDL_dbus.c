@@ -1408,6 +1408,13 @@ static DBusHandlerResult MenuHandleEventGroup(SDL_DBusContext *ctx, SDL_ListNode
     DBusMessageIter reply_iter, id_errors_iter;
     DBusMessageIter args, array_iter;
 
+    reply = ctx->message_new_method_return(msg);
+    ctx->message_iter_init_append(reply, &reply_iter);
+    ctx->message_iter_open_container(&reply_iter, DBUS_TYPE_ARRAY, "i", &id_errors_iter);
+    ctx->message_iter_close_container(&reply_iter, &id_errors_iter);
+    ctx->connection_send(conn, reply, NULL);
+    ctx->message_unref(reply);
+
     ctx->message_iter_init(msg, &args);
     if (ctx->message_iter_get_arg_type(&args) == DBUS_TYPE_ARRAY) {
         ctx->message_iter_recurse(&args, &array_iter);
@@ -1426,18 +1433,27 @@ static DBusHandlerResult MenuHandleEventGroup(SDL_DBusContext *ctx, SDL_ListNode
                     if (!SDL_strcmp(event_id, "clicked")) {
                         SDL_DBusMenuItem *dbus_item;
                         SDL_MenuItem *item;
+                        void *current_menu;
 
-                        dbus_item = MenuGetItemById(menu, id);
+                        // The callback of an earlier event may have changed the menu, so don't use the old list
+                        current_menu = NULL;
+                        ctx->connection_get_object_path_data(conn, DBUS_MENU_OBJECT_PATH, &current_menu);
+                        dbus_item = MenuGetItemById(current_menu, id);
                         item = (SDL_MenuItem *)dbus_item;
 
                         if (item) {
                             if (item->type == SDL_MENU_ITEM_TYPE_CHECKBOX) {
                                 item->flags ^= SDL_MENU_ITEM_FLAGS_CHECKED;
-                                SDL_DBus_UpdateMenu(ctx, conn, menu, NULL, NULL, NULL, SDL_DBUS_UPDATE_MENU_FLAG_DO_NOT_REPLACE);
+                                SDL_DBus_UpdateMenu(ctx, conn, current_menu, NULL, NULL, NULL, SDL_DBUS_UPDATE_MENU_FLAG_DO_NOT_REPLACE);
                             }
 
                             if (item->cb) {
                                 item->cb(item, item->cb_data);
+
+                                // The callback may have destroyed the tray, which closes its connection, or shut down D-Bus
+                                if (!ctx->session_conn || !ctx->connection_get_is_connected(conn)) {
+                                    return DBUS_HANDLER_RESULT_HANDLED;
+                                }
                             }
                         }
                     }
@@ -1447,12 +1463,6 @@ static DBusHandlerResult MenuHandleEventGroup(SDL_DBusContext *ctx, SDL_ListNode
         }
     }
 
-    reply = ctx->message_new_method_return(msg);
-    ctx->message_iter_init_append(reply, &reply_iter);
-    ctx->message_iter_open_container(&reply_iter, DBUS_TYPE_ARRAY, "i", &id_errors_iter);
-    ctx->message_iter_close_container(&reply_iter, &id_errors_iter);
-    ctx->connection_send(conn, reply, NULL);
-    ctx->message_unref(reply);
     return DBUS_HANDLER_RESULT_HANDLED;
 }
 

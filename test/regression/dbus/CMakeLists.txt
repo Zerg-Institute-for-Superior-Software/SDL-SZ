@@ -20,4 +20,8 @@ add_sdl_regression_test(dbus/tray
         event_with_wrong_types
         item_get_with_wrong_types
         item_get_all_with_wrong_types
+        event_group
+        event_group_removes_entries
+        event_group_destroys_tray
+        event_group_quits
 )
