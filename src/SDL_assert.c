@@ -52,6 +52,8 @@ static SDL_AssertData *triggered_assertions = NULL;
 static SDL_Mutex *assertion_mutex = NULL;
 #endif
 
+// This guards the handler and its userdata. It isn't assertion_mutex, because that is held while a handler is running.
+static SDL_SpinLock assertion_handler_lock = 0;
 static SDL_AssertionHandler assertion_handler = SDL_PromptAssertion;
 static void *assertion_userdata = NULL;
 
@@ -356,7 +358,9 @@ SDL_AssertState SDL_ReportAssertion(SDL_AssertData *data, const char *func, cons
     }
 
     if (!data->always_ignore) {
-        state = assertion_handler(data, assertion_userdata);
+        void *userdata;
+        SDL_AssertionHandler handler = SDL_GetAssertionHandler(&userdata);
+        state = handler(data, userdata);
     }
 
     switch (state) {
@@ -399,6 +403,7 @@ void SDL_AssertionsQuit(void)
 
 void SDL_SetAssertionHandler(SDL_AssertionHandler handler, void *userdata)
 {
+    SDL_LockSpinlock(&assertion_handler_lock);
     if (handler != NULL) {
         assertion_handler = handler;
         assertion_userdata = userdata;
@@ -406,6 +411,7 @@ void SDL_SetAssertionHandler(SDL_AssertionHandler handler, void *userdata)
         assertion_handler = SDL_PromptAssertion;
         assertion_userdata = NULL;
     }
+    SDL_UnlockSpinlock(&assertion_handler_lock);
 }
 
 const SDL_AssertData *SDL_GetAssertionReport(void)
@@ -434,8 +440,14 @@ SDL_AssertionHandler SDL_GetDefaultAssertionHandler(void)
 
 SDL_AssertionHandler SDL_GetAssertionHandler(void **userdata)
 {
+    SDL_AssertionHandler handler;
+
+    SDL_LockSpinlock(&assertion_handler_lock);
     if (userdata) {
         *userdata = assertion_userdata;
     }
-    return assertion_handler;
+    handler = assertion_handler;
+    SDL_UnlockSpinlock(&assertion_handler_lock);
+
+    return handler;
 }
