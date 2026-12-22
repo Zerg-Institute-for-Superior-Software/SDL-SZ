@@ -115,6 +115,8 @@ int sceHidMouseRead(SceUInt32 handle, SceHidMouseReport *reports[], int num_repo
 
 /* The library to enter text. SDL starts with a text that has one character, and resets the text after every change. */
 
+#define MAX_TEXT_LENGTH (SCE_IME_MAX_TEXT_LENGTH - 1)
+
 static SceImeParam ime;
 
 void sceImeParamInit(SceImeParam *param)
@@ -187,6 +189,8 @@ bool VITA_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
 #else
 
 /* The dialog to enter text */
+
+#define MAX_TEXT_LENGTH SCE_IME_DIALOG_MAX_TEXT_LENGTH
 
 static SceImeDialogParam dialog;
 static SceCommonDialogStatus dialog_status = SCE_COMMON_DIALOG_STATUS_NONE;
@@ -347,6 +351,35 @@ static void surrogate_pairs(void)
     SDL_Quit();
 }
 
+static void long_text(void)
+{
+    static const int lengths[] = { 1, 682, MAX_TEXT_LENGTH, MAX_TEXT_LENGTH - 1, 683, 1500 };
+    static SceWChar16 text[MAX_TEXT_LENGTH];
+    static char expected[MAX_TEXT_LENGTH * 3 + 1];
+    SDL_Window *window;
+    int i, j;
+
+    init_video();
+    window = create_window();
+
+    for (i = 0; i < (int)SDL_arraysize(lengths); ++i) {
+        char *end = expected;
+
+        for (j = 0; j < lengths[i]; ++j) {
+            const Uint32 codepoint = 0x3041 + j % 86; /* Hiragana, which have 3 bytes in UTF-8 */
+
+            text[j] = (SceWChar16)codepoint;
+            end = SDL_UCS4ToUTF8(codepoint, end);
+        }
+        *end = '\0';
+
+        printf("%d characters\n", lengths[i]);
+        CHECK(enter_text(window, text, lengths[i], expected));
+    }
+
+    SDL_Quit();
+}
+
 /* There can only be one window. The attempt to create another one must not break it. */
 static void second_window(void)
 {
@@ -434,6 +467,7 @@ static void resolution_hint(void)
 
 static const RegressionCase cases[] = {
     { "held_keys", held_keys },
+    { "long_text", long_text },
     { "second_window", second_window },
     { "surrogate_pairs", surrogate_pairs },
 #ifdef SDL_VIDEO_VITA_PVR

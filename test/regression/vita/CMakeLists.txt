@@ -133,6 +133,7 @@ if(SDL_DUMMYVIDEO)
             VITA_bootstrap=DUMMY_bootstrap # Take the place of the dummy driver
         CASES
             held_keys
+            long_text
             second_window
             surrogate_pairs
     )
@@ -150,6 +151,7 @@ if(SDL_DUMMYVIDEO)
                 EGL_NO_PLATFORM_SPECIFIC_TYPES=1 # Not those of X11
             CASES
                 held_keys
+                long_text
                 second_window
                 surrogate_pairs
                 resolution_hint

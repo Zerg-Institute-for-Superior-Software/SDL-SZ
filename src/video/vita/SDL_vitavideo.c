@@ -341,6 +341,7 @@ bool VITA_HasScreenKeyboardSupport(SDL_VideoDevice *_this)
 #define SCE_IME_LANGUAGE_ENGLISH_US SCE_IME_LANGUAGE_ENGLISH
 #endif
 
+// This writes up to 3 bytes for every element of src, and the terminator
 static void utf16_to_utf8(const uint16_t *src, uint8_t *dst)
 {
     int i;
@@ -374,7 +375,7 @@ SceImeCaret caret_rev;
 void VITA_ImeEventHandler(void *arg, const SceImeEventData *e)
 {
     SDL_VideoData *videodata = (SDL_VideoData *)arg;
-    uint8_t utf8_buffer[SCE_IME_MAX_TEXT_LENGTH];
+    uint8_t utf8_buffer[(SCE_IME_MAX_PREEDIT_LENGTH + SCE_IME_MAX_TEXT_LENGTH) * 3 + 1];
     switch (e->id) {
     case SCE_IME_EVENT_UPDATE_TEXT:
         if (e->param.text.caretIndex == 0) {
@@ -550,7 +551,7 @@ void VITA_PumpEvents(SDL_VideoDevice *_this)
         // update IME status. Terminate, if finished
         SceCommonDialogStatus dialogStatus = sceImeDialogGetStatus();
         if (dialogStatus == SCE_COMMON_DIALOG_STATUS_FINISHED) {
-            uint8_t utf8_buffer[SCE_IME_DIALOG_MAX_TEXT_LENGTH];
+            uint8_t utf8_buffer[SCE_IME_DIALOG_MAX_TEXT_LENGTH * 3 + 1];
 
             SceImeDialogResult result;
             SDL_zero(result);
