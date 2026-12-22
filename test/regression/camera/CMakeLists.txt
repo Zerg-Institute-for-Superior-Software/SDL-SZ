@@ -23,4 +23,6 @@ add_sdl_regression_test(camera
         blank_frames_packed_yuv
         blank_frames_p010
         blank_frames_odd_size
+        blank_frames_mjpg
+        blank_frames_mjpg_converted
 )

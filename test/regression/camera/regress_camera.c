@@ -903,6 +903,104 @@ static void blank_frames(void)
     CheckBlankFrame(SDL_PIXELFORMAT_XRGB8888, 33, 17);
 }
 
+/* The picture of a camera that sends MJPG: a grayscale image that is all gray */
+static void TakeGrayJPEG(FakeCamera *camera)
+{
+    static const Uint8 header[] = {
+        0xFF, 0xD8,
+        0xFF, 0xC4, 0, 20, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* a DC value like the last one is "0" */
+        0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* the end of a block is "0" */
+        0xFF, 0xC0, 0, 11, 8, 0, 0, 0, 0, 1, 1, 0x11, 0,
+        0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0
+    };
+    static const Uint8 quantizers[] = { 0xFF, 0xDB, 0, 67, 0 };
+    static const Uint8 end[] = { 0xFF, 0xD9 };
+    const int w = camera->spec.width;
+    const int h = camera->spec.height;
+    const int num_bits = 2 * ((w + 7) / 8) * ((h + 7) / 8);
+    const int num_bytes = num_bits / 8 + 1;
+    Uint8 *pixels = (Uint8 *)SDL_calloc(1, sizeof(header) + sizeof(quantizers) + 64 + num_bytes + sizeof(end));
+    Uint8 *dst = pixels;
+
+    REQUIRE(pixels != NULL);
+    SDL_memcpy(dst, header, 2);
+    dst += 2;
+    SDL_memcpy(dst, quantizers, sizeof(quantizers));
+    dst += sizeof(quantizers);
+    SDL_memset(dst, 1, 64);
+    dst += 64;
+    SDL_memcpy(dst, header + 2, sizeof(header) - 2);
+    dst += sizeof(header) - 2;
+    dst[-18] = (Uint8)(h >> 8);
+    dst[-17] = (Uint8)h;
+    dst[-16] = (Uint8)(w >> 8);
+    dst[-15] = (Uint8)w;
+    dst += num_bytes;
+    dst[-1] = (Uint8)(0xFF >> (num_bits % 8));
+    if (dst[-1] == 0xFF) {
+        dst--;
+    }
+    SDL_memcpy(dst, end, sizeof(end));
+    dst += sizeof(end);
+
+    camera->pixels = pixels;
+    camera->pitch = (int)(dst - pixels);
+}
+
+static void CheckBlankFrameFromMJPG(int camera_w, int camera_h, SDL_PixelFormat format, int w, int h)
+{
+    FakeCamera camera = { "Camera", { SDL_PIXELFORMAT_MJPG, SDL_COLORSPACE_JPEG, 0, 0, 100, 1 } };
+    SDL_CameraSpec spec = { SDL_PIXELFORMAT_UNKNOWN, SDL_COLORSPACE_UNKNOWN, 0, 0, 100, 1 };
+    SDL_Camera *device;
+    SDL_Surface *frame;
+    SDL_Surface *converted;
+
+    camera.spec.width = camera_w;
+    camera.spec.height = camera_h;
+    TakeGrayJPEG(&camera);
+    spec.format = format;
+    spec.width = w;
+    spec.height = h;
+    frame = OpenAndUnplug(&camera, &spec, &device);
+    REQUIRE(frame != NULL);
+    CHECK_INT(frame->format, format);
+    CHECK_INT(frame->w, w);
+    CHECK_INT(frame->h, h);
+
+    if (format == SDL_PIXELFORMAT_MJPG) {
+        const Uint8 *jpeg = (const Uint8 *)frame->pixels;
+
+        /* the pitch of these is the size of the file */
+        REQUIRE(frame->pitch > 4);
+        CHECK(jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+        CHECK(jpeg[frame->pitch - 2] == 0xFF && jpeg[frame->pitch - 1] == 0xD9);
+    }
+    converted = SDL_ConvertSurface(frame, SDL_PIXELFORMAT_RGBA32);
+    REQUIRE(converted != NULL);
+    CheckBlackSurface(converted);
+    SDL_DestroySurface(converted);
+
+    SDL_ReleaseCameraFrame(device, frame);
+    CloseUnplugged(&camera, device);
+}
+
+static void blank_frames_mjpg(void)
+{
+    CheckBlankFrameFromMJPG(48, 32, SDL_PIXELFORMAT_MJPG, 48, 32);
+    CheckBlankFrameFromMJPG(41, 23, SDL_PIXELFORMAT_MJPG, 41, 23);
+    CheckBlankFrameFromMJPG(1280, 720, SDL_PIXELFORMAT_MJPG, 1280, 720);
+    CheckBlankFrameFromMJPG(1, 1, SDL_PIXELFORMAT_MJPG, 1, 1);
+}
+
+static void blank_frames_mjpg_converted(void)
+{
+    CheckBlankFrameFromMJPG(48, 32, SDL_PIXELFORMAT_RGBA32, 48, 32);
+    CheckBlankFrameFromMJPG(41, 23, SDL_PIXELFORMAT_RGB24, 41, 23);
+    CheckBlankFrameFromMJPG(48, 32, SDL_PIXELFORMAT_NV12, 48, 32);
+    CheckBlankFrameFromMJPG(48, 32, SDL_PIXELFORMAT_IYUV, 48, 32);
+    CheckBlankFrameFromMJPG(48, 32, SDL_PIXELFORMAT_RGBA32, 96, 64);
+}
+
 static const RegressionCase cases[] = {
     { "failed_open_before_backend", failed_open_before_backend },
     { "failed_open_in_backend", failed_open_in_backend },
@@ -922,6 +1020,8 @@ static const RegressionCase cases[] = {
     { "blank_frames_packed_yuv", blank_frames_packed_yuv },
     { "blank_frames_p010", blank_frames_p010 },
     { "blank_frames_odd_size", blank_frames_odd_size },
+    { "blank_frames_mjpg", blank_frames_mjpg },
+    { "blank_frames_mjpg_converted", blank_frames_mjpg_converted },
     { NULL, NULL }
 };
 

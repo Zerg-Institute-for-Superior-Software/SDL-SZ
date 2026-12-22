@@ -134,6 +134,62 @@ static bool ZombieWaitDevice(SDL_Camera *device)
     return true;
 }
 
+// Creates a black image for cameras that provide MJPG. This is a baseline JPEG with 4:2:0 chroma subsampling, where only the
+//  first block says which color it has, and all others are the same, so we don't need more than two trivial Huffman tables.
+static Uint8 *CreateBlackJPEG(int w, int h, size_t *len)
+{
+    static const Uint8 quantizers[] = {
+        0xFF, 0xD8,  // start of image
+        0xFF, 0xDB, 0, 67, 0x00  // quantization table, followed by its 64 values
+    };
+    static const Uint8 tables[] = {
+        0xFF, 0xC4, 0, 21, 0x00, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4,  // DC: "0" is no change, "10" is followed by a change of 4 bits
+        0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // AC: "0" is the end of the block
+        0xFF, 0xC0, 0, 17, 8  // start of frame, followed by the size
+    };
+    static const Uint8 components[] = {
+        3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0,  // Y has twice the resolution of Cb and Cr
+        0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 63, 0  // start of scan
+    };
+
+    if (w > 0xFFFF || h > 0xFFFF) {
+        SDL_SetError("Too large for a JPEG");
+        return NULL;
+    }
+
+    // There are 6 blocks for 16x16 pixels, and "00" for each of them. The first one is "10" "0111" "0" instead, a change of -8 from gray.
+    const size_t num_bits = ((size_t)((w + 15) / 16) * ((h + 15) / 16) * 12) + 5;
+    const size_t num_bytes = (num_bits + 7) / 8;
+
+    *len = sizeof (quantizers) + 64 + sizeof (tables) + 4 + sizeof (components) + num_bytes + 2;
+    Uint8 *jpeg = (Uint8 *) SDL_aligned_alloc(SDL_GetSIMDAlignment(), *len);
+    if (!jpeg) {
+        return NULL;
+    }
+
+    Uint8 *dst = jpeg;
+    SDL_memcpy(dst, quantizers, sizeof (quantizers));
+    dst += sizeof (quantizers);
+    SDL_memset(dst, 128, 64);  // -8 * 128 / 8 is the difference from gray to black.
+    dst += 64;
+    SDL_memcpy(dst, tables, sizeof (tables));
+    dst += sizeof (tables);
+    *(dst++) = (Uint8) (h >> 8);
+    *(dst++) = (Uint8) h;
+    *(dst++) = (Uint8) (w >> 8);
+    *(dst++) = (Uint8) w;
+    SDL_memcpy(dst, components, sizeof (components));
+    dst += sizeof (components);
+    SDL_memset(dst, 0, num_bytes);
+    dst[0] = 0x9C;
+    dst[num_bytes - 1] |= 0xFF >> (num_bits % 8);  // the rest of the last byte has to be filled with ones. This never needs all 8 bits.
+    dst += num_bytes;
+    *(dst++) = 0xFF;  // end of image
+    *(dst++) = 0xD9;
+
+    return jpeg;
+}
+
 static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface *frame, Uint64 *timestampNS, float *rotation)
 {
     const SDL_CameraSpec *spec = &device->actual_spec;
@@ -141,7 +197,10 @@ static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface 
     if (!device->zombie_pixels) {
         // attempt to allocate and initialize a fake frame of pixels.
         size_t buflen, pitch;
-        if (SDL_CalculateSurfaceSize(spec->format, spec->width, spec->height, &buflen, &pitch, true)) {
+        if (spec->format == SDL_PIXELFORMAT_MJPG) {
+            device->zombie_pixels = CreateBlackJPEG(spec->width, spec->height, &buflen);
+            pitch = buflen;
+        } else if (SDL_CalculateSurfaceSize(spec->format, spec->width, spec->height, &buflen, &pitch, true)) {
             device->zombie_pixels = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
         }
         if (!device->zombie_pixels) {
@@ -191,6 +250,9 @@ static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface 
                     dst[i+3] = 0;
                 }
                 break;
+
+            case SDL_PIXELFORMAT_MJPG:
+                break;  // this is complete already.
 
             default:
                 // just zero everything else, it'll _probably_ be okay.
