@@ -5523,11 +5523,12 @@ bool SDL_GL_GetAttribute(SDL_GLAttr attr, int *value)
     }
     case SDL_GL_FLOATBUFFERS:
     {
-        if (_this->gl_config.HAS_GL_ARB_color_buffer_float) {
+        if (_this->gl_config.HAS_GL_ARB_color_buffer_float ||
+            SDL_GL_ExtensionSupported("GL_ARB_color_buffer_float")) {
             attrib = GL_RGBA_FLOAT_MODE_ARB;
             break;
         } else {
-            return 0;
+            return SDL_SetError("GL_ARB_color_buffer_float is not supported");
         }
     }
     default:

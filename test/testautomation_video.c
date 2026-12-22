@@ -3013,6 +3013,54 @@ static int SDLCALL video_getWindowSurfaceWithoutMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+static void checkFloatbuffersAttribute(bool expected_result, int expected_value)
+{
+    int value = 77;
+    bool result;
+
+    SDL_ClearError();
+    result = SDL_GL_GetAttribute(SDL_GL_FLOATBUFFERS, &value);
+    SDLTest_AssertPass("Call to SDL_GL_GetAttribute(SDL_GL_FLOATBUFFERS)");
+    SDLTest_AssertCheck(result == expected_result, "Verify return value; expected: %d, got: %d", expected_result, result);
+    SDLTest_AssertCheck(value == expected_value, "Verify attribute value; expected: %d, got: %d", expected_value, value);
+    if (!result) {
+        SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "Validate that there is an error message, got: '%s'", SDL_GetError());
+    }
+}
+
+/**
+ * Tests getting the attribute for floating point framebuffers, without OpenGL and with a context
+ *
+ * \sa SDL_GL_GetAttribute
+ */
+static int SDLCALL video_getFloatbuffersAttribute(void *arg)
+{
+    typedef void(OPENGL_CALL *glGetIntegervFunc)(unsigned int, int *);
+    const unsigned int rgba_float_mode = 0x8820;
+    SDL_Window *window;
+    SDL_GLContext context;
+
+    checkFloatbuffersAttribute(false, 0);
+
+    window = createOpenGLTestWindow("video_getFloatbuffersAttribute", &context);
+    if (window) {
+        const bool supported = SDL_GL_ExtensionSupported("GL_ARB_color_buffer_float");
+        glGetIntegervFunc gl_get_integerv = (glGetIntegervFunc)SDL_GL_GetProcAddress("glGetIntegerv");
+        int expected = 0;
+
+        SDLTest_Log("GL_ARB_color_buffer_float is %ssupported", supported ? "" : "not ");
+        if (supported && gl_get_integerv) {
+            gl_get_integerv(rgba_float_mode, &expected);
+        }
+        checkFloatbuffersAttribute(supported, expected);
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -3130,6 +3178,10 @@ static const SDLTest_TestCaseReference videoTestGetWindowSurfaceWithoutMemory = 
     video_getWindowSurfaceWithoutMemory, "video_getWindowSurfaceWithoutMemory", "Checks that a window surface can be used if an allocation failed", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestGetFloatbuffersAttribute = {
+    video_getFloatbuffersAttribute, "video_getFloatbuffersAttribute", "Checks the attribute for floating point framebuffers", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -3161,6 +3213,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestDestroyWindowWithOpenGLThread,
     &videoTestSkipSRGBHint,
     &videoTestGetWindowSurfaceWithoutMemory,
+    &videoTestGetFloatbuffersAttribute,
     NULL
 };
 
