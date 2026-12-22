@@ -428,11 +428,43 @@ static void no_xrandr_library(void)
 #endif
 }
 
+static void other_video_driver(void)
+{
+    static const UserStep steps[] = { RememberPosition, NULL };
+    SDL_MessageBoxData data;
+    SDL_Rect expected;
+
+    NeedXServer();
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "Message";
+    CHECK(ShowBox(&data, NULL, steps));
+    expected = box_rect;
+
+    /* The dummy driver has no message boxes, so SDL uses the next driver in the list for them */
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy,x11", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    if (strcmp(SDL_GetCurrentVideoDriver(), "dummy") != 0) {
+        SKIP("SDL was built without the dummy video driver");
+    }
+
+    SDL_zero(box_rect);
+    CHECK(ShowBox(&data, NULL, steps));
+    CHECK_INT(box_rect.x, expected.x);
+    CHECK_INT(box_rect.y, expected.y);
+    CHECK_INT(box_rect.w, expected.w);
+    CHECK_INT(box_rect.h, expected.h);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
     { "fribidi_frees_buffers", fribidi_frees_buffers },
     { "no_xrandr_library", no_xrandr_library },
+    { "other_video_driver", other_video_driver },
     { NULL, NULL }
 };
 
