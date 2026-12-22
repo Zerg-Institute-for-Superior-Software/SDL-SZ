@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 
 #include "core/windows/SDL_windows.h"
+#include <shlobj.h>
 
 /* The tests must not change the video mode of a real display. */
 static BOOL WINAPI FakeEnumDisplaySettingsW(LPCWSTR device, DWORD index, DEVMODEW *mode);
@@ -962,6 +963,79 @@ static void drop_releases_formats(void)
     SDL_Quit();
 }
 
+/* Lets one allocation of this thread fail. The driver has another one that looks for new keyboards and mice. */
+static SDL_malloc_func original_malloc;
+static DWORD failing_thread;
+static int allocations_until_failure;
+
+static void *SDLCALL FailingMalloc(size_t size)
+{
+    if (GetCurrentThreadId() == failing_thread && allocations_until_failure > 0 && --allocations_until_failure == 0) {
+        return NULL;
+    }
+    return original_malloc(size);
+}
+
+static void drop_out_of_memory(void)
+{
+    static const struct
+    {
+        DROPFILES header;
+        WCHAR names[10];
+    } files = { { sizeof(DROPFILES), { 0, 0 }, FALSE, TRUE }, L"C:\\a.txt\0" };
+    static const char uri[] = "file:///a.txt\r\n";
+    static const struct
+    {
+        UINT format;
+        const WCHAR *format_name;
+        const void *data;
+        size_t size;
+        Uint32 event_type;
+        const char *event_data;
+    } drops[] = {
+        { 0, L"text/uri-list", uri, sizeof(uri), SDL_EVENT_DROP_FILE, "/a.txt" },
+        { 0, L"text/plain;charset=utf-8", "abc", 4, SDL_EVENT_DROP_TEXT, "abc" },
+        { CF_UNICODETEXT, NULL, L"abc", 4 * sizeof(WCHAR), SDL_EVENT_DROP_TEXT, "abc" },
+        { CF_TEXT, NULL, "abc", 4, SDL_EVENT_DROP_TEXT, "abc" },
+        { CF_HDROP, NULL, &files, sizeof(files), SDL_EVENT_DROP_FILE, "C:\\a.txt" }
+    };
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_Window *window;
+
+    failing_thread = GetCurrentThreadId();
+    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &free_func);
+    REQUIRE(SDL_SetMemoryFunctions(FailingMalloc, calloc_func, realloc_func, free_func));
+    InitVideo();
+    window = CreateDropWindow();
+
+    for (int i = 0; i < (int)SDL_arraysize(drops); ++i) {
+        const UINT format = drops[i].format_name ? RegisterClipboardFormatW(drops[i].format_name) : drops[i].format;
+        int failures = 0;
+        SDL_Event event;
+
+        REQUIRE(format != 0);
+        for (;;) {
+            allocations_until_failure = failures + 1;
+            DropGlobal(window, format, CreateGlobal(drops[i].data, drops[i].size));
+            if (allocations_until_failure > 0) {
+                break;
+            }
+            ++failures;
+        }
+        allocations_until_failure = 0;
+        CHECK(failures > 0);
+
+        /* Nothing failed in the last round */
+        REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, drops[i].event_type, drops[i].event_type) == 1);
+        CHECK(SDL_strcmp(event.drop.data, drops[i].event_data) == 0);
+        CheckDropEnd();
+    }
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -973,6 +1047,7 @@ static const RegressionCase cases[] = {
     { "display_change_in_fullscreen", display_change_in_fullscreen },
     { "drop_unterminated_text", drop_unterminated_text },
     { "drop_releases_formats", drop_releases_formats },
+    { "drop_out_of_memory", drop_out_of_memory },
     { NULL, NULL }
 };
 

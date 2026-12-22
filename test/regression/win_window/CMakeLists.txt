@@ -12,6 +12,7 @@ if(WIN32)
             display_change_in_fullscreen
             drop_unterminated_text
             drop_releases_formats
+            drop_out_of_memory
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers

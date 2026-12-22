@@ -2057,10 +2057,12 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
                     char *text = (char *)SDL_malloc(bsize + sizeof(Uint32));
-                    SDL_memcpy((Uint8 *)text, buffer, bsize);
-                    SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    if (text) {
+                        SDL_memcpy((Uint8 *)text, buffer, bsize);
+                        SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    }
                     char *saveptr = NULL;
-                    char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                    char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                     while (token != NULL) {
                         if (SDL_URIToLocal(token, token) >= 0) {
                             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
@@ -2105,10 +2107,12 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
                     char *text = (char *)SDL_malloc(bsize + sizeof(Uint32));
-                    SDL_memcpy((Uint8 *)text, buffer, bsize);
-                    SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    if (text) {
+                        SDL_memcpy((Uint8 *)text, buffer, bsize);
+                        SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    }
                     char *saveptr = NULL;
-                    char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                    char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                     while (token != NULL) {
                         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                      ". In Drop Text, text (%lu of %lu) '%s'",
@@ -2167,10 +2171,12 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                                      ". In Drop Text for StringToUTF8, format %08x '%s', memory (%lu) %p",
                                      fetc.cfFormat, format_mime, (unsigned long)lbuffer, buffer);
                         char *text = (char *)SDL_malloc(lbuffer + sizeof(Uint32));
-                        SDL_memcpy((Uint8 *)text, buffer, lbuffer);
-                        SDL_memset((Uint8 *)text + lbuffer, 0, sizeof(Uint32));
+                        if (text) {
+                            SDL_memcpy((Uint8 *)text, buffer, lbuffer);
+                            SDL_memset((Uint8 *)text + lbuffer, 0, sizeof(Uint32));
+                        }
                         char *saveptr = NULL;
-                        char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                        char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                         while (token != NULL) {
                             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                          ". In Drop Text, text (%lu of %lu) '%s'",
@@ -2215,10 +2221,12 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
                     char *text = (char *)SDL_malloc(bsize + sizeof(Uint32));
-                    SDL_memcpy((Uint8 *)text, buffer, bsize);
-                    SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    if (text) {
+                        SDL_memcpy((Uint8 *)text, buffer, bsize);
+                        SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    }
                     char *saveptr = NULL;
-                    char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                    char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                     while (token != NULL) {
                         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                      ". In Drop Text, text (%lu of %lu) '%s'",
@@ -2266,11 +2274,13 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                     if (buffer) {
                         if (DragQueryFile(drop, i, buffer, size)) {
                             char *file = WIN_StringToUTF8(buffer);
-                            SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                                         ". In Drop File, file (%lu of %lu) '%s'",
-                                         (unsigned long)SDL_strlen(file), (unsigned long)bsize, file);
-                            SDL_SendDropFile(target->window, NULL, file);
-                            SDL_free(file);
+                            if (file) {
+                                SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
+                                             ". In Drop File, file (%lu of %lu) '%s'",
+                                             (unsigned long)SDL_strlen(file), (unsigned long)bsize, file);
+                                SDL_SendDropFile(target->window, NULL, file);
+                                SDL_free(file);
+                            }
                         }
                         SDL_free(buffer);
                     }
