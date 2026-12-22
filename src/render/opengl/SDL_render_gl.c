@@ -1005,6 +1005,7 @@ static bool GL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     }
 
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true;
 
     data->glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, texture ? ((GL_TextureData *)texture->internal)->fbo : 0);
 

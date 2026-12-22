@@ -20,4 +20,5 @@ add_sdl_regression_test(render_gl
         vsync_of_two_renderers
         switch_to_known_palette
         wrap_existing_texture
+        same_clip_rect_on_target
 )

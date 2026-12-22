@@ -515,6 +515,7 @@ static bool GLES_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     }
 
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true;
 
     data->glBindFramebufferOES(GL_FRAMEBUFFER_OES, texture ? ((GLES_TextureData *)texture->internal)->fbo : data->window_framebuffer);
 

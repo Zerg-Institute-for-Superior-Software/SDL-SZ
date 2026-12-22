@@ -136,6 +136,12 @@ static void Clear(SDL_Renderer *renderer, Uint32 rgb)
     REQUIRE(SDL_RenderClear(renderer));
 }
 
+static void Fill(SDL_Renderer *renderer, Uint32 rgb)
+{
+    REQUIRE(SDL_SetRenderDrawColor(renderer, (Uint8)(rgb >> 16), (Uint8)(rgb >> 8), (Uint8)rgb, 255));
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+}
+
 static SDL_Texture *CreateSolidTexture(SDL_Renderer *renderer, SDL_PixelFormat format, int w, int h, Uint32 pixel)
 {
     SDL_Texture *texture = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STATIC, w, h);
@@ -954,6 +960,41 @@ static void wrap_existing_texture(void)
     RunWithDrivers(OPENGL | OPENGLES2, CheckWrappedTextures);
 }
 
+static void CheckClippedTarget(void)
+{
+    const SDL_Rect clip = { 0, 0, OUTPUT_SIZE, 16 };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, OUTPUT_SIZE, OUTPUT_SIZE);
+    int frame;
+
+    REQUIRE(target != NULL);
+    REQUIRE(SDL_SetRenderClipRect(renderer, &clip));
+    REQUIRE(SDL_SetRenderTarget(renderer, target));
+    REQUIRE(SDL_SetRenderClipRect(renderer, &clip));
+
+    for (frame = 0; frame < 2; ++frame) {
+        REQUIRE(SDL_SetRenderTarget(renderer, target));
+        Clear(renderer, 0x000000);
+        Fill(renderer, 0x00ff00);
+        CHECK_PIXEL(renderer, 32, 4, 0x00ff00);
+        CHECK_PIXEL(renderer, 32, 60, 0x000000);
+
+        REQUIRE(SDL_SetRenderTarget(renderer, NULL));
+        Clear(renderer, 0x000000);
+        Fill(renderer, 0xff0000);
+        CHECK_PIXEL(renderer, 32, 4, 0xff0000);
+        CHECK_PIXEL(renderer, 32, 60, 0x000000);
+        REQUIRE(SDL_RenderPresent(renderer));
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The rows of a window count from the bottom, but the clip rect wasn't set again for the same rect on a texture */
+static void same_clip_rect_on_target(void)
+{
+    RunWithDrivers(SOFTWARE | ALL_GL, CheckClippedTarget);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -966,6 +1007,7 @@ int main(int argc, char *argv[])
         { "vsync_of_two_renderers", vsync_of_two_renderers },
         { "switch_to_known_palette", switch_to_known_palette },
         { "wrap_existing_texture", wrap_existing_texture },
+        { "same_clip_rect_on_target", same_clip_rect_on_target },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

@@ -2231,6 +2231,7 @@ static bool GLES2_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     GLES2_ActivateRenderer(renderer);
 
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true;
     data->glBindFramebuffer(GL_FRAMEBUFFER, texture ? ((GLES2_TextureData *)texture->internal)->fbo : data->window_framebuffer);
     return true;
 }
