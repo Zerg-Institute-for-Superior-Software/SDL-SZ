@@ -6071,6 +6071,9 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
     Uint32 depth = (createinfo->type == SDL_GPU_TEXTURETYPE_3D) ? createinfo->layer_count_or_depth : 1;
 
     VulkanTexture *texture = SDL_calloc(1, sizeof(VulkanTexture));
+    if (!texture) {
+        return NULL;
+    }
     texture->swizzle = SwizzleForSDLFormat(createinfo->format);
     texture->depth = depth;
     texture->usage = createinfo->usage;
@@ -6193,10 +6196,14 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
     }
 
     // Define slices
-    texture->subresourceCount = layerCount * createinfo->num_levels;
     texture->subresources = SDL_calloc(
-        texture->subresourceCount,
+        layerCount * createinfo->num_levels,
         sizeof(VulkanTextureSubresource));
+    if (!texture->subresources) {
+        VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+        return NULL;
+    }
+    texture->subresourceCount = layerCount * createinfo->num_levels;
 
     for (Uint32 i = 0; i < layerCount; i += 1) {
         for (Uint32 j = 0; j < createinfo->num_levels; j += 1) {
@@ -6209,6 +6216,10 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
                 texture->subresources[subresourceIndex].renderTargetViews = SDL_calloc(
                     depth,
                     sizeof(VkImageView));
+                if (!texture->subresources[subresourceIndex].renderTargetViews) {
+                    VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+                    return NULL;
+                }
 
                 if (depth > 1) {
                     for (Uint32 k = 0; k < depth; k += 1) {
@@ -6361,12 +6372,17 @@ static void VULKAN_INTERNAL_CycleActiveTexture(
         return;
     }
 
-    EXPAND_ARRAY_IF_NEEDED(
-        container->textures,
-        VulkanTexture *,
-        container->textureCount + 1,
-        container->textureCapacity,
-        container->textureCapacity * 2);
+    if (container->textureCount == container->textureCapacity) {
+        VulkanTexture **textures = SDL_realloc(
+            container->textures,
+            container->textureCapacity * 2 * sizeof(VulkanTexture *));
+        if (!textures) {
+            VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+            return;
+        }
+        container->textures = textures;
+        container->textureCapacity *= 2;
+    }
 
     container->textures[container->textureCount] = texture;
     texture->container = container;
@@ -7284,6 +7300,10 @@ static SDL_GPUTexture *VULKAN_CreateTexture(
     }
 
     container = SDL_malloc(sizeof(VulkanTextureContainer));
+    if (container == NULL) {
+        VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+        return NULL;
+    }
 
     // Copy properties so we don't lose information when the client destroys them
     container->header.info = *createinfo;
@@ -7298,6 +7318,12 @@ static SDL_GPUTexture *VULKAN_CreateTexture(
     container->textureCount = 1;
     container->textures = SDL_malloc(
         container->textureCapacity * sizeof(VulkanTexture *));
+    if (container->textures == NULL) {
+        SDL_DestroyProperties(container->header.info.props);
+        SDL_free(container);
+        VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+        return NULL;
+    }
     container->textures[0] = container->activeTexture;
     container->debugName = NULL;
 
@@ -7313,6 +7339,11 @@ static SDL_GPUTexture *VULKAN_CreateTexture(
     // is fully initialized before any Submit that could trigger defrag.
     {
         VulkanCommandBuffer *barrierCommandBuffer = (VulkanCommandBuffer *)VULKAN_AcquireCommandBuffer((SDL_GPURenderer *)renderer);
+        if (barrierCommandBuffer == NULL) {
+            VULKAN_ReleaseTexture((SDL_GPURenderer *)renderer, (SDL_GPUTexture *)container);
+            return NULL;
+        }
+
         VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
             renderer,
             barrierCommandBuffer,

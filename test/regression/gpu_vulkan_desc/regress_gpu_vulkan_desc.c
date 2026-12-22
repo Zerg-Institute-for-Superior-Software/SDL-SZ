@@ -1260,6 +1260,96 @@ static void out_of_memory_command_buffers(void)
     UninstallFailingAllocator();
 }
 
+static void CreateTextures(SDL_GPUDevice *device)
+{
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *textures[3];
+    int i;
+
+    /* An array with mipmaps, a volume of which every slice is a color target, and a depth texture */
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D_ARRAY;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 2;
+    info.num_levels = 2;
+    textures[0] = SDL_CreateGPUTexture(device, &info);
+    info.type = SDL_GPU_TEXTURETYPE_3D;
+    info.layer_count_or_depth = 4;
+    info.num_levels = 1;
+    textures[1] = SDL_CreateGPUTexture(device, &info);
+    textures[2] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        CHECK(textures[i] != NULL || allocation_failed);
+        SDL_ReleaseGPUTexture(device, textures[i]);
+    }
+    allocations_left = -1;
+    CHECK(SDL_WaitForGPUIdle(device)); /* destroys them */
+}
+
+/* Writes to a texture and a buffer again and again, and each time to a new one */
+static void CycleResources(SDL_GPUDevice *device)
+{
+    const int count = allocations_left;
+    SDL_GPUStorageTextureReadWriteBinding texture_binding;
+    SDL_GPUStorageBufferReadWriteBinding buffer_binding;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUComputePass *compute_pass;
+    int i;
+
+    allocations_left = -1;
+    SDL_zero(texture_binding);
+    texture_binding.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+    texture_binding.cycle = true;
+    SDL_zero(buffer_binding);
+    buffer_binding.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE);
+    buffer_binding.cycle = true;
+    command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(texture_binding.texture != NULL && buffer_binding.buffer != NULL && command_buffer != NULL);
+    allocations_left = count;
+
+    for (i = 0; i < 4; ++i) {
+        compute_pass = SDL_BeginGPUComputePass(command_buffer, &texture_binding, 1, &buffer_binding, 1);
+        REQUIRE(compute_pass != NULL);
+        SDL_EndGPUComputePass(compute_pass);
+    }
+
+    allocations_left = -1;
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, texture_binding.texture);
+    SDL_ReleaseGPUBuffer(device, buffer_binding.buffer);
+    CHECK(SDL_WaitForGPUIdle(device));
+}
+
+static void out_of_memory_textures(void)
+{
+    SDL_GPUDevice *device;
+
+    InstallFailingAllocator();
+    device = CreateDevice();
+    RunOutOfMemory(CreateTextures, device);
+    RunOutOfMemory(CycleResources, device);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+
+    /* The first texture also needs the first command buffer */
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    fake.failing_function = "vkCreateCommandPool";
+    CHECK(CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER) == NULL);
+    fake.failing_function = NULL;
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1279,6 +1369,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_buffers", out_of_memory_buffers },
     { "out_of_memory_device", out_of_memory_device },
     { "out_of_memory_command_buffers", out_of_memory_command_buffers },
+    { "out_of_memory_textures", out_of_memory_textures },
     { NULL, NULL }
 };
 
