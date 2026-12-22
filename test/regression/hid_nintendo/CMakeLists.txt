@@ -18,4 +18,5 @@ add_sdl_regression_test(hid_nintendo
         switch_unplug_while_opening
         switch2_player_led_hint
         wii_change_extension
+        wii_idle_before_opening
 )

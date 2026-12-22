@@ -660,6 +660,35 @@ static void wii_change_extension(void)
     }
 }
 
+static void wii_idle_before_opening(void)
+{
+    static FakeWii remote;
+    SDL_Gamepad *gamepad;
+    int i;
+
+    /* The application has been running for some time when the remote is turned on */
+    clock_offset += 10000;
+    InitWithWiiRemote(&remote);
+    for (i = 0; i < 3; ++i) {
+        CHECK(FindJoystick(remote.hid.path) != 0);
+        SDL_UpdateJoysticks();
+    }
+
+    /* The player also takes some time to choose a controller */
+    clock_offset += 10000;
+    SDL_UpdateJoysticks();
+    CHECK(FindJoystick(remote.hid.path) != 0);
+    gamepad = OpenGamepad(&remote.hid);
+    clock_offset += 2000;
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GamepadConnected(gamepad));
+
+    /* An open remote sends reports all the time, so now it is gone if there are none */
+    clock_offset += 4000;
+    CHECK(WaitForDisconnect(gamepad));
+    SDL_CloseGamepad(gamepad);
+}
+
 static const RegressionCase cases[] = {
     { "reconnect_open_joystick", reconnect_open_joystick },
     { "reconnect_before_opening", reconnect_before_opening },
@@ -673,6 +702,7 @@ static const RegressionCase cases[] = {
     { "switch_unplug_while_opening", switch_unplug_while_opening },
     SWITCH2_CASE(switch2_player_led_hint),
     { "wii_change_extension", wii_change_extension },
+    { "wii_idle_before_opening", wii_idle_before_opening },
     { NULL, NULL }
 };
 

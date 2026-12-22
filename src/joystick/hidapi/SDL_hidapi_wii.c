@@ -1544,12 +1544,12 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
     }
 
     /* Check to see if we've lost connection to the controller.
-     * We have continuous reporting enabled, so this should be reliable now.
+     * We have continuous reporting enabled while the joystick is open, so this should be reliable now.
      */
     {
         SDL_COMPILE_TIME_ASSERT(ENABLE_CONTINUOUS_REPORTING, ENABLE_CONTINUOUS_REPORTING);
     }
-    if (now >= (ctx->m_ulLastInput + INPUT_WAIT_TIMEOUT_MS)) {
+    if (joystick && now >= (ctx->m_ulLastInput + INPUT_WAIT_TIMEOUT_MS)) {
         // Bluetooth may have disconnected, try reopening the controller
         size = -1;
     }
