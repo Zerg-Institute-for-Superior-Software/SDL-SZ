@@ -25,3 +25,9 @@ add_sdl_regression_test(x11toolkit
         centered_on_primary_monitor
         repaint_without_shared_pixmaps
 )
+
+add_sdl_regression_test(x11toolkit_no_libthai
+    SOURCES regress_x11toolkit_no_libthai.c
+    CASES
+        thai_text_is_visible
+)

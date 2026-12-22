@@ -827,6 +827,7 @@ void X11Toolkit_DrawTextElements(SDL_ToolkitWindowX11 *data, SDL_ListNode *list,
             } else {    
 #ifdef HAVE_LIBTHAI_H
                 SDL_ListNode *overlay_cursor;
+#endif
                     
                 /* Draw the base string */
 #ifdef X_HAVE_UTF8_STRING
@@ -838,6 +839,7 @@ void X11Toolkit_DrawTextElements(SDL_ToolkitWindowX11 *data, SDL_ListNode *list,
                     X11_XDrawString(data->display, data->drawable, data->ctx, x + element->rect.x, y + element->rect.y, element->str, element->sz);
                 }                        
                 
+#ifdef HAVE_LIBTHAI_H
                 /* Draw overlays */
                 overlay_cursor = element->thai_overlays;
                 while (overlay_cursor) {
