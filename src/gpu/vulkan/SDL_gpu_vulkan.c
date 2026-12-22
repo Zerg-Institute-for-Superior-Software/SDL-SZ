@@ -1119,12 +1119,12 @@ typedef struct VulkanCommandBuffer
     bool isDefrag; // Whether this CB was created for defragging
 
     VkQueryPool occlusionQueryPool; // FIXME: these should be pooled and acquired on demand
-    SDL_GPUBuffer *occlusionBuffer; // optionally set by BeginRenderPass
+    VulkanBuffer *occlusionBuffer; // optionally set by BeginRenderPass
     Uint32 occlusionQueryOffsets[MAX_OCCLUSION_QUERIES_PER_PASS];
     Uint32 occlusionQueryCount;
 
     VkQueryPool timestampQueryPool; // FIXME: these should be pooled and acquired on demand
-    SDL_GPUBuffer *timestampBuffer; // optionally set by BeginRenderPass
+    VulkanBuffer *timestampBuffer; // optionally set by BeginRenderPass
     Uint32 passStartTimestampOffset;
     Uint32 passEndTimestampOffset;
 } VulkanCommandBuffer;
@@ -6567,6 +6567,23 @@ static void VULKAN_INTERNAL_CycleActiveTexture(
     VULKAN_INTERNAL_MakeMovable(renderer, texture->usedRegion);
 }
 
+// The results are written at the end of the pass, but the buffer may be released before that.
+static VulkanBuffer *VULKAN_INTERNAL_TrackQueryBuffer(
+    VulkanCommandBuffer *commandBuffer,
+    SDL_GPUBuffer *buffer)
+{
+    VulkanBuffer *vulkanBuffer;
+
+    if (buffer == NULL) {
+        return NULL;
+    }
+
+    vulkanBuffer = ((VulkanBufferContainer *)buffer)->activeBuffer;
+    VULKAN_INTERNAL_TrackBuffer(commandBuffer, vulkanBuffer);
+    VULKAN_INTERNAL_TrackBufferMemory(commandBuffer, vulkanBuffer);
+    return vulkanBuffer;
+}
+
 static VulkanBuffer *VULKAN_INTERNAL_PrepareBufferForWrite(
     VulkanRenderer *renderer,
     VulkanCommandBuffer *commandBuffer,
@@ -8782,7 +8799,9 @@ static void VULKAN_BeginRenderPass(
     vulkanCommandBuffer->readWriteFragmentStorageBufferCount = numReadWriteFragmentStorageBufferBindings;
 
     if (vulkanCommandBuffer->occlusionQueryPool) {
-        vulkanCommandBuffer->occlusionBuffer = occlusionBuffer;
+        vulkanCommandBuffer->occlusionBuffer = VULKAN_INTERNAL_TrackQueryBuffer(
+            vulkanCommandBuffer,
+            occlusionBuffer);
         renderer->vkCmdResetQueryPool(
             vulkanCommandBuffer->commandBuffer,
             vulkanCommandBuffer->occlusionQueryPool,
@@ -8792,7 +8811,9 @@ static void VULKAN_BeginRenderPass(
 
     if (renderPassInfo->timestamp_info != NULL) {
         if (vulkanCommandBuffer->timestampQueryPool) {
-            vulkanCommandBuffer->timestampBuffer = renderPassInfo->timestamp_info->timestamp_buffer;
+            vulkanCommandBuffer->timestampBuffer = VULKAN_INTERNAL_TrackQueryBuffer(
+                vulkanCommandBuffer,
+                renderPassInfo->timestamp_info->timestamp_buffer);
             vulkanCommandBuffer->passStartTimestampOffset = renderPassInfo->timestamp_info->pass_start_timestamp_offset;
             vulkanCommandBuffer->passEndTimestampOffset = renderPassInfo->timestamp_info->pass_end_timestamp_offset;
 
@@ -9051,12 +9072,13 @@ static void VULKAN_EndRenderPass(
     // Copy occlusion query results
 
     if (vulkanCommandBuffer->occlusionBuffer != NULL) {
-        VulkanBuffer *occlusionBuffer = VULKAN_INTERNAL_PrepareBufferForWrite(
+        VulkanBuffer *occlusionBuffer = vulkanCommandBuffer->occlusionBuffer;
+
+        VULKAN_INTERNAL_BufferTransitionFromDefaultUsage(
             renderer,
             vulkanCommandBuffer,
-            (VulkanBufferContainer*)vulkanCommandBuffer->occlusionBuffer,
-            false,
-            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION);
+            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
+            occlusionBuffer);
 
         for (i = 0; i < vulkanCommandBuffer->occlusionQueryCount; i += 1) {
             renderer->vkCmdCopyQueryPoolResults(
@@ -9076,13 +9098,6 @@ static void VULKAN_EndRenderPass(
             VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
             occlusionBuffer);
 
-        VULKAN_INTERNAL_TrackBuffer(
-            vulkanCommandBuffer,
-            occlusionBuffer);
-        VULKAN_INTERNAL_TrackBufferMemory(
-            vulkanCommandBuffer,
-            occlusionBuffer);
-
         vulkanCommandBuffer->occlusionBuffer = NULL;
         vulkanCommandBuffer->occlusionQueryCount = 0;
     }
@@ -9090,12 +9105,13 @@ static void VULKAN_EndRenderPass(
     // Copy timestamp results
 
     if (vulkanCommandBuffer->timestampBuffer != NULL) {
-        VulkanBuffer *timestampBuffer = VULKAN_INTERNAL_PrepareBufferForWrite(
+        VulkanBuffer *timestampBuffer = vulkanCommandBuffer->timestampBuffer;
+
+        VULKAN_INTERNAL_BufferTransitionFromDefaultUsage(
             renderer,
             vulkanCommandBuffer,
-            (VulkanBufferContainer*)vulkanCommandBuffer->timestampBuffer,
-            false,
-            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION);
+            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
+            timestampBuffer);
 
         renderer->vkCmdCopyQueryPoolResults(
             vulkanCommandBuffer->commandBuffer,
@@ -9121,13 +9137,6 @@ static void VULKAN_EndRenderPass(
             renderer,
             vulkanCommandBuffer,
             VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
-            timestampBuffer);
-
-        VULKAN_INTERNAL_TrackBuffer(
-            vulkanCommandBuffer,
-            timestampBuffer);
-        VULKAN_INTERNAL_TrackBufferMemory(
-            vulkanCommandBuffer,
             timestampBuffer);
 
         vulkanCommandBuffer->timestampBuffer = NULL;
@@ -9295,7 +9304,9 @@ static void VULKAN_BeginComputePass(
 
     if (computePassInfo->timestamp_info != NULL) {
         if (vulkanCommandBuffer->timestampQueryPool) {
-            vulkanCommandBuffer->timestampBuffer = computePassInfo->timestamp_info->timestamp_buffer;
+            vulkanCommandBuffer->timestampBuffer = VULKAN_INTERNAL_TrackQueryBuffer(
+                vulkanCommandBuffer,
+                computePassInfo->timestamp_info->timestamp_buffer);
             vulkanCommandBuffer->passStartTimestampOffset = computePassInfo->timestamp_info->pass_start_timestamp_offset;
             vulkanCommandBuffer->passEndTimestampOffset = computePassInfo->timestamp_info->pass_end_timestamp_offset;
 
@@ -9801,12 +9812,13 @@ static void VULKAN_EndComputePass(
             vulkanCommandBuffer->timestampQueryPool,
             1);
 
-        VulkanBuffer *timestampBuffer = VULKAN_INTERNAL_PrepareBufferForWrite(
+        VulkanBuffer *timestampBuffer = vulkanCommandBuffer->timestampBuffer;
+
+        VULKAN_INTERNAL_BufferTransitionFromDefaultUsage(
             renderer,
             vulkanCommandBuffer,
-            (VulkanBufferContainer*)vulkanCommandBuffer->timestampBuffer,
-            false,
-            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION);
+            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
+            timestampBuffer);
 
         renderer->vkCmdCopyQueryPoolResults(
             vulkanCommandBuffer->commandBuffer,
@@ -9832,13 +9844,6 @@ static void VULKAN_EndComputePass(
             renderer,
             vulkanCommandBuffer,
             VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
-            timestampBuffer);
-
-        VULKAN_INTERNAL_TrackBuffer(
-            vulkanCommandBuffer,
-            timestampBuffer);
-        VULKAN_INTERNAL_TrackBufferMemory(
-            vulkanCommandBuffer,
             timestampBuffer);
 
         vulkanCommandBuffer->timestampBuffer = NULL;
@@ -9947,7 +9952,9 @@ static void VULKAN_BeginCopyPass(
 
     if (copyPassInfo->timestamp_info != NULL) {
         if (vulkanCommandBuffer->timestampQueryPool) {
-            vulkanCommandBuffer->timestampBuffer = copyPassInfo->timestamp_info->timestamp_buffer;
+            vulkanCommandBuffer->timestampBuffer = VULKAN_INTERNAL_TrackQueryBuffer(
+                vulkanCommandBuffer,
+                copyPassInfo->timestamp_info->timestamp_buffer);
             vulkanCommandBuffer->passStartTimestampOffset = copyPassInfo->timestamp_info->pass_start_timestamp_offset;
             vulkanCommandBuffer->passEndTimestampOffset = copyPassInfo->timestamp_info->pass_end_timestamp_offset;
 
@@ -10551,12 +10558,13 @@ static void VULKAN_EndCopyPass(
             vulkanCommandBuffer->timestampQueryPool,
             1);
 
-        VulkanBuffer *timestampBuffer = VULKAN_INTERNAL_PrepareBufferForWrite(
+        VulkanBuffer *timestampBuffer = vulkanCommandBuffer->timestampBuffer;
+
+        VULKAN_INTERNAL_BufferTransitionFromDefaultUsage(
             renderer,
             vulkanCommandBuffer,
-            (VulkanBufferContainer*)vulkanCommandBuffer->timestampBuffer,
-            false,
-            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION);
+            VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
+            timestampBuffer);
 
         renderer->vkCmdCopyQueryPoolResults(
             vulkanCommandBuffer->commandBuffer,
@@ -10582,13 +10590,6 @@ static void VULKAN_EndCopyPass(
             renderer,
             vulkanCommandBuffer,
             VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
-            timestampBuffer);
-
-        VULKAN_INTERNAL_TrackBuffer(
-            vulkanCommandBuffer,
-            timestampBuffer);
-        VULKAN_INTERNAL_TrackBufferMemory(
-            vulkanCommandBuffer,
             timestampBuffer);
 
         vulkanCommandBuffer->timestampBuffer = NULL;

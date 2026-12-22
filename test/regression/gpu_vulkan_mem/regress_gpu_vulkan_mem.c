@@ -120,8 +120,12 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer comm
 /* Copies between images and buffers */
 static int num_copies;
 
+/* The source of the last copy between buffers */
+static const FakeObject *copied_buffer;
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBuffer(VkCommandBuffer command_buffer, VkBuffer source, VkBuffer destination, uint32_t count, const VkBufferCopy *regions)
 {
+    copied_buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(source));
     TrackBufferUse(source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBuffer");
     TrackBufferUse(destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyBuffer");
 }
@@ -220,6 +224,34 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdBindDescriptorSets(VkCommandBuffer c
     fake_vkCmdBindDescriptorSets(command_buffer, bind_point, layout, first, count, sets, num_offsets, offsets);
 }
 
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdBeginQuery(VkCommandBuffer command_buffer, VkQueryPool pool, uint32_t query, VkQueryControlFlags flags)
+{
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdEndQuery(VkCommandBuffer command_buffer, VkQueryPool pool, uint32_t query)
+{
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdWriteTimestamp(VkCommandBuffer command_buffer, VkPipelineStageFlagBits stage, VkQueryPool pool, uint32_t query)
+{
+}
+
+/* Where the results of queries go */
+static struct
+{
+    const FakeObject *buffer;
+    VkDeviceSize offset;
+} query_results[4];
+static int num_query_results;
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyQueryPoolResults(VkCommandBuffer command_buffer, VkQueryPool pool, uint32_t first, uint32_t count, VkBuffer destination, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags)
+{
+    REQUIRE(num_query_results < SDL_arraysize(query_results));
+    query_results[num_query_results].buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(destination));
+    query_results[num_query_results].offset = offset;
+    ++num_query_results;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL test_vkResetFences(VkDevice device, uint32_t count, const VkFence *fences)
 {
     if (FakeFails("vkResetFences")) {
@@ -238,6 +270,7 @@ static PFN_vkVoidFunction GetFunction(const char *name)
 #define TEST_FUNCTION(name) { #name, (PFN_vkVoidFunction)test_##name }
         TEST_FUNCTION(vkBindBufferMemory),
         TEST_FUNCTION(vkBindImageMemory),
+        TEST_FUNCTION(vkCmdBeginQuery),
         TEST_FUNCTION(vkCmdBeginRenderPass),
         TEST_FUNCTION(vkCmdBindDescriptorSets),
         TEST_FUNCTION(vkCmdBlitImage),
@@ -245,9 +278,12 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkCmdCopyBufferToImage),
         TEST_FUNCTION(vkCmdCopyImage),
         TEST_FUNCTION(vkCmdCopyImageToBuffer),
+        TEST_FUNCTION(vkCmdCopyQueryPoolResults),
         TEST_FUNCTION(vkCmdDispatch),
         TEST_FUNCTION(vkCmdDraw),
+        TEST_FUNCTION(vkCmdEndQuery),
         TEST_FUNCTION(vkCmdPipelineBarrier),
+        TEST_FUNCTION(vkCmdWriteTimestamp),
         TEST_FUNCTION(vkCreateBuffer),
         TEST_FUNCTION(vkCreateImage),
         TEST_FUNCTION(vkCreateImageView),
@@ -1350,6 +1386,142 @@ static void failed_fence_reset(void)
     DestroyDevice(device);
 }
 
+typedef enum PassType
+{
+    RENDER_PASS_WITH_TIMESTAMPS,
+    RENDER_PASS_WITH_OCCLUSION_QUERY,
+    COMPUTE_PASS,
+    COPY_PASS,
+    NUM_PASS_TYPES
+} PassType;
+
+typedef enum PassEvent
+{
+    NO_EVENT,
+    RELEASE_BUFFER,
+    DEFRAGMENT_MEMORY,
+    NUM_PASS_EVENTS
+} PassEvent;
+
+/* Something happens during a pass, and at its end the results of the queries are still written to the right buffer */
+static void RunPassWithQueries(SDL_GPUDevice *device, PassType type, PassEvent event)
+{
+    static const Uint32 offsets[] = { 16, 40 };
+    SDL_GPUTexture *target_texture;
+    SDL_GPUBuffer *buffer;
+    const FakeObject *vk_buffer;
+    SmallBuffers small_buffers;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTimestampInfo timestamps;
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPassInfo render_pass_info;
+    SDL_GPUComputePassInfo compute_pass_info;
+    SDL_GPUCopyPassInfo copy_pass_info;
+    SDL_GPURenderPass *render_pass = NULL;
+    SDL_GPUComputePass *compute_pass = NULL;
+    SDL_GPUCopyPass *copy_pass = NULL;
+    int i;
+
+    SDL_zero(small_buffers);
+    AddBlock(device, &small_buffers, MEBIBYTE);
+    buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, 64);
+    vk_buffer = FakeLast(VK_OBJECT_TYPE_BUFFER);
+    REQUIRE(vk_buffer->bound_memory == small_buffers.block);
+    LeaveGapsInBlock(device, &small_buffers);
+    target_texture = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+
+    command_buffer = AcquireCommandBuffer(device);
+    SDL_zero(timestamps);
+    timestamps.timestamp_buffer = buffer;
+    timestamps.pass_start_timestamp_offset = offsets[0];
+    timestamps.pass_end_timestamp_offset = offsets[1];
+    if (type == COMPUTE_PASS) {
+        SDL_zero(compute_pass_info);
+        compute_pass_info.timestamp_info = &timestamps;
+        compute_pass = SDL_BeginGPUComputePass2(command_buffer, &compute_pass_info);
+    } else if (type == COPY_PASS) {
+        SDL_zero(copy_pass_info);
+        copy_pass_info.timestamp_info = &timestamps;
+        copy_pass = SDL_BeginGPUCopyPass2(command_buffer, &copy_pass_info);
+    } else {
+        SDL_zero(target);
+        target.texture = target_texture;
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_zero(render_pass_info);
+        render_pass_info.color_target_infos = &target;
+        render_pass_info.num_color_targets = 1;
+        if (type == RENDER_PASS_WITH_TIMESTAMPS) {
+            render_pass_info.timestamp_info = &timestamps;
+        } else {
+            render_pass_info.occlusion_buffer = buffer;
+        }
+        render_pass = SDL_BeginGPURenderPass2(command_buffer, &render_pass_info);
+    }
+    REQUIRE(render_pass || compute_pass || copy_pass);
+
+    if (type == RENDER_PASS_WITH_OCCLUSION_QUERY) {
+        for (i = 0; i < SDL_arraysize(offsets); ++i) {
+            SDL_BeginGPUOcclusionQuery(render_pass, SDL_GPU_OCCLUSION_QUERY_BINARY, offsets[i]);
+            SDL_EndGPUOcclusionQuery(render_pass, offsets[i]);
+        }
+    }
+    if (event == RELEASE_BUFFER) {
+        SDL_ReleaseGPUBuffer(device, buffer);
+    } else if (event == DEFRAGMENT_MEMORY) {
+        AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+    }
+    SubmitEmptyCommandBuffer(device); /* this destroys what isn't needed anymore, and moves resources */
+
+    num_query_results = 0;
+    if (render_pass) {
+        SDL_EndGPURenderPass(render_pass);
+    } else if (compute_pass) {
+        SDL_EndGPUComputePass(compute_pass);
+    } else {
+        SDL_EndGPUCopyPass(copy_pass);
+    }
+    CHECK_INT(num_query_results, SDL_arraysize(offsets));
+    for (i = 0; i < num_query_results; ++i) {
+        CHECK(query_results[i].buffer == query_results[0].buffer);
+        CHECK_INT(query_results[i].offset, offsets[i]);
+    }
+    if (event == RELEASE_BUFFER) {
+        CHECK(query_results[0].buffer == vk_buffer);
+    } else {
+        SDL_GPUBufferLocation source, destination;
+        SDL_zero(source);
+        source.buffer = buffer;
+        SDL_zero(destination);
+        destination.buffer = small_buffers.kept[0];
+        copy_pass = SDL_BeginGPUCopyPass(command_buffer);
+        SDL_CopyGPUBufferToBuffer(copy_pass, &source, &destination, 64, false);
+        SDL_EndGPUCopyPass(copy_pass);
+        CHECK(query_results[0].buffer == copied_buffer);
+        SDL_ReleaseGPUBuffer(device, buffer);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(!ObjectExists(VK_OBJECT_TYPE_BUFFER, vk_buffer));
+    SDL_ReleaseGPUTexture(device, target_texture);
+    ReleaseSmallBuffers(device, &small_buffers);
+}
+
+static void query_buffers(void)
+{
+    int type, event;
+
+    for (type = 0; type < NUM_PASS_TYPES; ++type) {
+        for (event = 0; event < NUM_PASS_EVENTS; ++event) {
+            SDL_GPUDevice *device = CreateDevice();
+            printf("pass type %d, event %d\n", type, event);
+            fflush(stdout);
+            RunPassWithQueries(device, (PassType)type, (PassEvent)event);
+            DestroyDevice(device);
+        }
+    }
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1365,6 +1537,7 @@ static const RegressionCase cases[] = {
     { "failed_memory_allocation", failed_memory_allocation },
     { "failed_memory_mapping", failed_memory_mapping },
     { "failed_fence_reset", failed_fence_reset },
+    { "query_buffers", query_buffers },
     { NULL, NULL }
 };
 

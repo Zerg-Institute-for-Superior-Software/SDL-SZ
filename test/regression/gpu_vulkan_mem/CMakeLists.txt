@@ -16,4 +16,5 @@ add_sdl_regression_test(gpu_vulkan_mem
         failed_memory_allocation
         failed_memory_mapping
         failed_fence_reset
+        query_buffers
 )
