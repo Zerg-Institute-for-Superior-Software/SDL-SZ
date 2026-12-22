@@ -17,3 +17,11 @@ add_openharmony_regression_test(events
     CASES
         touch_without_window
 )
+
+if(SDL_DUMMYAUDIO)
+    add_openharmony_regression_test(audio
+        CASES
+            sound_after_error
+            failed_restart_after_error
+    )
+endif()

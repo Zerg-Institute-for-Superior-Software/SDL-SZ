@@ -275,6 +275,12 @@ static bool RecoverOHAudioDevice(SDL_AudioDevice *device)
     if (!SDL_AudioDeviceFormatChangedAlreadyLocked(device, &newspec, new_sample_frames)) {
         return false;  // ugh
     }
+
+    // the audio thread is already running, so OHAUDIO_ThreadInit() won't start the new stream.
+    const OH_AudioStream_Result res = ctx.OH_AudioRenderer_Start(hidden->stream.renderer);
+    if (res != AUDIOSTREAM_SUCCESS) {
+        return SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(res));
+    }
     return true;
 }
 
