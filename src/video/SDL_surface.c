@@ -1240,15 +1240,16 @@ static bool SDL_BlitSurfaceClippedScaled(SDL_Surface *src, const SDL_Rect *srcre
     src->h = srcrect->h;
     src->pixels = (Uint8 *)src->pixels + srcrect->y * src->pitch + srcrect->x * SDL_BYTESPERPIXEL(src->format);
     SDL_Surface *scaled = SDL_ScaleSurfaceInternal(src, dstrect->w, dstrect->h, scaleMode);
+    // Restore the source before the blit, dst can be the same surface
+    src->w = saved_w;
+    src->h = saved_h;
+    src->pixels = saved_pixels;
     if (scaled) {
         result = SDL_BlitSurface(scaled, NULL, dst, dstrect);
         SDL_DestroySurface(scaled);
     } else {
         result = false;
     }
-    src->w = saved_w;
-    src->h = saved_h;
-    src->pixels = saved_pixels;
     return result;
 }
 

@@ -2028,6 +2028,64 @@ static int SDLCALL surface_testBlitScaledClippedRLE(void *arg)
 }
 
 /**
+ * Tests a clipped scaled blit from one part of a surface to another part of it
+ */
+static int SDLCALL surface_testBlitScaledClippedSelf(void *arg)
+{
+    const int size = 8;
+    const Uint32 guard = 0xDEADBEEF;
+    const SDL_Rect srcrect = { 1, 2, 3, 3 };
+    const SDL_Rect dstrect = { 4, 5, 6, 6 }; /* The surface ends in the middle of it */
+    const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    Uint32 pixels[8 * 16]; /* The second half is not a part of the surface */
+    Uint32 expected[8 * 16];
+    SDL_Surface *surface;
+    int i, x, y;
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        for (y = 0; y < 16; ++y) {
+            for (x = 0; x < size; ++x) {
+                Uint32 color = guard;
+                if (y < size) {
+                    /* The scaled part has a single color with the linear mode, so that the result isn't filtered */
+                    color = 0x010000 * x + 0x000100 * y;
+                    if (modes[i] == SDL_SCALEMODE_LINEAR && x >= 1 && x < 4 && y >= 2 && y < 5) {
+                        color = 0x123456;
+                    }
+                }
+                pixels[y * size + x] = color;
+            }
+        }
+        SDL_memcpy(expected, pixels, sizeof(expected));
+        for (y = 5; y < size; ++y) {
+            for (x = 4; x < size; ++x) {
+                expected[y * size + x] = pixels[(2 + (y - 5) / 2) * size + 1 + (x - 4) / 2];
+            }
+        }
+
+        surface = SDL_CreateSurfaceFrom(size, size, SDL_PIXELFORMAT_XRGB8888, pixels, size * (int)sizeof(pixels[0]));
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom()");
+        if (!surface) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_BlitSurfaceScaled, (surface, &srcrect, surface, &dstrect, modes[i]));
+        SDL_DestroySurface(surface);
+
+        for (y = 0; y < 16; ++y) {
+            for (x = 0; x < size; ++x) {
+                const Uint32 mask = (y < size) ? 0x00FFFFFF : 0xFFFFFFFF;
+                if ((pixels[y * size + x] & mask) != (expected[y * size + x] & mask)) {
+                    SDLTest_AssertCheck(false, "Scale mode %d, pixel %d,%d%s, expected: 0x%.8" SDL_PRIx32 ", got: 0x%.8" SDL_PRIx32,
+                                        (int)modes[i], x, y, (y < size) ? "" : " after the end of the surface", expected[y * size + x], pixels[y * size + x]);
+                }
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -11165,6 +11223,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedRLE = {
     surface_testBlitScaledClippedRLE, "surface_testBlitScaledClippedRLE", "Tests clipped scaled blitting from an RLE encoded surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedSelf = {
+    surface_testBlitScaledClippedSelf, "surface_testBlitScaledClippedSelf", "Tests clipped scaled blitting within a surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitScaledLargeSourceRect = {
     surface_testBlitScaledLargeSourceRect, "surface_testBlitScaledLargeSourceRect", "Tests scaled blitting with a very large source rectangle.", TEST_ENABLED
 };
@@ -11642,6 +11704,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
     &surfaceTestBlitScaledClippedRLE,
+    &surfaceTestBlitScaledClippedSelf,
     &surfaceTestBlitScaledLargeSourceRect,
     &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,
