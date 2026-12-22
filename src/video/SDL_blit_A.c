@@ -281,7 +281,7 @@ static void BlitRGBtoRGBSurfaceAlpha(SDL_BlitInfo *info)
 #define BLEND2x16_50(d, s, mask) \
     (((s & (mask | mask << 16)) >> 1) + ((d & (mask | mask << 16)) >> 1) + (s & d & (~(mask | mask << 16))))
 
-static void Blit16to16SurfaceAlpha128(SDL_BlitInfo *info, Uint16 mask)
+static void Blit16to16SurfaceAlpha128(SDL_BlitInfo *info, Uint32 mask)
 {
     int width = info->dst_w;
     int height = info->dst_h;

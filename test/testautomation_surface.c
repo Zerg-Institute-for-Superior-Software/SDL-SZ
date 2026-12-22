@@ -5786,6 +5786,17 @@ static int SDLCALL surface_testBlitAlphaModUnusedBit(void *arg)
 }
 
 /**
+ * Tests blending 16-bit pixels with an alpha mod of 128, which has a special blitter
+ */
+static int SDLCALL surface_testBlitAlphaMod16Bit(void *arg)
+{
+    CheckBlitHalfAlphaMod(SDL_PIXELFORMAT_RGB565);
+    CheckBlitHalfAlphaMod(SDL_PIXELFORMAT_BGR565);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests all blend modes with formats that have more than 8 bits per channel
  */
 static int SDLCALL surface_testBlitBlendWideFormat(void *arg)
@@ -10785,6 +10796,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitAlphaModUnusedBit = {
     surface_testBlitAlphaModUnusedBit, "surface_testBlitAlphaModUnusedBit", "Tests blending 15-bit pixels with alpha mod if the unused bit is set.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitAlphaMod16Bit = {
+    surface_testBlitAlphaMod16Bit, "surface_testBlitAlphaMod16Bit", "Tests blending 16-bit pixels with an alpha mod of 128.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitBlendBlend = {
     surface_testBlitBlendBlend, "surface_testBlitBlendBlend", "Tests blitting routines with blend blending mode.", TEST_ENABLED
 };
@@ -11130,6 +11145,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitAlphaModDestinationAlpha,
     &surfaceTestBlitAlphaModUnusedBit,
+    &surfaceTestBlitAlphaMod16Bit,
     &surfaceTestBlitBlendBlend,
     &surfaceTestBlitBlendPremultiplied,
     &surfaceTestBlitBlendAdd,
