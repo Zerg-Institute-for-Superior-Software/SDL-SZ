@@ -777,6 +777,54 @@ static void scale_without_icon_font(void)
     CHECK(ShowBox(&data, NULL, steps));
 }
 
+static SDL_DYNX11FN_XResizeWindow real_XResizeWindow;
+
+/* A window manager resizes the window for the client, but only to a size that is allowed by the hints of the window. */
+static int ManagerResizeWindow(Display *display, Window window, unsigned int w, unsigned int h)
+{
+    XSizeHints *hints = X11_XAllocSizeHints();
+    long supplied = 0;
+
+    REQUIRE(hints != NULL);
+    if (X11_XGetWMNormalHints(display, window, hints, &supplied)) {
+        if (hints->flags & PMinSize) {
+            w = SDL_max(w, (unsigned int)hints->min_width);
+            h = SDL_max(h, (unsigned int)hints->min_height);
+        }
+        if (hints->flags & PMaxSize) {
+            w = SDL_min(w, (unsigned int)hints->max_width);
+            h = SDL_min(h, (unsigned int)hints->max_height);
+        }
+    }
+    X11_XFree(hints);
+    return real_XResizeWindow(display, window, w, h);
+}
+
+static void scale_with_window_manager(void)
+{
+    static const UserStep steps[] = {
+        CheckContent,
+        ChangeScaleTo200, Repaint, CheckContent,
+        ChangeScaleTo175, Repaint, CheckContent,
+        ChangeScaleTo100, Repaint, CheckContent,
+        NULL
+    };
+    static const SDL_MessageBoxButtonData button = { 0, 1, "A button that is wider than the message" };
+    SDL_MessageBoxData data;
+
+    NeedXServer();
+    real_XResizeWindow = X11_XResizeWindow;
+    X11_XResizeWindow = ManagerResizeWindow;
+    SetScale("1");
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "The message fills the upper half";
+    data.numbuttons = 1;
+    data.buttons = &button;
+    CHECK(ShowBox(&data, NULL, steps));
+}
+
 #ifdef X_HAVE_UTF8_STRING
 
 static SDL_DYNX11FN_XCreateFontSet real_XCreateFontSet;
@@ -1406,6 +1454,7 @@ static const RegressionCase cases[] = {
     { "scale_becomes_fractional", scale_becomes_fractional },
     { "scale_becomes_whole", scale_becomes_whole },
     { "scale_without_icon_font", scale_without_icon_font },
+    { "scale_with_window_manager", scale_with_window_manager },
     { "layout_after_scale_change", layout_after_scale_change },
     { "no_font_set", no_font_set },
     { "thai_without_libthai", thai_without_libthai },

@@ -1239,10 +1239,30 @@ static void X11Toolkit_AddControlToWindow(SDL_ToolkitWindowX11 *window, SDL_Tool
     }
 }
 
+/* The user can't resize the window, and window managers don't let SDL do it either unless the hints allow the new size */
+static void X11Toolkit_SetSizeHints(SDL_ToolkitWindowX11 *data) {
+    XSizeHints *sizehints;
+
+    sizehints = X11_XAllocSizeHints();
+    if (sizehints) {
+        sizehints->flags = USPosition | USSize | PMaxSize | PMinSize;
+        sizehints->x = data->window_x;
+        sizehints->y = data->window_y;
+        sizehints->width = data->window_width;
+        sizehints->height = data->window_height;
+
+        sizehints->min_width = sizehints->max_width = data->window_width;
+        sizehints->min_height = sizehints->max_height = data->window_height;
+
+        X11_XSetWMNormalHints(data->display, data->window, sizehints);
+
+        X11_XFree(sizehints);
+    }
+}
+
 bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx, int cy, char *title)
 {
     int x, y;
-    XSizeHints *sizehints;
     XSetWindowAttributes wnd_attr;
     Atom _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_TYPE_DROPDOWN_MENU, _NET_WM_WINDOW_TYPE_TOOLTIP;
     SDL_WindowData *windowdata = NULL;
@@ -1476,21 +1496,7 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
     data->window_x = x;
     data->window_y = y;
 
-    sizehints = X11_XAllocSizeHints();
-    if (sizehints) {
-        sizehints->flags = USPosition | USSize | PMaxSize | PMinSize;
-        sizehints->x = x;
-        sizehints->y = y;
-        sizehints->width = data->window_width;
-        sizehints->height = data->window_height;
-
-        sizehints->min_width = sizehints->max_width = data->window_width;
-        sizehints->min_height = sizehints->max_height = data->window_height;
-
-        X11_XSetWMNormalHints(display, data->window, sizehints);
-
-        X11_XFree(sizehints);
-    }
+    X11Toolkit_SetSizeHints(data);
 
     X11_XMapRaised(display, data->window);
 
@@ -1862,6 +1868,7 @@ void X11Toolkit_ResizeWindow(SDL_ToolkitWindowX11 *data, int w, int h) {
         X11Toolkit_InitWindowDrawable(data);
     }
 
+    X11Toolkit_SetSizeHints(data);
     X11_XResizeWindow(data->display, data->window, data->window_width, data->window_height);
 }
 
