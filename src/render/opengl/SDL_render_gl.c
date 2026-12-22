@@ -941,9 +941,14 @@ static bool GL_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     GL_TextureData *data = (GL_TextureData *)texture->internal;
 
     data->locked_rect = *rect;
-    *pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    if (data->yuv || data->nv12) {
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        *pixels = data->pixels;
+    } else {
+        *pixels =
+            (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
+                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+    }
     *pitch = data->pitch;
     return true;
 }
@@ -955,9 +960,13 @@ static void GL_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     void *pixels;
 
     rect = &data->locked_rect;
-    pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    if (data->yuv || data->nv12) {
+        pixels = data->pixels;
+    } else {
+        pixels =
+            (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
+                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+    }
     GL_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
 }
 

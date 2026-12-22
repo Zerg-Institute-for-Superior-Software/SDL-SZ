@@ -349,10 +349,142 @@ static void failed_texture_creation(void)
     RunWithDrivers(OPENGL | OPENGLES2, CheckFailedTextures);
 }
 
+/* Limited range BT.601 */
+#define YUV_GRAY 126, 128, 128
+#define RGB_GRAY 0x808080
+#define YUV_RED  81, 90, 240
+#define RGB_RED  0xff0000
+
+/* Fills an image that has the layout of SDL_UpdateTexture() */
+static void FillYUV(Uint8 *pixels, int pitch, SDL_PixelFormat format, int w, int h, int y, int u, int v)
+{
+    const bool full_chroma = (format == SDL_PIXELFORMAT_I444);
+    const int chroma_pitch = full_chroma ? pitch : (pitch + 1) / 2;
+    const int chroma_w = full_chroma ? w : (w + 1) / 2;
+    const int chroma_h = full_chroma ? h : (h + 1) / 2;
+    int i, row;
+
+    for (row = 0; row < h; ++row) {
+        SDL_memset(pixels, y, w);
+        pixels += pitch;
+    }
+    if (format == SDL_PIXELFORMAT_NV12 || format == SDL_PIXELFORMAT_NV21) {
+        for (row = 0; row < chroma_h; ++row) {
+            for (i = 0; i < chroma_w; ++i) {
+                pixels[2 * i + 0] = (Uint8)((format == SDL_PIXELFORMAT_NV12) ? u : v);
+                pixels[2 * i + 1] = (Uint8)((format == SDL_PIXELFORMAT_NV12) ? v : u);
+            }
+            pixels += 2 * chroma_pitch;
+        }
+    } else {
+        for (i = 0; i < 2; ++i) {
+            const bool is_v = (i == ((format == SDL_PIXELFORMAT_YV12) ? 0 : 1));
+            for (row = 0; row < chroma_h; ++row) {
+                SDL_memset(pixels, is_v ? v : u, chroma_w);
+                pixels += chroma_pitch;
+            }
+        }
+    }
+}
+
+static SDL_Texture *CreateYUVTexture(SDL_Renderer *renderer, SDL_PixelFormat format, SDL_Colorspace colorspace, SDL_TextureAccess access, int w, int h, int y, int u, int v)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    Uint8 *pixels = (Uint8 *)SDL_malloc((size_t)3 * (w + 1) * (h + 1));
+    SDL_Texture *texture;
+
+    REQUIRE(pixels != NULL);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, colorspace);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, access);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h);
+    texture = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    REQUIRE(texture != NULL);
+    REQUIRE(SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST));
+
+    FillYUV(pixels, w, format, w, h, y, u, v);
+    REQUIRE(SDL_UpdateTexture(texture, NULL, pixels, w));
+    SDL_free(pixels);
+    return texture;
+}
+
+static const SDL_PixelFormat yuv_formats[] = {
+    SDL_PIXELFORMAT_IYUV,
+    SDL_PIXELFORMAT_YV12,
+    SDL_PIXELFORMAT_I444,
+    SDL_PIXELFORMAT_NV12,
+    SDL_PIXELFORMAT_NV21
+};
+
+static void CheckLockedParts(void)
+{
+    static const SDL_Rect parts[] = {
+        { 0, 0, 64, 16 },
+        { 16, 24, 16, 16 },
+        { 0, 48, 64, 16 },
+        { 21, 33, 7, 5 },
+        { 32, 0, 32, 64 },
+        { 0, 0, 64, 64 }
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(yuv_formats); ++i) {
+        const SDL_PixelFormat format = yuv_formats[i];
+
+        for (j = 0; j < SDL_arraysize(parts); ++j) {
+            const SDL_Rect *part = &parts[j];
+            SDL_Texture *texture = CreateYUVTexture(renderer, format, SDL_COLORSPACE_BT601_LIMITED, SDL_TEXTUREACCESS_STREAMING, OUTPUT_SIZE, OUTPUT_SIZE, YUV_GRAY);
+            const int before = regression_failures;
+            void *pixels = NULL;
+            int pitch = 0;
+
+            REQUIRE(SDL_LockTexture(texture, part, &pixels, &pitch));
+            REQUIRE(pixels != NULL);
+            CHECK(pitch >= part->w);
+            FillYUV((Uint8 *)pixels, pitch, format, part->w, part->h, YUV_RED);
+            SDL_UnlockTexture(texture);
+
+            Clear(renderer, 0x000000);
+            REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+            CHECK_PIXEL(renderer, part->x + part->w / 2, part->y + part->h / 2, RGB_RED);
+            CHECK_PIXEL(renderer, part->x + 1, part->y + 1, RGB_RED);
+            CHECK_PIXEL(renderer, part->x + part->w - 2, part->y + part->h - 2, RGB_RED);
+            if (part->x >= 2) {
+                CHECK_PIXEL(renderer, part->x - 2, part->y + 2, RGB_GRAY);
+            }
+            if (part->y >= 2) {
+                CHECK_PIXEL(renderer, part->x + 2, part->y - 2, RGB_GRAY);
+            }
+            if (part->x + part->w < OUTPUT_SIZE - 2) {
+                CHECK_PIXEL(renderer, part->x + part->w + 1, part->y + 2, RGB_GRAY);
+            }
+            if (part->y + part->h < OUTPUT_SIZE - 2) {
+                CHECK_PIXEL(renderer, part->x + 2, part->y + part->h + 1, RGB_GRAY);
+            }
+            if (regression_failures != before) {
+                printf("    for %s, locked %d,%d %dx%d\n", SDL_GetPixelFormatName(format), part->x, part->y, part->w, part->h);
+                fflush(stdout);
+            }
+            SDL_DestroyTexture(texture);
+        }
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The chroma planes follow the luma of the locked part, but the part was somewhere in a buffer for the whole texture */
+static void lock_part_of_yuv_texture(void)
+{
+    RunWithDrivers(OPENGL | OPENGLES2, CheckLockedParts);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "failed_texture_creation", failed_texture_creation },
+        { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

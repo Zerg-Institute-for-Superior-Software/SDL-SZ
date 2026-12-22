@@ -69,6 +69,7 @@ typedef struct
     GLenum pixel_type;
     void *pixel_data;
     int pitch;
+    SDL_Rect locked_rect;
     // YUV texture support
     bool yuv;
     bool nv12;
@@ -2177,9 +2178,15 @@ static bool GLES2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture, cons
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
 
     // Retrieve the buffer/pitch for the specified region
-    *pixels = (Uint8 *)tdata->pixel_data +
-              (tdata->pitch * rect->y) +
-              (rect->x * SDL_BYTESPERPIXEL(texture->format));
+    tdata->locked_rect = *rect;
+    if (tdata->yuv || tdata->nv12) {
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        *pixels = tdata->pixel_data;
+    } else {
+        *pixels = (Uint8 *)tdata->pixel_data +
+                  (tdata->pitch * rect->y) +
+                  (rect->x * SDL_BYTESPERPIXEL(texture->format));
+    }
     *pitch = tdata->pitch;
 
     return true;
@@ -2189,6 +2196,11 @@ static void GLES2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
     SDL_Rect rect;
+
+    if (tdata->yuv || tdata->nv12) {
+        GLES2_UpdateTexture(renderer, texture, &tdata->locked_rect, tdata->pixel_data, tdata->pitch);
+        return;
+    }
 
     // We do whole texture updates, at least for now
     rect.x = 0;

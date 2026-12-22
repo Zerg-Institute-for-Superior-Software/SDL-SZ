@@ -12,4 +12,5 @@ add_sdl_regression_test(render_gl
         LIBGL_ALWAYS_SOFTWARE=1
     CASES
         failed_texture_creation
+        lock_part_of_yuv_texture
 )
