@@ -536,11 +536,17 @@ static void
 decode_cta_block (const uchar *edid,
 		  MonitorInfo *info)
 {
+    /* Byte 2 is where the timing descriptors start, or 0 if there are neither
+       descriptors nor data blocks. Byte 127 is the checksum. */
+    const int end = edid[2];
     int offset = 4;
-    while (offset < 128) {
+    if (end > 127) {
+	return;
+    }
+    while (offset < end) {
 	int length = edid[offset] & 0x1f;
 	int type = edid[offset] >> 5;
-	if (length == 0) {
+	if (length == 0 || offset + 1 + length > end) {
 	    break;
 	}
 	if (type == 7) {

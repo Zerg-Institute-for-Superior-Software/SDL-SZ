@@ -41,8 +41,59 @@ static void empty_edid(void)
     SDL_free(info);
 }
 
+/* HDR static metadata data block that gives a luminance of 50 * 2^(64/32) = 200 */
+static const uchar hdr_block[7] = { 0xe6, 0x06, 0x07, 0x01, 64, 64, 64 };
+
+static double max_luminance(const uchar *edid)
+{
+    MonitorInfo *info = decode_edid(edid, 256);
+    double result = -1.0;
+
+    CHECK(info != NULL);
+    if (info) {
+        result = info->max_luminance;
+        SDL_free(info);
+    }
+    return result;
+}
+
+static void cta_block_bounds(void)
+{
+    /* The third block is memory after the EDID */
+    uchar edid[384] = { 0 };
+    uchar *cta = &edid[128];
+
+    fill_base_block(edid);
+    cta[0] = 0x02;
+    cta[1] = 3;
+
+    /* A data block that fits */
+    cta[2] = 4 + sizeof(hdr_block);
+    memcpy(&cta[4], hdr_block, sizeof(hdr_block));
+    CHECK_INT(max_luminance(edid), 200);
+
+    /* The same bytes after the data blocks are part of a timing descriptor */
+    cta[2] = 4;
+    CHECK_INT(max_luminance(edid), 0);
+
+    /* No data blocks and no timing descriptors */
+    cta[2] = 0;
+    CHECK_INT(max_luminance(edid), 0);
+
+    /* A data block that runs past the end of the EDID */
+    memset(&cta[4], 0, 124);
+    cta[2] = 127;
+    cta[4] = 0x1f;
+    cta[4 + 32] = 0x1f;
+    cta[4 + 64] = 0x1f;
+    cta[4 + 96] = 0x40 | 23;
+    memcpy(&cta[124], hdr_block, sizeof(hdr_block));
+    CHECK_INT(max_luminance(edid), 0);
+}
+
 static const RegressionCase cases[] = {
     { "empty_edid", empty_edid },
+    { "cta_block_bounds", cta_block_bounds },
     { NULL, NULL }
 };
 
