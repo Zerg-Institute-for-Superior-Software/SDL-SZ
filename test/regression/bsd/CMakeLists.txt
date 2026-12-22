@@ -21,5 +21,6 @@ if(SDL_JOYSTICK)
         DEFINITIONS ${usbhid_definitions}
         CASES
             axis_without_range
+            axis_ranges
     )
 endif()

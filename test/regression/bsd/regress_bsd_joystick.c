@@ -201,8 +201,48 @@ static void axis_without_range(void)
     }
 }
 
+/* The range of an axis can be as large as 32 bits, and is mapped to -32768 to 32767 */
+static void axis_ranges(void)
+{
+    static const Sint32 ranges[][2] = {
+        { 0, 255 },
+        { -127, 127 },
+        { 0, 1023 },
+        { 0, 65535 },
+        { -32768, 32767 },
+        { 0, 262143 },
+        { 1000000, 2000000000 },
+        { SDL_MIN_SINT32, SDL_MAX_SINT32 }
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(ranges); ++i) {
+        const Sint32 minimum = ranges[i][0];
+        const Sint32 maximum = ranges[i][1];
+        SDL_Joystick *joystick;
+
+        printf("range %d to %d\n", (int)minimum, (int)maximum);
+        add_item(HUP_GENERIC_DESKTOP, HUG_X, minimum, maximum);
+        joystick = open_joystick();
+        for (j = 0; j <= 8; ++j) {
+            const Sint32 value = (Sint32)(minimum + ((double)maximum - minimum) * j / 8);
+            const double expected = 65535.0 * ((double)value - minimum) / ((double)maximum - minimum) - 32768.0;
+            Sint16 axis;
+
+            send_report(&value);
+            axis = SDL_GetJoystickAxis(joystick, 0);
+            if (SDL_fabs(axis - expected) > 1.0) {
+                printf("position %d: axis is %d, expected %g\n", (int)value, axis, expected);
+                CHECK(!"wrong axis value");
+            }
+        }
+        close_joystick(joystick);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "axis_without_range", axis_without_range },
+    { "axis_ranges", axis_ranges },
     { NULL, NULL }
 };
 
