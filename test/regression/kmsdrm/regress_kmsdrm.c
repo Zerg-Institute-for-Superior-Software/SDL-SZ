@@ -869,6 +869,43 @@ static void drm_objects_are_freed(void)
     }
 }
 
+/* Atomic commits get the video mode as a blob, which stays in the kernel until it is destroyed. */
+static void mode_blobs_are_destroyed(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window;
+        SDL_GLContext context;
+        int i;
+
+        Init((SwapMethod)method);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CHECK(ShowFrame(window, 0));
+        for (i = 0; i < 4; ++i) {
+            const int w = (i & 1) ? 640 : 1280;
+            const int h = (i & 1) ? 480 : 720;
+
+            CHECK(SDL_SetWindowSize(window, w, h));
+            if (i >= 2) {
+                fakekms.failing_commits = 10;
+                CHECK_INT(SDL_GL_SwapWindow(window), method == SWAP_LEGACY);
+                fakekms.failing_commits = 0;
+                CHECK_INT(fakekms.num_blobs, 0);
+            }
+            CHECK(ShowFrame(window, 0));
+            CHECK_INT(fakekms.screens[0].w, w);
+            CHECK_INT(fakekms.screens[0].h, h);
+            CHECK_INT(fakekms.num_blobs, 0);
+        }
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -886,6 +923,7 @@ int main(int argc, char *argv[])
         { "fence_of_failed_swap", fence_of_failed_swap },
         { "panel_orientation", panel_orientation },
         { "drm_objects_are_freed", drm_objects_are_freed },
+        { "mode_blobs_are_destroyed", mode_blobs_are_destroyed },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

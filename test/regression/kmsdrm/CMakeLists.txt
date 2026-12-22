@@ -22,6 +22,7 @@ add_sdl_regression_test(kmsdrm
         fence_of_failed_swap
         panel_orientation
         drm_objects_are_freed
+        mode_blobs_are_destroyed
 )
 
 # Don't show warnings about the headers of the libraries.

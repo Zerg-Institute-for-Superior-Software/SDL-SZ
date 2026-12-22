@@ -136,11 +136,14 @@ static void CancelFrame(SDL_WindowData *windata, SDL_DisplayData *dispdata)
 /***********************************************************************************/
 static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * window)
 {
+    SDL_VideoData *viddata = _this->internal;
     SDL_WindowData *windata = ((SDL_WindowData *) window->internal);
     SDL_DisplayData *dispdata = SDL_GetDisplayDriverDataForWindow(window);
     KMSDRM_FBInfo *fb;
     KMSDRM_PlaneInfo info;
     bool modesetting = false;
+    uint32_t mode_blob_id = 0;
+    int ret;
 
     if (windata->egl_surface_dirty) {
         modesetting = KMSDRM_UpdateSurfaces(_this, window);
@@ -206,8 +209,7 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
         /* On the first swap, immediately present the new front buffer. Before
            drmModePageFlip can be used the CRTC has to be configured to use
            the current connector and mode with drmModeSetCrtc */
-        SDL_VideoData *viddata = _this->internal;
-        const int ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
+        ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
                                     dispdata->crtc.crtc->crtc_id, fb->fb_id, 0, 0,
                                     &dispdata->connector.connector->connector_id, 1, &dispdata->mode);
 
@@ -258,12 +260,9 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
     /* Do we have a pending modesetting? If so, set the necessary
        props so it's included in the incoming atomic commit. */
     if (modesetting) {
-        uint32_t blob_id;
-        SDL_VideoData *viddata = (SDL_VideoData *)_this->internal;
-
         add_connector_property(dispdata->atomic_req, &dispdata->connector, "CRTC_ID", dispdata->crtc.crtc->crtc_id);
-        KMSDRM_drmModeCreatePropertyBlob(viddata->drm_fd, &dispdata->mode, sizeof(dispdata->mode), &blob_id);
-        add_crtc_property(dispdata->atomic_req, &dispdata->crtc, "MODE_ID", blob_id);
+        KMSDRM_drmModeCreatePropertyBlob(viddata->drm_fd, &dispdata->mode, sizeof(dispdata->mode), &mode_blob_id);
+        add_crtc_property(dispdata->atomic_req, &dispdata->crtc, "MODE_ID", mode_blob_id);
         add_crtc_property(dispdata->atomic_req, &dispdata->crtc, "active", 1);
     }
 
@@ -272,7 +271,11 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
     /* this must not block so the game can start building another    */
     /* frame, even if the just-requested pageflip hasnt't completed. */
     /*****************************************************************/
-    if (drm_atomic_commit(_this, dispdata, false, modesetting)) {
+    ret = drm_atomic_commit(_this, dispdata, false, modesetting);
+    if (mode_blob_id) {
+        KMSDRM_drmModeDestroyPropertyBlob(viddata->drm_fd, mode_blob_id);
+    }
+    if (ret) {
         CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to issue atomic commit on pageflip");
     }
@@ -312,11 +315,14 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
 
 static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Window * window)
 {
+    SDL_VideoData *viddata = _this->internal;
     SDL_WindowData *windata = ((SDL_WindowData *) window->internal);
     SDL_DisplayData *dispdata = SDL_GetDisplayDriverDataForWindow(window);
     KMSDRM_FBInfo *fb;
     KMSDRM_PlaneInfo info;
     bool modesetting = false;
+    uint32_t mode_blob_id = 0;
+    int ret;
 
     if (windata->egl_surface_dirty) {
         modesetting = KMSDRM_UpdateSurfaces(_this, window);
@@ -356,8 +362,7 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
         /* On the first swap, immediately present the new front buffer. Before
            drmModePageFlip can be used the CRTC has to be configured to use
            the current connector and mode with drmModeSetCrtc */
-        SDL_VideoData *viddata = _this->internal;
-        const int ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
+        ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
                                     dispdata->crtc.crtc->crtc_id, fb->fb_id, 0, 0,
                                     &dispdata->connector.connector->connector_id, 1, &dispdata->mode);
 
@@ -383,19 +388,19 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
     /* Do we have a pending modesetting? If so, set the necessary
        props so it's included in the incoming atomic commit. */
     if (modesetting) {
-        uint32_t blob_id;
-
-        SDL_VideoData *viddata = (SDL_VideoData *)_this->internal;
-
         add_connector_property(dispdata->atomic_req, &dispdata->connector, "CRTC_ID", dispdata->crtc.crtc->crtc_id);
-        KMSDRM_drmModeCreatePropertyBlob(viddata->drm_fd, &dispdata->mode, sizeof(dispdata->mode), &blob_id);
-        add_crtc_property(dispdata->atomic_req, &dispdata->crtc, "MODE_ID", blob_id);
+        KMSDRM_drmModeCreatePropertyBlob(viddata->drm_fd, &dispdata->mode, sizeof(dispdata->mode), &mode_blob_id);
+        add_crtc_property(dispdata->atomic_req, &dispdata->crtc, "MODE_ID", mode_blob_id);
         add_crtc_property(dispdata->atomic_req, &dispdata->crtc, "active", 1);
     }
  
     /* Issue the one and only atomic commit where all changes will be requested!
        Blocking for double buffering: won't return until completed. */
-    if (drm_atomic_commit(_this, dispdata, true, modesetting)) {
+    ret = drm_atomic_commit(_this, dispdata, true, modesetting);
+    if (mode_blob_id) {
+        KMSDRM_drmModeDestroyPropertyBlob(viddata->drm_fd, mode_blob_id);
+    }
+    if (ret) {
         CancelFrame(windata, dispdata);
         return SDL_SetError("Failed to issue atomic commit on pageflip");
     }
