@@ -108,6 +108,12 @@ static void SDL_FreeProperties(SDL_Properties *properties)
 
 bool SDL_InitProperties(void)
 {
+    // A cleanup function that is called by SDL_QuitProperties() can't wait for it to complete.
+    if (SDL_GetAtomicInt(&SDL_properties_init.status) == SDL_INIT_STATUS_UNINITIALIZING &&
+        SDL_properties_init.thread == SDL_GetCurrentThreadID()) {
+        return SDL_SetError("Properties are shutting down");
+    }
+
     if (!SDL_ShouldInit(&SDL_properties_init)) {
         return true;
     }

@@ -756,9 +756,9 @@ void SDL_Quit(void)
      */
     SDL_zeroa(SDL_SubsystemRefCount);
 
-    SDL_QuitLog();
     SDL_QuitHints();
     SDL_QuitProperties();
+    SDL_QuitLog(); // property cleanup functions might log something, so this comes after the properties
 
     SDL_QuitMainThread();
 
