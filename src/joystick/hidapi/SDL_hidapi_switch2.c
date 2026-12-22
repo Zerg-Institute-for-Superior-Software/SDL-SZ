@@ -711,6 +711,10 @@ static bool HIDAPI_DriverSwitch2_SetJoystickSensorsEnabled(SDL_HIDAPI_Device *de
         }
         RecvBulkData(ctx, reply, sizeof(reply));
     }
+    if (enabled) {
+        // Don't compare the next sample with the rotation from the last time the sensors were enabled
+        SDL_zeroa(ctx->last_quat);
+    }
     ctx->sensors_enabled = enabled;
     return true;
 }

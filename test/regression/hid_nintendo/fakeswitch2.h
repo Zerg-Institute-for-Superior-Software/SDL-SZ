@@ -32,7 +32,7 @@ typedef struct FakeSwitch2
     int stick_y; /* 0 - 4095 from the bottom to the top */
     Uint32 clock; /* The time of the motion data in the unified format, or 0 if there is none */
     int samples; /* The number of motion samples since the last report. There are 800 per second. */
-    float angle; /* How far the controller is turned around the X axis of SDL_SENSOR_GYRO, in radians */
+    float angle; /* How far the controller is turned around the X axis of SDL_SENSOR_GYRO, in radians. At most a quarter turn. */
 } FakeSwitch2;
 
 /* Product IDs */

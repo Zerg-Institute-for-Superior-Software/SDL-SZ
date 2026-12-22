@@ -666,6 +666,40 @@ static void switch2_gyro_speed(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static void switch2_gyro_enabled_again(void)
+{
+    static FakeSwitch2 pro;
+    SDL_Gamepad *gamepad;
+
+    FakeSwitch2_Plug(&pro, FAKESWITCH2_PRO);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+    CHECK(TurnController(&pro, 4, gamepad) < 1.001f);
+    CHECK(SDL_fabsf(TurnController(&pro, 4, gamepad) - 1.0f) < 0.001f);
+
+    /* The controller is turned further while the sensor is off */
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, false));
+    TurnController(&pro, 400, gamepad);
+
+    /* That must not count as the movement of a few milliseconds */
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+    CHECK(TurnController(&pro, 4, gamepad) < 1.001f);
+    CHECK(SDL_fabsf(TurnController(&pro, 4, gamepad) - 1.0f) < 0.001f);
+
+    /* It's the same if the controller isn't open for some time */
+    SDL_CloseGamepad(gamepad);
+    pro.angle += 0.5f;
+    FakeSwitch2_SendReport(&pro);
+    SDL_UpdateGamepads();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+    CHECK(TurnController(&pro, 4, gamepad) < 1.001f);
+    CHECK(SDL_fabsf(TurnController(&pro, 4, gamepad) - 1.0f) < 0.001f);
+
+    SDL_CloseGamepad(gamepad);
+}
+
 static void switch2_joycon_right_stick(void)
 {
     /* Without the other Joy-Con the player holds this one sideways, with SL and SR on the top. Those are
@@ -907,6 +941,7 @@ static const RegressionCase cases[] = {
     { "switch_unplug_while_opening", switch_unplug_while_opening },
     SWITCH2_CASE(switch2_player_led_hint),
     SWITCH2_CASE(switch2_gyro_speed),
+    SWITCH2_CASE(switch2_gyro_enabled_again),
     SWITCH2_CASE(switch2_joycon_right_stick),
     SWITCH2_CASE(switch2_sensor_timestamps),
     { "wii_change_extension", wii_change_extension },

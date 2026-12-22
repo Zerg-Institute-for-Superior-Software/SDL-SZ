@@ -18,6 +18,7 @@ add_sdl_regression_test(hid_nintendo
         switch_unplug_while_opening
         switch2_player_led_hint
         switch2_gyro_speed
+        switch2_gyro_enabled_again
         switch2_joycon_right_stick
         switch2_sensor_timestamps
         wii_change_extension
