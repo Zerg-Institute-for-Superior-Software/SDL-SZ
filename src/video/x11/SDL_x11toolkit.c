@@ -1361,8 +1361,8 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
         Window dummy;
 
         X11_XGetWindowAttributes(display, windowdata->xwindow, &attrib);
-        x = attrib.x + (attrib.width - data->window_width) / 2;
-        y = attrib.y + (attrib.height - data->window_height) / 3;
+        x = (attrib.width - data->window_width) / 2;
+        y = (attrib.height - data->window_height) / 3;
         X11_XTranslateCoordinates(display, windowdata->xwindow, RootWindow(display, data->screen), x, y, &x, &y, &dummy);
     } else {
         const SDL_VideoDevice *dev = SDL_GetVideoDevice();

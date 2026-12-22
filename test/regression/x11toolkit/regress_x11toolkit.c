@@ -1031,6 +1031,50 @@ static void frees_preferred_locales(void)
     CHECK_INT(SDL_GetAtomicInt(&live_blocks), blocks);
 }
 
+static SDL_Rect parent_rect;
+
+static void RememberParent(SDL_ToolkitWindowX11 *window)
+{
+    const Window parent = window->parent->internal->xwindow;
+    XWindowAttributes attributes;
+    Window dummy;
+
+    X11_XGetWindowAttributes(window->display, parent, &attributes);
+    X11_XTranslateCoordinates(window->display, parent, attributes.root, 0, 0, &parent_rect.x, &parent_rect.y, &dummy);
+    parent_rect.w = attributes.width;
+    parent_rect.h = attributes.height;
+}
+
+static void centered_on_parent(void)
+{
+    static const UserStep steps[] = { RememberPosition, RememberParent, NULL };
+    SDL_MessageBoxData data;
+    SDL_Window *parent;
+
+    NeedXServer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    REQUIRE(strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0);
+    parent = SDL_CreateWindow("Parent", 180, 140, 0);
+    REQUIRE(parent != NULL);
+    SDL_SetWindowPosition(parent, 200, 150);
+    SDL_SyncWindow(parent);
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "Message";
+    data.window = parent;
+    CHECK(ShowBox(&data, NULL, steps));
+
+    if (!parent_rect.x && !parent_rect.y) {
+        SKIP("the window manager doesn't let applications place their windows");
+    }
+    CHECK_INT(box_rect.x, parent_rect.x + (parent_rect.w - box_rect.w) / 2);
+    CHECK_INT(box_rect.y, parent_rect.y + (parent_rect.h - box_rect.h) / 3);
+
+    SDL_DestroyWindow(parent);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -1048,6 +1092,7 @@ static const RegressionCase cases[] = {
     { "locale_after_failure", locale_after_failure },
     { "persian_is_right_to_left", persian_is_right_to_left },
     { "frees_preferred_locales", frees_preferred_locales },
+    { "centered_on_parent", centered_on_parent },
     { NULL, NULL }
 };
 
