@@ -49,6 +49,9 @@ static char *inhibit_handle = NULL;
 static unsigned int screensaver_cookie = 0;
 static SDL_DBusContext dbus;
 
+// The last revision of any menu layout. It must grow with every change, so it can't be counted in the first menu item, which may be a new one.
+static dbus_uint32_t menu_revision = 0;
+
 #define DBUS_MENU_INTERFACE   "com.canonical.dbusmenu"
 #define DBUS_MENU_OBJECT_PATH "/StatusNotifierItem/menu"
 
@@ -1974,7 +1977,7 @@ const char *SDL_DBus_ExportMenu(SDL_DBusContext *ctx, DBusConnection *conn, SDL_
 
         item = menu->entry;
         item->dbus = ctx;
-        item->revision++;
+        item->revision = ++menu_revision;
     }
 
     vtable.message_function = MenuMessageHandler;
@@ -1996,6 +1999,8 @@ void SDL_DBus_UpdateMenu(SDL_DBusContext *ctx, DBusConnection *conn, SDL_ListNod
         return;
     }
 
+    revision = ++menu_revision;
+
     if (!menu) {
         goto REPLACE_MENU;
     }
@@ -2003,14 +2008,12 @@ void SDL_DBus_UpdateMenu(SDL_DBusContext *ctx, DBusConnection *conn, SDL_ListNod
     next_id = MenuGetMaxItemId(menu) + 1;
     MenuAssignItemIds(menu, &next_id);
 
-    revision = 0;
     if (menu->entry) {
         SDL_DBusMenuItem *item;
 
         item = menu->entry;
-        item->revision++;
+        item->revision = revision;
         item->dbus = ctx;
-        revision = item->revision;
     }
 
     if (flags & SDL_DBUS_UPDATE_MENU_FLAG_DO_NOT_REPLACE) {
@@ -2046,12 +2049,10 @@ REPLACE_MENU:
 
         next_id = MenuGetMaxItemId(menu) + 1;
         MenuAssignItemIds(menu, &next_id);
-        revision = 0;
         if (menu->entry) {
             item = menu->entry;
             item->dbus = ctx;
-            item->revision++;
-            revision = item->revision;
+            item->revision = revision;
         }
 
         vtable.message_function = MenuMessageHandler;

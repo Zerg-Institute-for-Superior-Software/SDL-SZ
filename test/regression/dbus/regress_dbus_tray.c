@@ -13,6 +13,8 @@
 /* Trays of the public API, and a panel in the same process that shows them. The panel is another program for the bus. */
 #include "testbus.h"
 
+#include "core/linux/SDL_dbus.h"
+
 #include "regression.h"
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -115,13 +117,23 @@ typedef struct Layout
     LayoutItem items[16];
 } Layout;
 
+/* The revisions of the LayoutUpdated signals */
+static dbus_uint32_t layout_updates[32];
+static int layout_update_count;
+
 static void handle_panel_message(DBusMessage *msg)
 {
     const char *name = NULL;
+    dbus_uint32_t revision;
+    dbus_int32_t parent;
 
     if (dbus_message_is_method_call(msg, WATCHER_NAME, "RegisterStatusNotifierItem")) {
         REQUIRE(dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID));
         SDL_strlcpy(item_name, name, sizeof(item_name));
+    } else if (dbus_message_is_signal(msg, MENU_INTERFACE, "LayoutUpdated")) {
+        REQUIRE(dbus_message_get_args(msg, NULL, DBUS_TYPE_UINT32, &revision, DBUS_TYPE_INT32, &parent, DBUS_TYPE_INVALID));
+        REQUIRE(layout_update_count < (int)SDL_arraysize(layout_updates));
+        layout_updates[layout_update_count++] = revision;
     }
 }
 
@@ -922,6 +934,142 @@ static void layout_of_one_item(void)
     destroy_tray(tray);
 }
 
+static void watch_layout_updates(void)
+{
+    DBusError error;
+
+    dbus_error_init(&error);
+    dbus_bus_add_match(panel, "type='signal',interface='" MENU_INTERFACE "',member='LayoutUpdated'", &error);
+    REQUIRE(!dbus_error_is_set(&error));
+    layout_update_count = 0;
+}
+
+/* Every change must give the layout a higher revision than before */
+static void check_new_revision(const char *change, dbus_uint32_t *last_revision)
+{
+    Layout layout;
+    const bool has_menu = get_layout(0, &layout);
+    dbus_uint32_t revision = *last_revision;
+    int i;
+
+    for (i = 0; i < layout_update_count; ++i) {
+        if (layout_updates[i] <= revision) {
+            printf("%s: revision %u after %u\n", change, (unsigned int)layout_updates[i], (unsigned int)revision);
+        }
+        CHECK(layout_updates[i] > revision);
+        revision = layout_updates[i];
+    }
+    if (has_menu) {
+        if (layout_update_count == 0) {
+            if (layout.revision <= revision) {
+                printf("%s: the layout has revision %u after %u\n", change, (unsigned int)layout.revision, (unsigned int)revision);
+            }
+            CHECK(layout.revision > revision);
+        } else {
+            CHECK_INT(layout.revision, revision);
+        }
+        revision = layout.revision;
+    }
+    layout_update_count = 0;
+    *last_revision = revision;
+}
+
+static void layout_revision(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *first, *second;
+    Layout layout;
+    dbus_uint32_t revision = 0;
+    int i;
+
+    watch_layout_updates();
+
+    /* The second time, the menu has been empty before */
+    for (i = 0; i < 2; ++i) {
+        first = add_entry(menu, "First", SDL_TRAYENTRY_BUTTON);
+        check_new_revision("first entry", &revision);
+        second = add_entry(menu, "Second", SDL_TRAYENTRY_CHECKBOX);
+        check_new_revision("second entry", &revision);
+        SDL_SetTrayEntryChecked(second, true);
+        check_new_revision("checked", &revision);
+        SDL_SetTrayEntryLabel(first, "New label");
+        check_new_revision("label", &revision);
+        SDL_RemoveTrayEntry(first);
+        check_new_revision("first entry removed", &revision);
+        SDL_SetTrayEntryEnabled(second, false);
+        check_new_revision("disabled", &revision);
+        SDL_RemoveTrayEntry(second);
+        CHECK(!get_layout(0, &layout));
+        CHECK(layout_update_count > 0);
+        check_new_revision("last entry removed", &revision);
+    }
+
+    destroy_tray(tray);
+}
+
+static SDL_MenuItem *create_menu_item(const char *label)
+{
+    SDL_MenuItem *item = SDL_DBus_CreateMenuItem();
+
+    REQUIRE(item != NULL);
+    item->utf8 = label;
+    item->type = SDL_MENU_ITEM_TYPE_NORMAL;
+    item->flags = SDL_MENU_ITEM_FLAGS_NONE;
+    item->cb_data = NULL;
+    item->cb = NULL;
+    item->sub_menu = NULL;
+    return item;
+}
+
+static void layout_revision_with_new_first_item(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_DBusContext *ctx = SDL_DBus_GetContext();
+    DBusConnection *connection = ConnectToTestBus();
+    SDL_MenuItem *items[3];
+    SDL_ListNode *menu = NULL;
+    const char *path;
+    dbus_uint32_t last_revision = 0;
+    int i;
+
+    REQUIRE(ctx != NULL);
+    REQUIRE(connection != NULL);
+    watch_layout_updates();
+
+    items[0] = create_menu_item("First");
+    items[1] = create_menu_item("Second");
+    items[2] = create_menu_item("Third");
+
+    /* SDL_ListAdd() puts the item at the front */
+    REQUIRE(SDL_ListAdd(&menu, items[0]));
+    path = SDL_DBus_ExportMenu(ctx, connection, menu);
+    REQUIRE(path != NULL);
+    for (i = 1; i < (int)SDL_arraysize(items); ++i) {
+        SDL_DBus_UpdateMenu(ctx, connection, menu, path, NULL, NULL, 0);
+        SDL_DBus_UpdateMenu(ctx, connection, menu, path, NULL, NULL, 0);
+        REQUIRE(SDL_ListAdd(&menu, items[i]));
+        SDL_DBus_UpdateMenu(ctx, connection, menu, path, NULL, NULL, 0);
+    }
+    for (i = 0; i < 1000 && layout_update_count < 6; ++i) {
+        run_panel(0);
+    }
+    CHECK_INT(layout_update_count, 6);
+    for (i = 0; i < layout_update_count; ++i) {
+        printf("revision %u\n", (unsigned int)layout_updates[i]);
+        CHECK(layout_updates[i] > last_revision);
+        last_revision = layout_updates[i];
+    }
+
+    dbus_connection_close(connection);
+    dbus_connection_unref(connection);
+    SDL_ListClear(&menu);
+    for (i = 0; i < (int)SDL_arraysize(items); ++i) {
+        SDL_free(items[i]);
+    }
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -937,6 +1085,8 @@ static const RegressionCase cases[] = {
     { "initial_entry_state", initial_entry_state },
     { "entry_list_memory", entry_list_memory },
     { "layout_of_one_item", layout_of_one_item },
+    { "layout_revision", layout_revision },
+    { "layout_revision_with_new_first_item", layout_revision_with_new_first_item },
     { NULL, NULL }
 };
 

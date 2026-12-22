@@ -28,4 +28,6 @@ add_sdl_regression_test(dbus/tray
         initial_entry_state
         entry_list_memory
         layout_of_one_item
+        layout_revision
+        layout_revision_with_new_first_item
 )
