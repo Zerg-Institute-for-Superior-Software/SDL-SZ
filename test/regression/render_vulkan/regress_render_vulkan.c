@@ -18,87 +18,9 @@
 #include "fake_render_vulkan.h"
 #include "render/SDL_sysrender.h"
 
-static SDL_Window *window;
-
-static void CreateWindowForRenderer(void)
-{
-    bool found = false;
-    int i;
-
-    for (i = 0; i < SDL_GetNumRenderDrivers(); ++i) {
-        if (SDL_strcmp(SDL_GetRenderDriver(i), "vulkan") == 0) {
-            found = true;
-        }
-    }
-    if (!found) {
-        SKIP("SDL was built without the Vulkan renderer");
-    }
-
-    FakeRender_Init();
-    window = SDL_CreateWindow("regression", 64, 64, 0);
-    REQUIRE(window != NULL);
-}
-
 static SDL_Renderer *CreateRenderer(void)
 {
-    SDL_Renderer *renderer;
-
-    CreateWindowForRenderer();
-    renderer = SDL_CreateRenderer(window, "vulkan");
-    if (!renderer) {
-        printf("SDL_CreateRenderer: %s\n", SDL_GetError());
-    }
-    REQUIRE(renderer != NULL);
-    REQUIRE(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR) == 1);
-    return renderer;
-}
-
-/* The renderer must have used the API correctly, and must have destroyed everything */
-static void DestroyRenderer(SDL_Renderer *renderer)
-{
-    SDL_DestroyRenderer(renderer);
-    CHECK(fake.objects == NULL);
-    CHECK_INT(fake.num_errors, 0);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
-}
-
-static SDL_Texture *CreateTexture(SDL_Renderer *renderer, SDL_PixelFormat format, SDL_TextureAccess access, int w, int h)
-{
-    SDL_Texture *texture = SDL_CreateTexture(renderer, format, access, w, h);
-    if (!texture) {
-        printf("SDL_CreateTexture: %s\n", SDL_GetError());
-    }
-    REQUIRE(texture != NULL);
-    return texture;
-}
-
-static void DrawRect(SDL_Renderer *renderer, SDL_Texture *texture, float x, float y)
-{
-    SDL_FRect rect;
-    rect.x = x;
-    rect.y = y;
-    rect.w = 4.0f;
-    rect.h = 4.0f;
-    if (texture) {
-        CHECK(SDL_RenderTexture(renderer, texture, NULL, &rect));
-    } else {
-        CHECK(SDL_RenderFillRect(renderer, &rect));
-    }
-}
-
-/* Draws triangles that don't fit into the vertex buffers the renderer starts with */
-static void DrawLargeGeometry(SDL_Renderer *renderer, float x, float y)
-{
-    static SDL_Vertex vertices[3000];
-    int i;
-
-    for (i = 0; i < SDL_arraysize(vertices); ++i) {
-        vertices[i].position.x = x;
-        vertices[i].position.y = y;
-        vertices[i].color.a = 1.0f;
-    }
-    CHECK(SDL_RenderGeometry(renderer, NULL, vertices, SDL_arraysize(vertices), NULL, 0));
+    return CreateRendererWithDriver("vulkan");
 }
 
 /* Draws in the same frame must keep their vertices if a texture update flushes the first one */

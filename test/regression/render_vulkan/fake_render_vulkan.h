@@ -10,9 +10,10 @@
   freely.
 */
 
-/* Adds what SDL's renderers need to the fake Vulkan driver. It keeps a list of the draws and of the uploads.
+/* Adds what SDL's renderers need to the fake Vulkan driver, for tests of the Vulkan renderer and of the GPU renderer.
+ * It keeps a list of the draws and of the uploads.
  *
- * FakeRender_Init() replaces FakeSwapchain_Init().
+ * A test calls CreateRendererWithDriver() first and DestroyRenderer() last.
  */
 #ifndef fake_render_vulkan_h_
 #define fake_render_vulkan_h_
@@ -178,6 +179,12 @@ static VKAPI_ATTR void VKAPI_CALL fake_render_vkDestroyBuffer(VkDevice device, V
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdClearColorImage(VkCommandBuffer command_buffer, VkImage image, VkImageLayout layout, const VkClearColorValue *color, uint32_t count, const VkImageSubresourceRange *ranges)
 {
     FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(image));
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBlitImage(VkCommandBuffer command_buffer, VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkImageBlit *regions, VkFilter filter)
+{
+    FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(source));
+    FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdCopyBufferToImage(VkCommandBuffer command_buffer, VkBuffer source, VkImage destination, VkImageLayout layout, uint32_t count, const VkBufferImageCopy *regions)
@@ -351,6 +358,7 @@ static const struct
 } fake_render_functions[] = {
     { "vkAllocateCommandBuffers", (PFN_vkVoidFunction)fake_render_vkAllocateCommandBuffers },
     { "vkCmdBindVertexBuffers", (PFN_vkVoidFunction)fake_vkCmdBindVertexBuffers },
+    { "vkCmdBlitImage", (PFN_vkVoidFunction)fake_vkCmdBlitImage },
     { "vkCmdClearColorImage", (PFN_vkVoidFunction)fake_vkCmdClearColorImage },
     { "vkCmdCopyBufferToImage", (PFN_vkVoidFunction)fake_vkCmdCopyBufferToImage },
     { "vkCmdCopyImageToBuffer", (PFN_vkVoidFunction)fake_vkCmdCopyImageToBuffer },
@@ -399,6 +407,85 @@ static void FakeRender_Init(void)
 {
     FakeSwapchain_Init();
     SDL_GetVideoDevice()->Vulkan_LoadLibrary = FakeRender_LoadLibrary;
+}
+
+/* Renderers */
+
+static SDL_Window *window;
+
+static SDL_Renderer *CreateRendererWithDriver(const char *driver)
+{
+    SDL_Renderer *renderer;
+    bool found = false;
+    int i;
+
+    for (i = 0; i < SDL_GetNumRenderDrivers(); ++i) {
+        if (SDL_strcmp(SDL_GetRenderDriver(i), driver) == 0) {
+            found = true;
+        }
+    }
+    if (!found) {
+        SKIP("SDL was built without this renderer");
+    }
+
+    FakeRender_Init();
+    window = SDL_CreateWindow("regression", 64, 64, 0);
+    REQUIRE(window != NULL);
+    renderer = SDL_CreateRenderer(window, driver);
+    if (!renderer) {
+        printf("SDL_CreateRenderer: %s\n", SDL_GetError());
+    }
+    REQUIRE(renderer != NULL);
+    REQUIRE(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR) == 1);
+    return renderer;
+}
+
+/* The renderer must have used the API correctly, and must have destroyed everything */
+static void DestroyRenderer(SDL_Renderer *renderer)
+{
+    SDL_DestroyRenderer(renderer);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+static SDL_Texture *CreateTexture(SDL_Renderer *renderer, SDL_PixelFormat format, SDL_TextureAccess access, int w, int h)
+{
+    SDL_Texture *texture = SDL_CreateTexture(renderer, format, access, w, h);
+    if (!texture) {
+        printf("SDL_CreateTexture: %s\n", SDL_GetError());
+    }
+    REQUIRE(texture != NULL);
+    return texture;
+}
+
+static void DrawRect(SDL_Renderer *renderer, SDL_Texture *texture, float x, float y)
+{
+    SDL_FRect rect;
+    rect.x = x;
+    rect.y = y;
+    rect.w = 4.0f;
+    rect.h = 4.0f;
+    if (texture) {
+        CHECK(SDL_RenderTexture(renderer, texture, NULL, &rect));
+    } else {
+        CHECK(SDL_RenderFillRect(renderer, &rect));
+    }
+}
+
+/* Draws triangles that don't fit into the vertex buffers the renderer starts with */
+static void DrawLargeGeometry(SDL_Renderer *renderer, float x, float y)
+{
+    static SDL_Vertex vertices[3000];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(vertices); ++i) {
+        vertices[i].position.x = x;
+        vertices[i].position.y = y;
+        vertices[i].color.a = 1.0f;
+    }
+    CHECK(SDL_RenderGeometry(renderer, NULL, vertices, SDL_arraysize(vertices), NULL, 0));
 }
 
 #endif /* fake_render_vulkan_h_ */

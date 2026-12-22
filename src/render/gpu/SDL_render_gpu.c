@@ -1257,10 +1257,12 @@ static void ReleaseVertexBuffer(GPU_RenderData *data)
 {
     if (data->vertices.buffer) {
         SDL_ReleaseGPUBuffer(data->device, data->vertices.buffer);
+        data->vertices.buffer = NULL;
     }
 
     if (data->vertices.transfer_buf) {
         SDL_ReleaseGPUTransferBuffer(data->device, data->vertices.transfer_buf);
+        data->vertices.transfer_buf = NULL;
     }
 
     data->vertices.buffer_size = 0;

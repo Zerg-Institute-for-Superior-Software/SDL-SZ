@@ -1,0 +1,5 @@
+add_sdl_regression_test(render_gpu
+    SOURCES regress_render_gpu.c
+    CASES
+        out_of_memory_vertices
+)
