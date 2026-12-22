@@ -2935,9 +2935,13 @@ MINIZ_STATIC void *tdefl_write_image_to_png_file_in_memory_ex(const void *pImage
                           0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
                           0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
 
+    pnghdr[16] = (mz_uint8)(w>>24);
+    pnghdr[17] = (mz_uint8)(w>>16);
     pnghdr[18] = (mz_uint8)(w>>8);
     pnghdr[19] = (mz_uint8)(w>>0);
 
+    pnghdr[20] = (mz_uint8)(h>>24);
+    pnghdr[21] = (mz_uint8)(h>>16);
     pnghdr[22] = (mz_uint8)(h>>8);
     pnghdr[23] = (mz_uint8)(h>>0);
 

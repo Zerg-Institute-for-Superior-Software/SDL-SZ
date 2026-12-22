@@ -5043,6 +5043,77 @@ static int SDLCALL surface_testSavePNGRLE(void *arg)
 }
 
 /**
+ * Tests saving surfaces as PNG that are larger than 65535 pixels in one direction
+ */
+static int SDLCALL surface_testSavePNGLargeSize(void *arg)
+{
+    static const struct {
+        int width;
+        int height;
+        bool load;              /* The largest one is over the limit of the loader */
+    } sizes[] = {
+        { 65535, 2, true },
+        { 65536, 2, true },
+        { 70000, 1, true },
+        { 1, 65535, true },
+        { 1, 70000, true },
+        { 0x1020304, 1, false },
+    };
+    int i, x, y;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        const int width = sizes[i].width;
+        const int height = sizes[i].height;
+        SDL_Surface *surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_INDEX8);
+        SDL_IOStream *stream;
+        Uint32 saved_width = 0;
+        Uint32 saved_height = 0;
+
+        SDLTest_AssertCheck(surface != NULL, "Verify %dx%d surface is not NULL", width, height);
+        if (surface == NULL) {
+            return TEST_ABORTED;
+        }
+        SDL_CreateSurfacePalette(surface);
+        for (y = 0; y < height; ++y) {
+            Uint8 *row = (Uint8 *)surface->pixels + y * surface->pitch;
+            for (x = 0; x < width; ++x) {
+                row[x] = (Uint8)((x + y) / 300);
+            }
+        }
+
+        stream = SDL_IOFromDynamicMem();
+        CHECK_FUNC(SDL_SavePNG_IO, (surface, stream, false));
+
+        /* The size follows the signature, and the length and the name of the first chunk */
+        SDL_SeekIO(stream, 16, SDL_IO_SEEK_SET);
+        CHECK_FUNC(SDL_ReadU32BE, (stream, &saved_width));
+        CHECK_FUNC(SDL_ReadU32BE, (stream, &saved_height));
+        SDLTest_AssertCheck(saved_width == (Uint32)width && saved_height == (Uint32)height, "Verify size in the file, expected: %dx%d, got: %" SDL_PRIu32 "x%" SDL_PRIu32, width, height, saved_width, saved_height);
+
+        if (sizes[i].load) {
+            SDL_Surface *loaded;
+
+            SDL_SeekIO(stream, 0, SDL_IO_SEEK_SET);
+            loaded = SDL_LoadPNG_IO(stream, false);
+            SDLTest_AssertCheck(loaded != NULL, "Verify result from SDL_LoadPNG_IO is not NULL");
+            if (loaded != NULL) {
+                SDLTest_AssertCheck(loaded->w == width && loaded->h == height, "Verify size of the loaded surface, expected: %dx%d, got: %dx%d", width, height, loaded->w, loaded->h);
+                if (loaded->w == width && loaded->h == height) {
+                    const int ret = SDLTest_CompareSurfaces(loaded, surface, 0);
+                    SDLTest_AssertCheck(ret == 0, "Validate result from SDLTest_CompareSurfaces, expected: 0, got: %i", ret);
+                }
+                SDL_DestroySurface(loaded);
+            }
+        }
+
+        SDL_CloseIO(stream);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7897,6 +7968,10 @@ static const SDLTest_TestCaseReference surfaceTestSavePNGRLE = {
     surface_testSavePNGRLE, "surface_testSavePNGRLE", "Tests saving surfaces as PNG that have been RLE encoded by a blit.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSavePNGLargeSize = {
+    surface_testSavePNGLargeSize, "surface_testSavePNGLargeSize", "Tests saving surfaces as PNG that are larger than 65535 pixels in one direction.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -8204,6 +8279,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSavePNGIndexedColors,
     &surfaceTestSavePNGColorkey,
     &surfaceTestSavePNGRLE,
+    &surfaceTestSavePNGLargeSize,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
