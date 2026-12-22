@@ -547,6 +547,108 @@ static void open_without_memory_for_id(void)
     SDL_Quit();
 }
 
+/* The result of a call with playback_id in another thread */
+static bool call_succeeded;
+static char call_error[64];
+
+static void SetResult(bool result)
+{
+    call_succeeded = result;
+    SDL_strlcpy(call_error, result ? "" : SDL_GetError(), sizeof(call_error));
+}
+
+static void SetGain(void)
+{
+    SDL_ClearError();
+    SetResult(SDL_SetAudioDeviceGain(playback_id, 0.5f));
+}
+
+static void Pause(void)
+{
+    SDL_ClearError();
+    SetResult(SDL_PauseAudioDevice(playback_id));
+}
+
+static void GetFormat(void)
+{
+    SDL_AudioSpec spec;
+    SDL_ClearError();
+    SetResult(SDL_GetAudioDeviceFormat(playback_id, &spec, NULL));
+}
+
+static void BindEffect(void)
+{
+    SDL_ClearError();
+    SetResult(SDL_BindAudioStream(playback_id, effect));
+}
+
+static void CloseDevice(void)
+{
+    SDL_ClearError();
+    SDL_CloseAudioDevice(playback_id);
+    SetResult(*SDL_GetError() == '\0');
+}
+
+/* A logical device is used while another thread closes it or changes the default device. */
+static void use_during_close(void)
+{
+    static void (* const actions[])(void) = { SetGain, Pause, GetFormat, BindEffect, CloseDevice };
+    Helper helper;
+    int num_open;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(actions); ++i) {
+        int refcount;
+
+        printf("action #%d\n", i);
+        StartAudio();
+        num_open = hardware.num_open;
+        refcount = SDL_GetAtomicInt(&speakers->refcount);
+        effect = CreateStream();
+
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        REQUIRE(playback_id);
+        SDL_LockMutex(speakers->lock);
+        StartHelperAndWait(&helper, actions[i], speakers->lock);
+        SDL_CloseAudioDevice(playback_id);
+        SDL_UnlockMutex(speakers->lock);
+        FinishWaitingHelper(&helper);
+
+        CHECK(!call_succeeded);
+        CHECK(SDL_strcmp(call_error, "Invalid audio device instance ID") == 0);
+        CHECK_INT(SDL_GetAudioStreamDevice(effect), 0);
+        REQUIRE(IsDeviceFree(speakers));
+        CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+        CHECK_INT(hardware.num_open, num_open);
+
+        /* a device that only moved to other hardware can still be used */
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        REQUIRE(playback_id);
+        SDL_LockMutex(speakers->lock);
+        StartHelperAndWait(&helper, actions[i], speakers->lock);
+        SDL_DefaultAudioDeviceChanged(headphones);
+        SDL_UnlockMutex(speakers->lock);
+        FinishWaitingHelper(&helper);
+
+        CHECK(call_succeeded);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(headphones));
+        CHECK_INT(SDL_GetAudioStreamDevice(effect), (actions[i] == BindEffect) ? playback_id : 0);
+        if (actions[i] == SetGain) {
+            CHECK(SDL_GetAudioDeviceGain(playback_id) == 0.5f);
+        } else if (actions[i] == Pause) {
+            CHECK(SDL_AudioDevicePaused(playback_id));
+        }
+        if (actions[i] != CloseDevice) {
+            CheckHardware(playback_id, headphones);
+            SDL_CloseAudioDevice(playback_id);
+        }
+        CHECK_INT(hardware.num_open, num_open);
+        DestroyEffect();
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -555,6 +657,7 @@ static const RegressionCase cases[] = {
     { "unbind_stream_twice", unbind_stream_twice },
     { "open_post_open_fails", open_post_open_fails },
     { "open_without_memory_for_id", open_without_memory_for_id },
+    { "use_during_close", use_during_close },
     { NULL, NULL }
 };
 

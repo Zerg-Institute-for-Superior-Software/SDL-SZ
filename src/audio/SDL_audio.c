@@ -472,31 +472,33 @@ static SDL_LogicalAudioDevice *ObtainLogicalAudioDevice(SDL_AudioDeviceID devid,
     SDL_LogicalAudioDevice *logdev = NULL;
 
     if (SDL_IsAudioDeviceLogical(devid)) {  // don't bother looking if it's not a logical device id value.
-        SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
-        SDL_FindInHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) devid, (const void **) &logdev);
-        if (logdev) {
-            SDL_assert(logdev->instance_id == devid);
-            device = logdev->physical_device;
-            SDL_assert(device != NULL);
-            RefPhysicalAudioDevice(device);  // reference it, in case the logical device migrates to a new default.
-        }
-        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+        // we have to release the subsystem_rwlock before we take the device lock, to avoid deadlocks, so do a loop to look
+        //  again when we have the lock. The logical device might have been closed while we waited, and we have to make sure
+        //  the correct physical device gets locked, in case we're in a race with the default changing.
+        while (true) {
+            SDL_AudioDevice *locked_device = device;
 
-        if (logdev) {
-            // we have to release the subsystem_rwlock before we take the device lock, to avoid deadlocks, so do a loop
-            //  to make sure the correct physical device gets locked, in case we're in a race with the default changing.
-            while (true) {
-                SDL_LockMutex(device->lock);
-                SDL_AudioDevice *recheck_device = (SDL_AudioDevice *) SDL_GetAtomicPointer((void **) &logdev->physical_device);
-                if (device == recheck_device) {
-                    break;
+            logdev = NULL;
+            device = NULL;
+            SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+            SDL_FindInHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) devid, (const void **) &logdev);
+            if (logdev) {
+                SDL_assert(logdev->instance_id == devid);
+                device = logdev->physical_device;
+                SDL_assert(device != NULL);
+                if (device != locked_device) {
+                    RefPhysicalAudioDevice(device);  // reference it, in case the logical device migrates to a new default.
                 }
+            }
+            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 
-                // default changed from under us! Try again!
-                RefPhysicalAudioDevice(recheck_device);
-                SDL_UnlockMutex(device->lock);
-                UnrefPhysicalAudioDevice(device);
-                device = recheck_device;
+            if (device == locked_device) {
+                break;  // this is the right one, and it's locked. Or there isn't one at all.
+            }
+
+            ReleaseAudioDevice(locked_device);
+            if (device) {
+                SDL_LockMutex(device->lock);
             }
         }
     }
