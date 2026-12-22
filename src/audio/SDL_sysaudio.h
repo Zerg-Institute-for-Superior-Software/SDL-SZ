@@ -87,9 +87,11 @@ extern bool SDL_AudioDeviceFormatChanged(SDL_AudioDevice *device, const SDL_Audi
 extern bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SDL_AudioSpec *newspec, int new_sample_frames);
 
 // Find the SDL_AudioDevice associated with the handle supplied to SDL_AddAudioDevice. NULL if not found. DOES NOT LOCK THE DEVICE.
+// This doesn't reference the device, so another thread might destroy it at any time, but the pointer stays valid until the backend is
+// deinitialized. SDL_AudioDeviceDisconnected and SDL_DefaultAudioDeviceChanged ignore devices that are gone.
 extern SDL_AudioDevice *SDL_FindPhysicalAudioDeviceByHandle(void *handle);
 
-// Find an SDL_AudioDevice, selected by a callback. NULL if not found. DOES NOT LOCK THE DEVICE.
+// Find an SDL_AudioDevice, selected by a callback. NULL if not found. DOES NOT LOCK THE DEVICE. (The same rules apply here.)
 extern SDL_AudioDevice *SDL_FindPhysicalAudioDeviceByCallback(bool (*callback)(void *userdata, SDL_AudioDevice *device), void *userdata);
 
 // Backends should call this if they change the device format, channels, freq, or sample_frames to keep other state correct.
@@ -193,6 +195,7 @@ typedef struct SDL_AudioDriver
     SDL_HashTable *device_hash_physical;  // the collection of currently-available audio devices (recording and playback), for mapping SDL_AudioDeviceID to an SDL_AudioDevice*.
     SDL_HashTable *device_hash_logical;  // the collection of currently-available audio devices (recording and playback), for mapping SDL_AudioDeviceID to an SDL_LogicalAudioDevice*.
     SDL_AudioStream *existing_streams;  // a list of all existing SDL_AudioStreams.
+    SDL_AudioDevice *destroyed_devices;  // a list of what is left of destroyed devices, as the backend might still have a pointer to them.
     SDL_AudioDeviceID default_playback_device_id;
     SDL_AudioDeviceID default_recording_device_id;
     SDL_PendingAudioDeviceEvent pending_events;
@@ -390,6 +393,9 @@ struct SDL_AudioDevice
 
     // Logical devices that a callback closed while `processing` was true. The audio thread frees them when it's done. This list uses `prev`, as `next` still leads the audio thread to the other devices.
     SDL_LogicalAudioDevice *closed_logical_devices;
+
+    // linked list of destroyed devices.
+    SDL_AudioDevice *next_destroyed;
 };
 
 typedef struct AudioBootStrap

@@ -20,16 +20,32 @@
 #define SDL_AUDIO_DRIVER_PULSEAUDIO 1
 
 #include "audio/SDL_audio.c"
+
+static void (*before_default_change)(const SDL_AudioDevice *device); /* called when the driver has found the new default device */
+
+static void DefaultAudioDeviceChangedWithHook(SDL_AudioDevice *device)
+{
+    if (before_default_change) {
+        before_default_change(device);
+    }
+    SDL_DefaultAudioDeviceChanged(device);
+}
+
+#define SDL_DefaultAudioDeviceChanged DefaultAudioDeviceChangedWithHook
+
 #include "audio/pulseaudio/SDL_pulseaudio.c"
+
+#undef SDL_DefaultAudioDeviceChanged
 
 #include "fakepulse.h"
 #include "regression.h"
 
-/* An allocator that puts a guard zone behind every block, to notice when something writes into it */
+/* An allocator that puts a guard zone behind every block, to notice when something writes into it. It also overwrites freed blocks. */
 
 #define BLOCK_HEADER_SIZE 16
 #define BLOCK_GUARD_SIZE  65536
 #define BLOCK_GUARD_VALUE 0xFD
+#define BLOCK_FREED_VALUE 0xDD
 
 static SDL_AtomicInt num_overflows;
 
@@ -71,6 +87,7 @@ static void SDLCALL GuardedFree(void *mem)
                 break;
             }
         }
+        memset(mem, BLOCK_FREED_VALUE, size);
         free(block);
     }
 }
@@ -283,6 +300,56 @@ static void SetDefaultSink(const char *name)
     FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SERVER | PA_SUBSCRIPTION_EVENT_CHANGE, 0);
 }
 
+static SDL_Semaphore *default_found;
+static SDL_Semaphore *device_unplugged;
+
+static void WaitUntilUnplugged(const SDL_AudioDevice *device)
+{
+    const SDL_AudioDeviceID devid = device->instance_id;
+
+    if (SDL_strcmp(device->name, "Headset") != 0) {
+        return; /* the first default device */
+    }
+    SDL_SignalSemaphore(default_found);
+    SDL_WaitSemaphore(device_unplugged);
+    REQUIRE(device->instance_id == devid); /* the driver is about to use it, so it mustn't be freed yet */
+}
+
+/* A new default device is unplugged again, and the main thread is faster than the thread that changes the default. */
+static void unplugged_device_becomes_default(void)
+{
+    SDL_AudioDeviceID speakers, headset;
+
+    SetupServer();
+    AddFakeDevice(fakepulse.sinks, "sink.usb", "Headset", 1);
+    InitAudio();
+    speakers = FindDevice(false, "Speakers");
+    headset = FindDevice(false, "Headset");
+    REQUIRE(speakers != 0 && headset != 0);
+    default_found = SDL_CreateSemaphore(0);
+    device_unplugged = SDL_CreateSemaphore(0);
+    REQUIRE(default_found && device_unplugged);
+
+    before_default_change = WaitUntilUnplugged;
+    SetDefaultSink("sink.usb");
+    REQUIRE(SDL_WaitSemaphoreTimeout(default_found, 5000));
+    FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_REMOVE, 1);
+    WAIT_FOR(!SDL_GetAudioDeviceName(headset));
+    REQUIRE(!SDL_GetAudioDeviceName(headset));
+    SDL_SignalSemaphore(device_unplugged);
+    WAIT_FOR(FakePulse_GetNumWaitingThreads() == 1); /* the hotplug thread is done with it */
+    REQUIRE(FakePulse_GetNumWaitingThreads() == 1);
+
+    CHECK_INT(current_audio.default_playback_device_id, speakers);
+    CHECK(DefaultDeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "Speakers"));
+    OpenDefaultDevice();
+
+    SDL_Quit();
+    before_default_change = NULL;
+    SDL_DestroySemaphore(default_found);
+    SDL_DestroySemaphore(device_unplugged);
+}
+
 static void server_without_defaults(void)
 {
     uint32_t i;
@@ -385,6 +452,7 @@ static const RegressionCase cases[] = {
     { "close_suspended_sink", close_suspended_sink },
     { "close_suspended_source", close_suspended_source },
     { "replugged_device_becomes_default", replugged_device_becomes_default },
+    { "unplugged_device_becomes_default", unplugged_device_becomes_default },
     { "server_without_defaults", server_without_defaults },
     { "server_info_error", server_info_error },
     { "stream_fails_with_larger_buffer", stream_fails_with_larger_buffer },

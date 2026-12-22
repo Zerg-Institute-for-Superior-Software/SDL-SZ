@@ -510,14 +510,14 @@ static SDL_LogicalAudioDevice *ObtainLogicalAudioDevice(SDL_AudioDeviceID devid,
 }
 
 
-// Take a reference to a device from device_hash_physical. This fails if the last reference is gone already, as another thread will destroy the device then.
-//  You have to hold the subsystem_rwlock since you found the device, because it can't be destroyed while it is in the hash.
+// Take a reference to a device that you found, but have no reference to yet. This fails if the last reference is gone already, as another thread destroys the
+//  device then, or did that before. The refcount can still be read in that case, see DestroyPhysicalAudioDevice.
 static bool RefFoundPhysicalAudioDevice(SDL_AudioDevice *device)
 {
     int refcount;
     do {
         refcount = SDL_GetAtomicInt(&device->refcount);
-        if (refcount == 0) {
+        if (refcount <= 0) {
             return false;
         }
     } while (!SDL_CompareAndSwapAtomicInt(&device->refcount, refcount, refcount + 1));
@@ -660,19 +660,32 @@ static void FreeClosedLogicalAudioDevices(SDL_AudioDevice *device)
     }
 }
 
-static void FreePhysicalAudioDevice(SDL_AudioDevice *device)
+static void FreePhysicalAudioDeviceData(SDL_AudioDevice *device)
 {
     if (device->props) {
         SDL_DestroyProperties(device->props);
+        device->props = 0;
     }
 
     SDL_DestroyMutex(device->lock);
+    device->lock = NULL;
     SDL_DestroyCondition(device->close_cond);
+    device->close_cond = NULL;
     SDL_free(device->work_buffer);
+    device->work_buffer = NULL;
     SDL_free(device->chmap);
+    device->chmap = NULL;
     SDL_free(device->container_id);
+    device->container_id = NULL;
     SDL_free(device->unique_id);
+    device->unique_id = NULL;
     SDL_free(device->name);
+    device->name = NULL;
+}
+
+static void FreePhysicalAudioDevice(SDL_AudioDevice *device)
+{
+    FreePhysicalAudioDeviceData(device);
     SDL_free(device);
 }
 
@@ -695,7 +708,15 @@ static void DestroyPhysicalAudioDevice(SDL_AudioDevice *device)
 
     SDL_UnlockMutex(device->lock);  // don't use ReleaseAudioDevice because we don't want to change refcounts while destroying.
 
-    FreePhysicalAudioDevice(device);
+    FreePhysicalAudioDeviceData(device);
+
+    // A thread of the backend might have found this device a moment ago, and be about to use it. It only has a pointer, so
+    //  keep the struct with a refcount of zero until the backend has stopped.
+    SDL_SetAtomicInt(&device->refcount, 0);
+    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+    device->next_destroyed = current_audio.destroyed_devices;
+    current_audio.destroyed_devices = device;
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 }
 
 // Don't hold the device lock when calling this, as we may destroy the device!
@@ -714,7 +735,7 @@ void UnrefPhysicalAudioDevice(SDL_AudioDevice *device)
 
 void RefPhysicalAudioDevice(SDL_AudioDevice *device)
 {
-    SDL_AtomicIncRef(&device->refcount);
+    RefFoundPhysicalAudioDevice(device);  // if this device is gone already, it stays gone, and UnrefPhysicalAudioDevice won't destroy it again.
 }
 
 static SDL_AudioDevice *CreatePhysicalAudioDevice(const char *name, const char *container_id, const char *unique_id, bool recording, const SDL_AudioSpec *spec, void *handle, SDL_AtomicInt *device_count)
@@ -781,7 +802,7 @@ static SDL_AudioDevice *CreatePhysicalAudioDevice(const char *name, const char *
     SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
     if (SDL_InsertIntoHashTable(current_audio.device_hash_physical, (const void *) (uintptr_t) device->instance_id, device, false)) {
         SDL_AddAtomicInt(device_count, 1);
-        RefPhysicalAudioDevice(device);  // unref'd on device disconnect.
+        SDL_SetAtomicInt(&device->refcount, 1);  // unref'd on device disconnect.
     } else {
         FreePhysicalAudioDevice(device);
         device = NULL;
@@ -1265,6 +1286,12 @@ void SDL_QuitAudio(void)
     SDL_PendingAudioDeviceEvent *pending_next = NULL;
     for (SDL_PendingAudioDeviceEvent *i = current_audio.pending_events.next; i; i = pending_next) {
         pending_next = i->next;
+        SDL_free(i);
+    }
+
+    SDL_AudioDevice *next_device = NULL;
+    for (SDL_AudioDevice *i = current_audio.destroyed_devices; i; i = next_device) {
+        next_device = i->next_destroyed;
         SDL_free(i);
     }
 
@@ -2682,8 +2709,9 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     // change the official default over right away, so new opens will go to the new device.
     SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
     const SDL_AudioDeviceID current_devid = recording ? current_audio.default_recording_device_id : current_audio.default_playback_device_id;
-    const bool is_already_default = (new_default_device->instance_id == current_devid);
-    if (!is_already_default) {
+    // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
+    const bool changed = (new_default_device->instance_id != current_devid) && RefFoundPhysicalAudioDevice(new_default_device);
+    if (changed) {
         if (recording) {
             current_audio.default_recording_device_id = new_default_device->instance_id;
         } else {
@@ -2692,8 +2720,8 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     }
     SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 
-    if (is_already_default) {
-        return;  // this is already the default.
+    if (!changed) {
+        return;  // this is already the default, or it's gone since the backend has found it.
     }
 
     // Queue up events to push to the queue next time it pumps (presumably
@@ -2702,9 +2730,6 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     SDL_PendingAudioDeviceEvent pending;
     pending.next = NULL;
     SDL_PendingAudioDeviceEvent *pending_tail = &pending;
-
-    // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
-    RefPhysicalAudioDevice(new_default_device);
 
     ObtainPhysicalAudioDeviceObj(new_default_device);
 

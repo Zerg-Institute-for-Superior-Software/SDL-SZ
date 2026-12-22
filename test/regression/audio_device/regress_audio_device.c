@@ -763,6 +763,19 @@ static void UnplugSpeakers(void)
     SDL_AudioDeviceDisconnected(speakers);
 }
 
+static bool GotRemovedEvent(SDL_AudioDeviceID id)
+{
+    SDL_Event event;
+    bool result = false;
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED && event.adevice.which == id) {
+            result = true;
+        }
+    }
+    return result;
+}
+
 static bool looked_up_headphones;
 
 /* Looks the headphones up when nothing uses them anymore, but they are still in the list. */
@@ -806,6 +819,74 @@ static void unplug_during_lookup(void)
     CHECK_INT(hardware.num_destroyed, 1);
     CHECK(!SDL_GetAudioDeviceFormat(headphones_id, &spec, NULL));
     SDL_Quit();
+}
+
+static void DestroyHeadphones(void)
+{
+    SDL_AudioDeviceDisconnected(headphones);
+    CHECK_INT(hardware.num_destroyed, 1);
+}
+
+/* A backend looks up a device to report something about it, and gets a pointer. But another thread destroys the device before
+   the backend goes on, as it was unplugged. */
+static void unplug_during_find(void)
+{
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        SDL_AudioDevice *device;
+
+        printf("report #%d\n", i);
+        hardware.num_destroyed = 0;
+        StartAudio();
+        headphones_id = headphones->instance_id;
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        REQUIRE(playback_id);
+
+        after_next_rwlock_unlock = DestroyHeadphones;
+        device = SDL_FindPhysicalAudioDeviceByHandle(&headphones);
+        CHECK(after_next_rwlock_unlock == NULL);
+        if (device) {
+            REQUIRE(device->instance_id == headphones_id);  /* it wasn't freed */
+            if (i == 0) {
+                SDL_DefaultAudioDeviceChanged(device);
+            } else if (i == 1) {
+                SDL_AudioDeviceDisconnected(device);
+            } else if (i == 2) {
+                /* some backends do this on another thread */
+                RefPhysicalAudioDevice(device);
+                SDL_DefaultAudioDeviceChanged(device);
+                UnrefPhysicalAudioDevice(device);
+            } else {
+                RefPhysicalAudioDevice(device);
+                RefPhysicalAudioDevice(device);
+                UnrefPhysicalAudioDevice(device);
+                SDL_AudioDeviceDisconnected(device);
+                UnrefPhysicalAudioDevice(device);
+                SDL_DefaultAudioDeviceChanged(device);
+            }
+        }
+        CHECK_INT(hardware.num_destroyed, 1);
+        CHECK_INT(current_audio.default_playback_device_id, speakers->instance_id);
+        CheckHardware(playback_id, speakers);
+        CHECK(!GotRemovedEvent(playback_id));
+
+        /* a device that still exists can become the default */
+        headphones = SDL_AddAudioDevice(false, "Headphones", NULL, NULL, NULL, &headphones);
+        REQUIRE(headphones != NULL);
+        device = SDL_FindPhysicalAudioDeviceByHandle(&headphones);
+        CHECK(device == headphones);
+        SDL_DefaultAudioDeviceChanged(device);
+        CheckHardware(playback_id, headphones);
+        SDL_CloseAudioDevice(playback_id);
+
+        /* and it's destroyed when it's unplugged and not the default anymore */
+        SDL_AudioDeviceDisconnected(headphones);
+        CHECK_INT(hardware.num_destroyed, 1);
+        SDL_DefaultAudioDeviceChanged(speakers);
+        CHECK_INT(hardware.num_destroyed, 2);
+        SDL_Quit();
+    }
 }
 
 /* Streams can stay alive when the audio subsystem quits, and can be destroyed after it was started again. */
@@ -1035,19 +1116,6 @@ static void use_in_callback_during_post_open(void)
         CHECK_INT(hardware.num_open, 0);
         SDL_Quit();
     }
-}
-
-static bool GotRemovedEvent(SDL_AudioDeviceID id)
-{
-    SDL_Event event;
-    bool result = false;
-
-    while (SDL_PollEvent(&event)) {
-        if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED && event.adevice.which == id) {
-            result = true;
-        }
-    }
-    return result;
 }
 
 /* A second user wants a better format, but the hardware doesn't start with it. Then it has to go on with the old one. If that
@@ -1485,6 +1553,7 @@ static const RegressionCase cases[] = {
     { "open_without_memory_for_id", open_without_memory_for_id },
     { "use_during_close", use_during_close },
     { "unplug_during_lookup", unplug_during_lookup },
+    { "unplug_during_find", unplug_during_find },
     { "keep_streams_over_quit", keep_streams_over_quit },
     { "leave_device_during_reopen", leave_device_during_reopen },
     { "default_change_during_post_open", default_change_during_post_open },

@@ -12,6 +12,7 @@ add_sdl_regression_test(audio_device
         open_without_memory_for_id
         use_during_close
         unplug_during_lookup
+        unplug_during_find
         keep_streams_over_quit
         leave_device_during_reopen
         default_change_during_post_open
