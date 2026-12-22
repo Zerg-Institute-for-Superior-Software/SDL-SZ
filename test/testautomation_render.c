@@ -6742,6 +6742,88 @@ static int SDLCALL render_testSetTexturePaletteAfterDraw(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helpers for render_testSharedPaletteReferences
+ */
+typedef struct
+{
+    SDL_Palette *palette;
+    SDL_Surface *surface;
+    SDL_AtomicInt running;
+    SDL_AtomicInt done;
+} PaletteReferenceThread;
+
+static int SDLCALL PaletteReferenceThreadFunc(void *userdata)
+{
+    PaletteReferenceThread *data = (PaletteReferenceThread *)userdata;
+
+    SDL_SetAtomicInt(&data->running, 1);
+    while (!SDL_GetAtomicInt(&data->done)) {
+        SDL_SetSurfacePalette(data->surface, data->palette);
+        SDL_SetSurfacePalette(data->surface, NULL);
+    }
+    return 0;
+}
+
+/**
+ * Tests using a palette for a texture while a surface on another thread uses it as well
+ *
+ * \sa SDL_SetTexturePalette
+ */
+static int SDLCALL render_testSharedPaletteReferences(void *arg)
+{
+    const int many_references = 1000000;
+    PaletteReferenceThread data;
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(8, 8, &surface);
+    SDL_Texture *texture, *other;
+    SDL_Thread *thread;
+    int i;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    SDL_zero(data);
+    data.palette = createSolidPalette(0xFF0000);
+    data.surface = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_INDEX8);
+    SDLTest_AssertCheck(data.surface != NULL, "Verify SDL_CreateSurface() result");
+    texture = createPaletteTexture(software, data.palette);
+    other = createPaletteTexture(software, data.palette);
+    SDLTest_AssertCheck(data.palette->refcount == 3, "Validate the references of a palette with two textures, expected: 3, got: %d", data.palette->refcount);
+
+    /* The palette isn't destroyed too early if the count is wrong */
+    data.palette->refcount += many_references;
+
+    thread = SDL_CreateThread(PaletteReferenceThreadFunc, "PaletteReference", &data);
+    SDLTest_AssertCheck(thread != NULL, "Verify SDL_CreateThread() result");
+    if (thread) {
+        while (!SDL_GetAtomicInt(&data.running)) {
+            SDL_Delay(0);
+        }
+        for (i = 0; i < 200000; ++i) {
+            SDL_SetTexturePalette(texture, NULL);
+            SDL_SetTexturePalette(texture, data.palette);
+        }
+        SDL_SetAtomicInt(&data.done, 1);
+        SDL_WaitThread(thread, NULL);
+    }
+
+    SDLTest_AssertCheck(data.palette->refcount == many_references + 3, "Validate the references of the palette after using it on two threads, expected: %d, got: %d",
+                        many_references + 3, data.palette->refcount);
+    data.palette->refcount = 3;
+
+    SDL_DestroyTexture(texture);
+    SDL_DestroyTexture(other);
+    SDLTest_AssertCheck(data.palette->refcount == 1, "Validate the references of the palette without textures, expected: 1, got: %d", data.palette->refcount);
+    SDL_DestroyPalette(data.palette);
+    SDL_DestroySurface(data.surface);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7021,6 +7103,10 @@ static const SDLTest_TestCaseReference renderTestSetTexturePaletteAfterDraw = {
     render_testSetTexturePaletteAfterDraw, "render_testSetTexturePaletteAfterDraw", "Tests changing the palette of a texture that was drawn before", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSharedPaletteReferences = {
+    render_testSharedPaletteReferences, "render_testSharedPaletteReferences", "Tests using the palette of a texture on another thread", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7104,6 +7190,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestFlushInvalidRenderer,
     &renderTestColorScaleChange,
     &renderTestSetTexturePaletteAfterDraw,
+    &renderTestSharedPaletteReferences,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

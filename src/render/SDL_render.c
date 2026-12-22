@@ -2150,7 +2150,7 @@ bool SDL_SetTexturePalette(SDL_Texture *texture, SDL_Palette *palette)
         texture->palette_version = 0;
 
         if (texture->public_palette) {
-            ++texture->public_palette->refcount;
+            SDL_AtomicIncRef((SDL_AtomicInt *)&texture->public_palette->refcount);
 
             if (!texture->native) {
                 SDL_TexturePaletteKey key = { palette, texture->palette_colorkey };
