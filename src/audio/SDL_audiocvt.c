@@ -1027,7 +1027,7 @@ bool SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void * const *c
         return SDL_InvalidParamError("num_samples");
     }
 
-    if (spec.channels == 1) {  // nothing to interleave, just use the usual function.
+    if ((spec.channels == 1) && (num_channels != 0) && channel_buffers[0]) {  // nothing to interleave, just use the usual function.
         return SDL_PutAudioStreamData(stream, channel_buffers[0], SDL_AUDIO_FRAMESIZE(spec) * num_samples);
     }
 

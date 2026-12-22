@@ -1850,6 +1850,70 @@ static int SDLCALL audio_sameChannelMapOnBothEnds(void *arg)
 }
 
 /**
+ * Check that channels without planar data are filled with silence, no matter how many channels there are
+ *
+ * \sa SDL_PutAudioStreamPlanarData
+ */
+static int SDLCALL audio_putPlanarDataSilence(void *arg)
+{
+    enum { NUM_SAMPLES = 4 };
+    static const SDL_AudioFormat formats[] = { SDL_AUDIO_U8, SDL_AUDIO_S8, SDL_AUDIO_S16, SDL_AUDIO_F32 };
+    static const struct
+    {
+        bool have_array;
+        int num_channels; /* 1 stands for the number of channels that the stream has */
+        bool silent;
+    } tests[] = {
+        { true, 1, false },
+        { true, -1, false },
+        { true, 100, false },
+        { true, 0, true },
+        { false, 1, true },
+        { false, -1, true },
+        { false, 0, true }
+    };
+    float data[NUM_SAMPLES];
+    int channels, i, j, k;
+
+    SDL_memset(data, 0x3E, sizeof(data));
+
+    for (channels = 1; channels <= 2; ++channels) {
+        for (i = 0; i < SDL_arraysize(formats); ++i) {
+            const SDL_AudioSpec spec = { formats[i], channels, 48000 };
+            const int len = NUM_SAMPLES * SDL_AUDIO_FRAMESIZE(spec);
+
+            for (j = 0; j < SDL_arraysize(tests); ++j) {
+                const Uint8 expected = tests[j].silent ? (Uint8)SDL_GetSilenceValueForFormat(spec.format) : 0x3E;
+                const void *channel_buffers[2];
+                Uint8 output[sizeof(data) * 2];
+                SDL_AudioStream *stream;
+                int num_wrong = 0;
+                int result_len;
+                bool result;
+
+                channel_buffers[0] = channel_buffers[1] = tests[j].have_array ? data : NULL;
+
+                stream = SDL_CreateAudioStream(&spec, &spec);
+                SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+                result = SDL_PutAudioStreamPlanarData(stream, channel_buffers, (tests[j].num_channels == 1) ? channels : tests[j].num_channels, NUM_SAMPLES);
+                SDLTest_AssertCheck(result == true, "Putting %s with %d channels and num_channels %d should succeed: %s", tests[j].have_array ? "data" : "NULL",
+                                    channels, tests[j].num_channels, result ? "ok" : SDL_GetError());
+                SDL_zeroa(output);
+                result_len = SDL_GetAudioStreamData(stream, output, sizeof(output));
+                SDLTest_AssertCheck(result_len == len, "The stream should have %d bytes, got %d", len, result_len);
+                for (k = 0; k < len; ++k) {
+                    num_wrong += (output[k] != expected);
+                }
+                SDLTest_AssertCheck(num_wrong == 0, "The stream should have %s, %d bytes are wrong", tests[j].silent ? "silence" : "the data", num_wrong);
+                SDL_DestroyAudioStream(stream);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -4172,6 +4236,10 @@ static const SDLTest_TestCaseReference audioTestSameChannelMapOnBothEnds = {
     audio_sameChannelMapOnBothEnds, "audio_sameChannelMapOnBothEnds", "Use the same channel map for the input and output of a stream.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestPutPlanarDataSilence = {
+    audio_putPlanarDataSilence, "audio_putPlanarDataSilence", "Put planar data without arrays for some or all channels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4295,6 +4363,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestPutPlanarDataTooLarge,
     &audioTestChangeFormatInCallback,
     &audioTestSameChannelMapOnBothEnds,
+    &audioTestPutPlanarDataSilence,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
