@@ -2317,6 +2317,111 @@ static int SDLCALL surface_testSaveBMPWriteError(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A stream that discards the data and only keeps its size */
+typedef struct {
+    Sint64 position;
+    Sint64 size;
+    int close_calls;
+} DiscardStream;
+
+static Sint64 SDLCALL DiscardStreamSeek(void *userdata, Sint64 offset, SDL_IOWhence whence)
+{
+    DiscardStream *data = (DiscardStream *)userdata;
+    if (whence == SDL_IO_SEEK_CUR) {
+        offset += data->position;
+    } else if (whence == SDL_IO_SEEK_END) {
+        offset += data->size;
+    }
+    data->position = offset;
+    return data->position;
+}
+
+static size_t SDLCALL DiscardStreamWrite(void *userdata, const void *ptr, size_t size, SDL_IOStatus *status)
+{
+    DiscardStream *data = (DiscardStream *)userdata;
+    data->position += size;
+    data->size = SDL_max(data->size, data->position);
+    return size;
+}
+
+static bool SDLCALL DiscardStreamClose(void *userdata)
+{
+    DiscardStream *data = (DiscardStream *)userdata;
+    ++data->close_calls;
+    return true;
+}
+
+static SDL_IOStream *OpenDiscardStream(DiscardStream *data)
+{
+    SDL_IOStreamInterface iface;
+    SDL_IOStream *stream;
+
+    SDL_INIT_INTERFACE(&iface);
+    iface.seek = DiscardStreamSeek;
+    iface.write = DiscardStreamWrite;
+    iface.close = DiscardStreamClose;
+
+    SDL_zerop(data);
+    stream = SDL_OpenIO(&iface, data);
+    SDLTest_AssertCheck(stream != NULL, "Verify iostream is not NULL");
+    return stream;
+}
+
+/**
+ * Tests that SDL_SaveBMP_IO closes the stream if the surface can't be saved
+ */
+static int SDLCALL surface_testSaveBMPCloseIO(void *arg)
+{
+    /* BMP files can't have the pixel order of INDEX4LSB, see the documentation of SDL_SaveBMP_IO() */
+    static const struct {
+        SDL_PixelFormat format;
+        bool saved;
+    } surfaces[] = {
+        { SDL_PIXELFORMAT_UNKNOWN, false },
+        { SDL_PIXELFORMAT_INDEX4LSB, false },
+        { SDL_PIXELFORMAT_BGR24, true },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(surfaces); ++i) {
+        const char *name = "NULL";
+        SDL_Surface *surface = NULL;
+        DiscardStream data;
+        SDL_IOStream *stream;
+        bool result;
+
+        if (surfaces[i].format != SDL_PIXELFORMAT_UNKNOWN) {
+            name = SDL_GetPixelFormatName(surfaces[i].format);
+            surface = SDL_CreateSurface(4, 4, surfaces[i].format);
+            SDLTest_AssertCheck(surface != NULL, "Verify %s surface is not NULL", name);
+            if (surface == NULL) {
+                return TEST_ABORTED;
+            }
+            if (SDL_ISPIXELFORMAT_INDEXED(surfaces[i].format)) {
+                SDL_CreateSurfacePalette(surface);
+            }
+        }
+
+        stream = OpenDiscardStream(&data);
+        result = SDL_SaveBMP_IO(surface, stream, false);
+        SDLTest_AssertCheck(result == surfaces[i].saved, "Verify result from SDL_SaveBMP_IO with a %s surface, expected: %i, got: %i", name, surfaces[i].saved, result);
+        SDLTest_AssertCheck(data.close_calls == 0, "Verify that the stream is open without closeio, expected: 0 calls to close, got: %d", data.close_calls);
+        SDL_CloseIO(stream);
+
+        stream = OpenDiscardStream(&data);
+        result = SDL_SaveBMP_IO(surface, stream, true);
+        SDLTest_AssertCheck(result == surfaces[i].saved, "Verify result from SDL_SaveBMP_IO with a %s surface, expected: %i, got: %i", name, surfaces[i].saved, result);
+        SDLTest_AssertCheck(data.close_calls == 1, "Verify that the stream is closed with closeio, expected: 1 call to close, got: %d", data.close_calls);
+        if (data.close_calls == 0) {
+            SDL_CloseIO(stream);
+        }
+
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests blitting from a zero sized source rectangle
  */
@@ -3382,6 +3487,10 @@ static const SDLTest_TestCaseReference surfaceTestSaveBMPWriteError = {
     surface_testSaveBMPWriteError, "surface_testSaveBMPWriteError", "Tests that a surface can still be used after saving it has failed.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSaveBMPCloseIO = {
+    surface_testSaveBMPCloseIO, "surface_testSaveBMPCloseIO", "Tests that SDL_SaveBMP_IO closes the stream in the case of an error.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -3513,6 +3622,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadBMPHuge,
     &surfaceTestLoadBMPRLE,
     &surfaceTestSaveBMPWriteError,
+    &surfaceTestSaveBMPCloseIO,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

@@ -928,6 +928,9 @@ bool SDL_SaveBMP_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
     bool result = true;
     BMPSaveState state;
     if (!InitBMPSaveState(&state, surface)) {
+        if (closeio && dst) {
+            SDL_CloseIO(dst);
+        }
         return false;
     }
     CHECK_PARAM(!dst) {
