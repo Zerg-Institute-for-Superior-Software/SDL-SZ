@@ -14,7 +14,8 @@
  *
  * On other platforms CMakeLists.txt gives this file such a wchar_t, so it must not
  * use the wide string functions of the C library. This file defines everything that
- * is in SDL_string.c, so the linker doesn't take that file from the library.
+ * is in SDL_string.c and SDL_iconv.c, so the linker doesn't take those files from the
+ * library.
  */
 #include "SDL_internal.h"
 
@@ -32,7 +33,10 @@
 #undef HAVE_WCSTOLL
 #undef HAVE_WCSTOULL
 #endif
+#undef HAVE_ICONV
+#undef HAVE_ICONV_H
 #include "stdlib/SDL_string.c"
+#include "stdlib/SDL_iconv.c"
 
 #include "regression.h"
 
@@ -80,8 +84,40 @@ static void wcsncasecmp_limit(void)
     SDL_free(text2);
 }
 
+static void convert_wide_strings(void)
+{
+    /* U+1F4BB needs a surrogate pair */
+    static const char computer[] = "PC \xF0\x9F\x92\xBB";
+    static const wchar_t wide_computer[] = { 'P', 'C', ' ', 0xD83D, 0xDCBB, 0 };
+    wchar_t text[32];
+    char *utf8;
+    wchar_t *wide;
+
+    utf8 = SDL_iconv_wchar_utf8(L"Blaster");
+    REQUIRE(utf8 != NULL);
+    CHECK(strcmp(utf8, "Blaster") == 0);
+    SDL_free(utf8);
+
+    utf8 = SDL_iconv_wchar_utf8(wide_computer);
+    REQUIRE(utf8 != NULL);
+    CHECK(strcmp(utf8, computer) == 0);
+    SDL_free(utf8);
+
+    wide = (wchar_t *)SDL_iconv_string("WCHAR_T", "UTF-8", computer, sizeof(computer));
+    REQUIRE(wide != NULL);
+    CHECK(memcmp(wide, wide_computer, sizeof(wide_computer)) == 0);
+    SDL_free(wide);
+
+    CHECK_INT(SDL_swprintf(text, SDL_arraysize(text), L"Port %d", 21), 7);
+    CHECK(memcmp(text, L"Port 21", 8 * sizeof(wchar_t)) == 0);
+    CHECK_INT(SDL_swprintf(text, SDL_arraysize(text), L"%ls|%s", L"PC", computer), 8);
+    CHECK(memcmp(text, L"PC|PC ", 6 * sizeof(wchar_t)) == 0);
+    CHECK(memcmp(text + 6, wide_computer + 3, 3 * sizeof(wchar_t)) == 0);
+}
+
 static const RegressionCase cases[] = {
     { "wcsncasecmp_limit", wcsncasecmp_limit },
+    { "convert_wide_strings", convert_wide_strings },
     { NULL, NULL }
 };
 
