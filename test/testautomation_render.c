@@ -2114,6 +2114,70 @@ static int SDLCALL render_testGeometryRawStrides(void *arg)
 }
 
 /**
+ * Set the corners of a white rectangle in the order top left, top right, bottom right, bottom left
+ */
+static void setRectangle(SDL_Vertex vertices[4], float x, float y, float w, float h, float min_u, float min_v, float max_u, float max_v)
+{
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        const bool right = (i == 1 || i == 2);
+        const bool bottom = (i == 2 || i == 3);
+        vertices[i].position.x = right ? x + w : x;
+        vertices[i].position.y = bottom ? y + h : y;
+        vertices[i].color.r = 1.0f;
+        vertices[i].color.g = 1.0f;
+        vertices[i].color.b = 1.0f;
+        vertices[i].color.a = 1.0f;
+        vertices[i].tex_coord.x = right ? max_u : min_u;
+        vertices[i].tex_coord.y = bottom ? max_v : min_v;
+    }
+}
+
+/* The two triangles of such a rectangle */
+static const int rectangleIndices[6] = { 0, 1, 2, 0, 2, 3 };
+
+/**
+ * Tests UV clamping of a rectangle that goes past the texture in only one direction
+ */
+static int SDLCALL render_testUVClampingSingleAxis(void *arg)
+{
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+    int vertical, count;
+
+    software = createSurfaceRenderer(64, 64, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetRenderTextureAddressMode, (software, SDL_TEXTURE_ADDRESS_CLAMP, SDL_TEXTURE_ADDRESS_CLAMP))
+
+    for (vertical = 0; vertical < 2; ++vertical) {
+        const char *axis = vertical ? "V" : "U";
+
+        /* The red edge of the texture starts at texel 15, and each texel is 2 pixels wide: pixels 30 to 63 are red */
+        texture = createEdgeTexture(software, vertical ? true : false);
+        setRectangle(vertices, 0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 0.0f, vertical ? 1.0f : 2.0f, vertical ? 2.0f : 1.0f);
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        count = countPixels(surface, 0, 0, vertical ? 64 : 30, vertical ? 30 : 64, 0x000000);
+        SDLTest_AssertCheck(count == 30 * 64, "Validate black pixels with %s from 0 to 2, expected: %d, got: %d", axis, 30 * 64, count);
+        count = countPixels(surface, vertical ? 0 : 30, vertical ? 30 : 0, vertical ? 64 : 34, vertical ? 34 : 64, 0xFF0000);
+        SDLTest_AssertCheck(count == 34 * 64, "Validate red pixels with %s from 0 to 2, expected: %d, got: %d", axis, 34 * 64, count);
+
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -2558,6 +2622,10 @@ static const SDLTest_TestCaseReference renderTestGeometryRawStrides = {
     render_testGeometryRawStrides, "render_testGeometryRawStrides", "Tests geometry with separate arrays", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestUVClampingSingleAxis = {
+    render_testUVClampingSingleAxis, "render_testUVClampingSingleAxis", "Tests geometry UV clamping in only one direction", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -2599,6 +2667,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUVClamping,
     &renderTestUVWrapping,
     &renderTestGeometryRawStrides,
+    &renderTestUVClampingSingleAxis,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,

@@ -5412,10 +5412,10 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             const float *uv1_ = (const float *)((const char *)uv + B * uv_stride);
             const float *uv2_ = (const float *)((const char *)uv + C * uv_stride);
             const float *uv3_ = (const float *)((const char *)uv + C2 * uv_stride);
-            if (uv0_[0] >= 0.0f && uv0_[0] <= 1.0f &&
-                uv1_[0] >= 0.0f && uv1_[0] <= 1.0f &&
-                uv2_[0] >= 0.0f && uv2_[0] <= 1.0f &&
-                uv3_[0] >= 0.0f && uv3_[0] <= 1.0f) {
+            if (uv0_[0] >= 0.0f && uv0_[0] <= 1.0f && uv0_[1] >= 0.0f && uv0_[1] <= 1.0f &&
+                uv1_[0] >= 0.0f && uv1_[0] <= 1.0f && uv1_[1] >= 0.0f && uv1_[1] <= 1.0f &&
+                uv2_[0] >= 0.0f && uv2_[0] <= 1.0f && uv2_[1] >= 0.0f && uv2_[1] <= 1.0f &&
+                uv3_[0] >= 0.0f && uv3_[0] <= 1.0f && uv3_[1] >= 0.0f && uv3_[1] <= 1.0f) {
                 // ok
             } else {
                 is_quad = 0;
