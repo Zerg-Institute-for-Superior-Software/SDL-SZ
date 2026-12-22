@@ -2316,25 +2316,28 @@ static bool GIP_HandleLLInputReport(
         bool clear = false;
         if (attachment->xbe_format == GIP_BTN_FMT_XBE1 &&
             num_bytes > GIP_BTN_OFFSET_XBE1 &&
-            attachment->last_input[GIP_BTN_OFFSET_XBE1] != bytes[GIP_BTN_OFFSET_XBE1] &&
-            (bytes[GIP_BTN_OFFSET_XBE1] & 0x10))
+            attachment->last_input[GIP_BTN_OFFSET_XBE1] != bytes[GIP_BTN_OFFSET_XBE1])
         {
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x02) != 0);
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx + 1,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x08) != 0);
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx + 2,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x01) != 0);
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx + 3,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x04) != 0);
+            if (bytes[GIP_BTN_OFFSET_XBE1] & 0x10) {
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x02) != 0);
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx + 1,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x08) != 0);
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx + 2,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x01) != 0);
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx + 3,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x04) != 0);
+            } else {
+                clear = true;
+            }
         } else if ((attachment->xbe_format == GIP_BTN_FMT_XBE2_4 ||
             attachment->xbe_format == GIP_BTN_FMT_XBE2_5) &&
             num_bytes > GIP_BTN_OFFSET_XBE2)
@@ -2364,8 +2367,6 @@ static bool GIP_HandleLLInputReport(
                         (bytes[GIP_BTN_OFFSET_XBE2] & 0x08) != 0);
                 }
             }
-        } else {
-            clear = true;
         }
         if (clear) {
             SDL_SendJoystickButton(timestamp,

@@ -429,6 +429,80 @@ static void gip_guitar_effects_selector(void)
     }
 }
 
+/* The byte layouts are described in SDL_hidapi_xboxone.c */
+static void gip_elite_paddle_held(void)
+{
+    static const GIPController controller = {
+        0x045e, 0x02e3, 1, 0, "Windows.Xbox.Input.Gamepad", { &GUID_IController, &GUID_IGamepad, &GUID_IEliteButtons }
+    };
+    const int paddle = 11; /* After the buttons of an Xbox One controller */
+    SDL_Joystick *joystick = OpenGIPController(&controller);
+    Uint8 report[29] = { 0 };
+
+    REQUIRE(SDL_GetNumJoystickButtons(joystick) == paddle + 4);
+
+    report[28] = 0x12;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(SDL_GetJoystickButton(joystick, paddle));
+    report[6] = 100; /* Moves a stick */
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(SDL_GetJoystickButton(joystick, paddle));
+    CHECK(!SDL_GetJoystickButton(joystick, paddle + 1));
+
+    report[28] = 0x10;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(!SDL_GetJoystickButton(joystick, paddle));
+
+    /* The other profile doesn't report paddles */
+    report[28] = 0x12;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(SDL_GetJoystickButton(joystick, paddle));
+    report[28] = 0x02;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(!SDL_GetJoystickButton(joystick, paddle));
+}
+
+static void gip_elite2_raw_paddle_held(void)
+{
+    /* This firmware has the paddles in a separate report */
+    static const GIPController controller = {
+        0x045e, 0x0b00, 5, 11, "Windows.Xbox.Input.Gamepad", { &GUID_IController, &GUID_IGamepad, &GUID_IEliteButtons }
+    };
+    const int paddle = 11;
+    SDL_Joystick *joystick = OpenGIPController(&controller);
+    Uint8 raw[17] = { 0 };
+    Uint8 report[46] = { 0 };
+
+    raw[14] = 0x01;
+    SendGIP(GIP_CMD_RAW_REPORT, 0, raw, sizeof(raw));
+    CHECK(SDL_GetJoystickButton(joystick, paddle));
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+    CHECK(SDL_GetJoystickButton(joystick, paddle));
+
+    raw[14] = 0;
+    SendGIP(GIP_CMD_RAW_REPORT, 0, raw, sizeof(raw));
+    CHECK(!SDL_GetJoystickButton(joystick, paddle));
+}
+
+static void gip_elite_buttons_without_paddles(void)
+{
+    /* It lists the interface for paddles, but SDL doesn't know where they are in its reports */
+    static const GIPController controller = {
+        0x0e6f, 0x02a4, 1, 0, "Windows.Xbox.Input.Gamepad", { &GUID_IController, &GUID_IGamepad, &GUID_IEliteButtons }
+    };
+    SDL_Joystick *joystick = OpenGIPController(&controller);
+    Uint8 report[29] = { 0xf0 };
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        SendGIP(GIP_LL_INPUT_REPORT, 0, report, sizeof(report));
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_EAST));
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_WEST));
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_NORTH));
+    }
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -572,6 +646,9 @@ static const RegressionCase cases[] = {
     { "bigbutton_unopened_controller", bigbutton_unopened_controller },
     { "gip_share_button_in_long_report", gip_share_button_in_long_report },
     { "gip_guitar_effects_selector", gip_guitar_effects_selector },
+    { "gip_elite_paddle_held", gip_elite_paddle_held },
+    { "gip_elite2_raw_paddle_held", gip_elite2_raw_paddle_held },
+    { "gip_elite_buttons_without_paddles", gip_elite_buttons_without_paddles },
     { NULL, NULL }
 };
 
