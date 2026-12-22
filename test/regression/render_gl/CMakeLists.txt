@@ -25,4 +25,5 @@ add_sdl_regression_test(render_gl
         texture_without_alpha_on_target
         yuv_texture_on_target
         external_texture_on_target
+        yuv_matrix_for_size
 )

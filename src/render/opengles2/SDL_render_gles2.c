@@ -678,7 +678,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         break;
     case GLES2_IMAGESOURCE_TEXTURE_YUV:
         ftype = GLES2_SHADER_FRAGMENT_TEXTURE_YUV;
-        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, 0, 0, 8);
+        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, texture->w, texture->h, 8);
         if (!shader_params) {
             SDL_SetError("Unsupported YUV colorspace");
             goto fault;
@@ -691,7 +691,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         } else {
             ftype = GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RA;
         }
-        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, 0, 0, 8);
+        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, texture->w, texture->h, 8);
         if (!shader_params) {
             SDL_SetError("Unsupported YUV colorspace");
             goto fault;
@@ -704,7 +704,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         } else {
             ftype = GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RA;
         }
-        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, 0, 0, 8);
+        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, texture->w, texture->h, 8);
         if (!shader_params) {
             SDL_SetError("Unsupported YUV colorspace");
             goto fault;

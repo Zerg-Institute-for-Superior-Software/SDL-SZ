@@ -1294,6 +1294,38 @@ static void external_texture_on_target(void)
     RunWithDrivers(OPENGLES2, CheckExternalTexture);
 }
 
+static void CheckUnspecifiedMatrix(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21 };
+    const SDL_Colorspace unspecified = SDL_DEFINE_COLORSPACE(SDL_COLOR_TYPE_YCBCR, SDL_COLOR_RANGE_LIMITED, SDL_COLOR_PRIMARIES_BT709, SDL_TRANSFER_CHARACTERISTICS_BT709, SDL_MATRIX_COEFFICIENTS_UNSPECIFIED, SDL_CHROMA_LOCATION_LEFT);
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        /* Red in BT.709 for a size of HD video, and in BT.601 for a smaller one */
+        SDL_Texture *hd = CreateYUVTexture(renderer, formats[i], unspecified, SDL_TEXTUREACCESS_STATIC, 1280, 720, 63, 102, 240);
+        SDL_Texture *sd = CreateYUVTexture(renderer, formats[i], unspecified, SDL_TEXTUREACCESS_STATIC, 320, 240, YUV_RED);
+        const int before = regression_failures;
+
+        REQUIRE(SDL_RenderTexture(renderer, hd, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+        REQUIRE(SDL_RenderTexture(renderer, sd, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xff0000);
+        if (regression_failures != before) {
+            printf("    for %s\n", SDL_GetPixelFormatName(formats[i]));
+        }
+        SDL_DestroyTexture(hd);
+        SDL_DestroyTexture(sd);
+    }
+    DestroyRenderer(renderer);
+}
+
+/* The size of the texture decides which matrix is used if the colorspace doesn't specify one */
+static void yuv_matrix_for_size(void)
+{
+    RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckUnspecifiedMatrix);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1311,6 +1343,7 @@ int main(int argc, char *argv[])
         { "texture_without_alpha_on_target", texture_without_alpha_on_target },
         { "yuv_texture_on_target", yuv_texture_on_target },
         { "external_texture_on_target", external_texture_on_target },
+        { "yuv_matrix_for_size", yuv_matrix_for_size },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
