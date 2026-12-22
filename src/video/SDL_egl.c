@@ -674,7 +674,7 @@ bool SDL_EGL_InitializeOffscreen(SDL_VideoDevice *_this, int device)
     if (egl_device_hint) {
         device = SDL_atoi(egl_device_hint);
 
-        if (device >= num_egl_devices) {
+        if (device < 0 || device >= num_egl_devices) {
             return SDL_SetError("Invalid EGL device is requested.");
         }
 

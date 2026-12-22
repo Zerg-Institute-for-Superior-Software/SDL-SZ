@@ -466,6 +466,39 @@ static void context_without_window(void)
     SDL_Quit();
 }
 
+/* ---- Selection of the device ---- */
+
+static void egl_device_hint(void)
+{
+    static const char *invalid_devices[] = { "2", "-1", "-1000" };
+    SDL_Window *window;
+    int i;
+
+    Init();
+
+    for (i = 0; i < FAKE_EGL_DEVICES; ++i) {
+        char hint[16];
+
+        SDL_snprintf(hint, sizeof(hint), "%d", i);
+        SDL_SetHint("SDL_HINT_EGL_DEVICE", hint);
+        window = CreateOpenGLWindow(64, 48, 0);
+        CHECK(fakeegl.display_device == &fakeegl.devices[i]);
+        SDL_DestroyWindow(window);
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(invalid_devices); ++i) {
+        printf("device %s\n", invalid_devices[i]);
+        SDL_SetHint("SDL_HINT_EGL_DEVICE", invalid_devices[i]);
+        window = SDL_CreateWindow("regress_offscreen", 64, 48, SDL_WINDOW_OPENGL);
+        CHECK(window == NULL);
+        CHECK_STRING(SDL_GetError(), "Invalid EGL device is requested.");
+        CHECK_INT(fakeegl.unknown_devices, 0);
+        SDL_DestroyWindow(window);
+    }
+
+    SDL_Quit();
+}
+
 /* ---- Window surfaces ---- */
 
 static void window_surface_without_memory(void)
@@ -544,6 +577,7 @@ static const RegressionCase cases[] = {
     { "resize_after_attributes_changed", resize_after_attributes_changed },
     { "failed_resize", failed_resize },
     { "context_without_window", context_without_window },
+    { "egl_device_hint", egl_device_hint },
     { "window_surface_without_memory", window_surface_without_memory },
     { "vulkan_extensions_after_unload", vulkan_extensions_after_unload },
     { NULL, NULL }

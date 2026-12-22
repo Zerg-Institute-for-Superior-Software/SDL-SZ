@@ -13,6 +13,7 @@ add_sdl_regression_test(offscreen
         resize_after_attributes_changed
         failed_resize
         context_without_window
+        egl_device_hint
         window_surface_without_memory
         vulkan_extensions_after_unload
 )
