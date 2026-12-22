@@ -133,6 +133,20 @@ public:
         return EFalse;
     }
 
+    static void Start()
+    {
+        CActiveScheduler *scheduler = Current();
+        TInt error;
+
+        scheduler->iStopped = EFalse;
+        while (!scheduler->iStopped) {
+            if (!RunIfReady(error, CActive::EPriorityIdle)) {
+                FakeHang("deadlock: no active object will ever run again");
+            }
+        }
+    }
+    static void Stop() { Current()->iStopped = ETrue; }
+
 private:
     static CActiveScheduler *&Current()
     {
@@ -141,6 +155,7 @@ private:
     }
 
     std::vector<CActive *> iObjects;
+    TBool iStopped;
 };
 
 inline CActive::~CActive()

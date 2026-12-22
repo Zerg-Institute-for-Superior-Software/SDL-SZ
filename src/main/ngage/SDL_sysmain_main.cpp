@@ -161,12 +161,13 @@ void CSDLmain::Start()
 void CSDLmain::DoCancel() {}
 
 static bool callbacks_initialized = false;
+static void *appstate = NULL;
 
 static void ShutdownApp(SDL_AppResult result)
 {
     callbacks_initialized = false;
     DeinitAudio();
-    SDL_AppQuit(NULL, result);
+    SDL_AppQuit(appstate, result);
     SDL_Quit();
     CActiveScheduler::Stop();
 }
@@ -177,14 +178,14 @@ void CSDLmain::RunL()
         SDL_Event event;
 
         while (SDL_PollEvent(&event)) {
-            iResult = SDL_AppEvent(NULL, &event);
+            iResult = SDL_AppEvent(appstate, &event);
             if (iResult != SDL_APP_CONTINUE) {
                 ShutdownApp(iResult);
                 return;
             }
         }
 
-        iResult = SDL_AppIterate(NULL);
+        iResult = SDL_AppIterate(appstate);
         if (iResult != SDL_APP_CONTINUE) {
             ShutdownApp(iResult);
             return;
@@ -192,8 +193,15 @@ void CSDLmain::RunL()
 
         Start();
     } else {
+        static char name[] = "game";
+        static char *argv[] = { name, NULL };
+
         SDL_SetMainReady();
-        SDL_AppInit(NULL, 0, NULL);
+        iResult = SDL_AppInit(&appstate, 1, argv);
+        if (iResult != SDL_APP_CONTINUE) {
+            ShutdownApp(iResult);
+            return;
+        }
         callbacks_initialized = true;
         Start();
     }

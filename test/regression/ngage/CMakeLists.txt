@@ -46,3 +46,25 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
     )
     target_compile_options(regress_ngage_render PRIVATE -Wno-unused-private-field)
 endif()
+
+if(SDL_RENDER AND SDL_DUMMYAUDIO)
+    # E32Main() leaves some of the memory to the system when the app ends
+    add_ngage_regression_test(main
+        ENVIRONMENT ASAN_OPTIONS=detect_leaks=0
+        SOURCES
+            regress_ngage_main.cpp
+            "${SDL3_SOURCE_DIR}/src/main/ngage/SDL_sysmain_main.cpp"
+            "${SDL3_SOURCE_DIR}/src/audio/ngage/SDL_ngageaudio.c"
+            "${SDL3_SOURCE_DIR}/src/audio/ngage/SDL_ngageaudio.cpp"
+            "${SDL3_SOURCE_DIR}/src/render/ngage/SDL_render_ngage.cpp"
+            "${SDL3_SOURCE_DIR}/src/render/ngage/SDL_render_ops.cpp"
+        DEFINITIONS
+            SDL_AUDIO_DRIVER_NGAGE=1
+            SDL_VIDEO_RENDER_NGAGE=1
+            NGAGEAUDIO_bootstrap=DUMMYAUDIO_bootstrap
+        CASES
+            app_state
+            failed_init
+    )
+    target_compile_options(regress_ngage_main PRIVATE -Wno-unused-private-field -Wno-write-strings)
+endif()

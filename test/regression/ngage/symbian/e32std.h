@@ -43,6 +43,8 @@ typedef Uint32 TUint32;
 
 #define KDefaultStackSize 0x2000
 
+#define GLDEF_C
+
 /* The phone would hang */
 static inline void FakeHang(const char *reason)
 {
@@ -272,9 +274,21 @@ public:
     void Cancel() {}
 };
 
+class RHeap
+{
+};
+
 class User
 {
 public:
+    static RHeap *ChunkHeap(const TPtrC *aName, TInt aMinLength, TInt aMaxLength, TInt aGrowBy) { return new RHeap; }
+    static RHeap *SwitchHeap(RHeap *aHeap)
+    {
+        static RHeap *current;
+        RHeap *old = current;
+        current = aHeap;
+        return old;
+    }
     static void Leave(TInt aReason)
     {
         FakeLeave leave;
@@ -297,6 +311,11 @@ public:
                 SDL_Delay(1000);
             }
         }
+    }
+    static void RequestComplete(TRequestStatus *&aStatus, TInt aReason)
+    {
+        *aStatus = aReason;
+        aStatus = NULL;
     }
     static void ResetInactivityTime() {}
     static void WaitForRequest(TRequestStatus &aStatus)
