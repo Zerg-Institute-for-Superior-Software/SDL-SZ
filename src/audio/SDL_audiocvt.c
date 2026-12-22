@@ -761,7 +761,7 @@ bool SDL_SetAudioStreamFrequencyRatio(SDL_AudioStream *stream, float freq_ratio)
     const float min_freq_ratio = 0.01f;
     const float max_freq_ratio = 100.0f;
 
-    if (freq_ratio < min_freq_ratio) {
+    if (!(freq_ratio >= min_freq_ratio)) {  // this is true for NaN, too.
         return SDL_SetError("Frequency ratio is too low");
     } else if (freq_ratio > max_freq_ratio) {
         return SDL_SetError("Frequency ratio is too high");
@@ -793,7 +793,7 @@ bool SDL_SetAudioStreamGain(SDL_AudioStream *stream, float gain)
     CHECK_PARAM(!stream) {
         return SDL_InvalidParamError("stream");
     }
-    CHECK_PARAM(gain < 0.0f) {
+    CHECK_PARAM(!(gain >= 0.0f)) {  // this is true for NaN, too.
         return SDL_InvalidParamError("gain");
     }
 

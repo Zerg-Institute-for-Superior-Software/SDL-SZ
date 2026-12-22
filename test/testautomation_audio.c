@@ -2105,6 +2105,67 @@ static int SDLCALL audio_frequencyRatioLength(void *arg)
 }
 
 /**
+ * Check which frequency ratios and gains a stream accepts
+ *
+ * \sa SDL_SetAudioStreamFrequencyRatio
+ * \sa SDL_SetAudioStreamGain
+ */
+static int SDLCALL audio_invalidRatioAndGain(void *arg)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, 48000 };
+    const union
+    {
+        Uint32 bits;
+        float value;
+    } positive_nan = { 0x7FC00000 }, negative_nan = { 0xFFC00000 }, infinity = { 0x7F800000 };
+    const struct
+    {
+        float value;
+        bool valid_ratio;
+        bool valid_gain;
+    } tests[] = {
+        { 0.01f, true, true },
+        { 100.0f, true, true },
+        { 0.0f, false, true },
+        { 0.009f, false, true },
+        { 100.1f, false, true },
+        { -1.0f, false, false },
+        { positive_nan.value, false, false },
+        { negative_nan.value, false, false }
+    };
+    SDL_AudioStream *stream;
+    float value;
+    bool result;
+    int i;
+
+    stream = SDL_CreateAudioStream(&spec, &spec);
+    SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_SetAudioStreamFrequencyRatio(stream, 1.0f);
+        result = SDL_SetAudioStreamFrequencyRatio(stream, tests[i].value);
+        SDLTest_AssertCheck(result == tests[i].valid_ratio, "SDL_SetAudioStreamFrequencyRatio(%f) should %s", tests[i].value, tests[i].valid_ratio ? "succeed" : "fail");
+        value = SDL_GetAudioStreamFrequencyRatio(stream);
+        SDLTest_AssertCheck(value == (tests[i].valid_ratio ? tests[i].value : 1.0f), "SDL_GetAudioStreamFrequencyRatio() should return %f, got %f",
+                            tests[i].valid_ratio ? tests[i].value : 1.0f, value);
+
+        SDL_SetAudioStreamGain(stream, 1.0f);
+        result = SDL_SetAudioStreamGain(stream, tests[i].value);
+        SDLTest_AssertCheck(result == tests[i].valid_gain, "SDL_SetAudioStreamGain(%f) should %s", tests[i].value, tests[i].valid_gain ? "succeed" : "fail");
+        value = SDL_GetAudioStreamGain(stream);
+        SDLTest_AssertCheck(value == (tests[i].valid_gain ? tests[i].value : 1.0f), "SDL_GetAudioStreamGain() should return %f, got %f",
+                            tests[i].valid_gain ? tests[i].value : 1.0f, value);
+    }
+
+    result = SDL_SetAudioStreamFrequencyRatio(stream, infinity.value);
+    SDLTest_AssertCheck(result == false, "SDL_SetAudioStreamFrequencyRatio() should fail with infinity");
+
+    SDL_DestroyAudioStream(stream);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -4439,6 +4500,10 @@ static const SDLTest_TestCaseReference audioTestFrequencyRatioLength = {
     audio_frequencyRatioLength, "audio_frequencyRatioLength", "Check the length of audio with a frequency ratio.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestInvalidRatioAndGain = {
+    audio_invalidRatioAndGain, "audio_invalidRatioAndGain", "Set frequency ratios and gains that are out of range.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4565,6 +4630,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestPutPlanarDataSilence,
     &audioTestPutPlanarDataOutOfMemory,
     &audioTestFrequencyRatioLength,
+    &audioTestInvalidRatioAndGain,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
