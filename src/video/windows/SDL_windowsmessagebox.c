@@ -1044,7 +1044,7 @@ bool WIN_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
                 SDL_free((wchar_t *)pButtons[i].pszButtonText);
             }
             SDL_free(pButtons);
-            return false;
+            goto done;
         }
         pButton->pszButtonText = WIN_UTF8ToStringW(buttontext);
         if (messageboxdata->buttons[i].flags & SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT) {

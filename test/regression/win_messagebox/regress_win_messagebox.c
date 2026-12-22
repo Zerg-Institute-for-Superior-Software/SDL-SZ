@@ -105,10 +105,31 @@ static void UseTestAllocator(void)
     SDL_ClearError();
 }
 
+/* The DPI awareness of the thread. These functions don't exist before Windows 10 1607. */
+static DPI_AWARENESS GetThreadAwareness(void)
+{
+    typedef DPI_AWARENESS_CONTEXT (WINAPI *GetContextFunc)(void);
+    typedef DPI_AWARENESS (WINAPI *GetAwarenessFunc)(DPI_AWARENESS_CONTEXT);
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    GetContextFunc get_context = (GetContextFunc)(void *)GetProcAddress(user32, "GetThreadDpiAwarenessContext");
+    GetAwarenessFunc get_awareness = (GetAwarenessFunc)(void *)GetProcAddress(user32, "GetAwarenessFromDpiAwarenessContext");
+
+    return (get_context && get_awareness) ? get_awareness(get_context()) : DPI_AWARENESS_INVALID;
+}
+
+static void SetThreadAwareness(DPI_AWARENESS awareness)
+{
+    typedef DPI_AWARENESS_CONTEXT (WINAPI *SetContextFunc)(DPI_AWARENESS_CONTEXT);
+    SetContextFunc set_context = (SetContextFunc)(void *)GetProcAddress(GetModuleHandleA("user32.dll"), "SetThreadDpiAwarenessContext");
+
+    set_context(awareness == DPI_AWARENESS_UNAWARE ? DPI_AWARENESS_CONTEXT_UNAWARE : DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+}
+
 #define NUM_BUTTONS 3
 
 /* Acts as if the user clicked on the second button */
 static int num_dialogs;
+static DPI_AWARENESS dialog_awareness;
 static wchar_t dialog_buttons[NUM_BUTTONS][2048];
 
 static HRESULT WINAPI FakeTaskDialogIndirect(const TASKDIALOGCONFIG *config, int *button, int *radio_button, BOOL *verification_checked)
@@ -118,6 +139,7 @@ static HRESULT WINAPI FakeTaskDialogIndirect(const TASKDIALOGCONFIG *config, int
     (void)radio_button;
     (void)verification_checked;
     ++num_dialogs;
+    dialog_awareness = GetThreadAwareness();
     SDL_zeroa(dialog_buttons);
     REQUIRE(config->cButtons == NUM_BUTTONS);
     for (i = 0; i < NUM_BUTTONS; ++i) {
@@ -216,8 +238,48 @@ static void out_of_memory(void)
     }
 }
 
+static void dpi_awareness_restored(void)
+{
+    static const DPI_AWARENESS awareness[] = { DPI_AWARENESS_UNAWARE, DPI_AWARENESS_SYSTEM_AWARE };
+    SDL_MessageBoxData data;
+    int i, button;
+    bool result;
+
+    if (GetThreadAwareness() == DPI_AWARENESS_INVALID) {
+        SKIP("This version of Windows has no DPI awareness for threads");
+    }
+
+    UseTestAllocator();
+    InitMessageBox(&data, SDL_MESSAGEBOX_ERROR);
+    for (i = 0; i < (int)SDL_arraysize(awareness); ++i) {
+        SetThreadAwareness(awareness[i]);
+        REQUIRE(GetThreadAwareness() == awareness[i]);
+
+        num_dialogs = 0;
+        CHECK(WIN_ShowMessageBox(&data, &button));
+        CHECK_INT(num_dialogs, 1);
+        CHECK_INT(dialog_awareness, DPI_AWARENESS_PER_MONITOR_AWARE);
+        CHECK_INT(GetThreadAwareness(), awareness[i]);
+
+        for (failing_allocation = 1;; ++failing_allocation) {
+            num_allocations = 0;
+            result = WIN_ShowMessageBox(&data, &button);
+            if (num_allocations < failing_allocation) {
+                break;
+            }
+            if (GetThreadAwareness() != awareness[i]) {
+                printf("Allocation %d failed: %s\n", failing_allocation, result ? "shown" : SDL_GetError());
+            }
+            CHECK_INT(GetThreadAwareness(), awareness[i]);
+            SetThreadAwareness(awareness[i]);
+        }
+        failing_allocation = 0;
+    }
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory", out_of_memory },
+    { "dpi_awareness_restored", dpi_awareness_restored },
     { NULL, NULL }
 };
 

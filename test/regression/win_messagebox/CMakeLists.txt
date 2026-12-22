@@ -3,6 +3,7 @@ if(WIN32)
         SOURCES regress_win_messagebox.c
         CASES
             out_of_memory
+            dpi_awareness_restored
     )
     # Like in the library, or some compilers warn about its typedefs
     target_include_directories(regress_win_messagebox SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
