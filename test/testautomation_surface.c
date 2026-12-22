@@ -2312,6 +2312,71 @@ static int SDLCALL surface_testConvertPixelsBitmap(void *arg)
 }
 
 /**
+ *  Tests clearing surfaces with less than 8 bits per pixel
+ */
+static int SDLCALL surface_testClearBitmap(void *arg)
+{
+    const int pitch = 7, height = 3;
+    Uint8 pixels[7 * 4];
+    SDL_Surface *surface;
+    SDL_Palette *palette;
+    int i, j, index, width, x, y;
+
+    for (i = 0; i < SDL_arraysize(bitmapFormats); ++i) {
+        const SDL_PixelFormat format = bitmapFormats[i];
+        const int ncolors = 1 << SDL_BITSPERPIXEL(format);
+        const int row_pixels = pitch * 8 / SDL_BITSPERPIXEL(format);
+
+        for (width = 1; width <= 10; ++width) {
+            surface = SDL_CreateSurfaceFrom(width, height, format, pixels, pitch);
+            SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(%d, %d, %s)", width, height, SDL_GetPixelFormatName(format));
+            palette = SDL_CreateSurfacePalette(surface);
+            SDLTest_AssertCheck(palette != NULL, "SDL_CreateSurfacePalette()");
+            if (!palette) {
+                SDL_DestroySurface(surface);
+                return TEST_ABORTED;
+            }
+            for (index = 0; index < ncolors; ++index) {
+                palette->colors[index].r = (Uint8)(index * 0x11);
+                palette->colors[index].g = (Uint8)(0xff - index * 0x11);
+                palette->colors[index].b = 0x80;
+            }
+
+            for (index = 0; index < ncolors; ++index) {
+                const SDL_Color *color = &palette->colors[index];
+
+                /* Everything outside of the surface has to stay the same */
+                for (j = 0; j < 2; ++j) {
+                    const Uint8 background = (j == 0) ? 0x00 : 0xFF;
+                    int wrong = 0;
+
+                    SDL_memset(pixels, background, sizeof(pixels));
+                    CHECK_FUNC(SDL_ClearSurface, (surface, color->r / 255.0f, color->g / 255.0f, color->b / 255.0f, 1.0f));
+                    for (y = 0; y < (int)sizeof(pixels) / pitch; ++y) {
+                        for (x = 0; x < row_pixels; ++x) {
+                            const Uint8 expected = (y < height && x < width) ? (Uint8)index : GetIndexedPixel(&background, format, 0);
+                            if (GetIndexedPixel(&pixels[y * pitch], format, x) != expected) {
+                                ++wrong;
+                            }
+                        }
+                    }
+                    SDLTest_AssertCheck(wrong == 0, "Clear %s with width %d and index %d on 0x%.2x, wrong pixels, expected: 0, got: %d", SDL_GetPixelFormatName(format), width, index, background, wrong);
+                }
+            }
+            SDL_DestroySurface(surface);
+        }
+
+        /* This does nothing, the same as with other formats */
+        surface = SDL_CreateSurfaceFrom(4, 4, format, NULL, 0);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom() without pixels");
+        CHECK_FUNC(SDL_ClearSurface, (surface, 1.0f, 1.0f, 1.0f, 1.0f));
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests copying a block of pixels between two images with the same size and format
  */
 static int SDLCALL surface_testConvertPixelsBlock(void *arg)
@@ -8905,6 +8970,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertPixelsBitmap = {
     surface_testConvertPixelsBitmap, "surface_testConvertPixelsBitmap", "Tests copying pixels with less than 8 bits.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestClearBitmap = {
+    surface_testClearBitmap, "surface_testClearBitmap", "Tests clearing surfaces with less than 8 bits per pixel.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertPixelsBlock = {
     surface_testConvertPixelsBlock, "surface_testConvertPixelsBlock", "Tests copying a block of pixels between images.", TEST_ENABLED
 };
@@ -9203,6 +9272,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitMultiple,
     &surfaceTestLoadFailure,
     &surfaceTestConvertPixelsBitmap,
+    &surfaceTestClearBitmap,
     &surfaceTestConvertPixelsBlock,
     &surfaceTestNULLPixels,
     &surfaceTestBlitTiledNULLPixels,

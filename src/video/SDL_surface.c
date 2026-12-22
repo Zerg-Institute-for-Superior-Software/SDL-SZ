@@ -3204,6 +3204,34 @@ bool SDL_UnPremultiplySurfaceAlpha(SDL_Surface *surface)
     return true;
 }
 
+// SDL_FillSurfaceRect() doesn't support all formats with less than 8 bits per pixel
+static bool SDL_ClearBitmapSurface(SDL_Surface *surface, Uint32 index)
+{
+    const Uint8 unused_bits = SDL_GetUnusedRowBits(surface->format, surface->w);
+    Uint8 *row = (Uint8 *)surface->pixels;
+    size_t length;
+
+    if (!SDL_CalculateSurfaceSize(surface->format, surface->w, surface->h, NULL, &length, true /* minimal pitch */)) {
+        return false;
+    }
+    if (!row || !length) {
+        return true;
+    }
+
+    // Repeat the index for all pixels in a byte
+    for (int bits = SDL_BITSPERPIXEL(surface->format); bits < 8; bits *= 2) {
+        index |= (index << bits);
+    }
+
+    for (int y = 0; y < surface->h; ++y) {
+        const Uint8 last = (Uint8)((index & ~unused_bits) | (row[length - 1] & unused_bits));
+        SDL_memset(row, (int)(index & 0xFF), length);
+        row[length - 1] = last;
+        row += surface->pitch;
+    }
+    return true;
+}
+
 bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
 {
     SDL_Rect clip_rect;
@@ -3225,7 +3253,11 @@ bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
                     (Uint8)SDL_roundf(SDL_clamp(g, 0.0f, 1.0f) * 255.0f),
                     (Uint8)SDL_roundf(SDL_clamp(b, 0.0f, 1.0f) * 255.0f),
                     (Uint8)SDL_roundf(SDL_clamp(a, 0.0f, 1.0f) * 255.0f));
-        result = SDL_FillSurfaceRect(surface, NULL, color);
+        if (SDL_BITSPERPIXEL(surface->format) < 8) {
+            result = SDL_ClearBitmapSurface(surface, color);
+        } else {
+            result = SDL_FillSurfaceRect(surface, NULL, color);
+        }
     } else if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         // We can't directly set an RGB value on a YUV surface
         SDL_Surface *tmp = SDL_CreateSurfaceUninitialized(surface->w, surface->h, SDL_PIXELFORMAT_ARGB8888);
