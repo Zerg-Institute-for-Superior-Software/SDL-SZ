@@ -15,4 +15,5 @@ add_sdl_regression_test(hid_drivers
         lg4ff_driving_force_ex_axis
         gamesir_first_report
         ps4_empty_calibration
+        ps5_empty_gyro_calibration
 )

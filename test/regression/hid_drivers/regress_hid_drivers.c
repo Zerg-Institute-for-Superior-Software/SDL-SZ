@@ -488,6 +488,31 @@ static void ps4_empty_calibration(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static void ps5_empty_gyro_calibration(void)
+{
+    /* The sticks in the middle, the D-pad released, and 7000 for the pitch */
+    static const Uint8 report[64] = { 0x01, 0x80, 0x80, 0x80, 0x80, 0, 0, 0, 0x08, 0, 0, 0, 0, 0, 0, 0, 0x58, 0x1b };
+    SDL_Gamepad *gamepad;
+
+    FakeHid_Plug(0x054c, 0x0ce6, 0, 0, 0);
+    FakeHid_SetFeatureReader(ReadCalibration);
+    FakeHid_QueuePacket(report, sizeof(report));
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(FindJoystick());
+    REQUIRE(gamepad != NULL);
+
+    SetCalibration(0x05, 540, 7000, 7000, 7000);
+    CHECK(IsAbout(ReadGyro(gamepad, report, sizeof(report)), 540.0f));
+
+    /* Without a calibration that makes sense, 16 is one degree per second */
+    SetCalibration(0x05, 0, 0, 0, 0);
+    CHECK(IsAbout(ReadGyro(gamepad, report, sizeof(report)), 437.5f));
+    SetCalibration(0x05, 540, 7000, 0, 7000);
+    CHECK(IsAbout(ReadGyro(gamepad, report, sizeof(report)), 437.5f));
+
+    SDL_CloseGamepad(gamepad);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -497,6 +522,7 @@ static const RegressionCase cases[] = {
     { "lg4ff_driving_force_ex_axis", lg4ff_driving_force_ex_axis },
     { "gamesir_first_report", gamesir_first_report },
     { "ps4_empty_calibration", ps4_empty_calibration },
+    { "ps5_empty_gyro_calibration", ps5_empty_gyro_calibration },
     { NULL, NULL }
 };
 
