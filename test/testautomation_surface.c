@@ -12287,6 +12287,115 @@ static int SDLCALL surface_testRLEPixelAccess(void *arg)
 }
 
 /**
+ * Helper that checks a surface which was made from a 6x4 surface without pixels
+ */
+static void CheckSurfaceWithoutPixels(SDL_Surface *surface, int w, int h, SDL_PixelFormat format, const char *description)
+{
+    SDLTest_AssertCheck(surface != NULL, "%s, expected: a surface, got: %s", description, surface ? "a surface" : SDL_GetError());
+    if (surface) {
+        SDLTest_AssertCheck(surface->w == w && surface->h == h && surface->format == format && !surface->pixels,
+                            "%s, expected: %dx%d %s without pixels, got: %dx%d %s %s pixels", description, w, h, SDL_GetPixelFormatName(format),
+                            surface->w, surface->h, SDL_GetPixelFormatName(surface->format), surface->pixels ? "with" : "without");
+        SDL_DestroySurface(surface);
+    }
+}
+
+/**
+ * Tests that a surface without pixels can be used in the same way while it's locked
+ */
+static int SDLCALL surface_testLockedNULLPixels(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_INDEX8
+    };
+    const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const SDL_PixelFormat dst_formats[] = { SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ABGR8888 };
+    SDL_Surface *surface, *other, *converted;
+    int i, j, lock;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        surface = SDL_CreateSurfaceFrom(6, 4, formats[i], NULL, 0);
+        other = SDL_CreateSurface(6, 4, formats[i]);
+        SDLTest_AssertCheck(surface != NULL && other != NULL, "Create %s surfaces", SDL_GetPixelFormatName(formats[i]));
+        if (!surface || !other) {
+            return TEST_ABORTED;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            SDL_Palette *palette = SDL_CreateSurfacePalette(surface);
+            DitherPalette(palette);
+            CHECK_FUNC(SDL_SetSurfacePalette, (other, palette));
+        }
+
+        for (lock = 0; lock < 2; ++lock) {
+            if (lock) {
+                CHECK_FUNC(SDL_LockSurface, (surface));
+            }
+            for (j = 0; j < SDL_arraysize(dst_formats); ++j) {
+                CheckSurfaceWithoutPixels(SDL_ConvertSurface(surface, dst_formats[j]), 6, 4, dst_formats[j], lock ? "Convert, locked" : "Convert");
+            }
+            for (j = 0; j < SDL_arraysize(modes); ++j) {
+                CheckSurfaceWithoutPixels(SDL_ScaleSurface(surface, 9, 3, modes[j]), 9, 3, formats[i], lock ? "Scale, locked" : "Scale");
+                SDLTest_AssertCheck(!SDL_StretchSurface(surface, NULL, other, NULL, modes[j]), "SDL_StretchSurface() has to fail without source pixels");
+                SDLTest_AssertCheck(!SDL_StretchSurface(other, NULL, surface, NULL, modes[j]), "SDL_StretchSurface() has to fail without destination pixels");
+            }
+            CheckSurfaceWithoutPixels(SDL_RotateSurface(surface, 90.0f), 4, 6, formats[i], lock ? "Rotate, locked" : "Rotate");
+            CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 1));
+            SDLTest_AssertCheck(!SDL_SavePNG_IO(surface, SDL_IOFromDynamicMem(), true), "SDL_SavePNG_IO() has to fail without pixels");
+            if (lock) {
+                SDL_UnlockSurface(surface);
+            }
+        }
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(other);
+    }
+
+    /* The pixels of an RLE encoded surface aren't available, but they exist */
+    for (i = 0; i < 4; ++i) {
+        surface = SDL_CreateSurface(6, 6, SDL_PIXELFORMAT_XRGB8888);
+        other = SDL_CreateSurface(6, 6, SDL_PIXELFORMAT_XRGB8888);
+        SDLTest_AssertCheck(surface != NULL && other != NULL, "Create XRGB8888 surfaces");
+        if (!surface || !other) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 0x204060));
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 0xFF00FF));
+        CHECK_FUNC(SDL_SetSurfaceRLE, (surface, true));
+        CHECK_FUNC(SDL_BlitSurface, (surface, NULL, other, NULL));
+        if (surface->pixels) {
+            SDLTest_Log("This surface isn't RLE encoded");
+        }
+
+        converted = NULL;
+        switch (i) {
+        case 0:
+            converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGB24);
+            break;
+        case 1:
+            converted = SDL_ScaleSurface(surface, 12, 12, SDL_SCALEMODE_LINEAR);
+            break;
+        case 2:
+            converted = SDL_RotateSurface(surface, 90.0f);
+            break;
+        default:
+            converted = SDL_CreateSurface(12, 12, SDL_PIXELFORMAT_XRGB8888);
+            CHECK_FUNC(SDL_StretchSurface, (surface, NULL, converted, NULL, SDL_SCALEMODE_NEAREST));
+            break;
+        }
+        SDLTest_AssertCheck(converted != NULL, "Function %d with an RLE encoded surface, expected: a surface, got: %s", i, converted ? "a surface" : SDL_GetError());
+        if (converted) {
+            Uint8 r = 0, g = 0, b = 0;
+            CHECK_FUNC(SDL_ReadSurfacePixel, (converted, 3, 2, &r, &g, &b, NULL));
+            SDLTest_AssertCheck(r == 0x20 && g == 0x40 && b == 0x60, "Pixel, expected: 0x20,0x40,0x60, got: 0x%.2x,0x%.2x,0x%.2x", r, g, b);
+            SDL_DestroySurface(converted);
+        }
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(other);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests converting surfaces that have a colorkey but no pixels
  */
 static int SDLCALL surface_testConvertColorkeyNULLPixels(void *arg)
@@ -13509,6 +13618,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEPixelAccess = {
     surface_testRLEPixelAccess, "surface_testRLEPixelAccess", "Test pixel access functions with RLE encoded surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLockedNULLPixels = {
+    surface_testLockedNULLPixels, "surface_testLockedNULLPixels", "Test converting, scaling and rotating locked surfaces without pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertColorkeyNULLPixels = {
     surface_testConvertColorkeyNULLPixels, "surface_testConvertColorkeyNULLPixels", "Test converting surfaces with a colorkey but without pixels.", TEST_ENABLED
 };
@@ -13704,6 +13817,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestPixelColorspace,
     &surfaceTestPixelColorspaceIndexed,
     &surfaceTestRLEPixelAccess,
+    &surfaceTestLockedNULLPixels,
     &surfaceTestConvertColorkeyNULLPixels,
     &surfaceTestConvertUnusedPalette,
     &surfaceTestConvertLargePalette,

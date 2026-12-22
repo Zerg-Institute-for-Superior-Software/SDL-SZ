@@ -2230,7 +2230,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     src_properties = surface->props;
 
     // Create a new surface with the desired format
-    if (surface->pixels || SDL_MUSTLOCK(surface)) {
+    if (surface->pixels || (surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         convert = SDL_CreateSurfaceUninitialized(rect->w, rect->h, format);
     } else {
         convert = SDL_CreateSurfaceFrom(rect->w, rect->h, format, NULL, 0);
@@ -2359,7 +2359,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
         }
     }
 
-    if (result && (surface->pixels || SDL_MUSTLOCK(surface))) {
+    if (result && (surface->pixels || (surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL))) {
         result = SDL_BlitSurfaceUnchecked(surface, rect, convert, &bounds);
     }
 
@@ -2599,7 +2599,7 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
     SDL_FPoint center = { surface->w * 0.5f, surface->h * 0.5f };
     SDLgfx_rotozoomSurfaceSizeTrig(surface->w, surface->h, angle, &center, &rect_dest, &cangle, &sangle);
 
-    if (surface->w > 0 && surface->h > 0 && !surface->pixels && !SDL_MUSTLOCK(surface)) {
+    if (surface->w > 0 && surface->h > 0 && !surface->pixels && !(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         // There's nothing to rotate, but the new surface has another size
         rotated = SDL_CreateSurfaceFrom(rect_dest.w, rect_dest.h, surface->format, NULL, 0);
         if (rotated) {
@@ -2771,7 +2771,7 @@ static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, in
     }
 
     // Create a new surface with the desired size
-    if (surface->pixels || SDL_MUSTLOCK(surface)) {
+    if (surface->pixels || (surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         convert = SDL_CreateSurfaceUninitialized(width, height, surface->format);
     } else {
         convert = SDL_CreateSurfaceFrom(width, height, surface->format, NULL, 0);
@@ -2783,7 +2783,7 @@ static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, in
     SDL_SetSurfaceColorspace(convert, surface->colorspace);
     SDL_SetSurfaceRLE(convert, SDL_SurfaceHasRLE(surface));
 
-    if (surface->pixels || SDL_MUSTLOCK(surface)) {
+    if (surface->pixels || (surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         // Save the original copy flags
         copy_flags = surface->map.info.flags;
         copy_color.r = surface->map.info.r;
@@ -2877,7 +2877,7 @@ SDL_Surface *SDL_ScaleSurface(SDL_Surface *surface, int width, int height, SDL_S
 
     SDL_Surface *scaled;
     if (scaleMode != SDL_SCALEMODE_LINEAR ||
-        (!surface->pixels && !SDL_MUSTLOCK(surface)) ||
+        (!surface->pixels && !(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) ||
         !SDL_ISPIXELFORMAT_ALPHA(surface->format) ||
         keep_colorkey ||
         (surface->map.info.flags & (SDL_COPY_BLEND_PREMULTIPLIED | SDL_COPY_ADD_PREMULTIPLIED))) {

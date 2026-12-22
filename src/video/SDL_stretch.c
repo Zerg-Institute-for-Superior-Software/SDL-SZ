@@ -110,10 +110,10 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
         return true;
     }
 
-    CHECK_PARAM(!src->pixels && !SDL_MUSTLOCK(src)) {
+    CHECK_PARAM(!src->pixels && !(src->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         return SDL_InvalidParamError("src");
     }
-    CHECK_PARAM(!dst->pixels && !SDL_MUSTLOCK(dst)) {
+    CHECK_PARAM(!dst->pixels && !(dst->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         return SDL_InvalidParamError("dst");
     }
 

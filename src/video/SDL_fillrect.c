@@ -335,7 +335,7 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         return SDL_InvalidParamError("SDL_FillSurfaceRects(): rects");
     }
 
-    if (!dst->pixels && SDL_MUSTLOCK(dst)) {
+    if (!dst->pixels && (dst->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         return SDL_SetError("SDL_FillSurfaceRects(): You must lock the surface");
     }
 
