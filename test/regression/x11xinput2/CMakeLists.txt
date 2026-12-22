@@ -6,4 +6,5 @@ add_sdl_regression_test(x11xinput2
     SOURCES regress_x11xinput2.c
     CASES
         click_in_forgotten_window
+        pen_tilt_in_degrees
 )

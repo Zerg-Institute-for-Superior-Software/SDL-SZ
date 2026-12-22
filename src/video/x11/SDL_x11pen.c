@@ -417,9 +417,8 @@ static void X11_XInput2NormalizePenAxes(const X11_PenHandle *pen, float *coords)
         switch (axis) {
             case SDL_PEN_AXIS_XTILT:
             case SDL_PEN_AXIS_YTILT:
-                //if (peninfo->info.max_tilt > 0.0f) {
-                //    value *= peninfo->info.max_tilt; // normalize to physical max
-                //}
+                // the drivers already report degrees, use them as they are.
+                value = SDL_clamp(coords[axis], -90.0f, 90.0f);
                 break;
 
             case SDL_PEN_AXIS_ROTATION:

@@ -25,8 +25,71 @@
 enum
 {
     MASTER_POINTER = 2,
-    MOUSE_DEVICE = 10
+    MOUSE_DEVICE = 10,
+    PEN_DEVICE = 11
 };
+
+enum
+{
+    ATOM_ABS_X = 1000,
+    ATOM_ABS_Y,
+    ATOM_ABS_PRESSURE,
+    ATOM_ABS_TILT_X,
+    ATOM_ABS_TILT_Y
+};
+
+/* The axes of the pen, with the ranges that the wacom driver uses. The tilt is in degrees. */
+static const struct
+{
+    Atom label;
+    double min;
+    double max;
+} pen_axes[] = {
+    { ATOM_ABS_X, 0.0, 44704.0 },
+    { ATOM_ABS_Y, 0.0, 27940.0 },
+    { ATOM_ABS_PRESSURE, 0.0, 2048.0 },
+    { ATOM_ABS_TILT_X, -64.0, 63.0 },
+    { ATOM_ABS_TILT_Y, -64.0, 63.0 }
+};
+
+static XIDeviceInfo *FakeXIQueryDevice(Display *display, int deviceid, int *count)
+{
+    static char name[] = "Test Pen";
+    static XIValuatorClassInfo valuators[SDL_arraysize(pen_axes)];
+    static XIAnyClassInfo *classes[SDL_arraysize(pen_axes)];
+    static XIDeviceInfo info;
+    int i;
+
+    REQUIRE(deviceid == PEN_DEVICE);
+    for (i = 0; i < SDL_arraysize(pen_axes); ++i) {
+        valuators[i].type = XIValuatorClass;
+        valuators[i].sourceid = PEN_DEVICE;
+        valuators[i].number = i;
+        valuators[i].label = pen_axes[i].label;
+        valuators[i].min = pen_axes[i].min;
+        valuators[i].max = pen_axes[i].max;
+        valuators[i].mode = XIModeAbsolute;
+        classes[i] = (XIAnyClassInfo *)&valuators[i];
+    }
+    info.deviceid = PEN_DEVICE;
+    info.name = name;
+    info.use = XISlavePointer;
+    info.attachment = MASTER_POINTER;
+    info.enabled = True;
+    info.num_classes = SDL_arraysize(classes);
+    info.classes = classes;
+    *count = 1;
+    return &info;
+}
+
+static void FakeXIFreeDeviceInfo(XIDeviceInfo *info)
+{
+}
+
+static XErrorHandler FakeXSetErrorHandler(XErrorHandler handler)
+{
+    return NULL;
+}
 
 static SDL_VideoDevice x11_device;
 static SDL_VideoData x11_data;
@@ -54,7 +117,14 @@ static void StartXInput2(void)
     x11_data.windowlist = window_list;
     x11_data.numwindows = SDL_arraysize(window_list);
     x11_data.xinput_master_pointer_device = MASTER_POINTER;
+    x11_data.atoms.pen_atom_abs_pressure = ATOM_ABS_PRESSURE;
+    x11_data.atoms.pen_atom_abs_tilt_x = ATOM_ABS_TILT_X;
+    x11_data.atoms.pen_atom_abs_tilt_y = ATOM_ABS_TILT_Y;
     x11_device.internal = &x11_data;
+
+    X11_XIQueryDevice = FakeXIQueryDevice;
+    X11_XIFreeDeviceInfo = FakeXIFreeDeviceInfo;
+    X11_XSetErrorHandler = FakeXSetErrorHandler;
 
     xinput2_initialized = true;
     xinput2_opcode = 131;
@@ -65,6 +135,7 @@ static void StartXInput2(void)
 
 static void QuitXInput2(void)
 {
+    X11_QuitPen(&x11_device);
     window->internal = NULL;
     SDL_Quit();
 }
@@ -114,6 +185,54 @@ static int Click(int deviceid, Window xwindow)
     return count;
 }
 
+static X11_PenHandle *AddPen(void)
+{
+    X11_PenHandle *pen = X11_MaybeAddPenByDeviceID(&x11_device, PEN_DEVICE);
+    REQUIRE(pen != NULL);
+    return pen;
+}
+
+/* The events for each axis of the pen that the last motion event has led to */
+static struct
+{
+    int count;
+    float value;
+} axis_events[SDL_PEN_AXIS_COUNT];
+
+/* Sends a motion event of the pen. The mask has a bit for each axis that is in the event, and there are only values
+ * for those axes. */
+static void MovePen(unsigned char mask, const double *values)
+{
+    XIDeviceEvent xev;
+    SDL_Event event;
+    double packed[SDL_arraysize(pen_axes)];
+
+    SDL_memcpy(packed, values, sizeof(packed));
+
+    SDL_zero(xev);
+    xev.type = GenericEvent;
+    xev.serial = 1;
+    xev.extension = xinput2_opcode;
+    xev.evtype = XI_Motion;
+    xev.deviceid = PEN_DEVICE;
+    xev.sourceid = PEN_DEVICE;
+    xev.event = KNOWN_WINDOW;
+    xev.event_x = 20.0;
+    xev.event_y = 10.0;
+    xev.valuators.mask_len = 1;
+    xev.valuators.mask = &mask;
+    xev.valuators.values = packed;
+    SendXIEvent(XI_Motion, &xev);
+
+    SDL_zeroa(axis_events);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_AXIS) {
+            ++axis_events[event.paxis.axis].count;
+            axis_events[event.paxis.axis].value = event.paxis.value;
+        }
+    }
+}
+
 /* SDL_DestroyWindow() leaves a window alone that the application has created with Xlib. Its events still arrive. */
 static void click_in_forgotten_window(void)
 {
@@ -127,8 +246,37 @@ static void click_in_forgotten_window(void)
     QuitXInput2();
 }
 
+/* SDL_pen.h: the tilt goes from -90.0 to 90.0, in degrees */
+static void pen_tilt_in_degrees(void)
+{
+    static const double tilted[] = { 100.0, 200.0, 1024.0, 45.0, -30.0 };
+    static const double limits[] = { 100.0, 200.0, 1024.0, -64.0, 63.0 };
+    static const double upright[] = { 100.0, 200.0, 1024.0, 0.0, 0.0 };
+
+    StartXInput2();
+    AddPen();
+
+    MovePen(0x1F, tilted);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 45.0f);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == -30.0f);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.5f);
+
+    MovePen(0x1F, limits);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == -64.0f);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 63.0f);
+
+    MovePen(0x1F, upright);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 0.0f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 0.0f);
+
+    QuitXInput2();
+}
+
 static const RegressionCase cases[] = {
     { "click_in_forgotten_window", click_in_forgotten_window },
+    { "pen_tilt_in_degrees", pen_tilt_in_degrees },
     { NULL, NULL }
 };
 
