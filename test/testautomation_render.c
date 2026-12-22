@@ -3668,6 +3668,85 @@ static int SDLCALL render_testUpdatePackedYUVTextureParts(void *arg)
 }
 
 /**
+ * Tests locking YUV textures that are converted by SDL
+ */
+static int SDLCALL render_testLockYUVTexture(void *arg)
+{
+    /* Only one pointer is returned, so parts of a texture can't be locked if it has more than one plane */
+    const struct {
+        SDL_PixelFormat format;
+        bool packed;
+    } formats[] = {
+        { SDL_PIXELFORMAT_YV12, false },
+        { SDL_PIXELFORMAT_IYUV, false },
+        { SDL_PIXELFORMAT_NV12, false },
+        { SDL_PIXELFORMAT_NV21, false },
+        { SDL_PIXELFORMAT_I444, false },
+        { SDL_PIXELFORMAT_I0FL, false },
+        { SDL_PIXELFORMAT_I4FL, false },
+        { SDL_PIXELFORMAT_YUY2, true },
+        { SDL_PIXELFORMAT_UYVY, true },
+        { SDL_PIXELFORMAT_YVYU, true },
+    };
+    const SDL_Rect rects[] = { { 0, 0, 8, 4 }, { 0, 4, 8, 4 }, { 0, 0, 4, 8 }, { 4, 0, 4, 8 } };
+    const SDL_Rect full = { 0, 0, 8, 8 };
+    SDL_Renderer *software;
+    SDL_Surface *surface;
+    int i, j;
+
+    software = createSurfaceRenderer(YUV_PICTURE_SIZE, YUV_PICTURE_SIZE, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i].format);
+        YUVPicture picture;
+        SDL_Texture *texture;
+        SDL_Surface *locked;
+        void *pixels;
+        int pitch;
+        bool ok;
+
+        initYUVPicture(&picture, formats[i].format, 8, 8, 0);
+        texture = createYUVTexture(software, SDL_TEXTUREACCESS_STREAMING, &picture);
+        if (!texture) {
+            continue;
+        }
+        for (j = 0; j < SDL_arraysize(rects); ++j) {
+            pixels = NULL;
+            pitch = 0;
+            ok = SDL_LockTexture(texture, &rects[j], &pixels, &pitch);
+            SDLTest_AssertCheck(ok == formats[i].packed, "SDL_LockTexture() of %d,%d %dx%d of an 8x8 %s texture, expected: %s, got: %s",
+                                rects[j].x, rects[j].y, rects[j].w, rects[j].h, name, formats[i].packed ? "true" : "false", ok ? "true" : "false");
+            if (ok) {
+                SDL_UnlockTexture(texture);
+            }
+
+            locked = NULL;
+            ok = SDL_LockTextureToSurface(texture, &rects[j], &locked);
+            SDLTest_AssertCheck(ok == formats[i].packed, "SDL_LockTextureToSurface() of %d,%d %dx%d of an 8x8 %s texture, expected: %s, got: %s",
+                                rects[j].x, rects[j].y, rects[j].w, rects[j].h, name, formats[i].packed ? "true" : "false", ok ? "true" : "false");
+            if (ok) {
+                SDL_UnlockTexture(texture);
+            }
+        }
+
+        for (j = 0; j < 2; ++j) {
+            pixels = NULL;
+            pitch = 0;
+            CHECK_FUNC(SDL_LockTexture, (texture, j == 0 ? NULL : &full, &pixels, &pitch))
+            SDLTest_AssertCheck(pixels != NULL && pitch >= 8, "Pixels and pitch of a completely locked %s texture, got: %p, %d", name, pixels, pitch);
+            SDL_UnlockTexture(texture);
+        }
+        SDL_DestroyTexture(texture);
+    }
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -3864,6 +3943,10 @@ static const SDLTest_TestCaseReference renderTestUpdatePackedYUVTextureParts = {
     render_testUpdatePackedYUVTextureParts, "render_testUpdatePackedYUVTextureParts", "Tests updating parts of packed YUV textures", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestLockYUVTexture = {
+    render_testLockYUVTexture, "render_testLockYUVTexture", "Tests locking YUV textures", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -3905,6 +3988,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUpdateYUVTextureParts,
     &renderTestUpdateYUVTexturePadding,
     &renderTestUpdatePackedYUVTextureParts,
+    &renderTestLockYUVTexture,
     &renderTestSoftware,
     NULL
 };
