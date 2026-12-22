@@ -1,0 +1,54 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The parts of the PSP SDK that the tests need. Every test defines the functions that it uses. */
+#ifndef fakepsp_h_
+#define fakepsp_h_
+
+#include <stdint.h>
+
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+/* The system settings */
+
+#define PSP_SYSTEMPARAM_ID_INT_DATE_FORMAT 4
+#define PSP_SYSTEMPARAM_ID_INT_TIME_FORMAT 5
+
+#define PSP_SYSTEMPARAM_DATE_FORMAT_YYYYMMDD 0
+#define PSP_SYSTEMPARAM_DATE_FORMAT_MMDDYYYY 1
+#define PSP_SYSTEMPARAM_DATE_FORMAT_DDMMYYYY 2
+
+#define PSP_SYSTEMPARAM_TIME_FORMAT_24HR 0
+#define PSP_SYSTEMPARAM_TIME_FORMAT_12HR 1
+
+extern int sceUtilityGetSystemParamInt(int id, int *value);
+
+/* The clock. The ticks count from 0001-01-01 00:00:00. */
+
+typedef struct
+{
+    unsigned short year;
+    unsigned short month;
+    unsigned short day;
+    unsigned short hour;
+    unsigned short minute;
+    unsigned short second;
+    unsigned int microsecond;
+} ScePspDateTime;
+
+extern u32 sceRtcGetTickResolution(void);
+extern int sceRtcGetCurrentTick(u64 *tick);
+extern int sceRtcSetTick(ScePspDateTime *time, const u64 *tick);
+extern int sceRtcConvertUtcToLocalTime(const u64 *utc, u64 *local_time);
+
+#endif /* fakepsp_h_ */

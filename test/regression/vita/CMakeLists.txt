@@ -1,0 +1,56 @@
+# SDL's PlayStation Vita code, compiled on the host against a small fake of the Vita SDK, see
+# fakevita.h. The PSP code that it was made from is tested along with it, see fakepsp.h.
+#
+# The tests define the functions and drivers that replace the ones in the static library, so
+# the linker takes everything but those from the library.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    return()
+endif()
+
+foreach(header
+    psp2/apputil.h
+    psp2/rtc.h
+    psp2/system_param.h
+)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vitasdk/${header}" CONTENT "#include \"fakevita.h\"\n")
+endforeach()
+
+foreach(header
+    psprtc.h
+    psptypes.h
+    psputility_sysparam.h
+)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pspsdk/${header}" CONTENT "#include \"fakepsp.h\"\n")
+endforeach()
+
+function(add_vita_regression_test NAME)
+    add_sdl_regression_test(vita/${NAME}
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/vitasdk"
+        ${ARGN}
+    )
+endfunction()
+
+function(add_psp_regression_test NAME)
+    add_sdl_regression_test(vita/psp_${NAME}
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/pspsdk"
+        ${ARGN}
+    )
+endfunction()
+
+add_vita_regression_test(time
+    SOURCES
+        regress_vita_time.c
+        "${SDL3_SOURCE_DIR}/src/time/vita/SDL_systime.c"
+    DEFINITIONS SDL_TIME_VITA=1
+    CASES
+        to_date_time
+)
+
+add_psp_regression_test(time
+    SOURCES
+        regress_vita_time.c
+        "${SDL3_SOURCE_DIR}/src/time/psp/SDL_systime.c"
+    DEFINITIONS SDL_TIME_PSP=1
+    CASES
+        to_date_time
+)

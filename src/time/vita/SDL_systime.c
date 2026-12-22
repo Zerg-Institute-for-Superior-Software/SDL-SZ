@@ -118,7 +118,7 @@ bool SDL_TimeToDateTime(SDL_Time ticks, SDL_DateTime *dt, bool localTime)
         }
         rem_ns += SDL_NS_PER_SECOND;
     }
-    sceTicks.tick = (Uint64)((ticks / div) + (DELTA_EPOCH_0001_OFFSET * div));
+    sceTicks.tick = (Uint64)((ticks / div) + (DELTA_EPOCH_0001_OFFSET * res));
 
     if (localTime) {
         ret = sceRtcConvertUtcToLocalTime(&sceTicks, &sceLocalTicks);
