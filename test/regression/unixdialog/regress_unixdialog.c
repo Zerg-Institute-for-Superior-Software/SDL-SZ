@@ -118,12 +118,30 @@ static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
     return true;
 }
 
+/* The number of dialogs that SDL waits for */
+static int filter_count;
+
+static dbus_bool_t count_added_filter(DBusConnection *connection, DBusHandleMessageFunction function, void *data, DBusFreeFunction free_data)
+{
+    ++filter_count;
+    return dbus_connection_add_filter(connection, function, data, free_data);
+}
+
+static dbus_bool_t count_removed_filter(DBusConnection *connection, DBusHandleMessageFunction function, void *data)
+{
+    --filter_count;
+    dbus_connection_remove_filter(connection, function, data);
+    return TRUE;
+}
+
 static void start(void)
 {
     REQUIRE(StartTestService(PORTAL_NAME, handle_portal_call));
     REQUIRE(SDL_Init(SDL_INIT_EVENTS));
     SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
     HookDBus();
+    test_dbus->connection_add_filter = count_added_filter;
+    test_dbus->connection_remove_filter = count_removed_filter;
 }
 
 static void stop(void)
@@ -132,30 +150,101 @@ static void stop(void)
     StopTestService();
 }
 
-/* The user closes the last dialog with these files. The list ends with NULL. */
-static void choose_uris(const char *const *uris)
+static void append_strings(DBusMessageIter *dict, const char *key, const char *const *strings)
 {
-    DBusMessage *signal = dbus_message_new_signal(request_path, REQUEST_NAME, "Response");
-    const dbus_uint32_t response = 0;
-    const char *key = "uris";
-    DBusMessageIter iter, dict, entry, value, array;
+    DBusMessageIter entry, value, array;
 
-    dbus_message_iter_init_append(signal, &iter);
-    dbus_message_iter_append_basic(&iter, DBUS_TYPE_UINT32, &response);
-    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
-    dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
     dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
     dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "as", &value);
     dbus_message_iter_open_container(&value, DBUS_TYPE_ARRAY, "s", &array);
-    for (; *uris; ++uris) {
-        dbus_message_iter_append_basic(&array, DBUS_TYPE_STRING, uris);
+    for (; *strings; ++strings) {
+        dbus_message_iter_append_basic(&array, DBUS_TYPE_STRING, strings);
     }
     dbus_message_iter_close_container(&value, &array);
     dbus_message_iter_close_container(&entry, &value);
-    dbus_message_iter_close_container(&dict, &entry);
-    dbus_message_iter_close_container(&iter, &dict);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+static void append_string(DBusMessageIter *dict, const char *key, const char *string)
+{
+    DBusMessageIter entry, value;
+
+    dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &value);
+    dbus_message_iter_append_basic(&value, DBUS_TYPE_STRING, &string);
+    dbus_message_iter_close_container(&entry, &value);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
+/* What the portal sends when the user has closed the dialog */
+typedef enum ResponseType
+{
+    RESPONSE_URIS,
+    RESPONSE_URIS_LAST,
+    RESPONSE_CANCELLED,
+    /* These don't have what SDL needs */
+    RESPONSE_WITHOUT_ARGUMENTS,
+    RESPONSE_WITH_STRING,
+    RESPONSE_WITHOUT_RESULTS,
+    RESPONSE_WITH_STRING_RESULTS,
+    RESPONSE_EMPTY_RESULTS,
+    RESPONSE_OTHER_RESULTS,
+    RESPONSE_STRING_AS_URIS,
+    RESPONSE_COUNT
+} ResponseType;
+
+static void append_response(DBusMessageIter *iter, ResponseType type, const char *const *uris)
+{
+    static const char *const other[] = { "x", NULL };
+    const dbus_uint32_t response = (type == RESPONSE_CANCELLED) ? 1 : 0;
+    const char *string = "0";
+    DBusMessageIter dict;
+
+    if (type == RESPONSE_WITHOUT_ARGUMENTS) {
+        return;
+    }
+    if (type == RESPONSE_WITH_STRING) {
+        dbus_message_iter_append_basic(iter, DBUS_TYPE_STRING, &string);
+    } else {
+        dbus_message_iter_append_basic(iter, DBUS_TYPE_UINT32, &response);
+    }
+    if (type == RESPONSE_WITHOUT_RESULTS) {
+        return;
+    }
+    if (type == RESPONSE_WITH_STRING_RESULTS) {
+        dbus_message_iter_append_basic(iter, DBUS_TYPE_STRING, &string);
+        return;
+    }
+    dbus_message_iter_open_container(iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
+    if (type == RESPONSE_OTHER_RESULTS || type == RESPONSE_URIS_LAST) {
+        append_strings(&dict, "choices", other);
+        append_string(&dict, "other", "uris");
+    }
+    if (type == RESPONSE_URIS || type == RESPONSE_URIS_LAST) {
+        append_strings(&dict, "uris", uris);
+    } else if (type == RESPONSE_STRING_AS_URIS) {
+        append_string(&dict, "uris", "file:///tmp/1");
+    }
+    dbus_message_iter_close_container(iter, &dict);
+}
+
+static void send_response(ResponseType type, const char *const *uris)
+{
+    DBusMessage *signal = dbus_message_new_signal(request_path, REQUEST_NAME, "Response");
+    DBusMessageIter iter;
+
+    dbus_message_iter_init_append(signal, &iter);
+    append_response(&iter, type, uris);
     SendSignalToSDL(PORTAL_NAME, signal);
     SDL_PumpEvents();
+}
+
+/* The user closes the last dialog with these files. The list ends with NULL. */
+static void choose_uris(const char *const *uris)
+{
+    send_response(RESPONSE_URIS, uris);
 }
 
 static void open_and_choose(const char *uri1, const char *uri2)
@@ -202,6 +291,39 @@ static void portal_uris(void)
     CHECK(SDL_strstr(result.error, "Unsupported protocol") != NULL);
 
     CHECK_INT(portal_dialogs, 5);
+    stop();
+}
+
+static void portal_response_without_uris(void)
+{
+    static const char *const uris[] = { "file:///tmp/1", NULL };
+    int i;
+
+    start();
+
+    for (i = 0; i < RESPONSE_COUNT; ++i) {
+        printf("response %d\n", i);
+        fflush(stdout);
+        SDL_zero(result);
+        SDL_ClearError();
+        SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, NULL, 0, NULL, false);
+        CHECK_INT(filter_count, 1);
+        send_response((ResponseType)i, uris);
+        CHECK_INT(filter_count, 0);
+        CHECK_INT(result.count, 1);
+        if (i == RESPONSE_URIS || i == RESPONSE_URIS_LAST) {
+            CHECK(!result.failed);
+            CHECK_INT(result.num_files, 1);
+            CHECK(SDL_strcmp(result.files[0], "/tmp/1") == 0);
+        } else if (i == RESPONSE_CANCELLED) {
+            CHECK(!result.failed);
+            CHECK_INT(result.num_files, 0);
+        } else {
+            CHECK(result.failed);
+            CHECK(result.error[0] != '\0');
+        }
+    }
+
     stop();
 }
 
@@ -283,6 +405,7 @@ static void portal_save_name(void)
 
 static const RegressionCase cases[] = {
     { "portal_uris", portal_uris },
+    { "portal_response_without_uris", portal_response_without_uris },
     { "portal_save_name", portal_save_name },
     { NULL, NULL }
 };

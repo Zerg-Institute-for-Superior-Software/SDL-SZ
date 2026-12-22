@@ -194,11 +194,12 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         uint32_t result;
         size_t length = 2, current = 0;
         const char **path = NULL;
+        bool has_uris = false;
 
         dbus->message_iter_init(msg, &signal_iter);
         // Check if the parameters are what we expect
         if (dbus->message_iter_get_arg_type(&signal_iter) != DBUS_TYPE_UINT32) {
-            goto not_our_signal;
+            goto invalid_response;
         }
         dbus->message_iter_get_basic(&signal_iter, &result);
 
@@ -215,11 +216,11 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         }
 
         if (!dbus->message_iter_next(&signal_iter)) {
-            goto not_our_signal;
+            goto invalid_response;
         }
 
         if (dbus->message_iter_get_arg_type(&signal_iter) != DBUS_TYPE_ARRAY) {
-            goto not_our_signal;
+            goto invalid_response;
         }
 
         dbus->message_iter_recurse(&signal_iter, &result_array);
@@ -229,31 +230,32 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
 
             dbus->message_iter_recurse(&result_array, &array_entry);
             if (dbus->message_iter_get_arg_type(&array_entry) != DBUS_TYPE_STRING) {
-                goto not_our_signal;
+                goto invalid_response;
             }
 
             dbus->message_iter_get_basic(&array_entry, &method);
             if (!SDL_strcmp(method, "uris")) {
                 // we only care about the selected file paths
+                has_uris = true;
                 break;
             }
 
             if (!dbus->message_iter_next(&result_array)) {
-                goto not_our_signal;
+                goto invalid_response;
             }
         }
 
-        if (!dbus->message_iter_next(&array_entry)) {
-            goto not_our_signal;
+        if (!has_uris || !dbus->message_iter_next(&array_entry)) {
+            goto invalid_response;
         }
 
         if (dbus->message_iter_get_arg_type(&array_entry) != DBUS_TYPE_VARIANT) {
-            goto not_our_signal;
+            goto invalid_response;
         }
         dbus->message_iter_recurse(&array_entry, &value_entry);
 
         if (dbus->message_iter_get_arg_type(&value_entry) != DBUS_TYPE_ARRAY) {
-            goto not_our_signal;
+            goto invalid_response;
         }
         dbus->message_iter_recurse(&value_entry, &uri_entry);
 
@@ -299,6 +301,12 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         }
         path[current] = NULL;
         signal_data->callback(signal_data->userdata, path, -1); // TODO: Fetch the index of the filter that was used
+        goto done;
+
+invalid_response:
+        SDL_SetError("Portal dialogs: Invalid response");
+        signal_data->callback(signal_data->userdata, NULL, -1);
+
 done:
         dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data);
 
@@ -313,7 +321,6 @@ done:
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
-not_our_signal:
     return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 }
 
