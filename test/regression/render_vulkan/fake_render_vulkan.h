@@ -52,6 +52,8 @@ static struct
     int num_uploads;
     int num_submissions;
     int num_finished_submissions;
+    Uint32 num_wait_semaphores; /* of the last submission */
+    Uint32 num_signal_semaphores;
 
     /* The state of the command buffer */
     const FakeObject *vertex_buffer;
@@ -287,11 +289,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_render_vkQueueSubmit(VkQueue queue, u
 
     if (fake_render.lose_device) {
         fake_render.lose_device = false;
+        for (k = 0; k < FakeNumRecordedDraws(); ++k) {
+            if (fake_render.draws[k].submission == 0 || fake_render.draws[k].submission > fake_render.num_finished_submissions) {
+                fake_render.draws[k].submission = -1;
+            }
+        }
+        fake_render.num_finished_submissions = fake_render.num_submissions;
+        fake_queue.num_submissions = 0;
         return VK_ERROR_DEVICE_LOST;
     }
 
     ++fake_render.num_submissions;
     for (i = 0; i < count; ++i) {
+        fake_render.num_wait_semaphores = submits[i].waitSemaphoreCount;
+        fake_render.num_signal_semaphores = submits[i].signalSemaphoreCount;
         for (j = 0; j < submits[i].waitSemaphoreCount; ++j) {
             FakeSignalSemaphore(submits[i].pWaitSemaphores[j], false);
             /* The image must not be written before it was acquired */

@@ -398,6 +398,62 @@ static void render_target_without_swapchain(void)
     DestroyRenderer(renderer);
 }
 
+static int GetNumEvents(SDL_EventType type)
+{
+    SDL_Event event;
+    int count = 0;
+    while (SDL_PollEvent(&event)) {
+        if (event.type == type) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* Presents a frame, and lets the driver report a lost device */
+static void LoseDevice(SDL_Renderer *renderer)
+{
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    fake_render.lose_device = true;
+    SDL_RenderPresent(renderer);
+    CHECK(!fake_render.lose_device);
+    CHECK_INT(GetNumEvents(SDL_EVENT_RENDER_DEVICE_RESET), 1);
+}
+
+/* An application must be able to add semaphores to the frames of the new device */
+static void semaphores_after_device_lost(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j;
+
+    for (i = 0; i < 3; ++i) {
+        const int num_semaphores = 3 - i;
+        VkSemaphore semaphores[6];
+        const VkDevice device = (VkDevice)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_VULKAN_DEVICE_POINTER, NULL);
+
+        for (j = 0; j < 2 * num_semaphores; ++j) {
+            CHECK_INT(fake_vkCreateSemaphore(device, NULL, NULL, &semaphores[j]), VK_SUCCESS);
+        }
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        for (j = 0; j < num_semaphores; ++j) {
+            FakeSignalSemaphore(semaphores[2 * j], true);
+            CHECK(SDL_AddVulkanRenderSemaphores(renderer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, (Sint64)FAKE_HANDLE(semaphores[2 * j]), (Sint64)FAKE_HANDLE(semaphores[2 * j + 1])));
+        }
+        CHECK(SDL_RenderPresent(renderer));
+
+        /* The renderer adds its own two semaphores */
+        CHECK_INT(fake_render.num_wait_semaphores, num_semaphores + 1);
+        CHECK_INT(fake_render.num_signal_semaphores, num_semaphores + 1);
+        for (j = 0; j < 2 * num_semaphores; ++j) {
+            fake_vkDestroySemaphore(device, semaphores[j], NULL);
+        }
+        LoseDevice(renderer);
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
@@ -406,6 +462,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_read_pixels", out_of_memory_read_pixels },
     { "update_planar_texture", update_planar_texture },
     { "render_target_without_swapchain", render_target_without_swapchain },
+    { "semaphores_after_device_lost", semaphores_after_device_lost },
     { NULL, NULL }
 };
 
