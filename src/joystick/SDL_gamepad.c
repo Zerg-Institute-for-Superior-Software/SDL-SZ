@@ -4618,6 +4618,10 @@ void SDL_QuitGamepadMappings(void)
         s_pSupportedGamepads = s_pSupportedGamepads->next;
         SDL_PrivateReleaseGamepadMapping(pGamepadMap);
     }
+    s_pDefaultMapping = NULL;
+#ifdef SDL_JOYSTICK_XINPUT
+    s_pXInputMapping = NULL;
+#endif
 
     SDL_FreeVIDPIDList(&SDL_allowed_gamepads);
     SDL_FreeVIDPIDList(&SDL_ignored_gamepads);

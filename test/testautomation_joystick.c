@@ -780,6 +780,38 @@ static int SDLCALL joystick_testChangeMappingOfUnpluggedGamepad(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * A default mapping of the app is gone when the mapping database is reset.
+ *
+ * \sa SDL_ReloadGamepadMappings
+ */
+static int SDLCALL joystick_testReloadMappingsWithDefaultMapping(void *arg)
+{
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    SDLTest_Log("The mapping database has a default mapping on this platform");
+    return TEST_SKIPPED;
+#else
+    SDL_JoystickID device_id;
+    char *mapping;
+
+    SDLTest_AssertCheck(SDL_AddGamepadMapping("default,Default Gamepad Name,a:b0,b:b1,") == 1, "Add a default mapping");
+    device_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_FLIGHT_STICK);
+    SDLTest_AssertCheck(SDL_IsGamepad(device_id), "A joystick should be a gamepad with a default mapping");
+    SDL_DetachVirtualJoystick(device_id);
+
+    SDLTest_AssertCheck(SDL_ReloadGamepadMappings(), "SDL_ReloadGamepadMappings()");
+    device_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_FLIGHT_STICK);
+    SDLTest_AssertCheck(device_id != 0, "SDL_AttachVirtualJoystick()");
+    SDLTest_AssertCheck(!SDL_IsGamepad(device_id), "A joystick should not be a gamepad without the default mapping");
+    mapping = SDL_GetGamepadMappingForID(device_id);
+    SDLTest_AssertCheck(mapping == NULL, "Mapping of the joystick -> \"%s\" (expected none)", mapping);
+    SDL_free(mapping);
+    SDL_DetachVirtualJoystick(device_id);
+
+    return TEST_COMPLETED;
+#endif
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -808,6 +840,9 @@ static const SDLTest_TestCaseReference joystickTestReloadMappingsWithOpenGamepad
 static const SDLTest_TestCaseReference joystickTestChangeMappingOfUnpluggedGamepad = {
     joystick_testChangeMappingOfUnpluggedGamepad, "joystick_testChangeMappingOfUnpluggedGamepad", "Test changing the mapping of a gamepad that is open but unplugged", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestReloadMappingsWithDefaultMapping = {
+    joystick_testReloadMappingsWithDefaultMapping, "joystick_testReloadMappingsWithDefaultMapping", "Test resetting the mappings after adding a default mapping", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -819,6 +854,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestMappingHugeNumbers,
     &joystickTestReloadMappingsWithOpenGamepad,
     &joystickTestChangeMappingOfUnpluggedGamepad,
+    &joystickTestReloadMappingsWithDefaultMapping,
     NULL
 };
 
