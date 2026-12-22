@@ -2661,6 +2661,69 @@ static int SDLCALL render_testGeometryTextureMod(void *arg)
 }
 
 /**
+ * Tests that tiles fill the whole destination if its size is not a multiple of the tile size
+ */
+static int SDLCALL render_testBlitTiledPartial(void *arg)
+{
+    const int max_size = 60;
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+    Uint32 pixels[8 * 8];
+    int tile, scale, size, i, x, y;
+
+    software = createSurfaceRenderer(max_size + 1, max_size + 1, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    /* Every texel has a different color */
+    for (i = 0; i < SDL_arraysize(pixels); ++i) {
+        pixels[i] = 0xFF000000 | (Uint32)((i + 1) * 0x010203);
+    }
+    texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 8, 8);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+    CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, 8 * sizeof(pixels[0])))
+    CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_NEAREST))
+
+    for (tile = 3; tile <= 7; ++tile) {
+        for (scale = 1; scale <= 2; ++scale) {
+            const SDL_FRect src = { 1.0f, 0.0f, (float)tile, (float)tile };
+            int total = 0;
+            int wrong = 0;
+
+            for (size = scale; size <= max_size; size += scale) {
+                const SDL_FRect dst = { 0.0f, 0.0f, (float)size, (float)size };
+                bool filled = true;
+
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_RenderTextureTiled, (software, texture, &src, (float)scale, &dst))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+                for (y = 0; y <= size; ++y) {
+                    for (x = 0; x <= size; ++x) {
+                        const int texel = ((y / scale) % tile) * 8 + 1 + ((x / scale) % tile);
+                        const Uint32 expected = (x < size && y < size) ? (pixels[texel] & 0xFFFFFF) : 0;
+                        if (countPixels(surface, x, y, 1, 1, expected) != 1) {
+                            filled = false;
+                        }
+                    }
+                }
+                ++total;
+                if (!filled) {
+                    ++wrong;
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0, "Validate %dx%d tiles with scale %d, expected: 0 of %d sizes are wrong, got: %d", tile, tile, scale, total, wrong);
+        }
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -3133,6 +3196,10 @@ static const SDLTest_TestCaseReference renderTestGeometryTextureMod = {
     render_testGeometryTextureMod, "render_testGeometryTextureMod", "Tests that geometry doesn't change the color mod of a texture", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestBlitTiledPartial = {
+    render_testBlitTiledPartial, "render_testBlitTiledPartial", "Tests tiled blitting with partial tiles", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -3164,6 +3231,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestPrimitivesWithViewport,
     &renderTestBlit,
     &renderTestBlitTiled,
+    &renderTestBlitTiledPartial,
     &renderTestBlit9Grid,
     &renderTestBlit9GridTiled,
     &renderTestBlitColor,

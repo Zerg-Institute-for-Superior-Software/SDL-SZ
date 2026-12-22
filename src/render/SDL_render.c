@@ -4731,15 +4731,13 @@ static bool SDL_RenderTextureTiled_Iterate(SDL_Renderer *renderer, SDL_Texture *
         return true;
     }
 
-    float float_rows, float_cols;
-    float remaining_w = SDL_modff(dstrect->w / tile_width, &float_cols);
-    float remaining_h = SDL_modff(dstrect->h / tile_height, &float_rows);
-    float remaining_src_w = remaining_w * srcrect->w;
-    float remaining_src_h = remaining_h * srcrect->h;
-    float remaining_dst_w = remaining_w * tile_width;
-    float remaining_dst_h = remaining_h * tile_height;
-    int rows = (int)float_rows;
-    int cols = (int)float_cols;
+    int rows = (int)(dstrect->h / tile_height);
+    int cols = (int)(dstrect->w / tile_width);
+    // These have to be exact for integer sizes, because the software renderer truncates them
+    float remaining_dst_w = dstrect->w - (float)cols * tile_width;
+    float remaining_dst_h = dstrect->h - (float)rows * tile_height;
+    float remaining_src_w = dstrect->w / scale - (float)cols * srcrect->w;
+    float remaining_src_h = dstrect->h / scale - (float)rows * srcrect->h;
     SDL_FRect curr_src, curr_dst;
 
     SDL_copyp(&curr_src, srcrect);
