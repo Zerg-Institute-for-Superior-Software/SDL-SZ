@@ -8488,6 +8488,162 @@ static int SDLCALL surface_testRotateColorkey(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a duplicate has the same pixels and settings as the original surface
+ */
+static int SDLCALL surface_testDuplicateIdentical(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX1LSB, SDL_PIXELFORMAT_INDEX1MSB, SDL_PIXELFORMAT_INDEX2LSB, SDL_PIXELFORMAT_INDEX2MSB,
+        SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_RGB332,
+        SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB4444, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_RGBA64_FLOAT
+    };
+    const struct
+    {
+        SDL_BlendMode blend_mode;
+        bool colorkey;
+        bool rle;
+        Uint8 r, g, b, a;
+    } settings[] = {
+        { SDL_BLENDMODE_NONE, false, false, 0xff, 0xff, 0xff, 0xff },
+        { SDL_BLENDMODE_BLEND, false, false, 0x12, 0x34, 0x56, 0x78 },
+        { SDL_BLENDMODE_MOD, true, false, 0xff, 0x80, 0xff, 0xff },
+        { SDL_BLENDMODE_NONE, true, true, 0xff, 0xff, 0xff, 0x80 },
+        { SDL_BLENDMODE_ADD_PREMULTIPLIED, false, true, 0xff, 0xff, 0xff, 0xff }
+    };
+    const SDL_Rect clip = { 2, 1, 5, 2 };
+    /* Without a palette, with a normal one, and with a palette that has only white */
+    enum { NO_PALETTE, DITHER_PALETTE, WHITE_PALETTE, NUM_PALETTES };
+    SDL_Surface *surface, *copy, *image;
+    SDL_Surface **images;
+    SDL_Palette *palette;
+    int i, j, k, pixels, x, y, count;
+
+    image = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(image != NULL, "SDL_CreateSurface()");
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+        const int bits = SDL_BYTESPERPIXEL(formats[i]) ? (SDL_BYTESPERPIXEL(formats[i]) * 8) : SDL_BITSPERPIXEL(formats[i]);
+
+        for (k = 0; k < (SDL_ISPIXELFORMAT_INDEXED(formats[i]) ? NUM_PALETTES : 1); ++k) {
+            for (j = 0; j < SDL_arraysize(settings); ++j) {
+                for (pixels = 0; pixels < 2; ++pixels) {
+                    const Uint32 key = 1;
+                    SDL_BlendMode blend_mode = SDL_BLENDMODE_INVALID;
+                    SDL_Rect rect = { 0, 0, 0, 0 };
+                    Uint32 copy_key = 0;
+                    Uint8 r = 0, g = 0, b = 0, a = 0;
+                    int wrong = 0;
+
+                    surface = pixels ? SDL_CreateSurface(9, 4, formats[i]) : SDL_CreateSurfaceFrom(9, 4, formats[i], NULL, 0);
+                    if (!surface) {
+                        SDLTest_AssertCheck(surface != NULL, "Create a %s surface", name);
+                        continue;
+                    }
+                    if (k != NO_PALETTE) {
+                        palette = SDL_CreateSurfacePalette(surface);
+                        if (k == DITHER_PALETTE) {
+                            for (x = 0; x < palette->ncolors; ++x) {
+                                palette->colors[x].r = palette->colors[x].b = (Uint8)(x * 5);
+                                palette->colors[x].g = (Uint8)(0xff - x);
+                            }
+                        }
+                    }
+                    if (pixels) {
+                        for (x = 0; x < surface->h * surface->pitch; ++x) {
+                            ((Uint8 *)surface->pixels)[x] = (Uint8)(x * 37 + 11);
+                        }
+                    }
+                    SDL_SetSurfaceBlendMode(surface, settings[j].blend_mode);
+                    SDL_SetSurfaceColorMod(surface, settings[j].r, settings[j].g, settings[j].b);
+                    SDL_SetSurfaceAlphaMod(surface, settings[j].a);
+                    SDL_SetSurfaceClipRect(surface, &clip);
+                    SDL_SetSurfaceRLE(surface, settings[j].rle);
+                    SDL_SetSurfaceColorKey(surface, settings[j].colorkey, key);
+                    SDL_SetSurfaceColorspace(surface, SDL_COLORSPACE_SRGB_LINEAR);
+                    SDL_SetNumberProperty(SDL_GetSurfaceProperties(surface), "SDL.test.number", 42);
+                    SDL_AddSurfaceAlternateImage(surface, image);
+
+                    copy = SDL_DuplicateSurface(surface);
+                    if (!copy) {
+                        SDLTest_AssertCheck(copy != NULL, "SDL_DuplicateSurface(%s), palette %d, settings %d: %s", name, k, j, SDL_GetError());
+                        SDL_DestroySurface(surface);
+                        continue;
+                    }
+
+                    if (copy->w != surface->w || copy->h != surface->h || copy->format != surface->format || SDL_GetSurfaceColorspace(copy) != SDL_COLORSPACE_SRGB_LINEAR) {
+                        SDLTest_AssertCheck(false, "%s: the duplicate has another size, format or colorspace", name);
+                    }
+                    if (SDL_GetSurfacePalette(copy) != SDL_GetSurfacePalette(surface)) {
+                        SDLTest_AssertCheck(false, "%s, palette %d: the duplicate has another palette", name, k);
+                    }
+                    SDL_GetSurfaceBlendMode(copy, &blend_mode);
+                    if (blend_mode != settings[j].blend_mode) {
+                        SDLTest_AssertCheck(false, "%s: blend mode, expected: 0x%x, got: 0x%x", name, settings[j].blend_mode, blend_mode);
+                    }
+                    SDL_GetSurfaceColorMod(copy, &r, &g, &b);
+                    SDL_GetSurfaceAlphaMod(copy, &a);
+                    if (r != settings[j].r || g != settings[j].g || b != settings[j].b || a != settings[j].a) {
+                        SDLTest_AssertCheck(false, "%s: color and alpha mod, expected: %d,%d,%d,%d, got: %d,%d,%d,%d", name,
+                                            settings[j].r, settings[j].g, settings[j].b, settings[j].a, r, g, b, a);
+                    }
+                    if (SDL_SurfaceHasColorKey(copy) != settings[j].colorkey || (settings[j].colorkey && (!SDL_GetSurfaceColorKey(copy, &copy_key) || copy_key != key))) {
+                        SDLTest_AssertCheck(false, "%s: colorkey, expected: %d 0x%" SDL_PRIx32 ", got: %d 0x%" SDL_PRIx32, name, settings[j].colorkey, key, SDL_SurfaceHasColorKey(copy), copy_key);
+                    }
+                    if (SDL_SurfaceHasRLE(copy) != settings[j].rle) {
+                        SDLTest_AssertCheck(false, "%s: RLE, expected: %d, got: %d", name, settings[j].rle, SDL_SurfaceHasRLE(copy));
+                    }
+                    SDL_GetSurfaceClipRect(copy, &rect);
+                    if (!SDL_RectsEqual(&rect, &clip)) {
+                        SDLTest_AssertCheck(false, "%s: clip rectangle, expected: %d,%d %dx%d, got: %d,%d %dx%d", name, clip.x, clip.y, clip.w, clip.h, rect.x, rect.y, rect.w, rect.h);
+                    }
+                    if (SDL_GetNumberProperty(SDL_GetSurfaceProperties(copy), "SDL.test.number", 0) != 42) {
+                        SDLTest_AssertCheck(false, "%s: the duplicate doesn't have the property", name);
+                    }
+                    images = SDL_GetSurfaceImages(copy, &count);
+                    if (!images || count != 2 || images[1] != image) {
+                        SDLTest_AssertCheck(false, "%s: images, expected: 2, got: %d", name, count);
+                    }
+                    SDL_free(images);
+
+                    if (!pixels) {
+                        if (copy->pixels) {
+                            SDLTest_AssertCheck(false, "%s: the duplicate of a surface without pixels has pixels", name);
+                        }
+                    } else if (!copy->pixels || copy->pixels == surface->pixels) {
+                        SDLTest_AssertCheck(false, "%s: the duplicate doesn't have its own pixels", name);
+                    } else {
+                        for (y = 0; y < surface->h; ++y) {
+                            const Uint8 *expected = (const Uint8 *)surface->pixels + y * surface->pitch;
+                            const Uint8 *got = (const Uint8 *)copy->pixels + y * copy->pitch;
+                            if (bits < 8) {
+                                for (x = 0; x < surface->w; ++x) {
+                                    if (GetIndexedPixel(expected, formats[i], x) != GetIndexedPixel(got, formats[i], x)) {
+                                        ++wrong;
+                                    }
+                                }
+                            } else if (SDL_memcmp(expected, got, surface->w * bits / 8) != 0) {
+                                ++wrong;
+                            }
+                        }
+                        if (wrong) {
+                            SDLTest_AssertCheck(false, "%s, palette %d, settings %d: %d rows or pixels are different", name, k, j, wrong);
+                        }
+                    }
+                    SDL_DestroySurface(copy);
+                    SDL_DestroySurface(surface);
+                }
+            }
+        }
+        SDLTest_AssertPass("Checked duplicates of %s surfaces", name);
+    }
+    SDL_DestroySurface(image);
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9001,6 +9157,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateColorkey = {
     surface_testRotateColorkey, "surface_testRotateColorkey", "Test rotating surfaces with a colorkey.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestDuplicateIdentical = {
+    surface_testDuplicateIdentical, "surface_testDuplicateIdentical", "Test that a duplicate is identical to the original surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9112,6 +9272,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateNULLPixels,
     &surfaceTestRotateProperty,
     &surfaceTestRotateColorkey,
+    &surfaceTestDuplicateIdentical,
     &surfaceTest16BitTo32Bit,
     NULL
 };

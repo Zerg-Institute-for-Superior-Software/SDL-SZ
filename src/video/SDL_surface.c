@@ -2024,6 +2024,25 @@ static bool SDL_CopyColorPropertiesToSurface(SDL_PropertiesID props, SDL_Surface
     return true;
 }
 
+static bool SDL_CopySurfaceImagesAndProperties(SDL_Surface *src, SDL_Surface *dst)
+{
+    for (int i = 0; i < src->num_images; ++i) {
+        if (!SDL_AddSurfaceAlternateImage(dst, src->images[i])) {
+            return false;
+        }
+    }
+
+    if (src->props) {
+        if (!SDL_CopyProperties(src->props, SDL_GetSurfaceProperties(dst))) {
+            return false;
+        }
+
+        // Make sure the new surface doesn't reference an old SDL2 surface.
+        SDL_ClearProperty(SDL_GetSurfaceProperties(dst), "sdl2-compat.surface2");
+    }
+    return true;
+}
+
 SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL_Rect *rect, SDL_PixelFormat format, SDL_Palette *palette, SDL_Colorspace colorspace, SDL_PropertiesID props)
 {
     SDL_Palette *temp_palette = NULL;
@@ -2338,26 +2357,13 @@ end:
         SDL_SetSurfaceRLE(convert, true);
     }
 
-    // Copy alternate images
-    for (int i = 0; i < surface->num_images; ++i) {
-        if (!SDL_AddSurfaceAlternateImage(convert, surface->images[i])) {
-            goto error;
-        }
+    if (!SDL_CopySurfaceImagesAndProperties(surface, convert)) {
+        goto error;
     }
 
-    // Copy properties
-    if (surface->props) {
-        if (!SDL_CopyProperties(surface->props, SDL_GetSurfaceProperties(convert))) {
-            goto error;
-        }
-
-        // Make sure the new surface doesn't reference an old SDL2 surface.
-        SDL_ClearProperty(SDL_GetSurfaceProperties(convert), "sdl2-compat.surface2");
-
-        // The requested color properties replace the ones of the original surface
-        if (!SDL_CopyColorPropertiesToSurface(color_props, convert)) {
-            goto error;
-        }
+    // The requested color properties replace the ones of the original surface
+    if (!SDL_CopyColorPropertiesToSurface(color_props, convert)) {
+        goto error;
     }
 
     // We're ready to go!
@@ -2495,12 +2501,57 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
 
 SDL_Surface *SDL_DuplicateSurface(SDL_Surface *surface)
 {
+    SDL_Surface *copy;
+
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         SDL_InvalidParamError("surface");
         return NULL;
     }
 
-    return SDL_ConvertSurfaceAndColorspace(surface, surface->format, surface->palette, surface->colorspace, surface->props);
+    if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+        // This copies the planes and the compressed data
+        copy = SDL_ConvertSurfaceAndColorspace(surface, surface->format, NULL, surface->colorspace, surface->props);
+        if (!copy) {
+            return NULL;
+        }
+    } else {
+        // Converting the surface would replace the colorkey and the blend mode, so just copy the pixels
+        if (!SDL_LockSurface(surface)) {
+            return NULL;
+        }
+        if (surface->pixels) {
+            // With less than 8 bits per pixel a row can end with bits that aren't copied
+            copy = SDL_CreateSurfaceInternal(surface->w, surface->h, surface->format, SDL_BITSPERPIXEL(surface->format) < 8);
+        } else {
+            copy = SDL_CreateSurfaceFrom(surface->w, surface->h, surface->format, NULL, 0);
+        }
+        if (copy && copy->pixels && !SDL_CopyPixels(surface->w, surface->h, surface->format, surface->pixels, surface->pitch, copy->pixels, copy->pitch)) {
+            SDL_DestroySurface(copy);
+            copy = NULL;
+        }
+        SDL_UnlockSurface(surface);
+        if (!copy) {
+            return NULL;
+        }
+
+        SDL_SetSurfacePalette(copy, surface->palette);
+        SDL_SetSurfaceColorspace(copy, surface->colorspace);
+        SDL_SetSurfaceClipRect(copy, &surface->clip_rect);
+        if (!SDL_CopySurfaceImagesAndProperties(surface, copy)) {
+            SDL_DestroySurface(copy);
+            return NULL;
+        }
+    }
+
+    // The copy isn't RLE encoded yet
+    copy->map.info.r = surface->map.info.r;
+    copy->map.info.g = surface->map.info.g;
+    copy->map.info.b = surface->map.info.b;
+    copy->map.info.a = surface->map.info.a;
+    copy->map.info.flags = (surface->map.info.flags & ~(SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY));
+    copy->map.info.colorkey = surface->map.info.colorkey;
+    SDL_InvalidateMap(&copy->map);
+    return copy;
 }
 
 SDL_Surface *SDL_ConvertSurfaceImages(SDL_Surface *surface, SDL_PixelFormat format)
