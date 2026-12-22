@@ -33,3 +33,11 @@ if(SDL_JOYSTICK)
             dpad
     )
 endif()
+
+if(SDL_DUMMYVIDEO)
+    add_bsd_regression_test(freebsd_keyboard
+        SOURCES regress_bsd_freebsd_keyboard.c
+        CASES
+            lock_state
+    )
+endif()
