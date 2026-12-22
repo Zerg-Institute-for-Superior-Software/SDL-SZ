@@ -415,10 +415,10 @@ size_t SDL_iconv(SDL_iconv_t cd,
             }
             ++src;
             --srclen;
-            if (srclen < left) {
-                return SDL_ICONV_EINVAL;
-            }
             while (left--) {
+                if (!srclen) {
+                    return SDL_ICONV_EINVAL;
+                }
                 ++p;
                 if ((p[0] & 0xC0) != 0x80) {
                     /* Skip illegal sequences

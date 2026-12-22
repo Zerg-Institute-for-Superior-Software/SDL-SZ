@@ -209,9 +209,81 @@ static void input_byte_order_mark(void)
     SDL_free(string);
 }
 
+static void invalid_utf8_near_end(void)
+{
+    /* A character that was started is invalid if the next byte doesn't belong to it, no matter
+       how many bytes are left. What follows must be converted. */
+    static const struct
+    {
+        const char *text;
+        const char *expected;
+    } inputs[] = {
+        { "Ni\xF1o", "Ni\xEF\xBF\xBDo" },
+        { "x\xF0y", "x\xEF\xBF\xBDy" },
+        { "x\xF0yz", "x\xEF\xBF\xBDyz" },
+        { "x\xF0yz.", "x\xEF\xBF\xBDyz." },
+        { "x\xF0\x9Fy", "x\xEF\xBF\xBDy" },
+        { "x\xF0\x9F\x98y", "x\xEF\xBF\xBDy" },
+        { "x\xE2y", "x\xEF\xBF\xBDy" },
+        { "x\xE2\x82y", "x\xEF\xBF\xBDy" },
+        { "x\xC3y", "x\xEF\xBF\xBDy" },
+        { "x\xF0\xC3\xA9", "x\xEF\xBF\xBD\xC3\xA9" },
+        { "x\xF0\x9F\x98\x80y", "x\xF0\x9F\x98\x80y" }
+    };
+    /* These end inside of a character */
+    static const char *incomplete[] = {
+        "\xF0\x9F\x98", "\xF0\x9F", "\xF0", "\xE2\x82", "\xE2", "\xC3"
+    };
+    char *string;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(inputs); ++i) {
+        const int failures = regression_failures;
+        const size_t length = strlen(inputs[i].text);
+        size_t size;
+
+        for (size = length; size <= length + 1; ++size) { /* without and with the null terminator */
+            string = SDL_iconv_string("UTF-8", "UTF-8", inputs[i].text, size);
+            REQUIRE(string != NULL);
+            CHECK(strcmp(string, inputs[i].expected) == 0);
+            SDL_free(string);
+        }
+        if (regression_failures != failures) {
+            printf("... for input %d\n", i);
+            fflush(stdout);
+        }
+    }
+
+    for (i = 0; i < SDL_arraysize(incomplete); ++i) {
+        SDL_iconv_t cd = SDL_iconv_open("UTF-16LE", "UTF-8");
+        const size_t length = strlen(incomplete[i]);
+        char text[8];
+        const char *in = text;
+        size_t in_left = 1 + length;
+        char output[8];
+        char *out = output;
+        size_t out_left = sizeof(output);
+
+        REQUIRE(cd != (SDL_iconv_t)SDL_ICONV_ERROR);
+        text[0] = 'x';
+        memcpy(text + 1, incomplete[i], length + 1);
+        CHECK(SDL_iconv(cd, &in, &in_left, &out, &out_left) == SDL_ICONV_EINVAL);
+        CHECK_INT(in - text, 1);
+        CHECK_INT(in_left, length);
+        CHECK_INT(out - output, 2);
+        SDL_iconv_close(cd);
+
+        string = SDL_iconv_string("UTF-8", "UTF-8", text, 1 + length);
+        REQUIRE(string != NULL);
+        CHECK(strcmp(string, "x") == 0);
+        SDL_free(string);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "output_byte_order_mark", output_byte_order_mark },
     { "input_byte_order_mark", input_byte_order_mark },
+    { "invalid_utf8_near_end", invalid_utf8_near_end },
     { NULL, NULL }
 };
 
