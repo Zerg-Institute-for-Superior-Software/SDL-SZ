@@ -464,6 +464,7 @@ typedef struct GIP_Attachment
     GIP_MetadataStatus got_metadata;
     Uint64 metadata_next;
     int metadata_retries;
+    bool metadata_reset;
     GIP_Metadata metadata;
 
     Uint8 seq_system;
@@ -1543,6 +1544,11 @@ static bool GIP_HandleCommandMetadataRespose(
     }
     attachment->metadata = metadata;
     attachment->got_metadata = GIP_METADATA_GOT;
+    if (attachment->attachment_index == 0) {
+        // This can be a late answer to a request from before a reset, then there may be no hello
+        attachment->device->hello_deadline = 0;
+        attachment->device->got_hello = true;
+    }
     attachment->features = 0;
 
     attachment->attachment_type = GIP_TYPE_UNKNOWN;
@@ -2801,6 +2807,19 @@ static bool HIDAPI_DriverGIP_IsSupportedDevice(SDL_HIDAPI_Device *device, const 
     return (type == SDL_GAMEPAD_TYPE_XBOXONE);
 }
 
+static void GIP_WaitForHello(GIP_Attachment *attachment)
+{
+    GIP_Device *device = attachment->device;
+
+    if (attachment->quirks & GIP_QUIRK_NO_HELLO) {
+        device->got_hello = true;
+        GIP_EnsureMetadata(attachment);
+    } else {
+        device->got_hello = false;
+        device->hello_deadline = SDL_GetTicks() + GIP_HELLO_TIMEOUT;
+    }
+}
+
 static bool HIDAPI_DriverGIP_InitDevice(SDL_HIDAPI_Device *device)
 {
     GIP_Device *ctx;
@@ -2816,12 +2835,7 @@ static bool HIDAPI_DriverGIP_InitDevice(SDL_HIDAPI_Device *device)
     attachment = GIP_EnsureAttachment(ctx, 0);
     GIP_HandleQuirks(attachment);
 
-    if (attachment->quirks & GIP_QUIRK_NO_HELLO) {
-        ctx->got_hello = true;
-        GIP_EnsureMetadata(attachment);
-    } else {
-        ctx->hello_deadline = SDL_GetTicks() + GIP_HELLO_TIMEOUT;
-    }
+    GIP_WaitForHello(attachment);
 
     device->context = ctx;
     device->type = SDL_GAMEPAD_TYPE_XBOXONE;
@@ -3033,8 +3047,17 @@ static bool HIDAPI_DriverGIP_UpdateDevice(SDL_HIDAPI_Device *device)
             }
         }
         if (perform_reset) {
-            if (ctx->reset_for_metadata) {
+            if (ctx->reset_for_metadata && !attachment->metadata_reset) {
+                // Start over once, the device says hello again after the reset
                 GIP_SendSetDeviceState(attachment, GIP_STATE_RESET);
+                attachment->metadata_reset = true;
+                attachment->got_metadata = GIP_METADATA_NONE;
+                if (attachment->attachment_index == 0) {
+                    GIP_WaitForHello(attachment);
+                }
+            } else if (ctx->reset_for_metadata && attachment->attachment_index > 0) {
+                // The defaults are for a gamepad, and this may be something else, like a headset
+                attachment->got_metadata = GIP_METADATA_FAKED;
             } else {
                 GIP_SetMetadataDefaults(attachment);
                 GIP_SendInitSequence(attachment);

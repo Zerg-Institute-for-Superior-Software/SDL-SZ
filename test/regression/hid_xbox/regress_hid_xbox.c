@@ -581,6 +581,197 @@ static void gip_short_elite2_report(void)
     CHECK(!SDL_GetJoystickButton(joystick, paddle));
 }
 
+typedef struct GIPRequests
+{
+    int metadata; /* Requests for the metadata */
+    int resets;
+} GIPRequests;
+
+/* Moves the clock and returns what SDL has sent to one attachment since the last call. 0 is the controller itself. */
+static GIPRequests RunGIP(int milliseconds, int attachment)
+{
+    GIPRequests requests = { 0, 0 };
+    FakeHidWrite write;
+
+    for (; milliseconds > 0; milliseconds -= 50) {
+        fake_ticks += 50;
+        SDL_UpdateJoysticks();
+    }
+    while (FakeHid_NextWrite(&write)) {
+        if ((write.data[1] & (SYSTEM | GIP_FLAG_ATTACHMENT_MASK)) == (SYSTEM | (unsigned int)attachment)) {
+            if (write.data[0] == GIP_CMD_METADATA) {
+                ++requests.metadata;
+            } else if (write.data[0] == GIP_CMD_SET_DEVICE_STATE && write.data[4] == GIP_STATE_RESET) {
+                ++requests.resets;
+            }
+        }
+    }
+    return requests;
+}
+
+static void CheckGIPInput(void)
+{
+    static const Uint8 south_down[14] = { 0x10 };
+    SDL_Joystick *joystick = SDL_OpenJoystick(FindJoystick());
+
+    CHECK(joystick != NULL);
+    if (joystick) {
+        SendGIP(GIP_LL_INPUT_REPORT, 0, south_down, sizeof(south_down));
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        SDL_CloseJoystick(joystick);
+    }
+}
+
+static void PlugGIPWithoutMetadata(const GIPController *controller)
+{
+    GIPRequests requests;
+
+    FakeHid_Plug(controller->vendor_id, controller->product_id, 0xff, 71, 208);
+    InitJoysticks();
+    SendGIPHello(controller);
+
+    /* It doesn't answer the request nor the repetitions */
+    requests = RunGIP(1950, 0);
+    CHECK_INT(requests.metadata, 4);
+    CHECK_INT(requests.resets, 0);
+    requests = RunGIP(1000, 0);
+    CHECK_INT(requests.metadata, 0);
+    CHECK_INT(requests.resets, 1);
+    CHECK_INT(FindJoystick(), 0);
+}
+
+static void gip_metadata_after_reset(void)
+{
+    GIPRequests requests;
+
+    PlugGIPWithoutMetadata(&xbox_one_s);
+
+    SendGIPHello(&xbox_one_s);
+    requests = RunGIP(0, 0);
+    CHECK_INT(requests.metadata, 1);
+    SendGIPMetadata(&xbox_one_s);
+    requests = RunGIP(10000, 0);
+    CHECK_INT(requests.metadata, 0);
+    CHECK_INT(requests.resets, 0);
+    CheckGIPInput();
+}
+
+static void gip_no_metadata_after_reset(void)
+{
+    GIPRequests requests;
+
+    PlugGIPWithoutMetadata(&xbox_one_s);
+
+    /* SDL uses its defaults for a gamepad now */
+    SendGIPHello(&xbox_one_s);
+    requests = RunGIP(10000, 0);
+    CHECK_INT(requests.metadata, 4);
+    CHECK_INT(requests.resets, 0);
+    CheckGIPInput();
+}
+
+static void gip_late_metadata(void)
+{
+    static const GIPController guitar = {
+        0x0e6f, 0x0170, 1, 0, "PDP.Xbox.Guitar.Jaguar", { &GUID_IController, &GUID_PDP_Guitar }
+    };
+    static const Uint8 status[4] = { 0x80 };
+    GIPRequests requests;
+    SDL_Joystick *joystick;
+
+    PlugGIPWithoutMetadata(&guitar);
+
+    /* It answers after the reset without saying hello again. The defaults must not replace this. */
+    SendGIPMetadata(&guitar);
+    requests = RunGIP(10000, 0);
+    CHECK_INT(requests.metadata, 0);
+    CHECK_INT(requests.resets, 0);
+    joystick = SDL_OpenJoystick(FindJoystick());
+    REQUIRE(joystick != NULL);
+    CHECK_INT(SDL_GetJoystickType(joystick), SDL_JOYSTICK_TYPE_GUITAR);
+    SDL_CloseJoystick(joystick);
+
+    /* Accessories work too */
+    SendGIP(GIP_CMD_STATUS_DEVICE, SYSTEM | 1, status, sizeof(status));
+    requests = RunGIP(0, 1);
+    CHECK_INT(requests.metadata, 1);
+}
+
+static void gip_metadata_without_hello(void)
+{
+    /* SDL knows that this one never says hello */
+    static const GIPController rock_candy = {
+        0x0e6f, 0x0246, 1, 0, "Windows.Xbox.Input.Gamepad", { &GUID_IController, &GUID_IGamepad }
+    };
+    GIPRequests requests;
+
+    FakeHid_Plug(rock_candy.vendor_id, rock_candy.product_id, 0xff, 71, 208);
+    InitJoysticks();
+
+    requests = RunGIP(1950, 0);
+    CHECK_INT(requests.metadata, 4);
+    CHECK_INT(requests.resets, 0);
+    requests = RunGIP(100, 0);
+    CHECK_INT(requests.metadata, 1);
+    CHECK_INT(requests.resets, 1);
+    CHECK_INT(FindJoystick(), 0);
+
+    SendGIPMetadata(&rock_candy);
+    requests = RunGIP(10000, 0);
+    CHECK_INT(requests.metadata, 0);
+    CHECK_INT(requests.resets, 0);
+    CheckGIPInput();
+}
+
+static void gip_no_hello_after_reset(void)
+{
+    GIPRequests requests;
+
+    FakeHid_Plug(xbox_one_s.vendor_id, xbox_one_s.product_id, 0xff, 71, 208);
+    InitJoysticks();
+
+    requests = RunGIP(1950, 0);
+    CHECK_INT(requests.resets, 0);
+    requests = RunGIP(1000, 0);
+    CHECK_INT(requests.resets, 1);
+    CHECK_INT(FindJoystick(), 0);
+
+    requests = RunGIP(10000, 0);
+    CHECK_INT(requests.metadata, 0);
+    CHECK_INT(requests.resets, 0);
+    CheckGIPInput();
+}
+
+static void gip_accessory_without_metadata(void)
+{
+    static const Uint8 status[4] = { 0x80 };
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+    GIPRequests requests;
+    int count = 0, new_count = 0;
+
+    SDL_free(SDL_GetJoysticks(&count));
+
+    SendGIP(GIP_CMD_STATUS_DEVICE, SYSTEM | 1, status, sizeof(status));
+    requests = RunGIP(10000, 1);
+    CHECK_INT(requests.metadata, 4);
+    CHECK_INT(requests.resets, 1);
+
+    SendGIP(GIP_CMD_STATUS_DEVICE, SYSTEM | 1, status, sizeof(status));
+    requests = RunGIP(10000, 1);
+    CHECK_INT(requests.metadata, 4);
+    CHECK_INT(requests.resets, 0);
+
+    /* The controller itself has no part in this */
+    SendGIP(GIP_CMD_STATUS_DEVICE, SYSTEM | 1, status, sizeof(status));
+    requests = RunGIP(10000, 0);
+    CHECK_INT(requests.metadata, 0);
+    CHECK_INT(requests.resets, 0);
+    SDL_free(SDL_GetJoysticks(&new_count));
+    CHECK_INT(new_count, count);
+    CheckGIPInput();
+    SDL_CloseJoystick(joystick);
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -772,6 +963,12 @@ static const RegressionCase cases[] = {
     { "gip_short_guide_message", gip_short_guide_message },
     { "gip_short_elite2_report", gip_short_elite2_report },
     { "xboxone_short_packets", xboxone_short_packets },
+    { "gip_metadata_after_reset", gip_metadata_after_reset },
+    { "gip_no_metadata_after_reset", gip_no_metadata_after_reset },
+    { "gip_late_metadata", gip_late_metadata },
+    { "gip_metadata_without_hello", gip_metadata_without_hello },
+    { "gip_no_hello_after_reset", gip_no_hello_after_reset },
+    { "gip_accessory_without_metadata", gip_accessory_without_metadata },
     { NULL, NULL }
 };
 

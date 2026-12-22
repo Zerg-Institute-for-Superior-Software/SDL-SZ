@@ -22,4 +22,10 @@ add_sdl_regression_test(hid_xbox
         gip_short_guide_message
         gip_short_elite2_report
         xboxone_short_packets
+        gip_metadata_after_reset
+        gip_no_metadata_after_reset
+        gip_late_metadata
+        gip_metadata_without_hello
+        gip_no_hello_after_reset
+        gip_accessory_without_metadata
 )
