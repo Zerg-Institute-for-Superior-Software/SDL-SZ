@@ -174,7 +174,7 @@ static bool DOSSOUNDBLASTER_WaitDevice(SDL_AudioDevice *device)
     // when there is room so the cooperative main thread can process events.
     DOS_Yield();
 
-    for (;;) {
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
         // Available space = ring_size - (write - read).
         // ring_write is ours (audio thread only), ring_read is advanced by
         // the ISR. Read the ISR's copy so we see the latest drain position.
@@ -184,6 +184,7 @@ static bool DOSSOUNDBLASTER_WaitDevice(SDL_AudioDevice *device)
         }
         DOS_Yield();
     }
+    return true;
 }
 
 static bool DOSSOUNDBLASTER_OpenDevice(SDL_AudioDevice *device)

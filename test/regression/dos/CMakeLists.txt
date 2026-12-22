@@ -16,6 +16,13 @@ function(add_dos_regression_test NAME)
     target_compile_options(regress_dos_${NAME} PRIVATE -Wno-pointer-to-int-cast)
 endfunction()
 
+if(SDL_DUMMYAUDIO)
+    add_dos_regression_test(audio
+        CASES
+            close_without_interrupts
+    )
+endif()
+
 include(CheckSymbolExists)
 
 check_symbol_exists(makecontext "ucontext.h" HAVE_MAKECONTEXT)
