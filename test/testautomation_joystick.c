@@ -1573,6 +1573,42 @@ static int SDLCALL joystick_testMappingLabelHintPosition(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * The platform can be the last element of a mapping in a file, with or without a comma.
+ *
+ * \sa SDL_AddGamepadMappingsFromIO
+ */
+static int SDLCALL joystick_testMappingFilePlatform(void *arg)
+{
+    static const char *endings[] = { ",\n", ",\r\n", ",", "\n", "\r\n", "", ",type:standard\n" };
+    const char *no_platform = "03000000341200000040000011010000,File,a:b0,platform:\r\n";
+    int i, result;
+
+    for (i = 0; i < (int)SDL_arraysize(endings); ++i) {
+        char guid[33], file[256];
+        char *mapping;
+
+        /* This is a new GUID every time */
+        SDL_snprintf(guid, sizeof(guid), "0300000034120000%02x20000011010000", i);
+        SDL_snprintf(file, sizeof(file), "%s,File %d,a:b0,b:b1,platform:%s%s", guid, i, SDL_GetPlatform(), endings[i]);
+        result = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(file, SDL_strlen(file)), true);
+        SDLTest_AssertCheck(result == 1, "SDL_AddGamepadMappingsFromIO() with this platform, ending %d -> %d (expected 1)", i, result);
+        mapping = SDL_GetGamepadMappingForGUID(SDL_StringToGUID(guid));
+        SDLTest_AssertCheck(mapping != NULL && SDL_strstr(mapping, "a:b0,b:b1,") != NULL, "SDL_GetGamepadMappingForGUID() -> %s", mapping);
+        SDL_free(mapping);
+
+        SDL_snprintf(guid, sizeof(guid), "0300000034120000%02x30000011010000", i);
+        SDL_snprintf(file, sizeof(file), "%s,File %d,a:b0,b:b1,platform:Other%s", guid, i, endings[i]);
+        result = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(file, SDL_strlen(file)), true);
+        SDLTest_AssertCheck(result == 0, "SDL_AddGamepadMappingsFromIO() with another platform, ending %d -> %d (expected 0)", i, result);
+    }
+
+    result = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(no_platform, SDL_strlen(no_platform)), true);
+    SDLTest_AssertCheck(result == 0, "SDL_AddGamepadMappingsFromIO() without the name of the platform -> %d (expected 0)", result);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1643,6 +1679,9 @@ static const SDLTest_TestCaseReference joystickTestButtonFromMissingAxis = {
 static const SDLTest_TestCaseReference joystickTestMappingLabelHintPosition = {
     joystick_testMappingLabelHintPosition, "joystick_testMappingLabelHintPosition", "Test mappings with the hint for button labels at different positions", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestMappingFilePlatform = {
+    joystick_testMappingFilePlatform, "joystick_testMappingFilePlatform", "Test mapping files with the platform as the last element", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1668,6 +1707,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestMappingWithoutLastComma,
     &joystickTestButtonFromMissingAxis,
     &joystickTestMappingLabelHintPosition,
+    &joystickTestMappingFilePlatform,
     NULL
 };
 

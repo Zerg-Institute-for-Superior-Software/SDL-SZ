@@ -2724,15 +2724,21 @@ int SDL_AddGamepadMappingsFromIO(SDL_IOStream *src, bool closeio)
         // Extract and verify the platform
         tmp = SDL_strstr(line, SDL_GAMEPAD_PLATFORM_FIELD);
         if (tmp) {
-            tmp += SDL_GAMEPAD_PLATFORM_FIELD_SIZE;
-            comma = SDL_strchr(tmp, ',');
+            platform = tmp + SDL_GAMEPAD_PLATFORM_FIELD_SIZE;
+            comma = SDL_strchr(platform, ',');
             if (comma) {
-                platform = tmp;
                 platform_len = comma - platform;
-                if (SDL_PrivateIsGamepadPlatformMatch(platform, platform_len) &&
-                    SDL_AddGamepadMapping(line) > 0) {
-                    gamepads++;
+            } else {
+                // This is the last element, there can be a carriage return behind it
+                platform_len = SDL_strlen(platform);
+                while (platform_len > 0 && SDL_isspace((unsigned char)platform[platform_len - 1])) {
+                    --platform_len;
                 }
+            }
+            if ((comma || platform_len > 0) &&
+                SDL_PrivateIsGamepadPlatformMatch(platform, platform_len) &&
+                SDL_AddGamepadMapping(line) > 0) {
+                gamepads++;
             }
         }
 
