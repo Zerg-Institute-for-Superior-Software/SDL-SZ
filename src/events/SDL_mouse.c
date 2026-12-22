@@ -1189,7 +1189,6 @@ void SDL_SendMouseWheelStop(Uint64 timestamp, SDL_Window *window, SDL_MouseID mo
 
 void SDL_QuitMouse(void)
 {
-    SDL_Cursor *cursor, *next;
     SDL_Mouse *mouse = SDL_GetMouse();
 
     SDL_mouse_initialized = false;
@@ -1215,13 +1214,10 @@ void SDL_QuitMouse(void)
         SDL_SetDefaultCursor(NULL);
     }
 
-    cursor = mouse->cursors;
-    while (cursor) {
-        next = cursor->next;
-        SDL_DestroyCursor(cursor);
-        cursor = next;
+    // This also destroys the frames of animated cursors, which are cursors in the same list.
+    while (mouse->cursors) {
+        SDL_DestroyCursor(mouse->cursors);
     }
-    mouse->cursors = NULL;
     mouse->cur_cursor = NULL;
 
     if (mouse->sources) {

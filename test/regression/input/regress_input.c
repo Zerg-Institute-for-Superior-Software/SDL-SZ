@@ -14,9 +14,79 @@
    the internal functions that the video drivers call. */
 
 #include "SDL_internal.h"
+#include "events/SDL_events_c.h"
 #include "events/imKStoUCS.h"
 
 #include "regression.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+#define HAVE_ASAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HAVE_ASAN
+#endif
+#endif
+
+#ifndef HAVE_ASAN
+/* Memory functions that never use a block twice and fill freed blocks with a pattern that isn't a
+   valid pointer, so using freed memory fails without AddressSanitizer too. */
+#define POISON 0xDD
+
+typedef union BlockHeader
+{
+    size_t size;
+    char align[16];
+} BlockHeader;
+
+static void *SDLCALL poison_calloc(size_t count, size_t size)
+{
+    BlockHeader *block = (BlockHeader *)calloc(1, sizeof(*block) + count * size);
+    if (!block) {
+        return NULL;
+    }
+    block->size = count * size;
+    return block + 1;
+}
+
+static void *SDLCALL poison_malloc(size_t size)
+{
+    return poison_calloc(1, size);
+}
+
+static void SDLCALL poison_free(void *mem)
+{
+    if (mem) {
+        memset(mem, POISON, ((BlockHeader *)mem - 1)->size);
+    }
+}
+
+static void *SDLCALL poison_realloc(void *mem, size_t size)
+{
+    void *result = poison_malloc(size);
+    if (result && mem) {
+        const size_t old_size = ((BlockHeader *)mem - 1)->size;
+        memcpy(result, mem, (old_size < size) ? old_size : size);
+        poison_free(mem);
+    }
+    return result;
+}
+#endif /* !HAVE_ASAN */
+
+/* Has to be called before SDL allocates anything. */
+static void PoisonFreedMemory(void)
+{
+#ifndef HAVE_ASAN
+    REQUIRE(SDL_SetMemoryFunctions(poison_malloc, poison_calloc, poison_realloc, poison_free));
+#endif
+}
+
+static void InitVideo(void)
+{
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        SKIP("no dummy video driver");
+    }
+}
 
 static void keysym_without_unicode(void)
 {
@@ -38,8 +108,40 @@ static void keysym_without_unicode(void)
 #endif
 }
 
+static void quit_with_animated_cursor(void)
+{
+    SDL_Surface *surface;
+    SDL_CursorFrameInfo frames[3];
+    SDL_Cursor *cursor;
+    int i;
+
+    PoisonFreedMemory();
+    InitVideo();
+
+    /* The animation is done by SDL, which has a cursor for each frame */
+    REQUIRE(SDL_GetMouse()->CreateAnimatedCursor == NULL);
+    surface = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_ARGB8888);
+    REQUIRE(surface != NULL);
+    for (i = 0; i < SDL_arraysize(frames); ++i) {
+        frames[i].surface = surface;
+        frames[i].duration = 10;
+    }
+    REQUIRE(SDL_CreateColorCursor(surface, 0, 0) != NULL);
+    cursor = SDL_CreateAnimatedCursor(frames, SDL_arraysize(frames), 0, 0);
+    REQUIRE(cursor != NULL);
+    REQUIRE(SDL_CreateColorCursor(surface, 0, 0) != NULL);
+    CHECK(SDL_SetCursor(cursor));
+    SDL_DestroySurface(surface);
+
+    /* The app leaves the cursors to SDL */
+    SDL_Quit();
+    CHECK(SDL_GetMouse()->cursors == NULL);
+    CHECK(SDL_GetCursor() == NULL);
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
+    { "quit_with_animated_cursor", quit_with_animated_cursor },
     { NULL, NULL }
 };
 
