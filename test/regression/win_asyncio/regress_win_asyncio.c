@@ -450,6 +450,54 @@ static void submit_failure(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static void read_at_end(void)
+{
+    static const struct { Uint64 offset, size, expected; } reads[] = {
+        { 0, 10, 10 },
+        { 5, 100, 5 },
+        { 10, 100, 0 },
+        { 50, 100, 0 }
+    };
+    char buffer[100];
+    SDL_AsyncIOQueue *queue;
+    SDL_AsyncIO *file;
+    SDL_AsyncIOOutcome outcome;
+    int i;
+
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    queue = SDL_CreateAsyncIOQueue();
+    file = SDL_AsyncIOFromFile(TEST_FILE, "r");
+    REQUIRE(queue && file);
+    for (i = 0; i < SDL_arraysize(reads); ++i) {
+        printf("reading %d bytes at %d\n", (int)reads[i].size, (int)reads[i].offset);
+        REQUIRE(SDL_ReadAsyncIO(file, buffer, reads[i].offset, reads[i].size, queue, NULL));
+        REQUIRE(WaitForResult(queue, &outcome));
+        CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+        CHECK_INT(outcome.bytes_transferred, reads[i].expected);
+    }
+    REQUIRE(SDL_CloseAsyncIO(file, false, queue, NULL));
+    REQUIRE(WaitForResult(queue, &outcome));
+
+    /* Other errors are still errors */
+    file = SDL_AsyncIOFromFile(TEST_FILE, "w");
+    REQUIRE(file != NULL);
+    CloseHandle((HANDLE)file->userdata);
+    file->userdata = CreateFileA(TEST_FILE, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    REQUIRE(file->userdata != INVALID_HANDLE_VALUE);
+    REQUIRE(SDL_ReadAsyncIO(file, buffer, 0, 10, queue, NULL));
+    REQUIRE(WaitForResult(queue, &outcome));
+    CHECK_INT(outcome.result, SDL_ASYNCIO_FAILURE);
+    REQUIRE(SDL_CloseAsyncIO(file, false, queue, NULL));
+    REQUIRE(WaitForResult(queue, &outcome));
+
+    SDL_DestroyAsyncIOQueue(queue);
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static void missing_file(void)
 {
     if (!UsesIoRing()) {
@@ -469,6 +517,7 @@ static const RegressionCase cases[] = {
     { "many_files", many_files },
     { "submit_failure", submit_failure },
     { "missing_file", missing_file },
+    { "read_at_end", read_at_end },
     { "wait_in_several_threads", wait_in_several_threads },
     { "wait_after_result_is_taken", wait_after_result_is_taken },
     { "wait_after_submit_failure", wait_after_submit_failure },

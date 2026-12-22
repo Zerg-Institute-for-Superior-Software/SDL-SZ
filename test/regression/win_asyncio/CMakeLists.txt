@@ -29,6 +29,7 @@ if(SDL_REGRESSION_HAVE_IORING)
             many_files
             submit_failure
             missing_file
+            read_at_end
             wait_in_several_threads
             wait_after_result_is_taken
             wait_after_submit_failure

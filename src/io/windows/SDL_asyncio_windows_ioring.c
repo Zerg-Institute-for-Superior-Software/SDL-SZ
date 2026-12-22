@@ -286,6 +286,8 @@ static SDL_AsyncIOTask *ProcessCQE(WinIoRingAsyncIOQueueData *queuedata, IORING_
                 // we push all close requests through as flushes, as there is currently no async close operation and flushing writes to disk is the time-consuming part.
                 // However, flushing a read-only handle generates an error, so we catch this specific situation and ignore it. This approach still makes the task go
                 // through the IoRing so we can handle this all in the same place otherwise. The actual close happens below.
+            } else if ((task->type == SDL_ASYNCIO_TASK_READ) && (cqe->ResultCode == HRESULT_FROM_WIN32(ERROR_HANDLE_EOF))) {
+                // reading at the end of the file isn't a failure, there are just no bytes. The other backends do the same.
             } else {
                 task->result = SDL_ASYNCIO_FAILURE;
                 // !!! FIXME: fill in task->error.
