@@ -2461,6 +2461,7 @@ static bool SDL_UpdateTexturePaletteSurface(SDL_Texture *texture, const SDL_Rect
 static bool SDL_UpdateTextureNative(SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch)
 {
     SDL_Texture *native = texture->native;
+    bool result = true;
 
     if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
         // We can lock the texture and copy to it
@@ -2470,9 +2471,9 @@ static bool SDL_UpdateTextureNative(SDL_Texture *texture, const SDL_Rect *rect, 
         if (!SDL_LockTexture(native, rect, &native_pixels, &native_pitch)) {
             return false;
         }
-        SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
-                                       texture->format, texture->colorspace, 0, pixels, pitch,
-                                       native->format, native->colorspace, 0, native_pixels, native_pitch);
+        result = SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
+                                                texture->format, texture->colorspace, 0, pixels, pitch,
+                                                native->format, native->colorspace, 0, native_pixels, native_pitch);
         SDL_UnlockTexture(native);
     } else {
         // Use a temporary buffer for updating
@@ -2487,14 +2488,16 @@ static bool SDL_UpdateTextureNative(SDL_Texture *texture, const SDL_Rect *rect, 
             if (!temp_pixels) {
                 return false;
             }
-            SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
-                                           texture->format, texture->colorspace, 0, pixels, pitch,
-                                           native->format, native->colorspace, 0, temp_pixels, temp_pitch);
-            SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+            result = SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
+                                                    texture->format, texture->colorspace, 0, pixels, pitch,
+                                                    native->format, native->colorspace, 0, temp_pixels, temp_pitch);
+            if (result) {
+                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+            }
             SDL_free(temp_pixels);
         }
     }
-    return true;
+    return result;
 }
 
 bool SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch)

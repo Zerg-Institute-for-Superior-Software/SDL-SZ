@@ -185,8 +185,56 @@ static void nv12_buffer(void)
     SDL_DestroySurface(surface);
 }
 
+/* An update with an image that can't be decoded fails, and nothing is uploaded */
+static void broken_images(void)
+{
+    const SDL_TextureAccess access[] = { SDL_TEXTUREACCESS_STATIC, SDL_TEXTUREACCESS_STREAMING };
+    Uint8 broken[sizeof(jpeg_data)];
+    Uint8 small[sizeof(jpeg_data)];
+    int i, j;
+
+    REQUIRE(SDL_SetMemoryFunctions(GuardedMalloc, GuardedCalloc, GuardedRealloc, GuardedFree));
+
+    /* The start of a JPEG file is missing */
+    memcpy(broken, jpeg_data, sizeof(broken));
+    broken[0] = 0;
+
+    /* The image doesn't have the size of the texture */
+    memcpy(small, jpeg_data, sizeof(small));
+    small[JPEG_HEIGHT_OFFSET] = 8;
+
+    for (i = 0; i < 2; ++i) {
+        SDL_Surface *surface;
+        SDL_Renderer *renderer = CreateTestRenderer(&surface, i == 1);
+
+        for (j = 0; j < (int)SDL_arraysize(access); ++j) {
+            SDL_Texture *texture = CreateMJPGTexture(renderer, access[j], 16, 16, i == 1 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_UNKNOWN);
+            const int updates = (access[j] == SDL_TEXTUREACCESS_STATIC) ? 1 : 0;
+
+            printf("%s texture, decoded to %s\n", updates ? "static" : "streaming", SDL_GetPixelFormatName(texture->native->format));
+            num_updates = 0;
+            CHECK(SDL_UpdateTexture(texture, NULL, jpeg_data, (int)sizeof(jpeg_data)));
+            CHECK_INT(num_updates, updates);
+
+            SDL_ClearError();
+            CHECK(!SDL_UpdateTexture(texture, NULL, broken, (int)sizeof(broken)));
+            CHECK(*SDL_GetError() != '\0');
+
+            SDL_ClearError();
+            CHECK(!SDL_UpdateTexture(texture, NULL, small, (int)sizeof(small)));
+            CHECK(*SDL_GetError() != '\0');
+
+            CHECK_INT(num_updates, updates);
+            SDL_DestroyTexture(texture);
+        }
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroySurface(surface);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "nv12_buffer", nv12_buffer },
+    { "broken_images", broken_images },
     { NULL, NULL }
 };
 
