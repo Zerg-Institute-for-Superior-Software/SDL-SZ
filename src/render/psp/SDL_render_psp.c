@@ -1428,10 +1428,17 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
             SetDrawState(data);
             if (!cmd->data.draw.texture) {
                 const VertCV *verts = PSP_GetVertCV(&data->drawstate, gpumem, cmd, count);
-                sceGuDisable(GU_TEXTURE_2D);
-                // In GU_SMOOTH mode
+                PSP_BlendState state = {
+                    .color = data->drawstate.color,
+                    .texture = NULL,
+                    .texture_scale_mode = SDL_SCALEMODE_INVALID,
+                    .texture_address_mode_u = SDL_TEXTURE_ADDRESS_INVALID,
+                    .texture_address_mode_v = SDL_TEXTURE_ADDRESS_INVALID,
+                    .mode = cmd->data.draw.blend,
+                    .shadeModel = GU_SMOOTH
+                };
+                PSP_SetBlendState(data, &state);
                 sceGuDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, count, 0, verts);
-                sceGuEnable(GU_TEXTURE_2D);
             } else {
                 const VertTCV *verts; // = (VertTCV *)(gpumem + cmd->data.draw.first);
                 PSP_BlendState state = {

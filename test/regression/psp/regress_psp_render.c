@@ -531,6 +531,98 @@ static void move_current_render_target(void)
     DestroyRenderer();
 }
 
+#define TRIANGLE_SIZE 200
+
+/* Draws a triangle with a red, a green and a blue corner */
+static void DrawTriangle(float alpha)
+{
+    SDL_Vertex vertices[3];
+
+    SDL_zeroa(vertices);
+    vertices[0].color.r = 1.0f;
+    vertices[0].color.a = alpha;
+    vertices[1].position.x = TRIANGLE_SIZE;
+    vertices[1].color.g = 1.0f;
+    vertices[1].color.a = alpha;
+    vertices[2].position.y = TRIANGLE_SIZE;
+    vertices[2].color.b = 1.0f;
+    vertices[2].color.a = alpha;
+    CHECK(SDL_RenderGeometry(renderer, NULL, vertices, 3, NULL, 0));
+    CHECK(SDL_FlushRenderer(renderer));
+}
+
+static void CheckTriangle(const char *name, float alpha, u32 background)
+{
+    int wrong = 0;
+    int x, y, i;
+
+    for (y = 0; y < TRIANGLE_SIZE; ++y) {
+        for (x = 0; x < TRIANGLE_SIZE - 1 - y; ++x) {
+            const u32 pixel = FakePSP_ReadPixel(x, y);
+            float corners[3];
+
+            corners[1] = ((float)x + 0.5f) / TRIANGLE_SIZE;
+            corners[2] = ((float)y + 0.5f) / TRIANGLE_SIZE;
+            corners[0] = 1.0f - corners[1] - corners[2];
+            for (i = 0; i < 3; ++i) {
+                const float value = (float)((pixel >> (i * 8)) & 0xFF);
+                const float old_value = (float)((background >> (i * 8)) & 0xFF);
+                const float expected = 255.0f * corners[i] * alpha + old_value * (1.0f - alpha);
+
+                if (SDL_fabsf(value - expected) > 2.0f && wrong++ == 0) {
+                    printf("%s: channel %d of pixel %d,%d is %g, expected %g\n", name, i, x, y, value, expected);
+                }
+            }
+        }
+    }
+    CHECK_INT(wrong, 0);
+}
+
+/* Geometry without a texture must not use the state of the last command, or change it for the next one */
+static void untextured_geometry(void)
+{
+    const u32 background = GU_RGBA(40, 80, 120, 0);
+    SDL_Texture *texture;
+
+    CreateRenderer();
+    texture = CreateTexture(SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, 64, 64);
+    UpdateTexture(texture, 0, 0, 64, 64, 1);
+
+    printf("opaque triangle after a texture\n");
+    CHECK(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE));
+    DrawTexture(texture);
+    DrawTriangle(1.0f);
+    CheckTriangle("opaque triangle", 1.0f, background);
+
+    printf("translucent triangle after an opaque rectangle\n");
+    FillScreen(40, 80, 120);
+    CHECK(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND));
+    DrawTriangle(0.5f);
+    CheckTriangle("translucent triangle", 0.5f, background);
+
+    printf("opaque rectangle after the triangle\n");
+    CHECK(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE));
+    FillScreen(40, 80, 120);
+    CHECK(SDL_FlushRenderer(renderer));
+    CheckColor("rectangle", background, PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+
+    printf("texture after a triangle\n");
+    DrawTriangle(1.0f);
+    CheckTriangle("opaque triangle", 1.0f, background);
+    DrawTexture(texture);
+    CheckTexture("texture", SDL_PIXELFORMAT_ABGR8888, 64, 64);
+
+    printf("translucent rectangle after an opaque triangle\n");
+    FillScreen(0, 0, 0);
+    DrawTriangle(1.0f);
+    CHECK(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND));
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 0));
+    CHECK(SDL_RenderFillRect(renderer, NULL));
+    CHECK(SDL_FlushRenderer(renderer));
+    CheckTriangle("invisible rectangle", 1.0f, background);
+    DestroyRenderer();
+}
+
 static const RegressionCase cases[] = {
     { "small_textures", small_textures },
     { "small_render_targets", small_render_targets },
@@ -538,6 +630,7 @@ static const RegressionCase cases[] = {
     { "replace_drawn_texture", replace_drawn_texture },
     { "move_drawn_render_target", move_drawn_render_target },
     { "move_current_render_target", move_current_render_target },
+    { "untextured_geometry", untextured_geometry },
     { NULL, NULL }
 };
 
