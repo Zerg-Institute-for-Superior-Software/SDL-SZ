@@ -19,4 +19,5 @@ add_sdl_regression_test(win_process
         inherited_pipes
         invalid_standard_handles
         background_exit_code
+        out_of_memory
 )

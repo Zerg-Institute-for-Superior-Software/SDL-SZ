@@ -250,7 +250,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
 
     *args_out = (LPWSTR)SDL_iconv_string("UTF-16LE", "UTF-8", (const char *)result, len);
     SDL_free(result);
-    if (!args_out) {
+    if (!*args_out) {
         return false;
     }
     return true;

@@ -34,6 +34,8 @@ static BOOL WINAPI CreateProcessWithHook(LPCWSTR application, LPWSTR cmdline, LP
 
 #include "regression.h"
 
+#include "../../testautomation_memory.h"
+
 static const char *GetChildPath(void)
 {
     static char path[1024];
@@ -501,6 +503,44 @@ static void stop_console_child(void)
     CloseHandle(info.hProcess);
 }
 
+/* Without the memory for the command line, there must be no attempt to start a process without one */
+static void out_of_memory(void)
+{
+    const char *args[] = { GetChildPath(), "exit7", NULL };
+    SDL_PropertiesID props = SDL_CreateProperties();
+    int failures = 0;
+    int i;
+
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_GetEnvironment();
+
+    for (i = 0; i < 1000; ++i) {
+        SDL_Process *process;
+        bool failed;
+
+        SDL_ClearError();
+        FailAllocation(i);
+        process = SDL_CreateProcessWithProperties(props);
+        failed = RestoreAllocations();
+        if (process) {
+            SDL_WaitProcess(process, true, NULL);
+            SDL_DestroyProcess(process);
+        } else {
+            ++failures;
+            if (!SDL_strstr(SDL_GetError(), "Out of memory")) {
+                printf("allocation %d failed: %s\n", i, SDL_GetError());
+                CHECK(!"the error is the missing memory");
+            }
+        }
+        if (!failed) {
+            CHECK(process != NULL);
+            break;
+        }
+    }
+    CHECK(failures > 0);
+    SDL_DestroyProperties(props);
+}
+
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
@@ -512,6 +552,7 @@ static const RegressionCase cases[] = {
     { "inherited_pipes", inherited_pipes },
     { "invalid_standard_handles", invalid_standard_handles },
     { "background_exit_code", background_exit_code },
+    { "out_of_memory", out_of_memory },
     { NULL, NULL }
 };
 
