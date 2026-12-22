@@ -1394,6 +1394,60 @@ static void touch_coordinates(void)
     stop_video();
 }
 
+/* Touches in the space around a window aren't for the window, but SDL keeps track of them. */
+static void touch_on_border(bool destroy)
+{
+    SDL_TouchFingerEvent finger;
+    SDL_Window *window;
+    struct wl_resource *touch, *border;
+
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddSeat("seat0", SEAT_TOUCH, 8);
+    start_video();
+    window = create_window(320, 240);
+    border = show_border();
+    LockCompositor();
+    touch = FindObject("wl_touch", 0);
+    SendEvent(touch, "down", NextSerial(), CompositorTime(), border, 0, 5.0, 5.0);
+    SendEvent(touch, "frame");
+    UnlockCompositor();
+    settle();
+    CHECK(!take_finger_event(SDL_EVENT_FINGER_DOWN, &finger));
+
+    if (destroy) {
+        SDL_DestroyWindow(window);
+        touch_motion(6.0, 5.0);
+        touch_up();
+    } else {
+        LockCompositor();
+        SendEvent(touch, "cancel");
+        UnlockCompositor();
+        settle();
+
+        /* The window has the mouse focus as long as it's touched. */
+        touch_down(window, 10.0, 10.0);
+        CHECK(take_finger_event(SDL_EVENT_FINGER_DOWN, &finger));
+        CHECK(SDL_GetMouseFocus() == window);
+        touch_up();
+        CHECK(take_finger_event(SDL_EVENT_FINGER_UP, &finger));
+        CHECK(SDL_GetMouseFocus() == NULL);
+    }
+    CHECK(!take_finger_event(SDL_EVENT_FINGER_MOTION, &finger));
+    CHECK(!take_finger_event(SDL_EVENT_FINGER_UP, &finger));
+    CHECK(!take_finger_event(SDL_EVENT_FINGER_CANCELED, &finger));
+    stop_video();
+}
+
+static void cancel_touch_on_border(void)
+{
+    touch_on_border(false);
+}
+
+static void destroy_window_during_border_touch(void)
+{
+    touch_on_border(true);
+}
+
 static bool dropped_repeat;
 
 /* Drops the first repeat, but only after the next one is due. */
@@ -1470,6 +1524,8 @@ static const RegressionCase cases[] = {
     { "mouse_rect_in_fractional_window", mouse_rect_in_fractional_window },
     { "mouse_rect_with_one_row_or_column", mouse_rect_with_one_row_or_column },
     { "touch_coordinates", touch_coordinates },
+    { "cancel_touch_on_border", cancel_touch_on_border },
+    { "destroy_window_during_border_touch", destroy_window_during_border_touch },
     { NULL, NULL }
 };
 

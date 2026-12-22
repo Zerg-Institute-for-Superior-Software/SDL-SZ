@@ -37,4 +37,6 @@ add_sdl_regression_test(wayland_events
         mouse_rect_in_fractional_window
         mouse_rect_with_one_row_or_column
         touch_coordinates
+        cancel_touch_on_border
+        destroy_window_during_border_touch
 )

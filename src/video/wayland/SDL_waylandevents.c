@@ -149,7 +149,7 @@ static void CancelTouch(Wayland_Seat *seat, SDL_WaylandTouchPoint *tp)
     if (tp->surface) {
         SDL_WindowData *window_data = Wayland_GetWindowDataForOwnedSurface(tp->surface);
 
-        if (window_data) {
+        if (window_data && window_data->surface == tp->surface) {
             const float x = NormalizeTouchCoordinate(tp->fx, window_data->current.logical_width);
             const float y = NormalizeTouchCoordinate(tp->fy, window_data->current.logical_height);
 
@@ -3347,7 +3347,7 @@ void Wayland_RemoveWindowReferencesFromSeats(SDL_VideoData *display, SDL_WindowD
         // Need the safe loop variant here as cancelling a touch point removes it from the list.
         SDL_WaylandTouchPoint *tp, *temp;
         wl_list_for_each_safe (tp, temp, &seat->touch.points, link) {
-            if (tp->surface == window->surface) {
+            if (tp->surface == window->surface || tp->surface == window->mask.surface) {
                 CancelTouch(seat, tp);
             }
         }
