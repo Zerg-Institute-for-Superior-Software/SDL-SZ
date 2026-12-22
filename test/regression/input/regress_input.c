@@ -229,11 +229,74 @@ static void relative_motion_after_resize(void)
     SDL_Quit();
 }
 
+/* Removes the events of one type from the queue and returns their number. */
+static int TakeEvents(Uint32 type, SDL_Event *last)
+{
+    SDL_Event event;
+    int count = 0;
+
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) == 1) {
+        if (last) {
+            *last = event;
+        }
+        ++count;
+    }
+    return count;
+}
+
+static void PressMouse(SDL_Window *window, bool down)
+{
+    SDL_SendMouseButton(0, window, SDL_DEFAULT_MOUSE_ID, SDL_BUTTON_LEFT, down);
+}
+
+static void ReleaseMouseInDestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    PressMouse(window, false);
+    CHECK(SDL_GetMouseFocus() == NULL);
+    SDL_SetMouseFocus(window);
+}
+
+static void button_released_on_destroyed_window(void)
+{
+    SDL_Window *window;
+    SDL_Event event;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    MoveMouse(window, false, 30.0f, 40.0f);
+    PressMouse(window, true);
+    CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_BUTTON_DOWN, NULL), 1);
+
+    /* The driver sends the release late, like the Wayland one for a pen that touches the window */
+    SDL_GetVideoDevice()->DestroyWindow = ReleaseMouseInDestroyWindow;
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_DestroyWindow(window);
+    CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_BUTTON_UP, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_MOTION, NULL), 0);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+    REQUIRE(SDL_GetMouseFocus() == NULL);
+
+    /* A window that stays gets the focus when the button is released on it */
+    SDL_GetVideoDevice()->DestroyWindow = NULL;
+    window = SDL_CreateWindow("input", 640, 480, 0);
+    REQUIRE(window != NULL);
+    SDL_SetMouseFocus(NULL);
+    PressMouse(NULL, true);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    PressMouse(window, false);
+    CHECK_INT(TakeEvents(SDL_EVENT_WINDOW_MOUSE_ENTER, &event), 1);
+    CHECK_INT(event.window.windowID, SDL_GetWindowID(window));
+    CHECK(SDL_GetMouseFocus() == window);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
     { "touch_queries_without_video", touch_queries_without_video },
     { "relative_motion_after_resize", relative_motion_after_resize },
+    { "button_released_on_destroyed_window", button_released_on_destroyed_window },
     { NULL, NULL }
 };
 

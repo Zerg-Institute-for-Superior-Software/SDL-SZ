@@ -5,4 +5,5 @@ add_sdl_regression_test(input
         quit_with_animated_cursor
         touch_queries_without_video
         relative_motion_after_resize
+        button_released_on_destroyed_window
 )

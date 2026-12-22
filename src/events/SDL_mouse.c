@@ -588,11 +588,17 @@ static void ClampMousePositionToWindow(SDL_Window *window, float *x, float *y)
     }
 }
 
+static bool CanHaveMouseFocus(SDL_Window *window)
+{
+    // A window may still get input while it is being destroyed, but the focus must not point to it afterwards
+    return window && !window->is_destroying && !SDL_IsMousePassthroughWindow(window);
+}
+
 void SDL_SetMouseFocus(SDL_Window *window)
 {
     SDL_Mouse *mouse = SDL_GetMouse();
 
-    if (SDL_IsMousePassthroughWindow(window)) {
+    if (!CanHaveMouseFocus(window)) {
         window = NULL;
     }
 
@@ -653,7 +659,7 @@ static bool SDL_UpdateMouseFocus(SDL_Window *window, float x, float y, Uint32 bu
     SDL_Mouse *mouse = SDL_GetMouse();
     bool inWindow = false;
 
-    if (!SDL_IsMousePassthroughWindow(window)) {
+    if (CanHaveMouseFocus(window)) {
         inWindow = SDL_MousePositionInWindow(window, x, y);
     }
 
