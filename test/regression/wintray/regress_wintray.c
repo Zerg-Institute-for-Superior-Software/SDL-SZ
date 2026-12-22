@@ -26,6 +26,20 @@ static BOOL WINAPI FakeShell_NotifyIconW(DWORD message, NOTIFYICONDATAW *data)
 #undef Shell_NotifyIconW
 #define Shell_NotifyIconW FakeShell_NotifyIconW
 
+/* Windows has a limited amount of memory for the menus of all applications */
+static bool menu_is_full;
+
+static BOOL WINAPI FakeInsertMenuW(HMENU menu, UINT position, UINT flags, UINT_PTR id, LPCWSTR text)
+{
+    if (menu_is_full) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    return InsertMenuW(menu, position, flags, id, text);
+}
+#undef InsertMenuW
+#define InsertMenuW FakeInsertMenuW
+
 #include "../../../src/tray/windows/SDL_tray.c"
 
 #include "regression.h"
@@ -60,6 +74,7 @@ static void *SDLCALL test_malloc(size_t size)
     }
     block->size = size;
     ++allocated_blocks;
+    memset(block + 1, 0xA5, size);
     return block + 1;
 }
 
@@ -365,6 +380,52 @@ static void insert_out_of_memory(void)
     destroy_tray(tray);
 }
 
+/* An entry that isn't in the menu must not be in the list of SDL, either */
+static void insert_into_full_menu(void)
+{
+    static const struct
+    {
+        const char *label;
+        SDL_TrayEntryFlags flags;
+    } entries[] = {
+        { "Button", SDL_TRAYENTRY_BUTTON },
+        { "Submenu", SDL_TRAYENTRY_SUBMENU },
+        { NULL, SDL_TRAYENTRY_BUTTON }
+    };
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    const SDL_TrayEntry **list;
+    int i, j;
+
+    for (i = 0; i < 2; ++i) {
+        const char *expected = (i == 0) ? "" : "First ";
+
+        for (j = 0; j < (int)SDL_arraysize(entries); ++j) {
+            SDL_TrayEntry *entry;
+            int count = -1;
+
+            SDL_ClearError();
+            menu_is_full = true;
+            entry = SDL_InsertTrayEntryAt(menu, 0, entries[j].label, entries[j].flags);
+            menu_is_full = false;
+            CHECK(entry == NULL);
+            CHECK(*SDL_GetError() != '\0');
+
+            list = SDL_GetTrayEntries(menu, &count);
+            CHECK_INT(count, i);
+            CHECK(list && list[i] == NULL);
+            if (count == i) {
+                check_order(menu, expected);
+            }
+        }
+        if (i == 0) {
+            CHECK(SDL_InsertTrayEntryAt(menu, 0, "First", SDL_TRAYENTRY_BUTTON) != NULL);
+        }
+    }
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
     { "submenu_position", submenu_position },
@@ -372,6 +433,7 @@ static const RegressionCase cases[] = {
     { "separator_label", separator_label },
     { "many_new_entries", many_new_entries },
     { "insert_out_of_memory", insert_out_of_memory },
+    { "insert_into_full_menu", insert_into_full_menu },
     { NULL, NULL }
 };
 

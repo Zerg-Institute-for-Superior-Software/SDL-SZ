@@ -8,5 +8,6 @@ if(WIN32)
             separator_label
             many_new_entries
             insert_out_of_memory
+            insert_into_full_menu
     )
 endif()

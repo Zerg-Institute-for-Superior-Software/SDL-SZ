@@ -756,17 +756,11 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
     }
 
     menu->entries = new_entries;
-    menu->nEntries++;
+    menu->entries[menu->nEntries] = NULL;
 
-    for (int i = menu->nEntries - 1; i > pos; i--) {
-        menu->entries[i] = menu->entries[i - 1];
-    }
-
-    new_entries[pos] = entry;
-    new_entries[menu->nEntries] = NULL;
-
+    BOOL inserted;
     if (label == NULL) {
-        InsertMenuW(menu->hMenu, windows_compatible_pos, MF_SEPARATOR | MF_BYPOSITION, entry->id, NULL);
+        inserted = InsertMenuW(menu->hMenu, windows_compatible_pos, MF_SEPARATOR | MF_BYPOSITION, entry->id, NULL);
     } else {
         UINT mf = MF_STRING | MF_BYPOSITION;
         if (flags & SDL_TRAYENTRY_SUBMENU) {
@@ -781,10 +775,29 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
             mf |= MF_CHECKED;
         }
 
-        InsertMenuW(menu->hMenu, windows_compatible_pos, mf, entry->id, label_w);
-
-        SDL_free(label_w);
+        inserted = InsertMenuW(menu->hMenu, windows_compatible_pos, mf, entry->id, label_w);
     }
+
+    if (!inserted) {
+        WIN_SetError("Couldn't insert tray entry");
+        SDL_free(label_w);
+        if (entry->submenu) {
+            DestroyMenu(entry->submenu->hMenu);
+            SDL_free(entry->submenu);
+        }
+        SDL_free(entry);
+        return NULL;
+    }
+    SDL_free(label_w);
+
+    menu->nEntries++;
+
+    for (int i = menu->nEntries - 1; i > pos; i--) {
+        menu->entries[i] = menu->entries[i - 1];
+    }
+
+    menu->entries[pos] = entry;
+    menu->entries[menu->nEntries] = NULL;
 
     return entry;
 }
