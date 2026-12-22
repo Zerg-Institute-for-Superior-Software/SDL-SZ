@@ -542,6 +542,21 @@ static int SDLCALL platform_testPreferredLocalesEmptyEntries(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests SDL_GetPreferredLocales with a long list in the hint
+ */
+static int SDLCALL platform_testPreferredLocalesLongList(void *arg)
+{
+    checkPreferredLocales("en_GB,de_DE,fr_FR,es_ES,it_IT,pt_BR,nl_NL,sv_SE,da_DK,nb_NO,fi_FI,pl_PL,cs_CZ,hu_HU,ro_RO,"
+                          "el_GR,tr_TR,ru_RU,uk_UA,bg_BG,hr_HR,ast_ES,haw_US,ja_JP,ko_KR,zh_CN,eo",
+                          "en_GB|de_DE|fr_FR|es_ES|it_IT|pt_BR|nl_NL|sv_SE|da_DK|nb_NO|fi_FI|pl_PL|cs_CZ|hu_HU|ro_RO|"
+                          "el_GR|tr_TR|ru_RU|uk_UA|bg_BG|hr_HR|ast_ES|haw_US|ja_JP|ko_KR|zh_CN|eo",
+                          27);
+    SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Platform test cases */
@@ -589,6 +604,10 @@ static const SDLTest_TestCaseReference platformTest11 = {
     platform_testPreferredLocalesEmptyEntries, "platform_testPreferredLocalesEmptyEntries", "Tests SDL_GetPreferredLocales with empty entries in the hint", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference platformTest12 = {
+    platform_testPreferredLocalesLongList, "platform_testPreferredLocalesLongList", "Tests SDL_GetPreferredLocales with a long list in the hint", TEST_ENABLED
+};
+
 /* Sequence of Platform test cases */
 static const SDLTest_TestCaseReference *platformTests[] = {
     &platformTest1,
@@ -602,6 +621,7 @@ static const SDLTest_TestCaseReference *platformTests[] = {
     &platformTest9,
     &platformTest10,
     &platformTest11,
+    &platformTest12,
     NULL
 };
 

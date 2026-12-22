@@ -22,11 +22,12 @@
 #include "SDL_internal.h"
 #include "SDL_syslocale.h"
 
-static SDL_Locale **build_locales_from_csv_string(char *csv, int *count)
+static SDL_Locale **build_locales_from_csv_string(const char *csv, int *count)
 {
     int i, num_locales;
     size_t slen;
     size_t alloclen;
+    const char *src;
     char *ptr;
     SDL_Locale *loc;
     SDL_Locale **result;
@@ -43,13 +44,13 @@ static SDL_Locale **build_locales_from_csv_string(char *csv, int *count)
     }
 
     num_locales = 1; // at least one
-    for (ptr = csv; *ptr; ptr++) {
-        if (*ptr == ',') {
+    for (src = csv; *src; src++) {
+        if (*src == ',') {
             num_locales++;
         }
     }
 
-    slen = ((size_t)(ptr - csv)) + 1; // SDL_strlen(csv) + 1
+    slen = ((size_t)(src - csv)) + 1; // SDL_strlen(csv) + 1
     alloclen = ((num_locales + 1) * sizeof(SDL_Locale *)) + (num_locales * sizeof(SDL_Locale)) + slen;
 
     result = (SDL_Locale **)SDL_calloc(1, alloclen);
@@ -102,10 +103,10 @@ SDL_Locale **SDL_GetPreferredLocales(int *count)
     char locbuf[128]; // enough for 21 "xx_YY," language strings.
     const char *hint = SDL_GetHint(SDL_HINT_PREFERRED_LOCALES);
     if (hint) {
-        SDL_strlcpy(locbuf, hint, sizeof(locbuf));
-    } else {
-        SDL_zeroa(locbuf);
-        SDL_SYS_GetPreferredLocales(locbuf, sizeof(locbuf));
+        return build_locales_from_csv_string(hint, count);
     }
+
+    SDL_zeroa(locbuf);
+    SDL_SYS_GetPreferredLocales(locbuf, sizeof(locbuf));
     return build_locales_from_csv_string(locbuf, count);
 }
