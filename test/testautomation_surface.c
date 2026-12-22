@@ -2740,6 +2740,130 @@ static int SDLCALL surface_testCreateYUVHuge(void *arg)
 }
 
 /**
+ * Convert many YUV colors to RGB and compare the result with the equations of the standards
+ *
+ * The image consists of 2x2 blocks with the same color, blocks_w is the number of blocks in a row.
+ */
+static void checkYUVToRGB(SDL_PixelFormat format, int blocks_w)
+{
+    const struct {
+        const char *name;
+        SDL_Colorspace colorspace;
+        float y_offset, y_scale, r_v, g_u, g_v, b_u;
+    } colorspaces[] = {
+        { "JPEG", SDL_COLORSPACE_JPEG, 0.0f, 1.0f, 1.402f, -0.344136f, -0.714136f, 1.772f },
+        { "BT.601 limited", SDL_COLORSPACE_BT601_LIMITED, 16.0f, 255.0f / 219.0f, 1.596027f, -0.391762f, -0.812968f, 2.017232f },
+        { "BT.709 limited", SDL_COLORSPACE_BT709_LIMITED, 16.0f, 255.0f / 219.0f, 1.792741f, -0.213249f, -0.532909f, 2.112402f },
+    };
+    /* The factors of the conversion have a precision of 6 bits */
+    const int MAXIMUM_ERROR = 5;
+    const int levels = 16;
+    const int blocks = levels * levels * levels;
+    const int blocks_h = (blocks + blocks_w - 1) / blocks_w;
+    const int w = 2 * blocks_w, h = 2 * blocks_h;
+    const bool packed = (format == SDL_PIXELFORMAT_YUY2);
+    const int pitch = packed ? 2 * w : w;
+    const size_t chroma_size = (format == SDL_PIXELFORMAT_I444) ? (size_t)w * h : (size_t)blocks_w * blocks_h;
+    const size_t size = packed ? (size_t)pitch * h : (size_t)w * h + 2 * chroma_size;
+    Uint8 *yuv = (Uint8 *)SDL_calloc(1, size);
+    Uint32 *rgb = (Uint32 *)SDL_calloc((size_t)w * h, sizeof(*rgb));
+    int i, j, x, y;
+
+    SDLTest_AssertCheck(yuv != NULL && rgb != NULL, "Allocate %dx%d pixels", w, h);
+    if (!yuv || !rgb) {
+        SDL_free(yuv);
+        SDL_free(rgb);
+        return;
+    }
+
+#define BLOCK_Y(block) ((((block) / (levels * levels)) % levels) * 17)
+#define BLOCK_U(block) ((((block) / levels) % levels) * 17)
+#define BLOCK_V(block) (((block) % levels) * 17)
+
+    for (y = 0; y < h; ++y) {
+        for (x = 0; x < w; ++x) {
+            const int block = (y / 2) * blocks_w + x / 2;
+            const Uint8 Y = (Uint8)BLOCK_Y(block);
+            const Uint8 U = (Uint8)BLOCK_U(block);
+            const Uint8 V = (Uint8)BLOCK_V(block);
+            Uint8 *chroma = yuv + (size_t)w * h;
+
+            if (packed) {
+                yuv[y * pitch + 2 * x] = Y;
+                yuv[y * pitch + 2 * x + 1] = (x & 1) ? V : U;
+                continue;
+            }
+            yuv[y * pitch + x] = Y;
+            if (format == SDL_PIXELFORMAT_I444) {
+                chroma[y * w + x] = U;
+                chroma[chroma_size + y * w + x] = V;
+            } else if (format == SDL_PIXELFORMAT_NV12) {
+                chroma[2 * block] = U;
+                chroma[2 * block + 1] = V;
+            } else {
+                chroma[block] = U;
+                chroma[chroma_size + block] = V;
+            }
+        }
+    }
+
+    for (i = 0; i < SDL_arraysize(colorspaces); ++i) {
+        int failures = 0, first = 0;
+
+        SDL_memset(rgb, 0, (size_t)w * h * sizeof(*rgb));
+        CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (w, h, format, colorspaces[i].colorspace, 0, yuv, pitch, SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB, 0, rgb, w * 4));
+        for (y = 0; y < h; ++y) {
+            for (x = 0; x < w; ++x) {
+                const int block = (y / 2) * blocks_w + x / 2;
+                const float Y = ((float)BLOCK_Y(block) - colorspaces[i].y_offset) * colorspaces[i].y_scale;
+                const float U = (float)BLOCK_U(block) - 128.0f;
+                const float V = (float)BLOCK_V(block) - 128.0f;
+                const float expected[3] = {
+                    Y + V * colorspaces[i].r_v,
+                    Y + U * colorspaces[i].g_u + V * colorspaces[i].g_v,
+                    Y + U * colorspaces[i].b_u
+                };
+                for (j = 0; j < 3; ++j) {
+                    const int actual = (rgb[y * w + x] >> (16 - 8 * j)) & 0xFF;
+                    if (SDL_abs(actual - (int)SDL_lroundf(SDL_clamp(expected[j], 0.0f, 255.0f))) > MAXIMUM_ERROR) {
+                        if (failures == 0) {
+                            first = y * w + x;
+                        }
+                        ++failures;
+                        break;
+                    }
+                }
+            }
+        }
+        if (failures > 0) {
+            const int block = (first / w / 2) * blocks_w + (first % w) / 2;
+            SDLTest_Log("The first wrong pixel is %d,%d, YUV %d,%d,%d was converted to 0x%.6x", first % w, first / w, BLOCK_Y(block), BLOCK_U(block), BLOCK_V(block), (unsigned int)(rgb[first] & 0xFFFFFF));
+        }
+        SDLTest_AssertCheck(failures == 0, "Wrong pixels in a %dx%d image after the conversion from %s with colorspace %s, expected: 0, got: %d",
+                            w, h, SDL_GetPixelFormatName(format), colorspaces[i].name, failures);
+    }
+
+#undef BLOCK_Y
+#undef BLOCK_U
+#undef BLOCK_V
+
+    SDL_free(yuv);
+    SDL_free(rgb);
+}
+
+/**
+ * Tests converting YUV colors to RGB that have to be clamped, with images that are too narrow for the SIMD code
+ */
+static int SDLCALL surface_testConvertYUVClamp(void *arg)
+{
+    checkYUVToRGB(SDL_PIXELFORMAT_IYUV, 8);
+    checkYUVToRGB(SDL_PIXELFORMAT_NV12, 8);
+    checkYUVToRGB(SDL_PIXELFORMAT_YUY2, 8);
+    checkYUVToRGB(SDL_PIXELFORMAT_I444, 8);
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -6452,6 +6576,10 @@ static const SDLTest_TestCaseReference surfaceTestCreateYUVHuge = {
     surface_testCreateYUVHuge, "surface_testCreateYUVHuge", "Tests creating YUV surfaces that are too large.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertYUVClamp = {
+    surface_testConvertYUVClamp, "surface_testConvertYUVClamp", "Tests converting YUV pixels with colors outside of the RGB range.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -6661,6 +6789,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertPaletteAllocationFailure,
     &surfaceTestConvertColorProperties,
     &surfaceTestCreateYUVHuge,
+    &surfaceTestConvertYUVClamp,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
