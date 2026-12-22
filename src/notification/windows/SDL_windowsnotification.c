@@ -156,6 +156,7 @@ static HRESULT STDMETHODCALLTYPE Impl_OnActivated_Invoke(__FITypedEventHandler_2
             if (SUCCEEDED(hr)) {
                 PCWSTR tag = WIN_WindowsGetStringRawBuffer(hsTag, NULL);
                 id = (SDL_NotificationID)SDL_wcstoul(tag, NULL, 10);
+                WIN_WindowsDeleteString(hsTag);
             }
             pToastNotification2->lpVtbl->Release(pToastNotification2);
         }
@@ -172,8 +173,10 @@ static HRESULT STDMETHODCALLTYPE Impl_OnActivated_Invoke(__FITypedEventHandler_2
                         SDL_free(action_id);
                     }
                 }
+                WIN_WindowsDeleteString(hsEventString);
             }
         }
+        pEventArgs->lpVtbl->Release(pEventArgs);
     }
 
     return S_OK;

@@ -2,6 +2,7 @@ if(WIN32 AND HAVE_WINDOWS_UI_NOTIFICATIONS_H)
     add_sdl_regression_test(winnotification
         SOURCES regress_winnotification.c
         CASES
+            action_references
             long_action
             long_action_id
             long_image_path

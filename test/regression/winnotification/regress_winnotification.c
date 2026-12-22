@@ -749,6 +749,18 @@ static void long_action_id(void)
     SDL_Quit();
 }
 
+/* The handler has to release everything that it gets from the objects of an event */
+static void action_references(void)
+{
+    init_windows_runtime();
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    click_button("ok");
+    CHECK_INT(fake_references, 0);
+    CHECK_INT(fake_strings, 0);
+    SDL_Quit();
+}
+
 /* The number of files in a directory. If empty_files isn't NULL, it receives how many of them have no data. */
 static int count_files(const WCHAR *directory, int *empty_files)
 {
@@ -830,6 +842,7 @@ static void temporary_files(void)
 }
 
 static const RegressionCase cases[] = {
+    { "action_references", action_references },
     { "long_action", long_action },
     { "long_action_id", long_action_id },
     { "long_image_path", long_image_path },
