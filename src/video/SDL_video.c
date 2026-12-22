@@ -2860,6 +2860,7 @@ bool SDL_RecreateWindow(SDL_Window *window, SDL_WindowFlags flags)
     }
 
     if (_this->DestroyWindow && !(flags & SDL_WINDOW_EXTERNAL)) {
+        SDL_ReleaseWakeupWindow(window);
         _this->DestroyWindow(_this, window);
     }
 

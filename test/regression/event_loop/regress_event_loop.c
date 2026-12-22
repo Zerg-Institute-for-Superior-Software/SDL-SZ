@@ -423,6 +423,12 @@ static void PushInSlowThreadAndDestroyWindow(int count)
     windows[0] = NULL;
 }
 
+static void PushInSlowThreadAndRecreateWindow(int count)
+{
+    PushInSlowThread(count);
+    CHECK(SDL_RecreateWindow(windows[0], SDL_GetWindowFlags(windows[0])));
+}
+
 static void InitSlowWakeup(void (*hook)(int count))
 {
     InitWaitingVideo(hook);
@@ -465,6 +471,16 @@ static void window_destroyed_in_wait_during_wakeup(void)
     /* Without this, the main thread also sends a wakeup when it destroys the window */
     SDL_SetEventEnabled(SDL_EVENT_WINDOW_DESTROYED, false);
     CHECK(SDL_WaitEvent(&event));
+    QuitSlowWakeup();
+}
+
+static void window_recreated_in_wait_during_wakeup(void)
+{
+    SDL_Event event;
+
+    InitSlowWakeup(PushInSlowThreadAndRecreateWindow);
+    CHECK(SDL_WaitEvent(&event));
+    CHECK_INT(event.type, SDL_EVENT_USER);
     QuitSlowWakeup();
 }
 
@@ -708,6 +724,7 @@ static const RegressionCase cases[] = {
     { "wait_video_quit_in_wait", wait_video_quit_in_wait },
     { "window_destroyed_during_wakeup", window_destroyed_during_wakeup },
     { "window_destroyed_in_wait_during_wakeup", window_destroyed_in_wait_during_wakeup },
+    { "window_recreated_in_wait_during_wakeup", window_recreated_in_wait_during_wakeup },
     { "push_event_while_video_quits", push_event_while_video_quits },
     { "events_quit_during_event_watch", events_quit_during_event_watch },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
