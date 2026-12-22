@@ -747,15 +747,6 @@ static bool PULSEAUDIO_OpenDevice(SDL_AudioDevice *device)
     // Calculate the final parameters for this audio specification
     SDL_UpdatedAudioDeviceFormat(device);
 
-    // Allocate mixing buffer
-    if (!recording) {
-        h->mixbuf = (Uint8 *)SDL_malloc(device->buffer_size);
-        if (!h->mixbuf) {
-            return false;
-        }
-        SDL_memset(h->mixbuf, device->silence_value, device->buffer_size);
-    }
-
     paspec.channels = device->spec.channels;
     paspec.rate = device->spec.freq;
 
@@ -827,6 +818,15 @@ static bool PULSEAUDIO_OpenDevice(SDL_AudioDevice *device)
     }
 
     PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
+
+    // Allocate mixing buffer, now that we know the size that the server granted
+    if (result && !recording) {
+        h->mixbuf = (Uint8 *)SDL_malloc(device->buffer_size);
+        if (!h->mixbuf) {
+            return false;
+        }
+        SDL_memset(h->mixbuf, device->silence_value, device->buffer_size);
+    }
 
     // We're (hopefully) ready to rock and roll. :-)
     return result;

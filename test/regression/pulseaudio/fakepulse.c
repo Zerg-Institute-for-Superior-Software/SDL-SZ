@@ -520,6 +520,9 @@ static int ConnectStream(pa_stream *s, const pa_buffer_attr *attr, bool recordin
 {
     s->recording = recording;
     s->attr = *attr;
+    if (fakepulse.tlength_factor > 0) {
+        s->attr.tlength *= fakepulse.tlength_factor;
+    }
     s->buffer = calloc(1, recording ? s->attr.fragsize : s->attr.tlength);
     s->state = PA_STREAM_CREATING;
     s->next = streams;
@@ -568,6 +571,9 @@ size_t pa_stream_readable_size(const pa_stream *s)
 
 int pa_stream_begin_write(pa_stream *s, void **data, size_t *nbytes)
 {
+    if (fakepulse.kill_stream_before_write && *nbytes > 0) {
+        s->state = PA_STREAM_FAILED;
+    }
     if (s->state != PA_STREAM_READY || *nbytes == 0) {
         return -1;
     }

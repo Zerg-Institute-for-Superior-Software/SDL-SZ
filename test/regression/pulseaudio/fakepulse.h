@@ -35,6 +35,8 @@ typedef struct FakePulseServer
     const char *default_sink;   /* NULL if there is none */
     const char *default_source; /* NULL if there is none */
     bool server_info_error; /* answer with an error when the client asks for the defaults */
+    uint32_t tlength_factor;       /* grant a larger playback buffer than requested if this isn't 0 */
+    bool kill_stream_before_write; /* a playback stream fails when the client is about to write to it */
     bool suspended; /* sinks and sources don't transfer data, like after "pactl suspend-sink" */
 } FakePulseServer;
 

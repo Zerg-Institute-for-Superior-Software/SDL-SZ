@@ -13,4 +13,5 @@ add_sdl_regression_test(pulseaudio
         replugged_device_becomes_default
         server_without_defaults
         server_info_error
+        stream_fails_with_larger_buffer
 )

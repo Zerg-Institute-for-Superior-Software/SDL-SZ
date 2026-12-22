@@ -25,6 +25,70 @@
 #include "fakepulse.h"
 #include "regression.h"
 
+/* An allocator that puts a guard zone behind every block, to notice when something writes into it */
+
+#define BLOCK_HEADER_SIZE 16
+#define BLOCK_GUARD_SIZE  65536
+#define BLOCK_GUARD_VALUE 0xFD
+
+static SDL_AtomicInt num_overflows;
+
+static void *SDLCALL GuardedMalloc(size_t size)
+{
+    Uint8 *block = (Uint8 *)malloc(BLOCK_HEADER_SIZE + size + BLOCK_GUARD_SIZE);
+
+    if (!block) {
+        return NULL;
+    }
+    memcpy(block, &size, sizeof(size));
+    memset(block + BLOCK_HEADER_SIZE + size, BLOCK_GUARD_VALUE, BLOCK_GUARD_SIZE);
+    return block + BLOCK_HEADER_SIZE;
+}
+
+static void *SDLCALL GuardedCalloc(size_t nmemb, size_t size)
+{
+    void *mem = GuardedMalloc(nmemb * size);
+
+    if (mem) {
+        memset(mem, 0, nmemb * size);
+    }
+    return mem;
+}
+
+static void SDLCALL GuardedFree(void *mem)
+{
+    if (mem) {
+        Uint8 *block = (Uint8 *)mem - BLOCK_HEADER_SIZE;
+        const Uint8 *guard;
+        size_t size;
+        int i;
+
+        memcpy(&size, block, sizeof(size));
+        guard = block + BLOCK_HEADER_SIZE + size;
+        for (i = 0; i < BLOCK_GUARD_SIZE; i++) {
+            if (guard[i] != BLOCK_GUARD_VALUE) {
+                SDL_AddAtomicInt(&num_overflows, 1);
+                break;
+            }
+        }
+        free(block);
+    }
+}
+
+static void *SDLCALL GuardedRealloc(void *mem, size_t size)
+{
+    void *newmem = GuardedMalloc(size);
+
+    if (newmem && mem) {
+        size_t oldsize;
+
+        memcpy(&oldsize, (Uint8 *)mem - BLOCK_HEADER_SIZE, sizeof(oldsize));
+        memcpy(newmem, mem, SDL_min(oldsize, size));
+        GuardedFree(mem);
+    }
+    return newmem;
+}
+
 /* Waits for something that other threads do. Usually this takes a few milliseconds. */
 #define WAIT_FOR(cond)                                          \
     do {                                                        \
@@ -259,6 +323,21 @@ static void server_info_error(void)
     SDL_Quit();
 }
 
+static void stream_fails_with_larger_buffer(void)
+{
+    SetupServer();
+    fakepulse.tlength_factor = 4;
+    fakepulse.kill_stream_before_write = true;
+    InitAudio();
+
+    REQUIRE(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL) != 0);
+    WAIT_FOR(!FindDevice(false, "Speakers"));
+    CHECK(FindDevice(false, "Speakers") == 0);
+
+    SDL_Quit();
+    CHECK_INT(SDL_GetAtomicInt(&num_overflows), 0);
+}
+
 static const RegressionCase cases[] = {
     { "remove_source_with_index_of_sink", remove_source_with_index_of_sink },
     { "close_suspended_sink", close_suspended_sink },
@@ -266,10 +345,12 @@ static const RegressionCase cases[] = {
     { "replugged_device_becomes_default", replugged_device_becomes_default },
     { "server_without_defaults", server_without_defaults },
     { "server_info_error", server_info_error },
+    { "stream_fails_with_larger_buffer", stream_fails_with_larger_buffer },
     { NULL, NULL }
 };
 
 int main(int argc, char *argv[])
 {
+    SDL_SetMemoryFunctions(GuardedMalloc, GuardedCalloc, GuardedRealloc, GuardedFree);
     return RunRegressionCases(argc, argv, cases);
 }
