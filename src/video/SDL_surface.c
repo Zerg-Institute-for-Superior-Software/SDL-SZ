@@ -1074,7 +1074,17 @@ bool SDL_SetSurfaceClipRect(SDL_Surface *surface, const SDL_Rect *rect)
         surface->clip_rect = full_rect;
         return true;
     }
-    return SDL_GetRectIntersection(rect, &full_rect, &surface->clip_rect);
+
+    // SDL_GetRectIntersection() doesn't accept very large rectangles, but they are fine to cover the whole surface
+    const int x = SDL_max(rect->x, 0);
+    const int y = SDL_max(rect->y, 0);
+    const Sint64 right = SDL_min((Sint64)rect->x + rect->w, surface->w);
+    const Sint64 bottom = SDL_min((Sint64)rect->y + rect->h, surface->h);
+    surface->clip_rect.x = x;
+    surface->clip_rect.y = y;
+    surface->clip_rect.w = (int)SDL_max(right - x, SDL_MIN_SINT32);
+    surface->clip_rect.h = (int)SDL_max(bottom - y, SDL_MIN_SINT32);
+    return !SDL_RectEmpty(&surface->clip_rect);
 }
 
 bool SDL_GetSurfaceClipRect(SDL_Surface *surface, SDL_Rect *rect)

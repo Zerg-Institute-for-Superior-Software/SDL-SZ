@@ -7544,6 +7544,75 @@ static int surface_testSetGetSurfaceClipRect(void *args)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests clip rectangles with edges near or beyond the limits of an int
+ */
+static int SDLCALL surface_testLargeClipRect(void *arg)
+{
+    const int max = SDL_MAX_SINT32;
+    const int min = SDL_MIN_SINT32;
+    const int large = 1 << 30;
+    const struct {
+        SDL_Rect rect;
+        SDL_Rect visible;
+    } clips[] = {
+        { { 0, 0, max, max }, { 0, 0, 10, 8 } },
+        { { 0, 0, large, large }, { 0, 0, 10, 8 } },
+        { { 3, 2, max, max }, { 3, 2, 7, 6 } },
+        { { -large, -large, max, max }, { 0, 0, 10, 8 } },
+        { { -large, 2, large + 4, 3 }, { 0, 2, 4, 3 } },
+        { { min, min, max, max }, { 0, 0, 0, 0 } },
+        { { max, 0, max, 8 }, { 0, 0, 0, 0 } },
+        { { 0, max, 10, max }, { 0, 0, 0, 0 } },
+        { { -5, -5, min, min }, { 0, 0, 0, 0 } },
+        { { 4, 4, 2, 3 }, { 4, 4, 2, 3 } },
+    };
+    const SDL_Rect small_rect = { 2, 2, 4, 4 };
+    SDL_Surface *surface;
+    int i, x, y;
+
+    surface = SDL_CreateSurface(10, 8, SDL_PIXELFORMAT_INDEX8);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(clips); ++i) {
+        const SDL_Rect *rect = &clips[i].rect;
+        const SDL_Rect *visible = &clips[i].visible;
+        const bool intersects = (visible->w > 0);
+        int wrong = 0;
+        bool ret;
+
+        SDL_SetSurfaceClipRect(surface, NULL);
+        CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 0));
+        CHECK_FUNC(SDL_SetSurfaceClipRect, (surface, &small_rect));
+
+        ret = SDL_SetSurfaceClipRect(surface, rect);
+        SDLTest_AssertCheck(ret == intersects, "SDL_SetSurfaceClipRect({%d,%d,%d,%d}), expected: %d, got: %d", rect->x, rect->y, rect->w, rect->h, intersects, ret);
+        if (intersects) {
+            SDL_Rect actual;
+            CHECK_FUNC(SDL_GetSurfaceClipRect, (surface, &actual));
+            SDLTest_AssertCheck(SDL_RectsEqual(&actual, visible), "Verify the clip rectangle, expected: {%d,%d,%d,%d}, got: {%d,%d,%d,%d}",
+                                visible->x, visible->y, visible->w, visible->h, actual.x, actual.y, actual.w, actual.h);
+        }
+
+        SDL_FillSurfaceRect(surface, NULL, 1);
+        for (y = 0; y < surface->h; ++y) {
+            for (x = 0; x < surface->w; ++x) {
+                const SDL_Point point = { x, y };
+                if (((Uint8 *)surface->pixels)[y * surface->pitch + x] != (SDL_PointInRect(&point, visible) ? 1 : 0)) {
+                    ++wrong;
+                }
+            }
+        }
+        SDLTest_AssertCheck(wrong == 0, "Only the pixels in the clip rectangle should be filled, wrong pixels: %d", wrong);
+    }
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testFlip(void *arg)
 {
     SDL_Surface *surface;
@@ -11147,6 +11216,10 @@ static const SDLTest_TestCaseReference surfaceTestSetGetClipRect = {
     surface_testSetGetSurfaceClipRect, "surface_testSetGetSurfaceClipRect", "Test SDL_(Set|Get)SurfaceClipRect.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLargeClipRect = {
+    surface_testLargeClipRect, "surface_testLargeClipRect", "Tests clip rectangles with very large values.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlip = {
     surface_testFlip, "surface_testFlip", "Test surface flipping.", TEST_ENABLED
 };
@@ -11428,6 +11501,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestOverflow,
     &surfaceTestCreatePitchOverflow,
     &surfaceTestSetGetClipRect,
+    &surfaceTestLargeClipRect,
     &surfaceTestFlip,
     &surfaceTestFlipView,
     &surfaceTestFlipYUV,
