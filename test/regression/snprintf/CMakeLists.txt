@@ -11,4 +11,5 @@ add_sdl_regression_test(snprintf
         float_out_of_range
         negative_star
         float_zero_padding_sign
+        float_round_to_integer
 )

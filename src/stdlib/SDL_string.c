@@ -2180,6 +2180,11 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
         // The precision includes the integer portion
         precision -= SDL_min((int)integer_length, precision);
     }
+    if (precision == 0 && (arg > 0.5 || (arg == 0.5 && (value & 1)))) {
+        // No digit follows, so the integer has to be rounded. A tie goes to the even number.
+        length -= integer_length;
+        length += SDL_PrintUnsignedLongLong(&num[length], sizeof(smallnum) - length, NULL, value + 1);
+    }
 
     // The fraction needs room for the decimal separator, a carried digit and the null terminator, too.
     if (length + (size_t)precision + 3 > sizeof(smallnum)) {

@@ -295,6 +295,25 @@ static void float_zero_padding_sign(void)
     CHECK_FORMAT("-0000003", "%08d", -3);
 }
 
+static void float_round_to_integer(void)
+{
+    CHECK_FORMAT("3", "%.0f", 2.75);
+    CHECK_FORMAT("2", "%.0f", 2.25);
+    CHECK_FORMAT("1", "%.0f", 0.75);
+    CHECK_FORMAT("100", "%.0f", 99.75);
+    CHECK_FORMAT("-100", "%.f", -99.75);
+    CHECK_FORMAT("3.", "%#.0f", 2.75);
+    CHECK_FORMAT("200000", "%g", 199999.75);
+
+    /* A tie is rounded to the even number */
+    CHECK_FORMAT("2", "%.0f", 2.5);
+    CHECK_FORMAT("4", "%.0f", 3.5);
+    CHECK_FORMAT("0", "%.0f", 0.5);
+
+    CHECK_FORMAT("2.8", "%.1f", 2.75);
+    CHECK_FORMAT("100.0", "%.1f", 99.96875);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -306,6 +325,7 @@ static const RegressionCase cases[] = {
     { "float_out_of_range", float_out_of_range },
     { "negative_star", negative_star },
     { "float_zero_padding_sign", float_zero_padding_sign },
+    { "float_round_to_integer", float_round_to_integer },
     { NULL, NULL }
 };
 
