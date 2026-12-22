@@ -2217,6 +2217,158 @@ static void occlusion_query_without_buffer(void)
     DestroyDevice(device);
 }
 
+/* Without an optional feature, only the first one of these can be filtered. The same shader can sample both. */
+static const SDL_GPUTextureFormat mixed_formats[2] = { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R32_FLOAT };
+
+static SDL_GPUDevice *CreateDeviceWithMixedFormats(SDL_GPUTextureSamplerBinding *bindings)
+{
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUDevice *device;
+    int i;
+
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_Float32Filterable);
+    device = CreateDevice();
+    SDL_zero(sampler_info);
+    for (i = 0; i < SDL_arraysize(mixed_formats); ++i) {
+        bindings[i].texture = CreateTexture(device, mixed_formats[i], SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
+        bindings[i].sampler = SDL_CreateGPUSampler(device, &sampler_info);
+        REQUIRE(bindings[i].sampler != NULL);
+    }
+    return device;
+}
+
+static void DestroyDeviceWithMixedFormats(SDL_GPUDevice *device, SDL_GPUTextureSamplerBinding *bindings)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(mixed_formats); ++i) {
+        SDL_ReleaseGPUTexture(device, bindings[i].texture);
+        SDL_ReleaseGPUSampler(device, bindings[i].sampler);
+    }
+    DestroyDevice(device);
+}
+
+/* What is drawn with a single pipeline, in two command buffers at the same time */
+static const struct
+{
+    int command_buffer;
+    int texture;
+} mixed_draws[] = {
+    { 0, 0 }, { 0, 1 }, { 1, 0 }, { 0, 0 }, { 0, 0 }, { 1, 1 }, { 1, 1 }, { 0, 1 }
+};
+
+static void changed_sample_type(void)
+{
+    SDL_GPUTextureSamplerBinding bindings[2];
+    SDL_GPUDevice *device = CreateDeviceWithMixedFormats(bindings);
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUShaderCreateInfo2 shader_info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUCommandBuffer *cmds[2];
+    SDL_GPURenderPass *passes[2];
+    int i;
+
+    SDL_zero(shader_info);
+    shader_info.num_samplers = 1;
+    pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &shader_info);
+
+    for (i = 0; i < SDL_arraysize(cmds); ++i) {
+        cmds[i] = SDL_AcquireGPUCommandBuffer(device);
+        passes[i] = BeginRenderPass(cmds[i], target);
+        SDL_BindGPUGraphicsPipeline(passes[i], pipeline);
+    }
+    for (i = 0; i < SDL_arraysize(mixed_draws); ++i) {
+        SDL_GPURenderPass *pass = passes[mixed_draws[i].command_buffer];
+        SDL_BindGPUFragmentSamplers(pass, 0, &bindings[mixed_draws[i].texture], 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        CHECK(GetFragmentBindings(i)->entries[0].textureView->texture == GetTexture(bindings[mixed_draws[i].texture].texture));
+    }
+    for (i = 0; i < SDL_arraysize(cmds); ++i) {
+        SDL_EndGPURenderPass(passes[i]);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmds[i]));
+    }
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDeviceWithMixedFormats(device, bindings);
+}
+
+static void changed_sample_type_compute(void)
+{
+    static const Uint8 code[] = "fn main() {}";
+    SDL_GPUTextureSamplerBinding bindings[2];
+    SDL_GPUDevice *device = CreateDeviceWithMixedFormats(bindings);
+    SDL_GPUComputePipelineCreateInfo info;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUStorageBufferReadWriteBinding output;
+    SDL_GPUCommandBuffer *cmds[2];
+    SDL_GPUComputePass *passes[2];
+    WGPUBindGroup group;
+    int i;
+
+    SDL_zero(output);
+    output.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    SDL_zero(info);
+    info.code = code;
+    info.code_size = sizeof(code) - 1;
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_WGSL;
+    info.num_samplers = 1;
+    info.num_readwrite_storage_buffers = 1;
+    info.threadcount_x = info.threadcount_y = info.threadcount_z = 1;
+    pipeline = SDL_CreateGPUComputePipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+
+    for (i = 0; i < SDL_arraysize(cmds); ++i) {
+        cmds[i] = SDL_AcquireGPUCommandBuffer(device);
+        passes[i] = SDL_BeginGPUComputePass(cmds[i], NULL, 0, &output, 1);
+        REQUIRE(passes[i] != NULL);
+        SDL_BindGPUComputePipeline(passes[i], pipeline);
+    }
+    for (i = 0; i < SDL_arraysize(mixed_draws); ++i) {
+        SDL_GPUComputePass *pass = passes[mixed_draws[i].command_buffer];
+        SDL_BindGPUComputeSamplers(pass, 0, &bindings[mixed_draws[i].texture], 1);
+        SDL_DispatchGPUCompute(pass, 1, 1, 1);
+        group = fake.draws[i].groups[0];
+        REQUIRE(fake.num_draws == i + 1 && group != NULL);
+        CHECK(group->entries[0].textureView->texture == GetTexture(bindings[mixed_draws[i].texture].texture));
+    }
+    for (i = 0; i < SDL_arraysize(cmds); ++i) {
+        SDL_EndGPUComputePass(passes[i]);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmds[i]));
+    }
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUBuffer(device, output.buffer);
+    DestroyDeviceWithMixedFormats(device, bindings);
+}
+
+/* The driver uses the same pipeline for these blits, because the target has the same format */
+static void blit_sample_types(void)
+{
+    SDL_GPUTextureSamplerBinding bindings[2];
+    SDL_GPUDevice *device = CreateDeviceWithMixedFormats(bindings);
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUBlitInfo info;
+    int i;
+
+    SDL_zero(info);
+    info.source.w = info.destination.w = 4;
+    info.source.h = info.destination.h = 4;
+    info.destination.texture = target;
+    info.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    for (i = 0; i < 4; ++i) {
+        info.source.texture = bindings[i % 2].texture;
+        SDL_BlitGPUTexture(cmd, &info);
+        CHECK(GetFragmentBindings(i)->entries[0].textureView->texture == GetTexture(info.source.texture));
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDeviceWithMixedFormats(device, bindings);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2265,6 +2417,9 @@ static const RegressionCase cases[] = {
     { "debug_groups_debug_mode", debug_groups_debug_mode },
     { "switched_compute_pipelines", switched_compute_pipelines },
     { "occlusion_query_without_buffer", occlusion_query_without_buffer },
+    { "changed_sample_type", changed_sample_type },
+    { "changed_sample_type_compute", changed_sample_type_compute },
+    { "blit_sample_types", blit_sample_types },
     { NULL, NULL }
 };
 

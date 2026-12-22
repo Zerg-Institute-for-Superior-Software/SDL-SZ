@@ -48,4 +48,7 @@ add_sdl_regression_test(gpu_webgpu
         debug_groups_debug_mode
         switched_compute_pipelines
         occlusion_query_without_buffer
+        changed_sample_type
+        changed_sample_type_compute
+        blit_sample_types
 )

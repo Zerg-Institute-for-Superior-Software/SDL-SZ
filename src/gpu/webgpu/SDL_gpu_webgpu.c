@@ -1132,9 +1132,7 @@ typedef struct WebGPUGraphicsPipeline
 
     SDL_GPUGraphicsPipelineCreateInfo createInfo;
 
-    // FIXME: This is never even used. It was intended to be used for the edge-case where pipelines
-    // have been given entirely different binds than it was created with but I never bothered adding this
-    // We'll do it later™
+    // The kinds of bindings that the pipeline was created for. It is created again if they change.
     Uint32 currentPipelineHash;
     bool hasBeenCreated;
 } WebGPUGraphicsPipeline;
@@ -1149,7 +1147,7 @@ typedef struct WebGPUComputePipeline
 
     SDL_GPUComputePipelineCreateInfo createInfo;
 
-    // FIXME: Same thing here, this is never used.
+    // Same thing here.
     Uint32 currentPipelineHash;
     bool hasBeenCreated;
 } WebGPUComputePipeline;
@@ -2312,9 +2310,11 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(WebG
     samplerLayoutFragDesc.nextInChain = NULL;
 
     if (cmdBuf->boundGraphicsPipeline->hasBeenCreated) {
-        // We'll need to free the previous layouts.
+        // We'll need to free the previous layouts, and the pipeline that was created with them.
+        wgpuRenderPipelineRelease(cmdBuf->boundGraphicsPipeline->pipeline);
         wgpuBindGroupLayoutRelease(cmdBuf->boundGraphicsPipeline->vertexBindGroupLayouts.samplerStorageBindGroupLayout);
         wgpuBindGroupLayoutRelease(cmdBuf->boundGraphicsPipeline->fragmentBindGroupLayouts.samplerStorageBindGroupLayout);
+        cmdBuf->boundGraphicsPipeline->hasBeenCreated = false;
     }
 
     cmdBuf->boundGraphicsPipeline->vertexBindGroupLayouts.samplerStorageBindGroupLayout = wgpuDeviceCreateBindGroupLayout(cmdBuf->device, &samplerLayoutVertDesc);
@@ -2490,6 +2490,14 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentComputeBinds(WebGP
     readWriteLayoutDesc.entryCount = readWriteEntryCount;
     readWriteLayoutDesc.label = (WGPUStringView){ NULL, 0 };
     readWriteLayoutDesc.nextInChain = NULL;
+
+    if (cmdBuf->boundComputePipeline->hasBeenCreated) {
+        // We'll need to free the previous layouts, and the pipeline that was created with them.
+        wgpuComputePipelineRelease(cmdBuf->boundComputePipeline->pipeline);
+        wgpuBindGroupLayoutRelease(cmdBuf->boundComputePipeline->bindGroupLayouts.samplerStorageBindGroupLayout);
+        wgpuBindGroupLayoutRelease(cmdBuf->boundComputePipeline->bindGroupLayouts.readWriteStorageBindGroupLayout);
+        cmdBuf->boundComputePipeline->hasBeenCreated = false;
+    }
 
     cmdBuf->boundComputePipeline->bindGroupLayouts.samplerStorageBindGroupLayout = wgpuDeviceCreateBindGroupLayout(cmdBuf->device, &samplerLayoutDesc);
     cmdBuf->boundComputePipeline->bindGroupLayouts.readWriteStorageBindGroupLayout = wgpuDeviceCreateBindGroupLayout(cmdBuf->device, &readWriteLayoutDesc);
@@ -5051,10 +5059,14 @@ static void WEBGPU_ReleaseTexture(SDL_GPURenderer *renderer, SDL_GPUTexture *tex
     WEBGPU_INTERNAL_QueueTextureContainerForRelease((WebGPURenderer *)renderer, (WebGPUTextureContainer *)texture);
 }
 
-// Will bind a deferred graphics pipeline if it hasn't already been bound
+// Will bind a deferred graphics pipeline if it hasn't already been bound, or if its bindings
+// changed, because it can need another layout for them.
 static void WEBGPU_INTERNAL_EnsureGraphicsPipelineIsBound(WebGPUCommandBuffer *cmdBuf)
 {
-    if (cmdBuf->hasBoundGraphicsPipeline == false && cmdBuf->boundGraphicsPipeline) {
+    if ((cmdBuf->hasBoundGraphicsPipeline == false ||
+         cmdBuf->vertexStageBinds.samplerStorageBindGroupOutdated ||
+         cmdBuf->fragmentStageBinds.samplerStorageBindGroupOutdated) &&
+        cmdBuf->boundGraphicsPipeline) {
         WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(cmdBuf);
         WEBGPU_INTERNAL_EnsureGraphicsPipelineExists(cmdBuf->renderer, cmdBuf->boundGraphicsPipeline);
 
@@ -5064,10 +5076,14 @@ static void WEBGPU_INTERNAL_EnsureGraphicsPipelineIsBound(WebGPUCommandBuffer *c
     }
 }
 
-// Will bind a deferred compute pipeline if it hasn't already been bound
+// Will bind a deferred compute pipeline if it hasn't already been bound, or if its bindings
+// changed, because it can need another layout for them.
 static void WEBGPU_INTERNAL_EnsureComputePipelineIsBound(WebGPUCommandBuffer *cmdBuf)
 {
-    if (cmdBuf->hasBoundComputePipeline == false && cmdBuf->boundComputePipeline) {
+    if ((cmdBuf->hasBoundComputePipeline == false ||
+         cmdBuf->computeStageBinds.samplerStorageBindGroupOutdated ||
+         cmdBuf->computeStageBinds.readWriteStorageBindGroupOutdated) &&
+        cmdBuf->boundComputePipeline) {
         WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentComputeBinds(cmdBuf);
         WEBGPU_INTERNAL_EnsureComputePipelineExists(cmdBuf->renderer, cmdBuf->boundComputePipeline);
 
