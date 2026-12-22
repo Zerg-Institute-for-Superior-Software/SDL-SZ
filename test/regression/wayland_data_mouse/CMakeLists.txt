@@ -43,5 +43,6 @@ add_sdl_regression_test(wayland_data_mouse
         animated_cursor_after_scale_change
         theme_without_delays
         cursor_with_long_frames
+        cursor_images_for_scales
         ${dbus_cases}
 )

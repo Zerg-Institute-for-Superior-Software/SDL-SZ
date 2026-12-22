@@ -325,7 +325,7 @@ static struct wl_buffer *GetCursorStateFrame(Wayland_CursorState *state, int fra
              * desired size are preferred over images that are smaller.
              */
             CustomCursorImage *closest = NULL;
-            const int target_area = SDL_lround(data->cursor_data.custom.width * data->cursor_data.custom.height * state->scale);
+            const int target_area = (int)(SDL_lround(data->cursor_data.custom.width * state->scale) * SDL_lround(data->cursor_data.custom.height * state->scale));
             int closest_area = 0;
             for (int i = 0; i < data->cursor_data.custom.images_per_frame && closest_area < target_area && data->cursor_data.custom.images[offset + i].buffer; ++i) {
                 closest = &data->cursor_data.custom.images[offset + i];

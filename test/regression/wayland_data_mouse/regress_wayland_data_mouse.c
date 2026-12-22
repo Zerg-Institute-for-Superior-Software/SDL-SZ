@@ -640,10 +640,10 @@ static SDL_Window *start_cursor_test(const char *theme)
 }
 
 /* The user moves the window to a display with another scale, or changes the scale of the display. */
-static void set_window_scale(int scale)
+static void set_window_scale(double scale)
 {
     LockCompositor();
-    SendEvent(FindObject("wp_fractional_scale_v1", 0), "preferred_scale", scale * 120u);
+    SendEvent(FindObject("wp_fractional_scale_v1", 0), "preferred_scale", (uint32_t)(scale * 120));
     UnlockCompositor();
     settle();
 }
@@ -790,6 +790,58 @@ static void cursor_with_long_frames(void)
         check_animation(0x6);
     }
     SDL_DestroyCursor(animated);
+    stop_video();
+}
+
+/* Creates a surface with one color. */
+static SDL_Surface *create_image(int size, Uint32 id)
+{
+    SDL_Surface *surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_ARGB8888);
+
+    REQUIRE(surface != NULL);
+    SDL_FillSurfaceRect(surface, NULL, 0xFF000000 | id);
+    return surface;
+}
+
+static void cursor_images_for_scales(void)
+{
+    static const struct
+    {
+        double scale;
+        int size; /* The size of the best image. If there is none with the right size, it's the next larger one. */
+    } tests[] = {
+        { 1.0, 21 },
+        { 1.25, 26 },
+        { 1.5, 32 },
+        { 1.75, 42 },
+        { 2.0, 42 },
+        { 2.5, 63 },
+        { 3.0, 63 },
+        { 4.0, 63 },
+        { 1.0, 21 },
+    };
+    static const int sizes[] = { 63, 26, 42, 32 };
+    SDL_Window *window = start_cursor_test(NULL);
+    SDL_Surface *surface = create_image(21, 21);
+    SDL_Cursor *custom;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        SDL_Surface *image = create_image(sizes[i], sizes[i]);
+        CHECK(SDL_AddSurfaceAlternateImage(surface, image));
+        SDL_DestroySurface(image);
+    }
+    custom = SDL_CreateColorCursor(surface, 0, 0);
+    SDL_DestroySurface(surface);
+    REQUIRE(custom != NULL);
+    CHECK(SDL_SetCursor(custom));
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        set_window_scale(tests[i].scale);
+        enter_window(window);
+        check_cursor(tests[i].size, tests[i].size, 21);
+    }
+    SDL_DestroyCursor(custom);
     stop_video();
 }
 
@@ -1062,6 +1114,7 @@ static const RegressionCase cases[] = {
     { "animated_cursor_after_scale_change", animated_cursor_after_scale_change },
     { "theme_without_delays", theme_without_delays },
     { "cursor_with_long_frames", cursor_with_long_frames },
+    { "cursor_images_for_scales", cursor_images_for_scales },
 #ifdef HAVE_TEST_BUS
     { "change_cursor_theme", change_cursor_theme },
     { "change_animated_cursor_theme", change_animated_cursor_theme },
