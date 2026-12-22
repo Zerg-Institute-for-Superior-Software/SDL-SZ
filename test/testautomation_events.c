@@ -457,6 +457,45 @@ static int SDLCALL events_removeEventWatchInFilter(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Removes an event watch, adds it again and removes it for good */
+static bool SDLCALL events_readdWatch(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_USER && event->user.code == WATCH_TEST_EVENT) {
+        SDL_RemoveEventWatch(events_countingWatch, userdata);
+        SDL_AddEventWatch(events_countingWatch, userdata);
+        SDL_RemoveEventWatch(events_countingWatch, userdata);
+    }
+    return true;
+}
+
+/**
+ * Removes an event watch in another one after it was removed and added again
+ *
+ * \sa SDL_AddEventWatch
+ * \sa SDL_RemoveEventWatch
+ *
+ */
+static int SDLCALL events_readdEventWatchInWatch(void *arg)
+{
+    WatchCounter counter;
+
+    SDL_zero(counter);
+    SDL_AddEventWatch(events_readdWatch, &counter);
+    SDL_AddEventWatch(events_countingWatch, &counter);
+    events_pushWatchTestEvent(WATCH_TEST_EVENT);
+    SDL_RemoveEventWatch(events_readdWatch, &counter);
+
+    /* Only the last removal counts, for the event that was being dispatched and for later ones */
+    events_pushWatchTestEvent(WATCH_TEST_EVENT);
+    SDLTest_AssertCheck(counter.events == 0, "Check calls of the watch after it was removed, expected: 0, got: %d", counter.events);
+
+    /* This does nothing, unless the watch is still there */
+    SDL_RemoveEventWatch(events_countingWatch, &counter);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Events test cases */
@@ -480,6 +519,10 @@ static const SDLTest_TestCaseReference eventsTest_removeEventWatchInFilter = {
     events_removeEventWatchInFilter, "events_removeEventWatchInFilter", "Removes event watches in the event filter", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference eventsTest_readdEventWatchInWatch = {
+    events_readdEventWatchInWatch, "events_readdEventWatchInWatch", "Removes an event watch in another one after it was removed and added again", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference eventsTest_mainThreadCallbacks = {
     events_mainThreadCallbacks, "events_mainThreadCallbacks", "Run callbacks on the main thread", TEST_ENABLED
 };
@@ -491,6 +534,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_addDelEventWatchWithUserdata,
     &eventsTest_removeEventWatchNested,
     &eventsTest_removeEventWatchInFilter,
+    &eventsTest_readdEventWatchInWatch,
     &eventsTest_mainThreadCallbacks,
     NULL
 };

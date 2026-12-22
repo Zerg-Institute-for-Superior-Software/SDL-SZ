@@ -116,7 +116,7 @@ void SDL_RemoveEventWatchList(SDL_EventWatchList *list, SDL_EventFilter filter, 
         int i;
 
         for (i = 0; i < list->count; ++i) {
-            if (list->watchers[i].callback == filter && list->watchers[i].userdata == userdata) {
+            if (!list->watchers[i].removed && list->watchers[i].callback == filter && list->watchers[i].userdata == userdata) {
                 if (list->dispatching > 0) {
                     list->watchers[i].removed = true;
                     list->removed = true;
