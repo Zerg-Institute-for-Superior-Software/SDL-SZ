@@ -37,8 +37,20 @@
 
 // Apply a display mode for a window: set the hardware mode, store it as
 // the window's requested fullscreen mode, and update window dimensions.
-static void DOSVESA_ApplyModeForWindow(SDL_VideoDisplay *display, SDL_Window *window, SDL_DisplayMode *mode)
+static void DOSVESA_ApplyModeForWindow(SDL_VideoDisplay *display, SDL_Window *window, const SDL_DisplayMode *requested)
 {
+    // The display keeps a pointer to its current mode, so this has to be
+    // the mode in the display's list and not a copy of it.
+    SDL_DisplayMode *mode = NULL;
+    if (requested) {
+        for (int i = 0; i < display->num_fullscreen_modes; i++) {
+            if (display->fullscreen_modes[i].internal == requested->internal) {
+                mode = &display->fullscreen_modes[i];
+                break;
+            }
+        }
+    }
+
     SDL_SetDisplayModeForDisplay(display, mode);
 
     if (mode) {

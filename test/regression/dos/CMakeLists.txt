@@ -31,6 +31,13 @@ add_dos_regression_test(joystick
         axes_after_restart
 )
 
+if(SDL_DUMMYVIDEO)
+    add_dos_regression_test(video
+        CASES
+            current_mode_pointer
+    )
+endif()
+
 include(CheckSymbolExists)
 
 check_symbol_exists(makecontext "ucontext.h" HAVE_MAKECONTEXT)

@@ -1,0 +1,301 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The VESA video driver, with a fake graphics card. It takes the place of the dummy driver. */
+
+#include "SDL_internal.h"
+
+#define SDL_VIDEO_DRIVER_DOSVESA 1
+#define DOSVESA_bootstrap        DUMMY_bootstrap
+
+#include "fakedos.h"
+
+#include "../../../src/video/dos/SDL_dosvideo.c"
+#include "../../../src/video/dos/SDL_dosmodes.c"
+#include "../../../src/video/dos/SDL_dosframebuffer.c"
+#include "../../../src/video/dos/SDL_dosmouse.c"
+
+#include "../regression.h"
+
+#ifdef SDL_INPUT_LINUXEV
+/* This is in the same file as the dummy driver */
+VideoBootStrap DUMMY_evdev_bootstrap = { "evdev", "unused", NULL, NULL, false };
+#endif
+
+void DOSVESA_PumpEvents(SDL_VideoDevice *device)
+{
+}
+
+void DOSVESA_InitKeyboard(SDL_VideoDevice *device)
+{
+}
+
+void DOSVESA_QuitKeyboard(SDL_VideoDevice *device)
+{
+}
+
+#define TEXT_MODE    3
+#define VGA_MODE     0x13
+#define MODE_LIST    0xC0000 /* in the BIOS of the card */
+#define BANK_ADDRESS 0xA0000
+#define BANK_SIZE    0x10000
+#define LFB_ADDRESS  0x800000
+#define VRAM_SIZE    (4 * 1024 * 1024)
+
+static const struct
+{
+    Uint16 id;
+    Uint16 w, h;
+    Uint8 bpp;
+} vbe_modes[] = {
+    { 0x101, 640, 480, 8 },
+    { 0x111, 640, 480, 16 },
+    { 0x112, 640, 480, 32 },
+    { 0x114, 800, 600, 16 },
+};
+
+static struct
+{
+    bool has_vbe;
+    bool has_lfb;       /* Linear framebuffer, otherwise there are only banks of 64 KB */
+    int mode;
+    int w, h, bpp;
+    unsigned int bank;
+} card;
+
+unsigned char inportb(unsigned short port)
+{
+    static unsigned char status = 0;
+
+    status ^= VGA_STATUS_VBLANK;
+    return status;
+}
+
+void outportb(unsigned short port, unsigned char data)
+{
+}
+
+void dosmemput(const void *buffer, size_t length, unsigned long offset)
+{
+    REQUIRE(card.mode != TEXT_MODE);
+    REQUIRE(offset >= BANK_ADDRESS && offset + length <= BANK_ADDRESS + BANK_SIZE);
+    offset += card.bank * BANK_SIZE - BANK_ADDRESS;
+    REQUIRE(offset + length <= VRAM_SIZE);
+    memcpy(fake_memory + LFB_ADDRESS + offset, buffer, length);
+}
+
+int __dpmi_physical_address_mapping(__dpmi_meminfo *info)
+{
+    return (info->address == LFB_ADDRESS && info->size <= VRAM_SIZE) ? 0 : -1;
+}
+
+int __dpmi_free_physical_address_mapping(__dpmi_meminfo *info)
+{
+    return 0;
+}
+
+int __dpmi_simulate_real_mode_procedure_retf(__dpmi_regs *regs)
+{
+    return -1;
+}
+
+static void get_vbe_info(SDL_VESAHardwareInfo *info)
+{
+    memcpy(info->VESASignature, "VESA", 4);
+    info->VESAVersion = 0x0200;
+    info->VideoModePtr = (Uint32)(MODE_LIST >> 4) << 16;
+    info->TotalMemory = VRAM_SIZE / 0x10000;
+}
+
+static void get_vbe_mode_info(int index, SDL_VESAModeHardwareInfo *info)
+{
+    info->ModeAttributes = VBE_MODEATTR_REQUIRED | (card.has_lfb ? VBE_MODEATTR_LFB : 0);
+    info->WinAAttributes = VBE_WINATTR_USABLE;
+    info->WinGranularity = BANK_SIZE / 1024;
+    info->WinSize = BANK_SIZE / 1024;
+    info->WinASegment = BANK_ADDRESS >> 4;
+    info->BytesPerScanLine = (Uint16)(vbe_modes[index].w * (vbe_modes[index].bpp / 8));
+    info->XResolution = vbe_modes[index].w;
+    info->YResolution = vbe_modes[index].h;
+    info->NumberOfPlanes = 1;
+    info->BitsPerPixel = vbe_modes[index].bpp;
+    if (vbe_modes[index].bpp == 8) {
+        info->MemoryModel = VBE_MEMMODEL_PACKED_PIXEL;
+    } else {
+        const bool rgb565 = (vbe_modes[index].bpp == 16);
+        info->MemoryModel = VBE_MEMMODEL_DIRECT_COLOR;
+        info->RedMaskSize = rgb565 ? 5 : 8;
+        info->RedMaskPos = rgb565 ? 11 : 16;
+        info->GreenMaskSize = rgb565 ? 6 : 8;
+        info->GreenMaskPos = rgb565 ? 5 : 8;
+        info->BlueMaskSize = rgb565 ? 5 : 8;
+        info->BlueMaskPos = 0;
+    }
+    info->PhysBasePtr = LFB_ADDRESS;
+}
+
+static int find_vbe_mode(int id)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(vbe_modes); ++i) {
+        if (vbe_modes[i].id == id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void set_mode(int mode, int w, int h, int bpp)
+{
+    card.mode = mode;
+    card.w = w;
+    card.h = h;
+    card.bpp = bpp;
+    card.bank = 0;
+}
+
+int __dpmi_int(int vector, __dpmi_regs *regs)
+{
+    int index;
+
+    if (vector == 0x33) {
+        regs->x.ax = 0; /* No mouse */
+        return 0;
+    }
+
+    REQUIRE(vector == 0x10);
+    switch (regs->x.ax) {
+    case 0x0003:
+        set_mode(TEXT_MODE, 0, 0, 0);
+        return 0;
+    case 0x0013:
+        set_mode(VGA_MODE, 320, 200, 8);
+        return 0;
+    case 0x1A00:
+        regs->x.ax = 0x001A;
+        return 0;
+    default:
+        break;
+    }
+
+    if (!card.has_vbe) {
+        return 0;
+    }
+    switch (regs->x.ax) {
+    case 0x4F00:
+        get_vbe_info((SDL_VESAHardwareInfo *)(fake_memory + regs->x.es * 16 + regs->x.di));
+        regs->x.ax = 0x004F;
+        break;
+    case 0x4F01:
+        index = find_vbe_mode(regs->x.cx);
+        REQUIRE(index >= 0);
+        get_vbe_mode_info(index, (SDL_VESAModeHardwareInfo *)(fake_memory + regs->x.es * 16 + regs->x.di));
+        regs->x.ax = 0x004F;
+        break;
+    case 0x4F02:
+        index = find_vbe_mode(regs->x.bx & ~VBE_SETMODE_LFB);
+        REQUIRE(index >= 0);
+        set_mode(vbe_modes[index].id, vbe_modes[index].w, vbe_modes[index].h, vbe_modes[index].bpp);
+        regs->x.ax = 0x004F;
+        break;
+    case 0x4F05:
+        card.bank = regs->x.dx;
+        regs->x.ax = 0x004F;
+        break;
+    default:
+        regs->x.ax = 0x014F;
+        break;
+    }
+    return 0;
+}
+
+static void init_video(bool has_vbe, bool has_lfb)
+{
+    Uint8 *list = fake_memory + MODE_LIST;
+    int i;
+
+    SDL_zero(card);
+    card.has_vbe = has_vbe;
+    card.has_lfb = has_lfb;
+    card.mode = TEXT_MODE;
+    for (i = 0; i < SDL_arraysize(vbe_modes); ++i) {
+        *list++ = (Uint8)(vbe_modes[i].id & 0xFF);
+        *list++ = (Uint8)(vbe_modes[i].id >> 8);
+    }
+    *list++ = 0xFF;
+    *list++ = 0xFF;
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "vesa", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+}
+
+/* SDL_GetCurrentDisplayMode() must return a pointer that is valid for as long as the display */
+static void check_current_mode(int w, int h)
+{
+    SDL_VideoDisplay *display = SDL_GetVideoDisplay(SDL_GetPrimaryDisplay());
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(display->id);
+    bool listed = (mode == &display->desktop_mode);
+    int i;
+
+    for (i = 0; i < display->num_fullscreen_modes; ++i) {
+        if (mode == &display->fullscreen_modes[i]) {
+            listed = true;
+        }
+    }
+    CHECK(listed);
+    if (listed) {
+        CHECK_INT(mode->w, w);
+        CHECK_INT(mode->h, h);
+    }
+}
+
+static void current_mode_pointer(void)
+{
+    SDL_Window *window;
+
+    init_video(true, true);
+
+    printf("hidden window\n");
+    window = SDL_CreateWindow("", 800, 600, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    check_current_mode(800, 600);
+
+    printf("window that is recreated with the mode that it has\n");
+    REQUIRE(SDL_RecreateWindow(window, SDL_WINDOW_HIDDEN));
+    check_current_mode(800, 600);
+    SDL_DestroyWindow(window);
+    check_current_mode(800, 600);
+
+    printf("visible window\n");
+    window = SDL_CreateWindow("", 640, 480, 0);
+    REQUIRE(window != NULL);
+    check_current_mode(640, 480);
+    CHECK(SDL_SetWindowSize(window, 640, 480));
+    check_current_mode(640, 480);
+    CHECK_INT(card.w, 640);
+    CHECK_INT(card.h, 480);
+    SDL_DestroyWindow(window);
+    check_current_mode(640, 480);
+
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "current_mode_pointer", current_mode_pointer },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
