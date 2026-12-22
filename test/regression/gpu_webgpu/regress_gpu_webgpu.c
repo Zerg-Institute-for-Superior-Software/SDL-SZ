@@ -2173,6 +2173,50 @@ static void switched_compute_pipelines(void)
     DestroyDevice(device);
 }
 
+/* The pass has nowhere to write the result, and the next pass doesn't write it either */
+static void occlusion_query_without_buffer(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUGraphicsPipeline *pipeline = CreatePipeline(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    SDL_GPUBuffer *buffer = CreateQueryBuffer(device, 16);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPURenderPassInfo info;
+    SDL_GPURenderPass *pass;
+    int i;
+
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_zero(info);
+    info.color_target_infos = &target_info;
+    info.num_color_targets = 1;
+    for (i = 0; i < 2; ++i) {
+        info.occlusion_buffer = (i == 0) ? NULL : buffer;
+        pass = SDL_BeginGPURenderPass2(cmd, &info);
+        REQUIRE(pass != NULL);
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+        SDL_BeginGPUOcclusionQuery(pass, SDL_GPU_OCCLUSION_QUERY_PRECISE, (i == 0) ? 8 : 0);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPUOcclusionQuery(pass, (i == 0) ? 8 : 0);
+        SDL_EndGPURenderPass(pass);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    CHECK_INT(fake.num_draws, 2);
+    CHECK(GetBufferData(buffer)[0] != 0xEE);
+    for (i = 8; i < 16; ++i) {
+        CHECK_INT(GetBufferData(buffer)[i], 0xEE);
+    }
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2220,6 +2264,7 @@ static const RegressionCase cases[] = {
     { "debug_groups", debug_groups },
     { "debug_groups_debug_mode", debug_groups_debug_mode },
     { "switched_compute_pipelines", switched_compute_pipelines },
+    { "occlusion_query_without_buffer", occlusion_query_without_buffer },
     { NULL, NULL }
 };
 

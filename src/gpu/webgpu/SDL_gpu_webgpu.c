@@ -5565,6 +5565,10 @@ static void WEBGPU_BeginOcclusionQuery(
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
 
+    if (cmdBuf->occlusionQueryBuffer == NULL) {
+        return;
+    }
+
     if (cmdBuf->occlusionQueryCount < MAX_OCCLUSION_QUERIES_PER_PASS) {
         wgpuRenderPassEncoderBeginOcclusionQuery(cmdBuf->renderPassEncoder, cmdBuf->occlusionQueryCount);
         cmdBuf->occlusionQueryOffsets[cmdBuf->occlusionQueryCount] = offset;
@@ -5581,7 +5585,7 @@ static void WEBGPU_EndOcclusionQuery(
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
 
-    if (cmdBuf->occlusionQueryCount <= MAX_OCCLUSION_QUERIES_PER_PASS) {
+    if (cmdBuf->occlusionQueryBuffer != NULL && cmdBuf->occlusionQueryCount <= MAX_OCCLUSION_QUERIES_PER_PASS) {
         wgpuRenderPassEncoderEndOcclusionQuery(cmdBuf->renderPassEncoder);
     }
 }
