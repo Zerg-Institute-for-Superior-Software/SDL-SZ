@@ -46,6 +46,7 @@ if(SDL_DUMMYVIDEO)
         CASES
             exclusive_fullscreen
             clipboard_text
+            minimum_size
     )
 endif()
 

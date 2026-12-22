@@ -222,9 +222,51 @@ static void test_clipboard_text(void)
     quit_video();
 }
 
+/* Resizes the window like the user does, by its border, and checks the size that it gets. */
+static void check_user_resize(SDL_Window *window, int w, int h, int expected_w, int expected_h)
+{
+    SDL_BWin *bwin = (SDL_BWin *)window->internal;
+    int window_w = 0, window_h = 0;
+
+    bwin->ResizeTo(w - 1.0f, h - 1.0f);
+    SDL_PumpEvents();
+    SDL_GetWindowSize(window, &window_w, &window_h);
+    CHECK_INT(window_w, expected_w);
+    CHECK_INT(window_h, expected_h);
+}
+
+/* The minimum size is the one that the application sets, and not the current size. */
+static void test_minimum_size(void)
+{
+    SDL_Window *window;
+
+    init_video();
+    window = SDL_CreateWindow("test", 640, 480, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+
+    CHECK(SDL_SetWindowMinimumSize(window, 200, 100));
+    check_user_resize(window, 640, 480, 640, 480);
+    check_user_resize(window, 300, 200, 300, 200);
+    check_user_resize(window, 200, 100, 200, 100);
+    check_user_resize(window, 50, 50, 200, 100);
+
+    /* The window grows if it is smaller than the new minimum size */
+    CHECK(SDL_SetWindowMinimumSize(window, 320, 240));
+    check_user_resize(window, 50, 50, 320, 240);
+
+    /* No minimum size */
+    CHECK(SDL_SetWindowMinimumSize(window, 0, 0));
+    check_user_resize(window, 50, 40, 50, 40);
+    check_user_resize(window, 1, 1, 1, 1);
+
+    SDL_DestroyWindow(window);
+    quit_video();
+}
+
 static const RegressionCase cases[] = {
     { "exclusive_fullscreen", test_exclusive_fullscreen },
     { "clipboard_text", test_clipboard_text },
+    { "minimum_size", test_minimum_size },
     { NULL, NULL }
 };
 

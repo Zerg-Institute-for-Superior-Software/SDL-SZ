@@ -176,8 +176,8 @@ SDL_FullscreenResult HAIKU_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Windo
 void HAIKU_SetWindowMinimumSize(SDL_VideoDevice *_this, SDL_Window * window)
 {
     BMessage msg(BWIN_MINIMUM_SIZE_WINDOW);
-    msg.AddInt32("window-w", window->w -1);
-    msg.AddInt32("window-h", window->h -1);
+    msg.AddInt32("window-w", SDL_max(window->min_w - 1, 0));
+    msg.AddInt32("window-h", SDL_max(window->min_h - 1, 0));
     _ToBeWin(window)->PostMessage(&msg);
 }
 
