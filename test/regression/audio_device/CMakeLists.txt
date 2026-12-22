@@ -7,4 +7,6 @@ add_sdl_regression_test(audio_device
         unbind_during_default_change
         unbind_two_devices
         unbind_stream_twice
+        open_post_open_fails
+        open_without_memory_for_id
 )

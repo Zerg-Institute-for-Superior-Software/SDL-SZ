@@ -2117,18 +2117,32 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
         } else if (!OpenPhysicalAudioDevice(device, spec, &need_postopen)) {  // if this is the first thing using this physical device, open at the OS level if necessary...
             SDL_free(logdev);
         } else {
-            RefPhysicalAudioDevice(device);  // unref'd on successful SDL_CloseAudioDevice
             SDL_SetAtomicInt(&logdev->paused, 0);
-            result = logdev->instance_id = AssignAudioDeviceInstanceId(device->recording, /*islogical=*/true);
+            logdev->instance_id = AssignAudioDeviceInstanceId(device->recording, /*islogical=*/true);
             logdev->physical_device = device;
             logdev->gain = 1.0f;
             logdev->opened_as_default = wants_default;
-            logdev->next = device->logical_devices;
-            if (device->logical_devices) {
-                device->logical_devices->prev = logdev;
+
+            // this has to be in the hash before PostOpenDevice, or SDL_CloseAudioDevice won't find it if that fails.
+            SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+            const bool inserted = SDL_InsertIntoHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) logdev->instance_id, logdev, false);
+            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+            if (!inserted) {
+                SDL_free(logdev);
+                if (!device->logical_devices) {  // nothing else uses the physical device? Close it.
+                    ClosePhysicalAudioDevice(device);
+                }
+            } else {
+                result = logdev->instance_id;
+                RefPhysicalAudioDevice(device);  // unref'd on successful SDL_CloseAudioDevice
+                logdev->next = device->logical_devices;
+                if (device->logical_devices) {
+                    device->logical_devices->prev = logdev;
+                }
+                device->logical_devices = logdev;
+                UpdateAudioStreamFormatsPhysical(device);
             }
-            device->logical_devices = logdev;
-            UpdateAudioStreamFormatsPhysical(device);
         }
         ReleaseAudioDevice(device);
 
@@ -2136,16 +2150,6 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
             if (!current_audio.impl.PostOpenDevice(device)) {
                 const char *devtypestr = device->recording ? "recording" : "playback";
                 SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: post-open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
-                SDL_CloseAudioDevice(result);
-                result = 0;
-            }
-        }
-
-        if (result) {
-            SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
-            const bool inserted = SDL_InsertIntoHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) result, logdev, false);
-            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-            if (!inserted) {
                 SDL_CloseAudioDevice(result);
                 result = 0;
             }

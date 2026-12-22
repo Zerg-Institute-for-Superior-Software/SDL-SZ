@@ -19,6 +19,7 @@
  */
 #include "SDL_internal.h"
 #include <SDL3/SDL.h>
+#include "SDL_hashtable.h"
 
 static SDL_Mutex *watched_mutex;
 static SDL_Semaphore *watched_mutex_wanted;  /* gets a signal when another thread is about to lock that mutex */
@@ -31,8 +32,19 @@ static void SDL_NO_THREAD_SAFETY_ANALYSIS LockMutexWithHook(SDL_Mutex *mutex)
     SDL_LockMutex(mutex);
 }
 
+static bool hash_table_is_full;  /* there is no memory for another item */
+
+static bool InsertIntoHashTableWithHook(SDL_HashTable *table, const void *key, const void *value, bool replace)
+{
+    if (hash_table_is_full) {
+        return SDL_OutOfMemory();
+    }
+    return SDL_InsertIntoHashTable(table, key, value, replace);
+}
+
 #undef SDL_LockMutex
 #define SDL_LockMutex LockMutexWithHook
+#define SDL_InsertIntoHashTable InsertIntoHashTableWithHook
 
 #include "../../../src/audio/SDL_audio.c"
 
@@ -50,6 +62,7 @@ struct SDL_PrivateAudioData
 static struct
 {
     int num_open;  /* the number of open devices */
+    int num_started;  /* how many devices were opened completely, since the start of the test */
     bool post_open_fails;
 } hardware;
 
@@ -72,6 +85,7 @@ static bool FAKE_PostOpenDevice(SDL_AudioDevice *device)
     if (hardware.post_open_fails) {
         return SDL_SetError("The fake hardware doesn't start");
     }
+    hardware.num_started++;
     return true;
 }
 
@@ -470,12 +484,77 @@ static void unbind_stream_twice(void)
     SDL_Quit();
 }
 
+/* If a device doesn't start, SDL_OpenAudioDevice() fails, closes it, and the next call tries it again. */
+static void open_post_open_fails(void)
+{
+    int refcount;
+    int i;
+
+    StartAudio();
+    refcount = SDL_GetAtomicInt(&speakers->refcount);
+
+    hardware.post_open_fails = true;
+    for (i = 0; i < 2; ++i) {
+        SDL_ClearError();
+        CHECK_INT(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL), 0);
+        printf("error: %s\n", SDL_GetError());
+        CHECK(SDL_strcmp(SDL_GetError(), "The fake hardware doesn't start") == 0);
+        CHECK_INT(hardware.num_open, 0);
+        CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+    }
+
+    hardware.post_open_fails = false;
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    CHECK(playback_id != 0);
+    CHECK_INT(hardware.num_started, 1);
+    CheckHardware(playback_id, speakers);
+    SDL_CloseAudioDevice(playback_id);
+    CHECK_INT(hardware.num_open, 0);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+    SDL_Quit();
+}
+
+/* The same if there is no memory for the new device ID. */
+static void open_without_memory_for_id(void)
+{
+    SDL_AudioDeviceID second_id;
+    int refcount;
+
+    StartAudio();
+    refcount = SDL_GetAtomicInt(&speakers->refcount);
+
+    hash_table_is_full = true;
+    CHECK_INT(SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL), 0);
+    CHECK_INT(hardware.num_open, 0);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+
+    hash_table_is_full = false;
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    CHECK(playback_id != 0);
+    CheckHardware(playback_id, speakers);
+    refcount = SDL_GetAtomicInt(&speakers->refcount);
+
+    /* a device that is open already stays open */
+    hash_table_is_full = true;
+    second_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    CHECK_INT(second_id, 0);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->refcount), refcount);
+    CheckHardware(playback_id, speakers);
+    hash_table_is_full = false;
+
+    SDL_CloseAudioDevice(playback_id);
+    CHECK_INT(hardware.num_open, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
     { "unbind_during_default_change", unbind_during_default_change },
     { "unbind_two_devices", unbind_two_devices },
     { "unbind_stream_twice", unbind_stream_twice },
+    { "open_post_open_fails", open_post_open_fails },
+    { "open_without_memory_for_id", open_without_memory_for_id },
     { NULL, NULL }
 };
 
