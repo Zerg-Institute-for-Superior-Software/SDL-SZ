@@ -126,6 +126,11 @@ static bool needs_quotes(const char *a, bool batch_file, bool is_path)
            It needs quotes for everything that is special for cmd.exe. */
         special = " \r\n\t\v,;=()^&|<>";
     } else if (batch_file) {
+        if (*a == '"' && SDL_strpbrk(a, "&|<>")) {
+            /* %~1 would remove the first quote of the argument, and a batch file that writes "%~1" would then take
+               the operators out of its quotes. */
+            return true;
+        }
         /* cmd.exe also separates arguments at these characters */
         special = " \r\n\t\v,;=";
     }

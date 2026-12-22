@@ -193,24 +193,15 @@ static void batch_separators(void)
     }
 }
 
-/* An argument with a space comes in quotes. With the ones around "%1" there are two on each side, so the text between
-   them isn't quoted anymore. An operator in it still must not start a command. */
-static void CheckBatchOperators(void)
+/* Passes arguments to a batch file that uses "%1" and "%~1". An operator in them must not start a command. */
+static void CheckBatchOperators(const char * const *arguments, int count)
 {
-    static const char * const arguments[] = {
-        "a&echo.ABCDE",
-        "a &echo.ABCDE",
-        "a |echo.ABCDE",
-        "a=b&echo.ABCDE",
-        "\" &echo.ABCDE",
-        "x %CMDCMDLINE:~-1%&echo.ABCDE",
-    };
     static const char script[] = "@echo off\r\necho \"%1\"\r\necho \"%~1\"\r\n";
     const char *path = ".\\regress_quotes.bat";
     int i;
 
     REQUIRE(SDL_SaveFile(path, script, sizeof(script) - 1));
-    for (i = 0; i < SDL_arraysize(arguments); ++i) {
+    for (i = 0; i < count; ++i) {
         const char *args[] = { path, arguments[i], NULL };
         SDL_Process *process = SDL_CreateProcess(args, true);
         char *output;
@@ -225,7 +216,8 @@ static void CheckBatchOperators(void)
         }
         printf("<%s> printed:\n%s", arguments[i], output);
         CHECK(output[0] == '"');
-        CHECK_INT(lines, 2); /* the output of a command would be on a line of its own */
+        CHECK_INT(lines, 2);
+        CHECK(!SDL_strstr(output, "\nABCDE")); /* the output of the command */
         SDL_free(output);
         SDL_DestroyProcess(process);
     }
@@ -243,6 +235,16 @@ static void batch_quotes(void)
         "C:\\Program Files\\Game (x86)",
         "50% off",
     };
+    /* An argument with a space comes in quotes. With the ones around "%1" there are two on each side, so the text between
+       them isn't quoted anymore. */
+    static const char * const operators[] = {
+        "a&echo.ABCDE",
+        "a &echo.ABCDE",
+        "a |echo.ABCDE",
+        "a=b&echo.ABCDE",
+        "\" &echo.ABCDE",
+        "x %CMDCMDLINE:~-1%&echo.ABCDE",
+    };
     static const char * const folders[] = {
         "regress my tools",
         "regress_r&d",
@@ -254,7 +256,7 @@ static void batch_quotes(void)
     for (i = 0; i < SDL_arraysize(arguments); ++i) {
         CheckBatchArgument(".\\regress_quotes.bat", arguments[i]);
     }
-    CheckBatchOperators();
+    CheckBatchOperators(operators, SDL_arraysize(operators));
 
     for (i = 0; i < SDL_arraysize(folders); ++i) {
         char path[64];
@@ -265,6 +267,24 @@ static void batch_quotes(void)
         CheckBatchArgument(path, "John Smith");
         CHECK(SDL_RemovePath(folders[i]));
     }
+}
+
+/* %~1 is the argument without the quotes around it. If the argument starts with a quote of its own, that one must not be
+   taken for them, or the rest of the text in "%~1" isn't quoted anymore. */
+static void batch_leading_quote(void)
+{
+    static const char * const arguments[] = {
+        "\"&echo.ABCDE",
+        "\"a|echo.ABCDE",
+        "\"a\"&echo.ABCDE",
+        "\"a&echo.ABCDE&\"",
+        "\"\"\"&echo.ABCDE",
+        "a\"&echo.ABCDE",
+        "a\"b\"&echo.ABCDE",
+        "a&echo.ABCDE\"",
+    };
+
+    CheckBatchOperators(arguments, SDL_arraysize(arguments));
 }
 
 static void batch_trailing_dots(void)
@@ -484,6 +504,7 @@ static void stop_console_child(void)
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
+    { "batch_leading_quote", batch_leading_quote },
     { "batch_percent", batch_percent },
     { "batch_quotes", batch_quotes },
     { "batch_separators", batch_separators },

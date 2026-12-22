@@ -11,6 +11,7 @@ add_sdl_regression_test(win_process
     CASES
         stop_console_child
         backslashes_before_quote
+        batch_leading_quote
         batch_percent
         batch_quotes
         batch_separators
