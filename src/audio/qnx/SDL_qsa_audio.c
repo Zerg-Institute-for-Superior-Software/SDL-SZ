@@ -135,7 +135,7 @@ static bool QSA_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buf
 
                 // if we wrote some data
                 towrite -= bw;
-                buffer += bw * device->spec.channels;
+                buffer += bw;
                 continue;
             } else if ((errno == EINVAL) || (errno == EIO)) {
                 snd_pcm_channel_status_t cstatus;
@@ -160,7 +160,7 @@ static bool QSA_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buf
         } else {
             // we wrote all remaining data
             towrite -= bw;
-            buffer += bw * device->spec.channels;
+            buffer += bw;
         }
     }
 

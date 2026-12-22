@@ -31,6 +31,15 @@ if(SDL_DUMMYVIDEO AND HAVE_OPENGL_EGL)
     target_compile_options(regress_qnx_video PRIVATE -Wno-typedef-redefinition)
 endif()
 
+if(SDL_DUMMYAUDIO)
+    add_sdl_regression_test(qnx/audio
+        SOURCES regress_qnx_audio.c
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        CASES
+            partial_writes
+    )
+endif()
+
 add_sdl_regression_script(qnx/compile
     SCRIPT regress_qnx_compile.py
     ENVIRONMENT
