@@ -10632,6 +10632,66 @@ static int SDLCALL surface_testStretchToPartOfYUV(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests SDL_StretchSurface() with pixels that are more than 2 GB after the start of the surface
+ */
+static int SDLCALL surface_testStretchLargePitch(void *arg)
+{
+    const struct {
+        SDL_PixelFormat format;
+        SDL_ScaleMode mode;
+    } tests[] = {
+        { SDL_PIXELFORMAT_ARGB8888, SDL_SCALEMODE_NEAREST },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_SCALEMODE_LINEAR },
+        { SDL_PIXELFORMAT_RGB24, SDL_SCALEMODE_NEAREST },
+        { SDL_PIXELFORMAT_RGB24, SDL_SCALEMODE_LINEAR },
+        { SDL_PIXELFORMAT_YUY2, SDL_SCALEMODE_NEAREST },
+    };
+    const SDL_Rect last_row = { 0, LARGE_PITCH_ROWS - 1, 2, 1 };
+    Uint8 *pixels = AllocateLargePitchPixels();
+    int i, j;
+
+    if (!pixels) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_PixelFormat format = tests[i].format;
+        const int row_size = 2 * SDL_BYTESPERPIXEL(format);
+        SDL_Surface *large = SDL_CreateSurfaceFrom(2, LARGE_PITCH_ROWS, format, pixels, LARGE_PITCH);
+        SDL_Surface *small = SDL_CreateSurface(2, 1, format);
+        SDL_Surface *copy = SDL_CreateSurface(2, 1, format);
+        SDL_Surface *expected = SDL_CreateSurface(2, 1, format);
+
+        SDLTest_AssertCheck(large != NULL && small != NULL && copy != NULL && expected != NULL, "Create %s surfaces", SDL_GetPixelFormatName(format));
+        if (large && small && copy && expected) {
+            for (j = 0; j < row_size; ++j) {
+                ((Uint8 *)small->pixels)[j] = (Uint8)(0x50 + j * 0x10);
+            }
+            CHECK_FUNC(SDL_StretchSurface, (small, NULL, expected, NULL, tests[i].mode));
+
+            /* Write the last row */
+            for (j = 0; j < LARGE_PITCH_ROWS; ++j) {
+                SDL_memset(GetLargePitchRow(pixels, j), 0, 16);
+            }
+            CHECK_FUNC(SDL_StretchSurface, (small, NULL, large, &last_row, tests[i].mode));
+            SDLTest_AssertCheck(SDL_memcmp(GetLargePitchRow(pixels, last_row.y), expected->pixels, row_size) == 0, "The last row should be written");
+
+            /* Read the last row */
+            SDL_memcpy(GetLargePitchRow(pixels, last_row.y), small->pixels, row_size);
+            CHECK_FUNC(SDL_StretchSurface, (large, &last_row, copy, NULL, tests[i].mode));
+            SDLTest_AssertCheck(SDL_memcmp(copy->pixels, expected->pixels, row_size) == 0, "The last row should be read");
+        }
+        SDL_DestroySurface(large);
+        SDL_DestroySurface(small);
+        SDL_DestroySurface(copy);
+        SDL_DestroySurface(expected);
+    }
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -12670,6 +12730,10 @@ static const SDLTest_TestCaseReference surfaceTestStretchToPartOfYUV = {
     surface_testStretchToPartOfYUV, "surface_testStretchToPartOfYUV", "Test stretching to a part of a YUV surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestStretchLargePitch = {
+    surface_testStretchLargePitch, "surface_testStretchLargePitch", "Test stretching with more than 2 GB between the rows.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -12887,6 +12951,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestStretchRects,
     &surfaceTestStretchNULLPixels,
     &surfaceTestStretchToPartOfYUV,
+    &surfaceTestStretchLargePitch,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,
