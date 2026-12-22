@@ -714,6 +714,81 @@ static void scale_becomes_whole(void)
     ShowBoxAndChangeScale("1.5", steps);
 }
 
+#ifdef X_HAVE_UTF8_STRING
+
+static SDL_DYNX11FN_XCreateFontSet real_XCreateFontSet;
+static const char *failing_fonts;
+static int failed_font_sets;
+
+/* XCreateFontSet() fails like this for every font if the locale isn't in Xlib's locale database */
+static XFontSet FailingCreateFontSet(Display *display, _Xconst char *names, char ***missing, int *num_missing, char **def_string)
+{
+    if (strstr(names, failing_fonts)) {
+        REQUIRE(++failed_font_sets < 1000);
+        *missing = NULL;
+        *num_missing = 0;
+        return NULL;
+    }
+    return real_XCreateFontSet(display, names, missing, num_missing, def_string);
+}
+
+static void CheckScale150(SDL_ToolkitWindowX11 *window)
+{
+    CHECK_INT(window->iscale, 2);
+    CHECK_INT(window->scale * 100, 150);
+    CHECK(window->font_set != NULL);
+}
+
+static void CheckLatin1Font(SDL_ToolkitWindowX11 *window)
+{
+    CHECK(window->font_set == NULL);
+    CHECK(window->font_struct != NULL);
+    /* The padding and the borders are multiples of this */
+    CHECK(window->iscale > 0);
+}
+
+static void no_font_set(void)
+{
+    static const UserStep other_font[] = { CheckScale150, Repaint, CheckContent, NULL };
+    static const UserStep latin1_font[] = { CheckLatin1Font, Repaint, CheckContent, NULL };
+    static const SDL_MessageBoxButtonData button = { 0, 1, "A button that is wider than the message" };
+    SDL_MessageBoxData data;
+
+    NeedXServer();
+    if (!SDL_X11_HAVE_UTF8) {
+        SKIP("Xlib doesn't have the UTF-8 functions");
+    }
+    real_XCreateFontSet = X11_XCreateFontSet;
+    X11_XCreateFontSet = FailingCreateFontSet;
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "The message fills the upper half";
+    data.numbuttons = 1;
+    data.buttons = &button;
+
+    /* The first two fonts don't exist in any size, so the third one is used at the right scale.
+       XCreateFontSet() itself leaks a string if it fails, so don't leave the second one to the server. */
+    SetScale("1.5");
+    failing_fonts = "-medium-r-";
+    CHECK(ShowBox(&data, NULL, other_font));
+    CHECK(failed_font_sets > 0);
+
+    /* No font set at all */
+    SetScale("2");
+    failing_fonts = "";
+    CHECK(ShowBox(&data, NULL, latin1_font));
+}
+
+#else
+
+static void no_font_set(void)
+{
+    SKIP("Xlib doesn't have the UTF-8 functions");
+}
+
+#endif /* X_HAVE_UTF8_STRING */
+
 static const RegressionCase cases[] = {
     { "tab_without_default_button", tab_without_default_button },
     { "fribidi_invalid_utf8", fribidi_invalid_utf8 },
@@ -723,6 +798,7 @@ static const RegressionCase cases[] = {
     { "shared_memory_failure", shared_memory_failure },
     { "scale_becomes_fractional", scale_becomes_fractional },
     { "scale_becomes_whole", scale_becomes_whole },
+    { "no_font_set", no_font_set },
     { NULL, NULL }
 };
 

@@ -343,6 +343,8 @@ static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
         char **missing = NULL;
         int num_missing = 0;
         int i_font;
+        const int iscale = window->iscale;
+        const float scale = window->scale;
         window->font_struct = NULL;
         for (i_font = 0; g_ToolkitFont[i_font]; ++i_font) {
             char *font;
@@ -354,13 +356,22 @@ static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
                 SDL_free(font);
 
                 if (!window->font_set) {
+                    if (missing) {
+                        X11_XFreeStringList(missing);
+                        missing = NULL;
+                    }
                     if (window->scale != 0 && window->iscale > 0) {
                         window->iscale = (int)SDL_ceilf(window->scale);
                         window->scale = 0;
                     } else {
                         window->iscale--;
                     }
-                    goto try_load_font;
+                    if (window->iscale > 0) {
+                        goto try_load_font;
+                    }
+                    /* There is no size left, so try the next font at the right scale */
+                    window->iscale = iscale;
+                    window->scale = scale;
                 }
             } else {
                 window->font_set = X11_XCreateFontSet(window->display, g_ToolkitFont[i_font], &missing, &num_missing, NULL);
@@ -451,6 +462,10 @@ static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
             } else {
                 window->font_struct = X11_XLoadQueryFont(window->display, g_ToolkitFontLatin1Fallback);
             }
+        }
+        if (window->iscale < 1) {
+            /* The padding and the borders are multiples of this */
+            window->iscale = 1;
         }
     }
 }

@@ -13,4 +13,5 @@ add_sdl_regression_test(x11toolkit
         shared_memory_failure
         scale_becomes_fractional
         scale_becomes_whole
+        no_font_set
 )
