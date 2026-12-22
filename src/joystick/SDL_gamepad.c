@@ -4719,7 +4719,8 @@ static void SDL_SendGamepadButton(Uint64 timestamp, SDL_Gamepad *gamepad, SDL_Ga
             gamepad->guide_button_down = now;
 
             if (gamepad->joystick->delayed_guide_button) {
-                // Skip duplicate press
+                // Skip duplicate press, and the release that is no longer true
+                gamepad->joystick->delayed_guide_button = false;
                 return;
             }
         } else {

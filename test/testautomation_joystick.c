@@ -1609,6 +1609,52 @@ static int SDLCALL joystick_testMappingFilePlatform(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * SDL delays the release of the guide button after a short press, that has to stop when it's pressed again.
+ */
+static int SDLCALL joystick_testGuideButtonPressedAgain(void *arg)
+{
+    const int delay_ms = 300; /* More than the 250 ms that a press has at least */
+    SDL_JoystickID device_id = 0;
+    SDL_Gamepad *gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678, "*,Guide,a:b0,guide:b1,", &device_id);
+    GamepadEvents events;
+
+    SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with a guide button");
+    if (gamepad) {
+        SDL_Joystick *joystick = SDL_GetGamepadJoystick(gamepad);
+
+        /* A short press */
+        SDL_SetJoystickVirtualButton(joystick, 1, true);
+        SDL_UpdateJoysticks();
+        SDL_SetJoystickVirtualButton(joystick, 1, false);
+        SDL_UpdateJoysticks();
+        SDL_Delay(delay_ms);
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.down[SDL_GAMEPAD_BUTTON_GUIDE] == 1 && events.up[SDL_GAMEPAD_BUTTON_GUIDE] == 1, "Short press: %d down and %d up events (expected 1 and 1)",
+                            events.down[SDL_GAMEPAD_BUTTON_GUIDE], events.up[SDL_GAMEPAD_BUTTON_GUIDE]);
+
+        /* Two presses, and the button stays down after the second one */
+        SDL_SetJoystickVirtualButton(joystick, 1, true);
+        SDL_UpdateJoysticks();
+        SDL_SetJoystickVirtualButton(joystick, 1, false);
+        SDL_UpdateJoysticks();
+        SDL_SetJoystickVirtualButton(joystick, 1, true);
+        GetGamepadEvents(device_id, &events);
+        SDL_Delay(delay_ms);
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.up[SDL_GAMEPAD_BUTTON_GUIDE] == 0, "The button is held: %d up events (expected 0)", events.up[SDL_GAMEPAD_BUTTON_GUIDE]);
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_GUIDE), "SDL_GetGamepadButton() should return true");
+
+        SDL_SetJoystickVirtualButton(joystick, 1, false);
+        GetGamepadEvents(device_id, &events);
+        SDLTest_AssertCheck(events.down[SDL_GAMEPAD_BUTTON_GUIDE] == 0 && events.up[SDL_GAMEPAD_BUTTON_GUIDE] == 1, "The button is released: %d down and %d up events (expected 0 and 1)",
+                            events.down[SDL_GAMEPAD_BUTTON_GUIDE], events.up[SDL_GAMEPAD_BUTTON_GUIDE]);
+    }
+    CloseVirtualGamepad(gamepad, device_id);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1682,6 +1728,9 @@ static const SDLTest_TestCaseReference joystickTestMappingLabelHintPosition = {
 static const SDLTest_TestCaseReference joystickTestMappingFilePlatform = {
     joystick_testMappingFilePlatform, "joystick_testMappingFilePlatform", "Test mapping files with the platform as the last element", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestGuideButtonPressedAgain = {
+    joystick_testGuideButtonPressedAgain, "joystick_testGuideButtonPressedAgain", "Test pressing the guide button twice in a short time", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1708,6 +1757,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestButtonFromMissingAxis,
     &joystickTestMappingLabelHintPosition,
     &joystickTestMappingFilePlatform,
+    &joystickTestGuideButtonPressedAgain,
     NULL
 };
 
