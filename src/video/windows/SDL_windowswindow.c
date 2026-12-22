@@ -2148,7 +2148,17 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              ". In Drop Text for   GlobalLock, format %08x '%s', memory (%lu) %p",
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
-                    buffer = WIN_StringToUTF8W((const wchar_t *)buffer);
+                    // This comes from another program, and may not be terminated
+                    const size_t length = bsize / sizeof(WCHAR);
+                    WCHAR *wide = (WCHAR *)SDL_malloc((length + 1) * sizeof(WCHAR));
+                    if (wide) {
+                        SDL_memcpy(wide, buffer, length * sizeof(WCHAR));
+                        wide[length] = 0;
+                        buffer = WIN_StringToUTF8W(wide);
+                        SDL_free(wide);
+                    } else {
+                        buffer = NULL;
+                    }
                     if (buffer) {
                         const size_t lbuffer = SDL_strlen((const char *)buffer);
                         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,

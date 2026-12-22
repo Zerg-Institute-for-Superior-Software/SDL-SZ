@@ -529,6 +529,228 @@ static void display_change_in_fullscreen(void)
     SDL_Quit();
 }
 
+/* What another program drags onto a window: one block of global memory in one format. */
+typedef struct FakeDataObject
+{
+    IDataObjectVtbl *lpVtbl;
+    CLIPFORMAT format;
+    HGLOBAL global;
+} FakeDataObject;
+
+static HRESULT STDMETHODCALLTYPE DataObject_QueryInterface(IDataObject *self, REFIID iid, void **object)
+{
+    *object = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE DataObject_AddRef(IDataObject *self)
+{
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE DataObject_Release(IDataObject *self)
+{
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_QueryGetData(IDataObject *self, FORMATETC *format)
+{
+    const FakeDataObject *data = (const FakeDataObject *)self;
+    return (format->cfFormat == data->format && (format->tymed & TYMED_HGLOBAL)) ? S_OK : DV_E_FORMATETC;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_GetData(IDataObject *self, FORMATETC *format, STGMEDIUM *medium)
+{
+    FakeDataObject *data = (FakeDataObject *)self;
+
+    SDL_zerop(medium);
+    if (DataObject_QueryGetData(self, format) != S_OK) {
+        return DV_E_FORMATETC;
+    }
+    /* The receiver frees it */
+    medium->tymed = TYMED_HGLOBAL;
+    medium->hGlobal = data->global;
+    data->global = NULL;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_GetDataHere(IDataObject *self, FORMATETC *format, STGMEDIUM *medium)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_GetCanonicalFormatEtc(IDataObject *self, FORMATETC *format, FORMATETC *result)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_SetData(IDataObject *self, FORMATETC *format, STGMEDIUM *medium, BOOL release)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_EnumFormatEtc(IDataObject *self, DWORD direction, IEnumFORMATETC **result)
+{
+    *result = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_DAdvise(IDataObject *self, FORMATETC *format, DWORD flags, IAdviseSink *sink, DWORD *connection)
+{
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_DUnadvise(IDataObject *self, DWORD connection)
+{
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE DataObject_EnumDAdvise(IDataObject *self, IEnumSTATDATA **result)
+{
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static IDataObjectVtbl data_object_vtbl = {
+    DataObject_QueryInterface,
+    DataObject_AddRef,
+    DataObject_Release,
+    DataObject_GetData,
+    DataObject_GetDataHere,
+    DataObject_QueryGetData,
+    DataObject_GetCanonicalFormatEtc,
+    DataObject_SetData,
+    DataObject_EnumFormatEtc,
+    DataObject_DAdvise,
+    DataObject_DUnadvise,
+    DataObject_EnumDAdvise
+};
+
+static SDL_Window *CreateDropWindow(void)
+{
+    SDL_Window *window = CreateTestWindow(SDL_WINDOW_HIDDEN, NULL);
+
+    if (!window->internal->drop_target) {
+        SKIP("OLE isn't available");
+    }
+    return window;
+}
+
+/* OLE does this when the user releases the mouse button. */
+static void DropGlobal(SDL_Window *window, UINT format, HGLOBAL global)
+{
+    IDropTarget *target = (IDropTarget *)window->internal->drop_target;
+    const POINTL point = { 10, 10 };
+    DWORD effect = DROPEFFECT_COPY;
+    FakeDataObject data;
+
+    data.lpVtbl = &data_object_vtbl;
+    data.format = (CLIPFORMAT)format;
+    data.global = global;
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    CHECK(target->lpVtbl->Drop(target, (IDataObject *)&data, 0, point, &effect) == S_OK);
+    CHECK_INT(effect, DROPEFFECT_COPY);
+    CHECK(data.global == NULL);
+}
+
+static void CheckDroppedText(const char *expected)
+{
+    SDL_Event event;
+
+    if (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_DROP_TEXT, SDL_EVENT_DROP_TEXT) == 1) {
+        if (SDL_strcmp(event.drop.data, expected) != 0) {
+            printf("dropped \"%s\" instead of \"%s\"\n", event.drop.data, expected);
+        }
+        CHECK(SDL_strcmp(event.drop.data, expected) == 0);
+    } else {
+        CHECK(!"no text was dropped");
+    }
+}
+
+static void CheckDropEnd(void)
+{
+    CHECK_INT(SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_DROP_TEXT, SDL_EVENT_DROP_TEXT), 0);
+    CHECK_INT(SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_DROP_COMPLETE, SDL_EVENT_DROP_COMPLETE), 1);
+}
+
+static HGLOBAL CreateGlobal(const void *data, size_t size)
+{
+    HGLOBAL global = GlobalAlloc(GMEM_FIXED, size);
+
+    REQUIRE(global != NULL);
+    SDL_memcpy(global, data, size);
+    return global;
+}
+
+/* A long line and then "END". Without the last bytes the line isn't terminated, but "END" is still
+   in the memory after the block. That needs a big block, because Windows moves a small one. */
+#define LONG_LINE 20000
+
+static HGLOBAL CreateLongText(size_t char_size, size_t missing_bytes)
+{
+    static const char end[] = "END";
+    const size_t size = (LONG_LINE + sizeof(end)) * char_size;
+    HGLOBAL global = GlobalAlloc(GMEM_FIXED, size);
+
+    REQUIRE(global != NULL);
+    for (int i = 0; i < LONG_LINE + (int)sizeof(end); ++i) {
+        const char ch = (i < LONG_LINE) ? 'x' : end[i - LONG_LINE];
+        if (char_size == sizeof(WCHAR)) {
+            ((WCHAR *)global)[i] = (WCHAR)ch;
+        } else {
+            ((char *)global)[i] = ch;
+        }
+    }
+    if (missing_bytes > 0) {
+        HGLOBAL smaller = GlobalReAlloc(global, size - missing_bytes, 0);
+        if (!smaller) {
+            smaller = CreateGlobal(global, size - missing_bytes);
+            GlobalFree(global);
+        }
+        global = smaller;
+    }
+    REQUIRE(GlobalSize(global) == size - missing_bytes);
+    return global;
+}
+
+static void CheckLongText(const char *end)
+{
+    SDL_Event event;
+
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_DROP_TEXT, SDL_EVENT_DROP_TEXT) == 1);
+    CHECK_INT(SDL_strlen(event.drop.data), LONG_LINE + SDL_strlen(end));
+    REQUIRE(SDL_strlen(event.drop.data) >= LONG_LINE);
+    CHECK_INT(strspn(event.drop.data, "x"), LONG_LINE);
+    CHECK(SDL_strcmp(event.drop.data + LONG_LINE, end) == 0);
+    CheckDropEnd();
+}
+
+static void drop_unterminated_text(void)
+{
+    static const WCHAR text[] = L"ab\u20ac\r\ncd\0ef";
+    SDL_Window *window;
+
+    InitVideo();
+    window = CreateDropWindow();
+
+    DropGlobal(window, CF_UNICODETEXT, CreateGlobal(text, sizeof(text)));
+    CheckDroppedText("ab\xe2\x82\xac");
+    CheckDroppedText("cd");
+    CheckDropEnd();
+
+    DropGlobal(window, CF_UNICODETEXT, CreateLongText(sizeof(WCHAR), 0));
+    CheckLongText("END");
+    DropGlobal(window, CF_UNICODETEXT, CreateLongText(sizeof(WCHAR), 4 * sizeof(WCHAR)));
+    CheckLongText("");
+    /* This ends in the middle of the D */
+    DropGlobal(window, CF_UNICODETEXT, CreateLongText(sizeof(WCHAR), sizeof(WCHAR) + 1));
+    CheckLongText("EN");
+
+    DropGlobal(window, CF_TEXT, CreateLongText(1, 4));
+    CheckLongText("");
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -538,6 +760,7 @@ static const RegressionCase cases[] = {
     { "recreate_with_shape", recreate_with_shape },
     { "transparent_shape", transparent_shape },
     { "display_change_in_fullscreen", display_change_in_fullscreen },
+    { "drop_unterminated_text", drop_unterminated_text },
     { NULL, NULL }
 };
 
