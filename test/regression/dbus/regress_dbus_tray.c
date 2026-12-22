@@ -755,6 +755,55 @@ static void click_entry(void)
     destroy_tray(tray);
 }
 
+static void initial_entry_state(void)
+{
+    static const struct
+    {
+        const char *label;
+        SDL_TrayEntryFlags flags;
+        bool enabled;
+        bool checked;
+    } tests[] = {
+        { "Button", SDL_TRAYENTRY_BUTTON, true, false },
+        { "Disabled button", SDL_TRAYENTRY_BUTTON | SDL_TRAYENTRY_DISABLED, false, false },
+        { "Disabled submenu", SDL_TRAYENTRY_SUBMENU | SDL_TRAYENTRY_DISABLED, false, false },
+        { "Checkbox", SDL_TRAYENTRY_CHECKBOX, true, false },
+        { "Checked", SDL_TRAYENTRY_CHECKBOX | SDL_TRAYENTRY_CHECKED, true, true },
+        { "Disabled", SDL_TRAYENTRY_CHECKBOX | SDL_TRAYENTRY_DISABLED, false, false },
+        { "Disabled and checked", SDL_TRAYENTRY_CHECKBOX | SDL_TRAYENTRY_DISABLED | SDL_TRAYENTRY_CHECKED, false, true }
+    };
+    SDL_Tray *tray = create_tray();
+    SDL_TrayEntry *entries[SDL_arraysize(tests)];
+    Layout layout;
+    int i, repeat;
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        entries[i] = add_entry(SDL_GetTrayMenu(tray), tests[i].label, tests[i].flags);
+    }
+
+    /* The second time, set the opposite of everything */
+    for (repeat = 0; repeat < 2; ++repeat) {
+        REQUIRE(get_layout(0, &layout));
+        for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+            const LayoutItem *item = &layout.items[find_item(&layout, tests[i].label)];
+            const bool enabled = (tests[i].enabled != (repeat == 1));
+            const bool checked = (tests[i].checked != (repeat == 1));
+
+            printf("%s\n", tests[i].label);
+            CHECK_INT(SDL_GetTrayEntryEnabled(entries[i]), enabled);
+            CHECK_INT(item->enabled, enabled);
+            if (tests[i].flags & SDL_TRAYENTRY_CHECKBOX) {
+                CHECK_INT(SDL_GetTrayEntryChecked(entries[i]), checked);
+                CHECK_INT(item->toggle_state, checked);
+                SDL_SetTrayEntryChecked(entries[i], !checked);
+            }
+            SDL_SetTrayEntryEnabled(entries[i], !enabled);
+        }
+    }
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -767,6 +816,7 @@ static const RegressionCase cases[] = {
     { "event_group_destroys_tray", event_group_destroys_tray },
     { "event_group_quits", event_group_quits },
     { "click_entry", click_entry },
+    { "initial_entry_state", initial_entry_state },
     { NULL, NULL }
 };
 
