@@ -43,6 +43,7 @@
 #include "../../thread/SDL_systhread.h"
 #include "../../core/linux/SDL_evdev_capabilities.h"
 #include "../../core/linux/SDL_udev.h"
+#include "../../core/unix/SDL_poll.h"
 
 #ifndef SDL_USE_LIBUDEV
 #include <dirent.h>
@@ -95,15 +96,7 @@ static bool V4L2_WaitDevice(SDL_Camera *device)
     int rc;
 
     do {
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(fd, &fds);
-
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 100 * 1000;
-
-        rc = select(fd + 1, &fds, NULL, NULL, &tv);
+        rc = SDL_IOReady(fd, SDL_IOR_READ | SDL_IOR_NO_RETRY, SDL_MS_TO_NS(100));
         if ((rc == -1) && (errno == EINTR)) {
             rc = 0;  // pretend it was a timeout, keep looping.
         } else if (rc > 0) {
