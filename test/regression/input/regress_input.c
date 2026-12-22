@@ -139,9 +139,36 @@ static void quit_with_animated_cursor(void)
     CHECK(SDL_GetCursor() == NULL);
 }
 
+static void CheckUnknownTouch(void)
+{
+    int count = 5;
+
+    SDL_ClearError();
+    CHECK(SDL_GetTouchDeviceName(5) == NULL);
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(SDL_GetTouchDeviceType(5), SDL_TOUCH_DEVICE_INVALID);
+    CHECK(SDL_GetTouchFingers(5, &count) == NULL);
+    CHECK_INT(count, 0);
+    CHECK(SDL_strcmp(SDL_GetMouseNameForID(SDL_TOUCH_MOUSEID), "Touch") == 0);
+}
+
+static void touch_queries_without_video(void)
+{
+    /* For example an app that logs its devices, or handles an old event after it has quit the video subsystem */
+    CheckUnknownTouch();
+    InitVideo();
+    CheckUnknownTouch();
+    SDL_AddTouch(5, SDL_TOUCH_DEVICE_DIRECT, "screen");
+    CHECK(SDL_strcmp(SDL_GetTouchDeviceName(5), "screen") == 0);
+    CHECK(SDL_strcmp(SDL_GetMouseNameForID(SDL_TOUCH_MOUSEID), "screen") == 0);
+    SDL_Quit();
+    CheckUnknownTouch();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
+    { "touch_queries_without_video", touch_queries_without_video },
     { NULL, NULL }
 };
 

@@ -3,4 +3,5 @@ add_sdl_regression_test(input
     CASES
         keysym_without_unicode
         quit_with_animated_cursor
+        touch_queries_without_video
 )
