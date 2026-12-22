@@ -419,6 +419,10 @@ void SDL_EVDEV_Poll(void)
                         if (item->touchscreen_data->max_slots == 1) {
                             if (event->value) {
                                 item->touchscreen_data->slots[0].delta = EVDEV_TOUCH_SLOTDELTA_DOWN;
+                                if (item->touchscreen_data->slots[0].tracking_id == 0) {
+                                    // This device has no tracking IDs
+                                    item->touchscreen_data->slots[0].tracking_id = 1;
+                                }
                             } else {
                                 item->touchscreen_data->slots[0].delta = EVDEV_TOUCH_SLOTDELTA_UP;
                             }
@@ -490,6 +494,9 @@ void SDL_EVDEV_Poll(void)
                                 break;
                             }
                             item->touchscreen_data->slots[0].x = event->value;
+                            if (item->touchscreen_data->slots[0].delta == EVDEV_TOUCH_SLOTDELTA_NONE) {
+                                item->touchscreen_data->slots[0].delta = EVDEV_TOUCH_SLOTDELTA_MOVE;
+                            }
                         } else if (!item->relative_mouse) {
                             item->mouse_x = event->value;
                         }
@@ -500,6 +507,9 @@ void SDL_EVDEV_Poll(void)
                                 break;
                             }
                             item->touchscreen_data->slots[0].y = event->value;
+                            if (item->touchscreen_data->slots[0].delta == EVDEV_TOUCH_SLOTDELTA_NONE) {
+                                item->touchscreen_data->slots[0].delta = EVDEV_TOUCH_SLOTDELTA_MOVE;
+                            }
                         } else if (!item->relative_mouse) {
                             item->mouse_y = event->value;
                         }

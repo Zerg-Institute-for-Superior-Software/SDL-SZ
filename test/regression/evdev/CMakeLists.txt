@@ -7,4 +7,5 @@ add_sdl_regression_test(evdev
     SOURCES regress_evdev.c
     CASES
         lift_during_overflow
+        single_touch
 )

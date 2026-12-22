@@ -43,6 +43,11 @@ typedef struct FakeTouchscreen
     } slots[NUM_SLOTS];
     int slot; /* the one that the last event was for */
 
+    /* A device without the multitouch protocol uses these instead of the slots */
+    bool single_touch;
+    bool pressed;
+    int x, y;
+
     /* A ring buffer. Only complete packets can be read. */
     struct input_event queue[QUEUE_SIZE];
     int head, tail, packet_head;
@@ -120,6 +125,31 @@ static void RemoveContact(int slot)
     QueueSlotEvent(slot, ABS_MT_TRACKING_ID, -1);
 }
 
+static void DragOnScreen(int x, int y)
+{
+    if (screen.x != x) {
+        screen.x = x;
+        QueueEvent(EV_ABS, ABS_X, x);
+    }
+    if (screen.y != y) {
+        screen.y = y;
+        QueueEvent(EV_ABS, ABS_Y, y);
+    }
+}
+
+static void PressScreen(int x, int y)
+{
+    screen.pressed = true;
+    QueueEvent(EV_KEY, BTN_TOUCH, 1);
+    DragOnScreen(x, y);
+}
+
+static void ReleaseScreen(void)
+{
+    screen.pressed = false;
+    QueueEvent(EV_KEY, BTN_TOUCH, 0);
+}
+
 /* The system calls */
 
 static int Fail(int error)
@@ -156,13 +186,19 @@ static void GetAxis(int axis, struct input_absinfo *info)
     SDL_zerop(info);
     switch (axis) {
     case ABS_X:
+        info->maximum = MAX_POS;
+        info->value = screen.x;
+        break;
     case ABS_Y:
+        info->maximum = MAX_POS;
+        info->value = screen.y;
+        break;
     case ABS_MT_POSITION_X:
     case ABS_MT_POSITION_Y:
-        info->maximum = MAX_POS;
+        info->maximum = screen.single_touch ? 0 : MAX_POS;
         break;
     case ABS_MT_SLOT:
-        info->maximum = NUM_SLOTS - 1;
+        info->maximum = screen.single_touch ? 0 : (NUM_SLOTS - 1);
         info->value = screen.slot;
         break;
     default:
@@ -175,6 +211,9 @@ static int GetSlots(Sint32 *data, size_t size)
     const int count = SDL_min((int)(size / sizeof(*data)) - 1, NUM_SLOTS);
     int i;
 
+    if (screen.single_touch) {
+        return Fail(EINVAL);
+    }
     for (i = 0; i < count; ++i) {
         switch (data[0]) {
         case ABS_MT_TRACKING_ID:
@@ -324,6 +363,20 @@ static bool HasRightFingers(void)
     return count == expected && found == expected;
 }
 
+static SDL_FingerID GetOnlyFinger(float *x, float *y)
+{
+    int count;
+    SDL_Finger **fingers = GetFingers(&count);
+    SDL_FingerID id;
+
+    REQUIRE(count == 1);
+    id = fingers[0]->id;
+    *x = fingers[0]->x;
+    *y = fingers[0]->y;
+    SDL_free(fingers);
+    return id;
+}
+
 /* The tests */
 
 static void lift_during_overflow(void)
@@ -365,8 +418,61 @@ static void lift_during_overflow(void)
     SDL_Quit();
 }
 
+static void single_touch(void)
+{
+    char expected[32];
+    int count;
+    int i;
+
+    screen.single_touch = true;
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN);
+    for (i = 0; i < 2; ++i) {
+        SDL_Event event;
+        SDL_FingerID finger;
+        float x, y;
+
+        PressScreen(100, 200);
+        EndPacket();
+        SDL_PumpEvents();
+        finger = GetOnlyFinger(&x, &y);
+        CHECK(finger != 0);
+        CHECK_INT(SDL_lroundf(x * MAX_POS), 100);
+        CHECK_INT(SDL_lroundf(y * MAX_POS), 200);
+        SDL_snprintf(expected, sizeof(expected), "down %d, ", (int)finger);
+        CheckTouches(expected);
+
+        DragOnScreen(500, 200);
+        EndPacket();
+        DragOnScreen(500, 700);
+        EndPacket();
+        SDL_PumpEvents();
+        count = 0;
+        while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FINGER_MOTION, SDL_EVENT_FINGER_MOTION) == 1) {
+            CHECK_INT(event.tfinger.fingerID, finger);
+            CHECK_INT(SDL_lroundf(event.tfinger.x * MAX_POS), 500);
+            CHECK_INT(SDL_lroundf(event.tfinger.y * MAX_POS), (count == 0) ? 200 : 700);
+            ++count;
+        }
+        CHECK_INT(count, 2);
+
+        ReleaseScreen();
+        EndPacket();
+        SDL_snprintf(expected, sizeof(expected), "up %d, ", (int)finger);
+        CheckTouches(expected);
+
+        /* The panel may send more positions, but nothing touches it */
+        DragOnScreen(510, 710);
+        EndPacket();
+        CheckTouches("");
+        SDL_free(GetFingers(&count));
+        CHECK_INT(count, 0);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "lift_during_overflow", lift_during_overflow },
+    { "single_touch", single_touch },
     { NULL, NULL }
 };
 
