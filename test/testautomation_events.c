@@ -571,6 +571,84 @@ static int SDLCALL events_registerTooManyEvents(void *arg)
     return TEST_COMPLETED;
 }
 
+#ifndef SDL_PLATFORM_EMSCRIPTEN /* Emscripten doesn't have threads */
+
+typedef struct EventToggler
+{
+    SDL_AtomicInt *num_ready;
+    Uint32 type;
+    int mistakes;
+} EventToggler;
+
+/* Changes the state of an event type that no other thread changes */
+static int SDLCALL events_toggleEventThread(void *userdata)
+{
+    EventToggler *toggler = (EventToggler *)userdata;
+    int i;
+
+    SDL_AddAtomicInt(toggler->num_ready, 1);
+    while (SDL_GetAtomicInt(toggler->num_ready) < 2) {
+        SDL_CPUPauseInstruction();
+    }
+
+    for (i = 0; i < 300000; ++i) {
+        const bool enabled = (i & 1) != 0;
+        SDL_SetEventEnabled(toggler->type, enabled);
+        if (SDL_EventEnabled(toggler->type) != enabled) {
+            ++toggler->mistakes;
+        }
+    }
+    return 0;
+}
+
+#endif /* !SDL_PLATFORM_EMSCRIPTEN */
+
+/**
+ * Enables and disables different events in two threads
+ *
+ * \sa SDL_SetEventEnabled
+ * \sa SDL_EventEnabled
+ *
+ */
+static int SDLCALL events_setEventEnabledThreads(void *arg)
+{
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    return TEST_SKIPPED;
+#else
+    const Uint32 first = SDL_RegisterEvents(2);
+    SDL_AtomicInt num_ready;
+    EventToggler togglers[2];
+    SDL_Thread *thread;
+    int i;
+
+    SDLTest_AssertCheck(first != 0, "Check result of SDL_RegisterEvents(2), expected: a user event, got: 0x%" SDL_PRIx32, first);
+    if (!first) {
+        return TEST_ABORTED;
+    }
+
+    SDL_SetAtomicInt(&num_ready, 0);
+    for (i = 0; i < 2; ++i) {
+        togglers[i].num_ready = &num_ready;
+        togglers[i].type = first + i;
+        togglers[i].mistakes = 0;
+    }
+    thread = SDL_CreateThread(events_toggleEventThread, "toggler", &togglers[0]);
+    SDLTest_AssertCheck(thread != NULL, "Create thread, expected non-NULL, got %p", (void *)thread);
+    if (!thread) {
+        return TEST_ABORTED;
+    }
+    events_toggleEventThread(&togglers[1]);
+    SDL_WaitThread(thread, NULL);
+
+    for (i = 0; i < 2; ++i) {
+        SDLTest_AssertCheck(togglers[i].mistakes == 0, "Check how often event 0x%" SDL_PRIx32 " did not have the state that was set, expected: 0, got: %d", togglers[i].type, togglers[i].mistakes);
+        SDLTest_AssertCheck(SDL_EventEnabled(togglers[i].type), "Check that event 0x%" SDL_PRIx32 " is enabled at the end", togglers[i].type);
+    }
+
+    return TEST_COMPLETED;
+#endif
+}
+
 /* ================= Test References ================== */
 
 /* Events test cases */
@@ -606,6 +684,10 @@ static const SDLTest_TestCaseReference eventsTest_registerTooManyEvents = {
     events_registerTooManyEvents, "events_registerTooManyEvents", "Registers more user events than there are left", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference eventsTest_setEventEnabledThreads = {
+    events_setEventEnabledThreads, "events_setEventEnabledThreads", "Enables and disables different events in two threads", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference eventsTest_mainThreadCallbacks = {
     events_mainThreadCallbacks, "events_mainThreadCallbacks", "Run callbacks on the main thread", TEST_ENABLED
 };
@@ -620,6 +702,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_readdEventWatchInWatch,
     &eventsTest_hasEventsAfterWait,
     &eventsTest_registerTooManyEvents,
+    &eventsTest_setEventEnabledThreads,
     &eventsTest_mainThreadCallbacks,
     NULL
 };

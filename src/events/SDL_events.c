@@ -119,10 +119,10 @@ static SDL_AtomicInt SDL_sentinel_pending;
 
 typedef struct
 {
-    Uint32 bits[8];
+    SDL_AtomicU32 bits[8];
 } SDL_DisabledEventBlock;
 
-static SDL_DisabledEventBlock *SDL_disabled_events[256];
+static void *SDL_disabled_events[256]; // Atomic pointers to SDL_DisabledEventBlock
 static SDL_AtomicInt SDL_userevents;
 
 typedef struct SDL_TemporaryMemory
@@ -2026,24 +2026,47 @@ void SDL_FilterEvents(SDL_EventFilter filter, void *userdata)
     SDL_UnlockMutex(SDL_EventQ.lock);
 }
 
-void SDL_SetEventEnabled(Uint32 type, bool enabled)
+// Returns true if this changed the state. Other threads may be changing the state of other events.
+static bool SDL_ChangeEventEnabled(Uint32 type, bool enabled)
 {
-    bool current_state;
     Uint8 hi = ((type >> 8) & 0xff);
     Uint8 lo = (type & 0xff);
+    const Uint32 mask = (1U << (lo & 31));
+    Uint32 old_bits, new_bits;
+    SDL_DisabledEventBlock *block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
 
-    if (SDL_disabled_events[hi] &&
-        (SDL_disabled_events[hi]->bits[lo / 32] & (1U << (lo & 31)))) {
-        current_state = false;
-    } else {
-        current_state = true;
+    if (!block) {
+        if (enabled) {
+            return false;
+        }
+
+        block = (SDL_DisabledEventBlock *)SDL_calloc(1, sizeof(*block));
+        if (!block) {
+            // Out of memory, nothing we can do...
+            return false;
+        }
+        if (!SDL_CompareAndSwapAtomicPointer(&SDL_disabled_events[hi], NULL, block)) {
+            // Another thread was faster
+            SDL_free(block);
+            block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
+        }
     }
 
-    if ((enabled != false) != current_state) {
-        if (enabled) {
-            SDL_assert(SDL_disabled_events[hi] != NULL);
-            SDL_disabled_events[hi]->bits[lo / 32] &= ~(1U << (lo & 31));
+    do {
+        old_bits = SDL_GetAtomicU32(&block->bits[lo / 32]);
+        new_bits = enabled ? (old_bits & ~mask) : (old_bits | mask);
+        if (new_bits == old_bits) {
+            return false;
+        }
+    } while (!SDL_CompareAndSwapAtomicU32(&block->bits[lo / 32], old_bits, new_bits));
 
+    return true;
+}
+
+void SDL_SetEventEnabled(Uint32 type, bool enabled)
+{
+    if (SDL_ChangeEventEnabled(type, enabled)) {
+        if (enabled) {
             // Gamepad events depend on joystick events
             switch (type) {
             case SDL_EVENT_GAMEPAD_ADDED:
@@ -2067,15 +2090,8 @@ void SDL_SetEventEnabled(Uint32 type, bool enabled)
                 break;
             }
         } else {
-            // Disable this event type and discard pending events
-            if (!SDL_disabled_events[hi]) {
-                SDL_disabled_events[hi] = (SDL_DisabledEventBlock *)SDL_calloc(1, sizeof(SDL_DisabledEventBlock));
-            }
-            // Out of memory, nothing we can do...
-            if (SDL_disabled_events[hi]) {
-                SDL_disabled_events[hi]->bits[lo / 32] |= (1U << (lo & 31));
-                SDL_FlushEvent(type);
-            }
+            // Discard pending events
+            SDL_FlushEvent(type);
         }
 
         /* turn off drag'n'drop support if we've disabled the events.
@@ -2090,9 +2106,9 @@ bool SDL_EventEnabled(Uint32 type)
 {
     Uint8 hi = ((type >> 8) & 0xff);
     Uint8 lo = (type & 0xff);
+    SDL_DisabledEventBlock *block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
 
-    if (SDL_disabled_events[hi] &&
-        (SDL_disabled_events[hi]->bits[lo / 32] & (1U << (lo & 31)))) {
+    if (block && (SDL_GetAtomicU32(&block->bits[lo / 32]) & (1U << (lo & 31)))) {
         return false;
     } else {
         return true;

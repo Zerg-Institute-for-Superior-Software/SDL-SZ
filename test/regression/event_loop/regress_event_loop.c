@@ -83,6 +83,56 @@ static void register_all_events(void)
     CHECK_INT(SDL_RegisterEvents(1), 0);
 }
 
+static void RunThread(SDL_ThreadFunction function, void *userdata)
+{
+    SDL_Thread *thread = SDL_CreateThread(function, "event_loop", userdata);
+    REQUIRE(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+}
+
+static int SDLCALL DisableEvent(void *userdata)
+{
+    SDL_SetEventEnabled(*(const Uint32 *)userdata, false);
+    return 0;
+}
+
+/* Runs a whole call in another thread while the main thread is in its first allocation. */
+static SDL_calloc_func original_calloc;
+static Uint32 other_event = SDL_EVENT_USER + 40;
+static bool other_event_disabled;
+
+static void *SDLCALL DisableOtherEventCalloc(size_t nmemb, size_t size)
+{
+    void *mem = original_calloc(nmemb, size);
+
+    if (!other_event_disabled) {
+        other_event_disabled = true;
+        watched_memory = mem;
+        RunThread(DisableEvent, &other_event);
+    }
+    return mem;
+}
+
+static void disable_first_events_in_two_threads(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_realloc_func realloc_func;
+
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, DisableOtherEventCalloc, realloc_func, WatchingFree));
+
+    SDL_SetEventEnabled(SDL_EVENT_USER, false);
+    REQUIRE(other_event_disabled);
+    CHECK(!SDL_EventEnabled(SDL_EVENT_USER));
+    CHECK(!SDL_EventEnabled(other_event));
+    CHECK(SDL_EventEnabled(SDL_EVENT_USER + 1));
+
+    /* All of the memory was either used or freed */
+    SDL_Quit();
+    CHECK(watched_memory_freed);
+}
+
 /* The dummy video driver can't wait for events. This adds a wait that calls on_wait() instead of
    blocking, where a test does what happens in the meantime. */
 static SDL_VideoDevice *video;
@@ -121,13 +171,6 @@ static SDL_Window *CreateHiddenWindow(void)
     SDL_Window *window = SDL_CreateWindow("event_loop", 64, 64, SDL_WINDOW_HIDDEN);
     REQUIRE(window != NULL);
     return window;
-}
-
-static void RunThread(SDL_ThreadFunction function, void *userdata)
-{
-    SDL_Thread *thread = SDL_CreateThread(function, "event_loop", userdata);
-    REQUIRE(thread != NULL);
-    SDL_WaitThread(thread, NULL);
 }
 
 static int SDLCALL PushUserEvent(void *userdata)
@@ -504,6 +547,7 @@ static void drop_begin_disabled(void)
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "register_all_events", register_all_events },
+    { "disable_first_events_in_two_threads", disable_first_events_in_two_threads },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
     { "wait_video_quit_by_callback", wait_video_quit_by_callback },
     { "wait_video_quit_in_wait", wait_video_quit_in_wait },
