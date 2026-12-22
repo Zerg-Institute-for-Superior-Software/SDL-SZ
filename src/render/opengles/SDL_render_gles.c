@@ -382,6 +382,7 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
     data->texture_address_mode_v = SDL_TEXTURE_ADDRESS_CLAMP;
 
     renderdata->glBindTexture(data->textype, data->texture);
+    renderdata->drawstate.texture = texture;
     renderdata->glTexImage2D(data->textype, 0, internalFormat, texture_w,
                              texture_h, 0, format, textype, NULL);
 
@@ -398,8 +399,6 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
             return SDL_SetError("Texture framebuffer was incomplete (0x%X)", (unsigned int) status);
         }
     }
-
-    renderdata->drawstate.texture = texture;
 
     result = renderdata->glGetError();
     if (result != GL_NO_ERROR) {

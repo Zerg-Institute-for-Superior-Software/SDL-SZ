@@ -1620,6 +1620,31 @@ static void untextured_draw_after_update(void)
     RunWithDrivers(OPENGL | OPENGLES, CheckUntexturedDraws);
 }
 
+static void CheckDrawAfterFailedTarget(void)
+{
+    SDL_Renderer *renderer = CreateFailingRenderer();
+    SDL_Texture *texture = CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA32, 16, 16, SDL_Swap32BE(0x00ff00ff));
+
+    Clear(renderer, 0x000000);
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 5, 5, 0x00ff00);
+
+    framebuffer_is_incomplete = true;
+    CheckFailedTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET);
+    framebuffer_is_incomplete = false;
+
+    Clear(renderer, 0x000000);
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 5, 5, 0x00ff00);
+    DestroyRenderer(renderer);
+}
+
+/* OpenGL ES 1 didn't bind the last texture again after the creation of another one failed */
+static void draw_after_failed_target(void)
+{
+    RunWithDrivers(ALL_GL, CheckDrawAfterFailedTarget);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1644,6 +1669,7 @@ int main(int argc, char *argv[])
         { "failed_texture_leaks", failed_texture_leaks },
         { "draw_after_failed_yuv_texture", draw_after_failed_yuv_texture },
         { "untextured_draw_after_update", untextured_draw_after_update },
+        { "draw_after_failed_target", draw_after_failed_target },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

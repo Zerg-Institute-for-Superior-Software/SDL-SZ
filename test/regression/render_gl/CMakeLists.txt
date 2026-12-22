@@ -32,4 +32,5 @@ add_sdl_regression_test(render_gl
         failed_texture_leaks
         draw_after_failed_yuv_texture
         untextured_draw_after_update
+        draw_after_failed_target
 )
