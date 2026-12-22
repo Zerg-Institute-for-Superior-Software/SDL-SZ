@@ -13,6 +13,10 @@
 /* Tests of the WASAPI driver with the audio subsystem on top, against the devices in fakemmdevice.c. The driver
    is included to connect it to them, and to see what its management thread and its audio threads are doing. */
 
+/* Check the assertions of the driver, like a debug build */
+#undef SDL_ASSERT_LEVEL
+#define SDL_ASSERT_LEVEL 2
+
 #include "SDL_internal.h"
 
 #include "fakemmdevice.h"
@@ -549,12 +553,64 @@ static void replug_with_monitors(void)
     CheckMonitors(headphones, headset, speakers, true, true);
 }
 
+/* A device fails for good, for example because the audio service of Windows was stopped */
+
+static SDL_AtomicInt num_assertions;
+
+static SDL_AssertState SDLCALL CountAssertion(const SDL_AssertData *data, void *userdata)
+{
+    printf("assertion failed: %s\n", data->condition);
+    fflush(stdout);
+    SDL_AddAtomicInt(&num_assertions, 1);
+    return SDL_ASSERTION_IGNORE;
+}
+
+/* The audio thread stops calling the driver after it noticed that the device is lost */
+static bool UsesDriver(SDL_AudioDevice *device)
+{
+    bool result;
+
+    SDL_LockMutex(device->lock);
+    result = (device->WaitDevice == WASAPI_WaitDevice);
+    SDL_UnlockMutex(device->lock);
+    return result;
+}
+
+static void CheckFatalError(FakeEndpoint *endpoint, const char *name)
+{
+    const bool recording = (endpoint->flow == eCapture);
+    SDL_AudioDevice *device = FindDevice(name, recording);
+    const SDL_AudioDeviceID devid = SDL_OpenAudioDevice(device->instance_id, NULL);
+
+    REQUIRE(devid != 0);
+    SDL_SetAtomicInt(&endpoint->error, (int)AUDCLNT_E_SERVICE_NOT_RUNNING);
+    WAIT_FOR(!UsesDriver(device));
+    CHECK_INT(SDL_GetAtomicInt(&num_assertions), 0);
+    SDL_CloseAudioDevice(devid);
+    CHECK_INT(SDL_GetAtomicInt(&endpoint->activated), 1);
+    SDL_PumpEvents();
+    CHECK_INT(CountDevices(recording, name), 0);
+}
+
+static void fatal_device_error(void)
+{
+    FakeEndpoint *speakers = FakeAddEndpoint(eRender, L"Speakers");
+    FakeEndpoint *microphone = FakeAddEndpoint(eCapture, L"Microphone");
+
+    SDL_SetAssertionHandler(CountAssertion, NULL);
+    InitAudio();
+    CheckFatalError(speakers, "Speakers");
+    CheckFatalError(microphone, "Microphone");
+    QuitAudio();
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
     { "format_change_of_locked_device", format_change_of_locked_device },
     { "replug_while_polling", replug_while_polling },
     { "replug_with_monitors", replug_with_monitors },
+    { "fatal_device_error", fatal_device_error },
     { NULL, NULL }
 };
 

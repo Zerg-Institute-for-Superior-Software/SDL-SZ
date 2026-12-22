@@ -607,7 +607,7 @@ static bool RecoverWasapiIfLost(SDL_AudioDevice *device)
     } else if (device->hidden->device_dead) { // had a fatal error elsewhere, clean up and quit
         IAudioClient_Stop(device->hidden->client);
         WASAPI_DisconnectDevice(device);
-        SDL_assert(SDL_GetAtomicInt(&device->shutdown));  // so we don't come back through here.
+        SDL_assert(SDL_GetAtomicInt(&device->hidden->device_disconnecting));  // so we don't come back through here.
         return false; // already failed.
     } else if (SDL_GetAtomicInt(&device->zombie)) {
         return false;  // we're already dead, so just leave and let the Zombie implementations take over.

@@ -11,4 +11,5 @@ add_sdl_regression_test(wasapi
         format_change_of_locked_device
         replug_while_polling
         replug_with_monitors
+        fatal_device_error
 )
