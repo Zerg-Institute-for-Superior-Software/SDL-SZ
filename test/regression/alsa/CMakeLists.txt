@@ -14,4 +14,5 @@ add_sdl_regression_test(alsa
         replug_while_open
         unsupported_channel_count
         unsupported_channel_map
+        channel_map_order
 )

@@ -734,26 +734,29 @@ static void sdl_6chans_set_rear_or_side_channels_from_alsa_6chans(unsigned int *
 #undef HAVE_SIDE
 #undef HAVE_BOTH
 
-static void swizzle_map_compute_alsa_subscan(const struct ALSA_pcm_cfg_ctx *ctx, int *swizzle_map, unsigned int sdl_pos_idx)
+static void swizzle_map_compute_src_subscan(const struct ALSA_pcm_cfg_ctx *ctx, int *swizzle_map, const unsigned int *src_chmap, const unsigned int *dst_chmap, unsigned int dst_pos_idx)
 {
-    swizzle_map[sdl_pos_idx] = -1;
-    for (unsigned int alsa_pos_idx = 0; ; alsa_pos_idx++) {
-        SDL_assert(alsa_pos_idx != ctx->chans_n);  // no 0 channels or not found matching position should happen here (actually enforce playback/recording symmetry).
-        if (ctx->alsa_chmap_installed[alsa_pos_idx] == ctx->sdl_chmap[sdl_pos_idx]) {
-            LOGDEBUG("swizzle SDL %u <-> alsa %u", sdl_pos_idx,alsa_pos_idx);
-            swizzle_map[sdl_pos_idx] = (int) alsa_pos_idx;
+    swizzle_map[dst_pos_idx] = -1;  // this is silence, for a speaker at a position that SDL doesn't have.
+    for (unsigned int src_pos_idx = 0; src_pos_idx != ctx->chans_n; src_pos_idx++) {
+        if (src_chmap[src_pos_idx] == dst_chmap[dst_pos_idx]) {
+            LOGDEBUG("swizzle dst %u <- src %u", dst_pos_idx, src_pos_idx);
+            swizzle_map[dst_pos_idx] = (int) src_pos_idx;
             return;
         }
     }
 }
 
-// XXX: this must stay playback/recording symmetric.
+// SDL's swizzler does dst[i] = src[swizzle_map[i]]. The alsa frames are the src when recording, but the dst for playback.
 static void swizzle_map_compute(const struct ALSA_pcm_cfg_ctx *ctx, int *swizzle_map, bool *needs_swizzle)
 {
+    const bool recording = ctx->device->recording;
+    const unsigned int *src_chmap = recording ? ctx->alsa_chmap_installed : ctx->sdl_chmap;
+    const unsigned int *dst_chmap = recording ? ctx->sdl_chmap : ctx->alsa_chmap_installed;
+
     *needs_swizzle = false;
-    for (unsigned int sdl_pos_idx = 0; sdl_pos_idx != ctx->chans_n; sdl_pos_idx++) {
-        swizzle_map_compute_alsa_subscan(ctx, swizzle_map, sdl_pos_idx);
-        if (swizzle_map[sdl_pos_idx] != sdl_pos_idx) {
+    for (unsigned int dst_pos_idx = 0; dst_pos_idx != ctx->chans_n; dst_pos_idx++) {
+        swizzle_map_compute_src_subscan(ctx, swizzle_map, src_chmap, dst_chmap, dst_pos_idx);
+        if (swizzle_map[dst_pos_idx] != dst_pos_idx) {
             *needs_swizzle = true;
         }
     }

@@ -443,6 +443,78 @@ static void unsupported_channel_map(void)
     QuitAudio();
 }
 
+static void channel_map_order(void)
+{
+    /* The order that SDL uses for 5.1 (the first 6) and 7.1 */
+    static const unsigned int sdl_order[8] = { SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_FC, SND_CHMAP_LFE, SND_CHMAP_RL, SND_CHMAP_RR, SND_CHMAP_SL, SND_CHMAP_SR };
+    static const float sdl_frame[8] = { 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, -0.125f };
+    static const FakeALSAChannelMap maps[] = {
+        { SND_CHMAP_TYPE_FIXED, 8, { SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_FC, SND_CHMAP_LFE, SND_CHMAP_RL, SND_CHMAP_RR, SND_CHMAP_SL, SND_CHMAP_SR } },
+        /* This is SDL's order again if it is applied twice, so it's the same in both directions. */
+        { SND_CHMAP_TYPE_FIXED, 6, { SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_RL, SND_CHMAP_RR, SND_CHMAP_FC, SND_CHMAP_LFE } },
+        /* These aren't. */
+        { SND_CHMAP_TYPE_FIXED, 8, { SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_RL, SND_CHMAP_RR, SND_CHMAP_SL, SND_CHMAP_SR, SND_CHMAP_FC, SND_CHMAP_LFE } },
+        { SND_CHMAP_TYPE_PAIRED, 6, { SND_CHMAP_FC, SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_RL, SND_CHMAP_RR, SND_CHMAP_LFE } },
+        /* SDL has no channel for the third speaker, and the driver doesn't know where the fourth one is. */
+        { SND_CHMAP_TYPE_FIXED, 6, { SND_CHMAP_FL, SND_CHMAP_FR, SND_CHMAP_RC, SND_CHMAP_UNKNOWN, SND_CHMAP_FC, SND_CHMAP_LFE } }
+    };
+    int i, j, k;
+
+    SetupCards();
+    InitAudio();
+
+    for (i = 0; i < SDL_arraysize(maps); i++) {
+        const int channels = (int)maps[i].channels;
+        const SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, 48000 };
+        float alsa_frame[FAKEALSA_MAX_CHANNELS] = { 0.0f };
+        float result[FAKEALSA_MAX_CHANNELS];
+        SDL_AudioDeviceID devid;
+        SDL_AudioStream *stream;
+
+        for (j = 0; j < channels; j++) {
+            for (k = 0; k < channels; k++) {
+                if (maps[i].pos[j] == sdl_order[k]) {
+                    alsa_frame[j] = sdl_frame[k];
+                }
+            }
+        }
+        fakealsa.channel_counts = 1 << channels;
+        fakealsa.channel_maps[0] = &maps[i];
+
+        printf("map %d, playback\n", i);
+        devid = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+        REQUIRE(devid != 0);
+        stream = BindStream(devid, channels);
+        SDL_zeroa(result);
+        CHECK(PlayFrame(devid, stream, sdl_frame, channels, result));
+        for (j = 0; j < channels; j++) {
+            if (maps[i].pos[j] != SND_CHMAP_UNKNOWN) {
+                CHECK(result[j] == alsa_frame[j]);
+            }
+        }
+        SDL_DestroyAudioStream(stream);
+        SDL_CloseAudioDevice(devid);
+
+        printf("map %d, recording\n", i);
+        devid = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec);
+        REQUIRE(devid != 0);
+        stream = BindStream(devid, channels);
+        SDL_zeroa(result);
+        CHECK(RecordFrame(devid, stream, alsa_frame, channels, result));
+        for (j = 0; j < channels; j++) {
+            for (k = 0; k < channels; k++) {
+                if (maps[i].pos[j] == sdl_order[k]) {
+                    CHECK(result[k] == sdl_frame[k]);
+                }
+            }
+        }
+        SDL_DestroyAudioStream(stream);
+        SDL_CloseAudioDevice(devid);
+    }
+
+    QuitAudio();
+}
+
 static SDL_AssertState SDLCALL AssertionFailed(const SDL_AssertData *data, void *userdata)
 {
     printf("%s:%d: assertion failed: %s\n", data->filename, data->linenum, data->condition);
@@ -458,6 +530,7 @@ static const RegressionCase cases[] = {
     { "replug_while_open", replug_while_open },
     { "unsupported_channel_count", unsupported_channel_count },
     { "unsupported_channel_map", unsupported_channel_map },
+    { "channel_map_order", channel_map_order },
     { NULL, NULL }
 };
 
