@@ -13065,25 +13065,11 @@ static bool VULKAN_INTERNAL_GetDeviceRank(
     /* Apply a large bias on the devicePriority so that we always respect the order in the priority arrays.
      * We also rank by e.g. VRAM which should have less influence than the device type.
      */
-    Uint64 devicePriorityValue = devicePriority[deviceType] * 1000000;
-
-    if (*deviceRank < devicePriorityValue) {
-        /* This device outranks the best device we've found so far!
-         * This includes a dedicated GPU that has less features than an
-         * integrated GPU, because this is a freak case that is almost
-         * never intentionally desired by the end user
-         */
-        *deviceRank = devicePriorityValue;
-    } else if (*deviceRank > devicePriorityValue) {
-        /* Device is outranked by a previous device, don't even try to
-         * run a query and reset the rank to avoid overwrites
-         */
-        *deviceRank = 0;
-        return false;
-    }
+    Uint64 candidateRank = devicePriority[deviceType] * 1000000;
+    Uint64 videoMemoryRounded = 0;
 
     /* If we prefer high performance, sum up all device local memory (rounded to megabytes)
-     * to deviceRank. In the niche case of someone having multiple dedicated GPUs in the same
+     * to the rank. In the niche case of someone having multiple dedicated GPUs in the same
      * system, this theoretically picks the most powerful one (or at least the one with the
      * most memory!)
      *
@@ -13103,8 +13089,23 @@ static bool VULKAN_INTERNAL_GetDeviceRank(
             }
         }
         // Round it to megabytes (as per the vulkan spec videoMemory is in bytes)
-        Uint64 videoMemoryRounded = videoMemory / 1024 / 1024;
-        *deviceRank += videoMemoryRounded;
+        videoMemoryRounded = videoMemory / 1024 / 1024;
+        candidateRank += videoMemoryRounded;
+    }
+
+    if (*deviceRank < candidateRank) {
+        /* This device outranks the best device we've found so far!
+         * This includes a dedicated GPU that has less features than an
+         * integrated GPU, because this is a freak case that is almost
+         * never intentionally desired by the end user
+         */
+        *deviceRank = candidateRank;
+    } else if (*deviceRank > candidateRank || videoMemoryRounded > 0) {
+        /* Device is outranked by a previous device, or has the same type and
+         * VRAM. Reset the rank to avoid overwrites
+         */
+        *deviceRank = 0;
+        return false;
     }
 
     return true;

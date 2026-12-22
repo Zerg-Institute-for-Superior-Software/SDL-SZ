@@ -7,4 +7,5 @@ add_sdl_regression_test(gpu_vulkan_desc
         unused_resolve_texture
         resolve_another_color_target
         formats_reported_as_color_targets
+        choose_between_two_gpus
 )

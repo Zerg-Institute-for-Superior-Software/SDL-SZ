@@ -60,7 +60,7 @@ static struct
     const char *failing_function; /* this function returns an error, */
     int failing_after;            /* after this many calls that work */
     Uint32 num_devices;
-    VkPhysicalDeviceType device_type;
+    VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
 
     /* What the driver has seen */
@@ -656,12 +656,14 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceMemoryProperties(VkPhy
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceProperties(VkPhysicalDevice device, VkPhysicalDeviceProperties *properties)
 {
+    const int index = (int)((const VkDeviceSize *)device - fake.device_memory);
+
     SDL_zerop(properties);
     properties->apiVersion = VK_API_VERSION_1_0;
-    properties->deviceType = fake.device_type;
+    properties->deviceType = fake.device_types[index];
     properties->limits.minUniformBufferOffsetAlignment = 256;
     properties->limits.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
-    SDL_snprintf(properties->deviceName, sizeof(properties->deviceName), "Fake GPU %d", (int)((const VkDeviceSize *)device - fake.device_memory));
+    SDL_snprintf(properties->deviceName, sizeof(properties->deviceName), "Fake GPU %d", index);
 }
 
 static const struct
@@ -832,9 +834,8 @@ static void FakeVulkan_Init(void)
     video->Vulkan_CreateSurface = FakeVideo_CreateSurface;
 
     fake.num_devices = 1;
-    fake.device_type = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    fake.device_types[0] = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     fake.device_memory[0] = (VkDeviceSize)4 << 30;
-    fake.device_memory[1] = (VkDeviceSize)4 << 30;
 }
 
 #endif /* fake_vulkan_h_ */

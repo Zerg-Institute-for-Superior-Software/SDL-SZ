@@ -557,6 +557,55 @@ static void formats_reported_as_color_targets(void)
     SDL_Quit();
 }
 
+/* Returns the number of the GPU that SDL chooses */
+static int ChooseGPU(VkPhysicalDeviceType type0, int gigabytes0, VkPhysicalDeviceType type1, int gigabytes1, bool low_power)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUDevice *device;
+    const char *name;
+    int number;
+
+    fake.num_devices = 2;
+    fake.device_types[0] = type0;
+    fake.device_types[1] = type1;
+    fake.device_memory[0] = (VkDeviceSize)gigabytes0 << 30;
+    fake.device_memory[1] = (VkDeviceSize)gigabytes1 << 30;
+
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, low_power);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(device != NULL);
+    name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+    REQUIRE(SDL_strncmp(name, "Fake GPU ", 9) == 0);
+    number = SDL_atoi(name + 9);
+    SDL_DestroyGPUDevice(device);
+    return number;
+}
+
+static void choose_between_two_gpus(void)
+{
+    const VkPhysicalDeviceType discrete = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    const VkPhysicalDeviceType integrated = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+
+    FakeVulkan_Init();
+
+    /* The one with more memory, in any order. Two of the same: the one that the system lists first. */
+    CHECK_INT(ChooseGPU(discrete, 8, discrete, 24, false), 1);
+    CHECK_INT(ChooseGPU(discrete, 24, discrete, 8, false), 0);
+    CHECK_INT(ChooseGPU(discrete, 8, discrete, 8, false), 0);
+
+    /* The type is more important than the memory */
+    CHECK_INT(ChooseGPU(discrete, 8, integrated, 24, false), 0);
+    CHECK_INT(ChooseGPU(integrated, 24, discrete, 8, false), 1);
+    CHECK_INT(ChooseGPU(discrete, 24, integrated, 8, true), 1);
+    CHECK_INT(ChooseGPU(integrated, 8, discrete, 24, true), 0);
+
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -564,6 +613,7 @@ static const RegressionCase cases[] = {
     { "unused_resolve_texture", unused_resolve_texture },
     { "resolve_another_color_target", resolve_another_color_target },
     { "formats_reported_as_color_targets", formats_reported_as_color_targets },
+    { "choose_between_two_gpus", choose_between_two_gpus },
     { NULL, NULL }
 };
 
