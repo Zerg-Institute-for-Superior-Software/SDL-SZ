@@ -371,6 +371,93 @@ static void push_event_while_video_quits(void)
     SDL_Quit();
 }
 
+static bool SDLCALL RejectEventType(void *userdata, SDL_Event *event)
+{
+    return event->type != *(const Uint32 *)userdata;
+}
+
+static void DropFile(SDL_Window *window)
+{
+    SDL_SendDropPosition(window, 30, 40);
+    SDL_SendDropFile(window, NULL, "file");
+    SDL_SendDropComplete(window);
+}
+
+/* Removes the events of one type from the queue and returns their number. */
+static int TakeEvents(Uint32 type, SDL_Event *last)
+{
+    SDL_Event event;
+    int count = 0;
+
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) == 1) {
+        if (last) {
+            *last = event;
+        }
+        ++count;
+    }
+    return count;
+}
+
+static void CheckDropWithUnwantedEvents(SDL_Window *window)
+{
+    Uint32 unwanted;
+    SDL_Event event;
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    DropFile(window);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_POSITION, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_FILE, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_COMPLETE, NULL), 1);
+
+    /* The other events still arrive if the first one is rejected */
+    unwanted = SDL_EVENT_DROP_BEGIN;
+    SDL_SetEventFilter(RejectEventType, &unwanted);
+    DropFile(window);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, NULL), 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_POSITION, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_FILE, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_COMPLETE, NULL), 1);
+
+    /* A drop ends even if the app doesn't get the event */
+    unwanted = SDL_EVENT_DROP_COMPLETE;
+    DropFile(window);
+    DropFile(window);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, NULL), 2);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_FILE, NULL), 2);
+    SDL_SetEventFilter(NULL, NULL);
+    SDL_SetEventEnabled(SDL_EVENT_DROP_COMPLETE, false);
+    DropFile(window);
+    DropFile(window);
+    SDL_SetEventEnabled(SDL_EVENT_DROP_COMPLETE, true);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, NULL), 2);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_FILE, NULL), 2);
+
+    /* The position of the previous drop isn't used again */
+    CHECK(SDL_SendDropText(window, "text"));
+    CHECK(SDL_SendDropComplete(window));
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_TEXT, &event), 1);
+    CHECK_INT(event.drop.x, 0);
+    CHECK_INT(event.drop.y, 0);
+
+    /* The file has a position without the events for it */
+    SDL_SetEventEnabled(SDL_EVENT_DROP_POSITION, false);
+    DropFile(window);
+    SDL_SetEventEnabled(SDL_EVENT_DROP_POSITION, true);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_FILE, &event), 1);
+    CHECK_INT(event.drop.x, 30);
+    CHECK_INT(event.drop.y, 40);
+}
+
+static void drop_with_unwanted_events(void)
+{
+    InitWaitingVideo(NULL);
+    CheckDropWithUnwantedEvents(NULL);
+    CheckDropWithUnwantedEvents(CreateHiddenWindow());
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
@@ -379,6 +466,7 @@ static const RegressionCase cases[] = {
     { "window_destroyed_during_wakeup", window_destroyed_during_wakeup },
     { "window_destroyed_in_wait_during_wakeup", window_destroyed_in_wait_during_wakeup },
     { "push_event_while_video_quits", push_event_while_video_quits },
+    { "drop_with_unwanted_events", drop_with_unwanted_events },
     { NULL, NULL }
 };
 
