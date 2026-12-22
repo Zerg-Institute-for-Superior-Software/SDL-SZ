@@ -659,16 +659,91 @@ cleanup:
     return initialization_status == WIN32_NOTIFICATIONS_INITIALIZED;
 }
 
+static bool AppendXml(SDL_IOStream *dst, const WCHAR *xml)
+{
+    const size_t size = SDL_wcslen(xml) * sizeof(WCHAR);
+
+    return SDL_WriteIO(dst, xml, size) == size;
+}
+
+// Appends text so that it can be used in an element and in a double-quoted attribute.
+static bool AppendXmlEscaped(SDL_IOStream *dst, const WCHAR *text)
+{
+    for (; *text; ++text) {
+        const WCHAR *escaped = NULL;
+
+        switch (*text) {
+        case L'&':
+            escaped = L"&amp;";
+            break;
+        case L'<':
+            escaped = L"&lt;";
+            break;
+        case L'>':
+            escaped = L"&gt;";
+            break;
+        case L'"':
+            escaped = L"&quot;";
+            break;
+        // An XML parser turns these into spaces in attributes, unless they are escaped.
+        case L'\t':
+            escaped = L"&#9;";
+            break;
+        case L'\n':
+            escaped = L"&#10;";
+            break;
+        case L'\r':
+            escaped = L"&#13;";
+            break;
+        default:
+            if (*text < 0x20 || *text > 0xFFFD) {
+                // XML can't represent these characters, not even as an entity.
+                escaped = L"\xFFFD";
+            }
+            break;
+        }
+
+        if (escaped) {
+            if (!AppendXml(dst, escaped)) {
+                return false;
+            }
+        } else if (SDL_WriteIO(dst, text, sizeof(*text)) < sizeof(*text)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool AppendXmlEscapedUTF8(SDL_IOStream *dst, const char *text)
+{
+    if (!text) {
+        return true;
+    }
+
+    const int wclen = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
+    if (wclen <= 0) {
+        return false;
+    }
+    WCHAR *wcbuf = SDL_malloc(wclen * sizeof(WCHAR));
+    if (!wcbuf) {
+        return false;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, wcbuf, wclen);
+
+    const bool ret = AppendXmlEscaped(dst, wcbuf);
+    SDL_free(wcbuf);
+
+    return ret;
+}
+
 static bool AppendXmlAudio(SDL_IOStream *dst, const char *sound)
 {
     static const WCHAR *default_sound_path = L"ms-winsoundevent:Notification.Default";
 
-    WCHAR buf[512];
-    WCHAR *buf_ptr = buf;
     WCHAR *path_format = NULL;
     const WCHAR *silent_str = L"false";
     const WCHAR *sound_path = default_sound_path;
-    int buf_len = SDL_arraysize(buf);
 
     if (SDL_strcmp(sound, "silent") == 0) {
         silent_str = L"true";
@@ -718,153 +793,49 @@ static bool AppendXmlAudio(SDL_IOStream *dst, const char *sound)
         }
     }
 
-    for (;;) {
-        const int len = SDL_swprintf(buf_ptr, buf_len, L"<audio src=\"%ls\" loop=\"false\" silent=\"%ls\"/>", sound_path, silent_str);
-        if (len < buf_len) {
-            buf_len = len;
-            break;
-        }
-
-        buf_len = len + 1;
-        buf_ptr = SDL_malloc(buf_len * sizeof(WCHAR));
-        if (!buf_ptr) {
-            SDL_free(path_format);
-            return false;
-        }
-    }
-
+    const bool res = AppendXml(dst, L"<audio src=\"") &&
+                     AppendXmlEscaped(dst, sound_path) &&
+                     AppendXml(dst, L"\" loop=\"false\" silent=\"") &&
+                     AppendXml(dst, silent_str) &&
+                     AppendXml(dst, L"\"/>");
     SDL_free(path_format);
-
-    const size_t write_size = buf_len * sizeof(WCHAR);
-    const bool res = SDL_WriteIO(dst, buf_ptr, write_size) == write_size;
-
-    if (buf_ptr != buf) {
-        SDL_free(buf_ptr);
-    }
 
     return res;
 }
 
 static bool AppendXmlAction(SDL_IOStream *dst, const char *label, const char *action)
 {
-    char static_buf[512];
-    char *buf = static_buf;
-    int buf_len = SDL_arraysize(static_buf);
-
-    for (;;) {
-        int ret = SDL_snprintf(buf, buf_len, "<action content=\"%s\" activationType=\"foreground\" arguments=\"%s\"/>", label, action);
-        if (ret < buf_len) {
-            buf_len = ret + 1;
-            break;
-        }
-
-        buf_len = ret + 1;
-        buf = SDL_malloc(buf_len);
-        if (!buf) {
-            return false;
-        }
-    }
-
-    // We know that, at most, an equal number of wide chars are needed for conversion.
-    WCHAR *wcbuf = SDL_malloc(buf_len * sizeof(WCHAR));
-    bool ret = true;
-
-    if (!wcbuf) {
-        ret = false;
-        goto done;
-    }
-    int wclen = MultiByteToWideChar(CP_UTF8, 0, buf, -1, wcbuf, buf_len);
-    if (wclen <= 0) {
-        ret = false;
-        goto done;
-    }
-
-    const size_t size = (wclen - 1) * sizeof(WCHAR);
-    if (SDL_WriteIO(dst, wcbuf, size) < size) {
-        ret = false;
-    }
-
-done:
-    SDL_free(wcbuf);
-    if (buf != static_buf) {
-        SDL_free(buf);
-    }
-
-    return ret;
+    return AppendXml(dst, L"<action content=\"") &&
+           AppendXmlEscapedUTF8(dst, label) &&
+           AppendXml(dst, L"\" activationType=\"foreground\" arguments=\"") &&
+           AppendXmlEscapedUTF8(dst, action) &&
+           AppendXml(dst, L"\"/>");
 }
 
 static bool AppendXmlImage(SDL_IOStream *dst, const WCHAR *image_path)
 {
-    WCHAR static_buf[512];
-    WCHAR *buf = static_buf;
-    int buf_len = SDL_arraysize(static_buf);
-    bool ret = true;
-
-    for (;;) {
-        const int len = SDL_swprintf(buf, buf_len, L"<image id=\"1\" placement=\"appLogoOverride\" src=\"file:///%ls\"></image>", image_path);
-        if (len < buf_len) {
-            const size_t size = len * sizeof(WCHAR);
-            if (SDL_WriteIO(dst, buf, size) < size) {
-                ret = false;
-            }
-            break;
-        }
-
-        buf_len = len + 1;
-        buf = SDL_malloc(buf_len * sizeof(WCHAR));
-        if (!buf) {
-            return false;
-        }
+    if (!image_path) {
+        return true;
     }
 
-    if (buf != static_buf) {
-        SDL_free(buf);
-    }
-
-    return ret;
+    return AppendXml(dst, L"<image id=\"1\" placement=\"appLogoOverride\" src=\"file:///") &&
+           AppendXmlEscaped(dst, image_path) &&
+           AppendXml(dst, L"\"></image>");
 }
 
 #define XML_TOAST_OPENING_STR L"<toast scenario=\"default\" activationType=\"foreground\" launch=\"default\">" \
                               L"<visual>"                                                                      \
                               L"<binding template=\"ToastGeneric\">"
 #define XML_TOAST_CLOSING_STR   L"</toast>"
-#define XML_TEXT_OPENING_STR    L"<text><![CDATA["
-#define XML_TEXT_CLOSING_STR    L"]]></text>"
 #define XML_ACTIONS_OPENING_STR L"<actions>"
 #define XML_ACTIONS_CLOSING_STR L"</actions>"
 #define XML_VISUAL_CLOSING_STR  L"</binding></visual>"
 
 static bool AppendXmlText(SDL_IOStream *dst, const char *text)
 {
-    const int wclen = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
-    if (wclen <= 0) {
-        return false;
-    }
-    WCHAR *wcbuf = SDL_malloc(wclen * sizeof(WCHAR));
-    if (!wcbuf) {
-        return false;
-    }
-    MultiByteToWideChar(CP_UTF8, 0, text, -1, wcbuf, wclen);
-
-    size_t size = sizeof(XML_TEXT_OPENING_STR) - sizeof(WCHAR);
-    if (SDL_WriteIO(dst, XML_TEXT_OPENING_STR, size) < size) {
-        SDL_free(wcbuf);
-        return false;
-    }
-
-    size = (wclen - 1) * sizeof(WCHAR);
-    if (SDL_WriteIO(dst, wcbuf, size) < size) {
-        SDL_free(wcbuf);
-        return false;
-    }
-    SDL_free(wcbuf);
-
-    size = sizeof(XML_TEXT_CLOSING_STR) - sizeof(WCHAR);
-    if (SDL_WriteIO(dst, XML_TEXT_CLOSING_STR, size) < size) {
-        return false;
-    }
-
-    return true;
+    return AppendXml(dst, L"<text>") &&
+           AppendXmlEscapedUTF8(dst, text) &&
+           AppendXml(dst, L"</text>");
 }
 
 static WCHAR *BuildNotificationXml(SDL_PropertiesID props, const WCHAR *icon_path, Uint32 *wchar_count)

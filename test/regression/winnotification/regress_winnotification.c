@@ -358,11 +358,210 @@ static void no_message(void)
     SDL_free(xml);
 }
 
+DEFINE_GUID(IID_IXmlNodeSelector,
+            0x63dbba8b, 0xd0db, 0x4fe1, 0xb7, 0x45, 0xf9, 0x43, 0x3a, 0xfd, 0xc2, 0x5b);
+
+DEFINE_GUID(IID_IXmlNodeSerializer,
+            0x5cc5b382, 0xe6dd, 0x4991, 0xab, 0xef, 0x06, 0xd8, 0xd2, 0xe7, 0xbd, 0x0c);
+
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlDocumentIO XmlDocumentIO;
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlNode XmlNode;
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlNodeList XmlNodeList;
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlNodeSelector XmlNodeSelector;
+typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlNodeSerializer XmlNodeSerializer;
+
+static void init_windows_runtime(void)
+{
+    WIN_RoActivateInstance = (RoActivateInstance_t)WIN_LoadComBaseFunction("RoActivateInstance");
+    WIN_WindowsCreateString = (WindowsCreateString_t)WIN_LoadComBaseFunction("WindowsCreateString");
+    WIN_WindowsDeleteString = (WindowsDeleteString_t)WIN_LoadComBaseFunction("WindowsDeleteString");
+    WIN_WindowsGetStringRawBuffer = (WindowsGetStringRawBuffer_t)WIN_LoadComBaseFunction("WindowsGetStringRawBuffer");
+    if (!WIN_RoActivateInstance || !WIN_WindowsCreateString || !WIN_WindowsDeleteString || !WIN_WindowsGetStringRawBuffer || FAILED(WIN_RoInitialize())) {
+        SKIP("the Windows Runtime is not available");
+    }
+}
+
+static HSTRING create_hstring(const WCHAR *str)
+{
+    HSTRING hs = NULL;
+    REQUIRE(SUCCEEDED(WIN_WindowsCreateString(str, (UINT32)SDL_wcslen(str), &hs)));
+    return hs;
+}
+
+/* Parses XML with the class that SDL_SYS_ShowNotification() uses. Returns NULL if it isn't well-formed. */
+static XmlNodeSelector *parse_xml(const WCHAR *xml)
+{
+    HSTRING hs_class = create_hstring(RuntimeClass_Windows_Data_Xml_Dom_XmlDocument);
+    HSTRING hs_xml = create_hstring(xml);
+    IInspectable *document = NULL;
+    XmlDocumentIO *io = NULL;
+    XmlNodeSelector *selector = NULL;
+
+    if (FAILED(WIN_RoActivateInstance(hs_class, &document))) {
+        SKIP("Windows.Data.Xml.Dom.XmlDocument is not available");
+    }
+    REQUIRE(SUCCEEDED(document->lpVtbl->QueryInterface(document, &IID_IXmlDocumentIO, (void **)&io)));
+    if (SUCCEEDED(io->lpVtbl->LoadXml(io, hs_xml))) {
+        REQUIRE(SUCCEEDED(document->lpVtbl->QueryInterface(document, &IID_IXmlNodeSelector, (void **)&selector)));
+    }
+    io->lpVtbl->Release(io);
+    document->lpVtbl->Release(document);
+    WIN_WindowsDeleteString(hs_xml);
+    WIN_WindowsDeleteString(hs_class);
+    return selector;
+}
+
+static int count_nodes(XmlNodeSelector *document, const WCHAR *xpath)
+{
+    HSTRING hs_xpath = create_hstring(xpath);
+    XmlNodeList *list = NULL;
+    UINT32 length = 0;
+
+    REQUIRE(SUCCEEDED(document->lpVtbl->SelectNodes(document, hs_xpath, &list)));
+    REQUIRE(SUCCEEDED(list->lpVtbl->get_Length(list, &length)));
+    list->lpVtbl->Release(list);
+    WIN_WindowsDeleteString(hs_xpath);
+    return (int)length;
+}
+
+static void check_node_text(XmlNodeSelector *document, const WCHAR *xpath, const WCHAR *expected)
+{
+    HSTRING hs_xpath = create_hstring(xpath);
+    HSTRING hs_text = NULL;
+    XmlNode *node = NULL;
+    XmlNodeSerializer *serializer = NULL;
+
+    document->lpVtbl->SelectSingleNode(document, hs_xpath, &node);
+    CHECK(node != NULL);
+    if (node) {
+        const WCHAR *text;
+        REQUIRE(SUCCEEDED(node->lpVtbl->QueryInterface(node, &IID_IXmlNodeSerializer, (void **)&serializer)));
+        REQUIRE(SUCCEEDED(serializer->lpVtbl->get_InnerText(serializer, &hs_text)));
+        text = WIN_WindowsGetStringRawBuffer(hs_text, NULL);
+        CHECK(SDL_wcscmp(text, expected) == 0);
+        if (SDL_wcscmp(text, expected) != 0) {
+            printf("%ls is '%ls', expected '%ls'\n", xpath, text, expected);
+        }
+        WIN_WindowsDeleteString(hs_text);
+        serializer->lpVtbl->Release(serializer);
+        node->lpVtbl->Release(node);
+    }
+    WIN_WindowsDeleteString(hs_xpath);
+}
+
+/* Uses a text for everything in a notification and checks what the title and message, and the label and ID contain */
+static void check_text_and_button(const char *text, const WCHAR *expected, const WCHAR *expected_button)
+{
+    WCHAR *xml = build_xml(text, text, text, text);
+    XmlNodeSelector *document;
+
+    REQUIRE(xml != NULL);
+    document = parse_xml(xml);
+    CHECK(document != NULL);
+    if (document) {
+        check_node_text(document, L"/toast/visual/binding/text[1]", expected);
+        check_node_text(document, L"/toast/visual/binding/text[2]", expected);
+        check_node_text(document, L"/toast/visual/binding/image/@src", L"file:///C:\\icon.png");
+        check_node_text(document, L"/toast/actions/action/@content", expected_button);
+        check_node_text(document, L"/toast/actions/action/@arguments", expected_button);
+
+        /* The text must not add anything else */
+        CHECK_INT(count_nodes(document, L"/toast/*"), 3);
+        CHECK_INT(count_nodes(document, L"/toast/visual/binding/*"), 3);
+        CHECK_INT(count_nodes(document, L"/toast/actions/*"), 1);
+        CHECK_INT(count_nodes(document, L"/toast/actions/action/@*"), 3);
+        document->lpVtbl->Release(document);
+    } else {
+        printf("this is not XML: %ls\n", xml);
+    }
+    SDL_free(xml);
+}
+
+static void check_text(const char *text, const WCHAR *expected)
+{
+    check_text_and_button(text, expected, expected);
+}
+
+static void special_characters(void)
+{
+    init_windows_runtime();
+
+    check_text("Plain text", L"Plain text");
+    check_text("Save & Quit", L"Save & Quit");
+    check_text("< Back", L"< Back");
+    check_text("1 > 0", L"1 > 0");
+    check_text("Open \"a.txt\" or 'b.txt'", L"Open \"a.txt\" or 'b.txt'");
+    check_text("if (a[b[0]]>1)", L"if (a[b[0]]>1)");
+    check_text("&amp; &#65; 100%s", L"&amp; &#65; 100%s");
+    check_text("caf\xc3\xa9 \xf0\x9f\x98\x80", L"caf\x00e9 \xd83d\xde00");
+    check_text("hi]]></text><image src=\"x.png\"/><text><![CDATA[", L"hi]]></text><image src=\"x.png\"/><text><![CDATA[");
+    check_text("a\" arguments=\"b\"/><action content=\"c", L"a\" arguments=\"b\"/><action content=\"c");
+
+    check_text("  Line 1\n\tLine 2\n", L"  Line 1\n\tLine 2\n");
+
+    /* The parser returns every kind of line break in an element as a line feed */
+    check_text_and_button("Line 1\r\nLine 2\rLine 3", L"Line 1\nLine 2\nLine 3", L"Line 1\r\nLine 2\rLine 3");
+
+    /* Characters that are not allowed in XML in any form */
+    check_text("a\x1b[0m \x07 \xef\xbf\xbf", L"a\xfffd[0m \xfffd \xfffd");
+}
+
+static void check_file_elements(SDL_PropertiesID props, const WCHAR *image, const WCHAR *image_src, const WCHAR *sound_src)
+{
+    Uint32 len = 0;
+    WCHAR *xml = BuildNotificationXml(props, image, &len);
+    XmlNodeSelector *document;
+
+    REQUIRE(xml != NULL);
+    document = parse_xml(xml);
+    CHECK(document != NULL);
+    if (document) {
+        if (image) {
+            check_node_text(document, L"/toast/visual/binding/image/@src", image_src);
+        } else {
+            CHECK_INT(count_nodes(document, L"//image"), 0);
+        }
+        check_node_text(document, L"/toast/audio/@src", sound_src);
+        document->lpVtbl->Release(document);
+    }
+    SDL_free(xml);
+}
+
+static void special_characters_in_paths(void)
+{
+    static const WCHAR default_sound[] = L"ms-winsoundevent:Notification.Default";
+    SDL_PropertiesID props = SDL_CreateProperties();
+    WCHAR path[1024];
+    WCHAR src[1024];
+    char *sound;
+
+    init_windows_runtime();
+
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_TITLE_STRING, "Title");
+    check_file_elements(props, L"C:\\Temp\\icon.png", L"file:///C:\\Temp\\icon.png", default_sound);
+    check_file_elements(props, L"C:\\Users\\R&D\\icon.png", L"file:///C:\\Users\\R&D\\icon.png", default_sound);
+    check_file_elements(props, NULL, NULL, default_sound);
+
+    /* A custom sound must be an existing file */
+    REQUIRE(GetFullPathNameW(L"regress_R&D.wav", SDL_arraysize(path), path, NULL) < SDL_arraysize(path));
+    REQUIRE(create_file(path));
+    sound = WIN_StringToUTF8W(path);
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_SOUND_STRING, sound);
+    SDL_free(sound);
+    SDL_swprintf(src, SDL_arraysize(src), L"file:///%ls", path);
+    check_file_elements(props, L"C:\\Temp\\icon.png", L"file:///C:\\Temp\\icon.png", src);
+    CHECK(DeleteFileW(path));
+
+    SDL_DestroyProperties(props);
+}
+
 static const RegressionCase cases[] = {
     { "long_action", long_action },
     { "long_image_path", long_image_path },
     { "long_sound_path", long_sound_path },
     { "no_message", no_message },
+    { "special_characters", special_characters },
+    { "special_characters_in_paths", special_characters_in_paths },
     { NULL, NULL }
 };
 
