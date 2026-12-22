@@ -35,5 +35,6 @@ if(WIN32)
         SOURCES regress_thread_windows_names.c
         CASES
             two_new_threads
+            other_thread_during_exception
     )
 endif()

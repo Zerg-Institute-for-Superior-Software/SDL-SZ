@@ -102,6 +102,17 @@ typedef struct tagTHREADNAME_INFO
 } THREADNAME_INFO;
 #pragma pack(pop)
 
+/* AddressSanitizer adds shadow memory in its own exception handler. This one is called before that, so it must not
+   use shadow memory, or it causes the next exception itself. */
+#if defined(__clang__) || defined(__GNUC__)
+#define SDL_NO_SANITIZE_ADDRESS __attribute__((no_sanitize_address))
+#elif defined(_MSC_VER) && defined(__SANITIZE_ADDRESS__)
+#define SDL_NO_SANITIZE_ADDRESS __declspec(no_sanitize_address)
+#else
+#define SDL_NO_SANITIZE_ADDRESS
+#endif
+
+SDL_NO_SANITIZE_ADDRESS
 static LONG NTAPI EmptyVectoredExceptionHandler(EXCEPTION_POINTERS *info)
 {
     if (info != NULL && info->ExceptionRecord != NULL && info->ExceptionRecord->ExceptionCode == SDL_DEBUGGER_NAME_EXCEPTION_CODE) {
