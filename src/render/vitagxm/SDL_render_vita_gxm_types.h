@@ -96,7 +96,9 @@ typedef struct blend_fragment_programs
 {
     fragment_programs blend_mode_none;
     fragment_programs blend_mode_blend;
+    fragment_programs blend_mode_blend_premultiplied;
     fragment_programs blend_mode_add;
+    fragment_programs blend_mode_add_premultiplied;
     fragment_programs blend_mode_mod;
     fragment_programs blend_mode_mul;
 } blend_fragment_programs;

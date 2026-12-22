@@ -88,6 +88,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             "${SDL3_SOURCE_DIR}/src/render/vitagxm/SDL_render_vita_gxm_tools.c"
         DEFINITIONS SDL_VIDEO_RENDER_VITA_GXM=1
         CASES
+            blend_modes
             nv12_partial_update
     )
     # The renderer casts pointers to unsigned int and back, fakegxm.c gives it memory where that works

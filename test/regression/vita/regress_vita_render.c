@@ -118,7 +118,109 @@ static void nv12_partial_update(void)
     quit();
 }
 
+/* The formulas in SDL_blendmode.h */
+static float blend_color(SDL_BlendMode mode, float src, float dst, float src_alpha)
+{
+    switch (mode) {
+    case SDL_BLENDMODE_BLEND:
+        return src * src_alpha + dst * (1.0f - src_alpha);
+    case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+        return src + dst * (1.0f - src_alpha);
+    case SDL_BLENDMODE_ADD:
+        return src * src_alpha + dst;
+    case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+        return src + dst;
+    case SDL_BLENDMODE_MOD:
+        return src * dst;
+    case SDL_BLENDMODE_MUL:
+        return src * dst + dst * (1.0f - src_alpha);
+    default:
+        return src;
+    }
+}
+
+static float blend_alpha(SDL_BlendMode mode, float src_alpha, float dst_alpha)
+{
+    switch (mode) {
+    case SDL_BLENDMODE_NONE:
+        return src_alpha;
+    case SDL_BLENDMODE_BLEND:
+    case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+        return src_alpha + dst_alpha * (1.0f - src_alpha);
+    default:
+        return dst_alpha;
+    }
+}
+
+static void check_pixel(int x, int y, const float expected[4])
+{
+    Uint8 pixel[4];
+    int i;
+
+    REQUIRE(gxm_get_pixel(x, y, pixel));
+    for (i = 0; i < 4; ++i) {
+        if (SDL_fabsf(pixel[i] - SDL_min(expected[i], 1.0f) * 255.0f) > 1.0f) {
+            printf("The pixel at %d,%d is %d,%d,%d,%d, expected %.0f,%.0f,%.0f,%.0f\n", x, y, pixel[0], pixel[1], pixel[2], pixel[3],
+                   expected[0] * 255.0f, expected[1] * 255.0f, expected[2] * 255.0f, expected[3] * 255.0f);
+            CHECK(!"wrong color");
+            return;
+        }
+    }
+}
+
+static void blend_modes(void)
+{
+    static const struct
+    {
+        const char *name;
+        SDL_BlendMode mode;
+    } modes[] = {
+        { "NONE", SDL_BLENDMODE_NONE },
+        { "BLEND", SDL_BLENDMODE_BLEND },
+        { "BLEND_PREMULTIPLIED", SDL_BLENDMODE_BLEND_PREMULTIPLIED },
+        { "ADD", SDL_BLENDMODE_ADD },
+        { "ADD_PREMULTIPLIED", SDL_BLENDMODE_ADD_PREMULTIPLIED },
+        { "MOD", SDL_BLENDMODE_MOD },
+        { "MUL", SDL_BLENDMODE_MUL }
+    };
+    static const Uint8 src[4] = { 100, 40, 20, 128 };
+    static const Uint8 dst[4] = { 50, 200, 120, 90 };
+    static const SDL_FRect fill_rect = { 10.0f, 10.0f, 10.0f, 10.0f };
+    static const SDL_FRect copy_rect = { 30.0f, 10.0f, 10.0f, 10.0f };
+    SDL_Renderer *renderer = create_renderer();
+    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 1, 1);
+    int i, j;
+
+    REQUIRE(texture != NULL);
+    CHECK(SDL_UpdateTexture(texture, NULL, src, sizeof(src)));
+
+    for (i = 0; i < (int)SDL_arraysize(modes); ++i) {
+        const SDL_BlendMode mode = modes[i].mode;
+        const float src_alpha = src[3] / 255.0f;
+        float expected[4];
+
+        printf("%s\n", modes[i].name);
+        for (j = 0; j < 3; ++j) {
+            expected[j] = blend_color(mode, src[j] / 255.0f, dst[j] / 255.0f, src_alpha);
+        }
+        expected[3] = blend_alpha(mode, src_alpha, dst[3] / 255.0f);
+
+        CHECK(SDL_SetRenderDrawColor(renderer, dst[0], dst[1], dst[2], dst[3]));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderDrawBlendMode(renderer, mode));
+        CHECK(SDL_SetRenderDrawColor(renderer, src[0], src[1], src[2], src[3]));
+        CHECK(SDL_RenderFillRect(renderer, &fill_rect));
+        CHECK(SDL_SetTextureBlendMode(texture, mode));
+        CHECK(SDL_RenderTexture(renderer, texture, NULL, &copy_rect));
+        CHECK(SDL_FlushRenderer(renderer));
+        check_pixel(15, 15, expected);
+        check_pixel(35, 15, expected);
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
+    { "blend_modes", blend_modes },
     { "nv12_partial_update", nv12_partial_update },
     { NULL, NULL }
 };

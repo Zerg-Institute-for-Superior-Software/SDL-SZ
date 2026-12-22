@@ -342,10 +342,30 @@ int gxm_init(SDL_Renderer *renderer)
         .colorMask = SCE_GXM_COLOR_MASK_ALL
     };
 
+    static const SceGxmBlendInfo blend_info_blend_premultiplied = {
+        .colorFunc = SCE_GXM_BLEND_FUNC_ADD,
+        .alphaFunc = SCE_GXM_BLEND_FUNC_ADD,
+        .colorSrc = SCE_GXM_BLEND_FACTOR_ONE,
+        .colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .alphaSrc = SCE_GXM_BLEND_FACTOR_ONE,
+        .alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorMask = SCE_GXM_COLOR_MASK_ALL
+    };
+
     static const SceGxmBlendInfo blend_info_add = {
         .colorFunc = SCE_GXM_BLEND_FUNC_ADD,
         .alphaFunc = SCE_GXM_BLEND_FUNC_ADD,
         .colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
+        .colorDst = SCE_GXM_BLEND_FACTOR_ONE,
+        .alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO,
+        .alphaDst = SCE_GXM_BLEND_FACTOR_ONE,
+        .colorMask = SCE_GXM_COLOR_MASK_ALL
+    };
+
+    static const SceGxmBlendInfo blend_info_add_premultiplied = {
+        .colorFunc = SCE_GXM_BLEND_FUNC_ADD,
+        .alphaFunc = SCE_GXM_BLEND_FUNC_ADD,
+        .colorSrc = SCE_GXM_BLEND_FACTOR_ONE,
         .colorDst = SCE_GXM_BLEND_FACTOR_ONE,
         .alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO,
         .alphaDst = SCE_GXM_BLEND_FACTOR_ONE,
@@ -813,7 +833,9 @@ int gxm_init(SDL_Renderer *renderer)
     // Create variations of the fragment program based on blending mode
     make_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_none, &blend_info_none);
     make_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_blend, &blend_info_blend);
+    make_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_blend_premultiplied, &blend_info_blend_premultiplied);
     make_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_add, &blend_info_add);
+    make_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_add_premultiplied, &blend_info_add_premultiplied);
     make_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_mod, &blend_info_mod);
     make_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_mul, &blend_info_mul);
 
@@ -871,7 +893,9 @@ void gxm_finish(SDL_Renderer *renderer)
 
     free_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_none);
     free_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_blend);
+    free_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_blend_premultiplied);
     free_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_add);
+    free_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_add_premultiplied);
     free_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_mod);
     free_fragment_programs(data, &data->blendFragmentPrograms.blend_mode_mul);
 

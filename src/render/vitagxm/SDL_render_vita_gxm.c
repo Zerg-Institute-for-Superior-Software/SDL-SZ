@@ -602,8 +602,14 @@ static void VITA_GXM_SetBlendMode(VITA_GXM_RenderData *data, int blendMode)
         case SDL_BLENDMODE_BLEND:
             in = &data->blendFragmentPrograms.blend_mode_blend;
             break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            in = &data->blendFragmentPrograms.blend_mode_blend_premultiplied;
+            break;
         case SDL_BLENDMODE_ADD:
             in = &data->blendFragmentPrograms.blend_mode_add;
+            break;
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            in = &data->blendFragmentPrograms.blend_mode_add_premultiplied;
             break;
         case SDL_BLENDMODE_MOD:
             in = &data->blendFragmentPrograms.blend_mode_mod;
