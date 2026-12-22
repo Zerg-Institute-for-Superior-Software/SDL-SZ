@@ -961,7 +961,7 @@ SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_Tool
     // This code could get called from multiple threads maybe?
     X11_XInitThreads();
 
-    window = (SDL_ToolkitWindowX11 *)SDL_malloc(sizeof(SDL_ToolkitWindowX11));
+    window = (SDL_ToolkitWindowX11 *)SDL_calloc(1, sizeof(SDL_ToolkitWindowX11));
     if (!window) {
         SDL_SetError("Unable to allocate toolkit window structure");
         return NULL;

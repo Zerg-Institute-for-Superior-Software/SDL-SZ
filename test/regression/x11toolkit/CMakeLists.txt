@@ -1,0 +1,9 @@
+if(NOT SDL_X11 OR NOT HAVE_X11)
+    return()
+endif()
+
+add_sdl_regression_test(x11toolkit
+    SOURCES regress_x11toolkit.c
+    CASES
+        tab_without_default_button
+)
