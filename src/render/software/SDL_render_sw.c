@@ -520,21 +520,22 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
     SDL_SetSurfaceBlendMode(src_clone, blendmode);
 
     if (result) {
+        const int smooth = (scaleMode == SDL_SCALEMODE_NEAREST || scaleMode == SDL_SCALEMODE_PIXELART) ? 0 : 1;
         SDL_Rect rect_dest;
         double cangle, sangle;
 
         SDLgfx_rotozoomSurfaceSizeTrig(tmp_rect.w, tmp_rect.h, angle, center,
                                        &rect_dest, &cangle, &sangle);
         src_rotated = SDLgfx_rotateSurface(src_clone, angle,
-                                           (scaleMode == SDL_SCALEMODE_NEAREST || scaleMode == SDL_SCALEMODE_PIXELART) ? 0 : 1, flip & SDL_FLIP_HORIZONTAL, flip & SDL_FLIP_VERTICAL,
+                                           smooth, flip & SDL_FLIP_HORIZONTAL, flip & SDL_FLIP_VERTICAL,
                                            &rect_dest, cangle, sangle, center);
         if (!src_rotated) {
             result = false;
         }
         if (result && mask) {
-            // The mask needed for the NONE blend mode gets rotated with the same parameters.
+            // The mask needed for the NONE blend mode gets rotated with the same parameters, so that it covers the same pixels.
             mask_rotated = SDLgfx_rotateSurface(mask, angle,
-                                                false, 0, 0,
+                                                smooth, 0, 0,
                                                 &rect_dest, cangle, sangle, center);
             if (!mask_rotated) {
                 result = false;

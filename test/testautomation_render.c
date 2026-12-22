@@ -4801,6 +4801,74 @@ static int SDLCALL render_testRotatedBlendModeNone(void *arg)
 }
 
 /**
+ * Tests that rotating a texture with SDL_BLENDMODE_NONE only draws colors of the texture, and leaves the pixels next to it alone
+ */
+static int SDLCALL render_testRotatedBlendModeNoneEdges(void *arg)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888 };
+    static const SDL_ScaleMode scale_modes[] = { SDL_SCALEMODE_LINEAR, SDL_SCALEMODE_NEAREST };
+    static const double angles[] = { 45.0, 30.0, 100.0, -20.0 };
+    static const Uint8 alphas[] = { 0xFF, 0x40 };
+    const SDL_FRect dst = { 8.0f, 8.0f, 16.0f, 16.0f };
+    int i, j, k, m, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(formats[i]);
+        SDL_Surface *surface;
+        SDL_Renderer *software = createFormatRenderer(formats[i], 32, 32, &surface);
+
+        if (!software) {
+            return TEST_ABORTED;
+        }
+
+        for (j = 0; j < SDL_arraysize(alphas); ++j) {
+            const Uint8 alpha = has_alpha ? alphas[j] : 0xFF;
+            SDL_Texture *texture = createPixelTexture(software, SDL_PIXELFORMAT_ARGB8888, 0xC0, 0x80, 0x20, alphas[j]);
+
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_NONE))
+            for (k = 0; k < SDL_arraysize(scale_modes); ++k) {
+                CHECK_FUNC(SDL_SetTextureScaleMode, (texture, scale_modes[k]))
+                for (m = 0; m < SDL_arraysize(angles); ++m) {
+                    int num_texture = 0, num_other = 0;
+                    Uint8 other_r = 0, other_g = 0, other_b = 0, other_a = 0;
+
+                    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0x10, 0x60, 0xF0, 0xFF))
+                    CHECK_FUNC(SDL_RenderClear, (software))
+                    CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &dst, angles[m], NULL, (m % 2) ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE))
+                    CHECK_FUNC(SDL_FlushRenderer, (software))
+
+                    for (y = 0; y < surface->h; ++y) {
+                        for (x = 0; x < surface->w; ++x) {
+                            Uint8 r = 0, g = 0, b = 0, a = 0;
+                            CHECK_FUNC(SDL_ReadSurfacePixel, (surface, x, y, &r, &g, &b, &a))
+                            if (r == 0xC0 && g == 0x80 && b == 0x20 && a == alpha) {
+                                ++num_texture;
+                            } else if (r != 0x10 || g != 0x60 || b != 0xF0 || a != 0xFF) {
+                                ++num_other;
+                                other_r = r;
+                                other_g = g;
+                                other_b = b;
+                                other_a = a;
+                            }
+                        }
+                    }
+                    SDLTest_AssertCheck(num_other == 0, "Validate a texture with alpha %d on %s, scale mode %d, rotated by %g degrees, expected: 0 pixels with other colors, got: %d, the last one is %d,%d,%d,%d",
+                                        alphas[j], SDL_GetPixelFormatName(formats[i]), scale_modes[k], angles[m], num_other, other_r, other_g, other_b, other_a);
+                    /* The outermost pixels are not drawn if they are filtered */
+                    SDLTest_AssertCheck(num_texture >= 14 * 14 && num_texture <= 17 * 17, "Validate the number of pixels with the color of the texture, expected: %d to %d, got: %d",
+                                        14 * 14, 17 * 17, num_texture);
+                }
+            }
+            SDL_DestroyTexture(texture);
+        }
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Draw something with all blend modes on 16-bit formats, and check the color and alpha of the pixel at 16,16
  */
 static int checkBlendingOn16BitFormats(bool (SDLCALL *draw)(SDL_Renderer *target), const char *what)
@@ -5761,6 +5829,10 @@ static const SDLTest_TestCaseReference renderTestRotatedBlendModeNone = {
     render_testRotatedBlendModeNone, "render_testRotatedBlendModeNone", "Tests rotated and flipped textures without blending", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestRotatedBlendModeNoneEdges = {
+    render_testRotatedBlendModeNoneEdges, "render_testRotatedBlendModeNoneEdges", "Tests the edges of rotated textures without blending", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestBlend16BitFormats = {
     render_testBlend16BitFormats, "render_testBlend16BitFormats", "Tests rectangles and points with blend modes on 16-bit formats", TEST_ENABLED
 };
@@ -5851,6 +5923,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareReplacedWindowSurface,
     &renderTestSoftwareSetOutputWithTarget,
     &renderTestRotatedBlendModeNone,
+    &renderTestRotatedBlendModeNoneEdges,
     &renderTestBlend16BitFormats,
     &renderTestBlendLines16BitFormats,
     &renderTestBlendTrianglesLowAlphaFormats,
