@@ -4745,6 +4745,67 @@ static int SDLCALL surface_testSaveBMPCloseIO(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a surface without pixels can't be saved as BMP
+ */
+static int SDLCALL surface_testSaveBMPNULLPixels(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_INDEX1MSB
+    };
+    static const char *descriptions[] = { "no pixels", "size 0x0", "pixels", "RLE encoded pixels" };
+    int i, j, locked;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        for (j = 0; j < SDL_arraysize(descriptions); ++j) {
+            /* An empty surface has no pixels either, but nothing is missing in the file */
+            const bool saved = (j > 0);
+            const char *description = descriptions[j];
+            SDL_Surface *surface = (j == 0) ? SDL_CreateSurfaceFrom(5, 3, formats[i], NULL, 0) :
+                                   (j == 1) ? SDL_CreateSurface(0, 0, formats[i]) : SDL_CreateSurface(5, 3, formats[i]);
+
+            SDLTest_AssertCheck(surface != NULL, "Create a %s surface with %s", name, description);
+            if (surface == NULL) {
+                return TEST_ABORTED;
+            }
+            if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+                SDL_CreateSurfacePalette(surface);
+            }
+            if (j == 3 && SDL_BITSPERPIXEL(formats[i]) >= 8) {
+                SDL_Surface *dst = SDL_CreateSurface(5, 3, formats[i]);
+                SDLTest_AssertCheck(dst != NULL, "Create a %s surface", name);
+                if (dst) {
+                    CHECK_FUNC(SDL_SetSurfacePalette, (dst, SDL_GetSurfacePalette(surface)));
+                    CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 1));
+                    CHECK_FUNC(SDL_SetSurfaceRLE, (surface, true));
+                    CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+                    SDL_DestroySurface(dst);
+                }
+            }
+            for (locked = 0; locked < 2; ++locked) {
+                bool result;
+
+                if (locked) {
+                    CHECK_FUNC(SDL_LockSurface, (surface));
+                }
+                SDL_ClearError();
+                result = SDL_SaveBMP_IO(surface, SDL_IOFromDynamicMem(), true);
+                SDLTest_AssertCheck(result == saved, "Verify result from SDL_SaveBMP_IO with a %s surface with %s, locked %d, expected: %i, got: %i", name, description, locked, saved, result);
+                SDLTest_AssertCheck(saved || *SDL_GetError(), "Verify that there is an error message, got: '%s'", SDL_GetError());
+                if (locked) {
+                    SDL_UnlockSurface(surface);
+                }
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* Memory functions that count the memory blocks this thread allocates and doesn't free */
 static SDL_ThreadID counting_thread;
 static int allocated_blocks;
@@ -13030,6 +13091,10 @@ static const SDLTest_TestCaseReference surfaceTestSaveBMPCloseIO = {
     surface_testSaveBMPCloseIO, "surface_testSaveBMPCloseIO", "Tests that SDL_SaveBMP_IO closes the stream in the case of an error.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSaveBMPNULLPixels = {
+    surface_testSaveBMPNULLPixels, "surface_testSaveBMPNULLPixels", "Tests that surfaces without pixels can't be saved as BMP.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestSaveBMPOpenError = {
     surface_testSaveBMPOpenError, "surface_testSaveBMPOpenError", "Tests that SDL_SaveBMP does not leak memory if the file can not be opened.", TEST_ENABLED
 };
@@ -13670,6 +13735,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestLoadBMPRLE,
     &surfaceTestSaveBMPWriteError,
     &surfaceTestSaveBMPCloseIO,
+    &surfaceTestSaveBMPNULLPixels,
     &surfaceTestSaveBMPOpenError,
     &surfaceTestSaveBMPImageSize,
     &surfaceTestSaveBMPHuge,

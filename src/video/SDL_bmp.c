@@ -633,6 +633,11 @@ static bool InitBMPSaveState(BMPSaveState *state, SDL_Surface *surface)
         return SDL_InvalidParamError("surface");
     }
 
+    // An RLE encoded surface has pixels, but they aren't available before it's locked
+    if (surface->w > 0 && surface->h > 0 && !surface->pixels && !(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
+        return SDL_SetError("Surface doesn't have any pixels");
+    }
+
 #ifdef SAVE_32BIT_BMP
     // We can save alpha information in a 32-bit BMP
     if (SDL_BITSPERPIXEL(surface->format) >= 8 &&
