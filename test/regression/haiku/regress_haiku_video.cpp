@@ -147,16 +147,20 @@ static void add_mode(int w, int h, int pixel_clock, int h_total, int v_total)
     fake_screen.modes.push_back(mode);
 }
 
+static void start_video(void)
+{
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "haiku", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    REQUIRE(SDL_strcmp(SDL_GetCurrentVideoDriver(), "haiku") == 0);
+}
+
 static void init_video(void)
 {
     add_mode(1920, 1080, 148500, 2200, 1125);
     add_mode(1280, 720, 74250, 1650, 750);
     add_mode(640, 480, 25175, 800, 525);
     fake_screen.current = fake_screen.modes[0];
-
-    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "haiku", SDL_HINT_OVERRIDE);
-    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
-    REQUIRE(SDL_strcmp(SDL_GetCurrentVideoDriver(), "haiku") == 0);
+    start_video();
 }
 
 static void quit_video(void)
@@ -227,6 +231,76 @@ static void test_mode_errors(void)
 
     SDL_DestroyWindow(window);
     quit_video();
+}
+
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt num_allocations;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *memory = real_malloc(size);
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *memory = real_calloc(count, size);
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_realloc(void *memory, size_t size)
+{
+    void *result = real_realloc(memory, size);
+    if (result && !memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return result;
+}
+
+static void SDLCALL counting_free(void *memory)
+{
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    real_free(memory);
+}
+
+/* SDL lists a mode once if the system has it several times, and doesn't leak the others. */
+static void test_duplicate_modes(void)
+{
+    int i, allocations = 0;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    init_video();
+    add_mode(1280, 720, 74250, 1650, 750);
+    add_mode(1280, 720, 74250, 1650, 750);
+    for (i = 0; i < 4; ++i) {
+        SDL_DisplayMode **modes;
+        int num_modes = 0;
+
+        modes = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &num_modes);
+        REQUIRE(modes != NULL);
+        CHECK_INT(num_modes, 3);
+        SDL_free(modes);
+        quit_video();
+        if (i == 1) {
+            allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+        start_video();
+    }
+    quit_video();
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
 }
 
 static void check_clipboard(const char *expected)
@@ -358,6 +432,7 @@ static void test_message_box_buttons(void)
 static const RegressionCase cases[] = {
     { "exclusive_fullscreen", test_exclusive_fullscreen },
     { "mode_errors", test_mode_errors },
+    { "duplicate_modes", test_duplicate_modes },
     { "clipboard_text", test_clipboard_text },
     { "minimum_size", test_minimum_size },
     { "message_box_buttons", test_message_box_buttons },

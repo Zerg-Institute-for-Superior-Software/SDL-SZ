@@ -58,6 +58,7 @@ if(SDL_DUMMYVIDEO)
         CASES
             exclusive_fullscreen
             mode_errors
+            duplicate_modes
             clipboard_text
             minimum_size
             message_box_buttons

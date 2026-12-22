@@ -252,7 +252,11 @@ bool HAIKU_GetDisplayModes(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
                 // FIXME: Apparently there are errors with colorspace changes
                 if (bmodes[i].space == this_bmode.space) {
                     _BDisplayModeToSdlDisplayMode(&bmodes[i], &mode);
-                    SDL_AddFullscreenDisplayMode(display, &mode);
+                    if (!SDL_AddFullscreenDisplayMode(display, &mode)) {
+#if WRAP_BMODE
+                        SDL_free(mode.internal);
+#endif
+                    }
                 }
             }
             retval = true;
