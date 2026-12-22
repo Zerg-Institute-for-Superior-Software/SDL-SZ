@@ -2996,6 +2996,144 @@ static int SDLCALL audio_loadMSADPCMFactLength(void *arg)
     return TEST_COMPLETED;
 }
 
+#define WAVE_FORMAT_IMA_ADPCM 0x0011
+
+/* Makes an IMA ADPCM file with noise in its blocks. Each block has a header of 4 bytes for each channel, and then sub-blocks
+   with 4 bytes, which are 8 samples, for each channel. */
+static void audio_initIMAADPCM(audio_Wave *wave, int channels, int sub_blocks, const Uint16 *block_frames, Uint8 *data, int data_len)
+{
+    const int block_align = (1 + sub_blocks) * channels * 4;
+    int i, j;
+
+    audio_fillNoise(data, data_len);
+    for (i = 0; i < data_len; i += block_align) {
+        for (j = i; j < SDL_min(i + channels * 4, data_len - 3); j += 4) {
+            data[j + 2] %= 89; /* the index of the step */
+            data[j + 3] = 0;   /* reserved */
+        }
+    }
+
+    SDL_zerop(wave);
+    wave->format = WAVE_FORMAT_IMA_ADPCM;
+    wave->channels = (Uint16)channels;
+    wave->block_align = (Uint16)block_align;
+    wave->bits = 4;
+    wave->extension = block_frames;
+    wave->num_extension = 1;
+    wave->data = data;
+    wave->data_len = data_len;
+}
+
+/* Decodes IMA ADPCM one sample after the other as described in the specification. */
+static void audio_decodeIMAADPCM(const audio_Wave *wave, int num_frames, Sint16 *output)
+{
+    static const Uint16 steps[] = {
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+        130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060,
+        1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132,
+        7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    };
+    const int channels = wave->channels;
+    const int block_frames = wave->extension[0];
+    int sample[8], index[8];
+    int frame, c;
+
+    for (frame = 0; frame < num_frames; ++frame) {
+        const Uint8 *block = (const Uint8 *)wave->data + frame / block_frames * wave->block_align;
+        const int i = frame % block_frames - 1;
+
+        for (c = 0; c < channels; ++c) {
+            if (i < 0) {
+                sample[c] = (Sint16)(block[c * 4] | (block[c * 4 + 1] << 8));
+                index[c] = block[c * 4 + 2];
+            } else {
+                const Uint8 *sub_block = &block[(1 + i / 8) * channels * 4 + c * 4];
+                const int nibble = (sub_block[i % 8 / 2] >> (i % 2 * 4)) & 0x0f;
+                const int step = steps[index[c]];
+                int delta = step / 8;
+                if (nibble & 4) {
+                    delta += step;
+                }
+                if (nibble & 2) {
+                    delta += step / 2;
+                }
+                if (nibble & 1) {
+                    delta += step / 4;
+                }
+                sample[c] += (nibble & 8) ? -delta : delta;
+                sample[c] = SDL_clamp(sample[c], -32768, 32767);
+                index[c] += (nibble & 4) ? (nibble & 3) * 2 + 2 : -1;
+                index[c] = SDL_clamp(index[c], 0, 88);
+            }
+            output[frame * channels + c] = (Sint16)sample[c];
+        }
+    }
+}
+
+/* Loads a WAVE file and checks that it has the expected samples. */
+static void audio_checkWave16(const audio_Wave *wave, const Sint16 *expected, int expected_frames, const char *what)
+{
+    const Uint32 expected_len = (Uint32)(expected_frames * wave->channels * sizeof(*expected));
+    SDL_AudioSpec spec;
+    Uint8 *output = NULL;
+    Uint32 output_len = 0;
+    const char *problem = NULL;
+    bool intact, result;
+    int i;
+
+    audio_startTrackingMemory();
+    result = SDL_LoadWAV_IO(audio_openWave(wave), true, &spec, &output, &output_len);
+    intact = audio_stopTrackingMemory();
+    if (!result) {
+        problem = SDL_GetError();
+    } else if (!intact) {
+        problem = "something was written behind a memory block";
+    } else if (output_len != expected_len) {
+        problem = "wrong length";
+    } else {
+        for (i = 0; i < expected_frames * wave->channels && !problem; ++i) {
+            const Sint16 sample = ((const Sint16 *)output)[i];
+            if (sample != expected[i]) {
+                SDLTest_LogError("Frame %d channel %d is %d, expected %d", i / wave->channels, i % wave->channels, sample, expected[i]);
+                problem = "wrong samples";
+            }
+        }
+    }
+    SDLTest_AssertCheck(!problem, "%s should load as %d bytes, got %d bytes, %s", what, (int)expected_len, (int)output_len, problem ? problem : "ok");
+    SDL_free(output);
+}
+
+/**
+ * Check that IMA ADPCM blocks can end in the middle of a sub-block
+ *
+ * \sa SDL_LoadWAV_IO
+ * \sa SDL_HINT_WAVE_FACT_CHUNK
+ */
+static int SDLCALL audio_loadIMAADPCMPartialSubBlock(void *arg)
+{
+    static const Uint16 all_block_frames[] = { 33, 30 };
+    const int sub_blocks = 4;
+    int channels, i;
+
+    for (channels = 1; channels <= 3; ++channels) {
+        for (i = 0; i < SDL_arraysize(all_block_frames); ++i) {
+            const Uint16 block_frames = all_block_frames[i];
+            Uint8 data[2 * (1 + 4) * 3 * 4];
+            Sint16 expected[2 * 33 * 3];
+            audio_Wave wave;
+            char what[64];
+
+            audio_initIMAADPCM(&wave, channels, sub_blocks, &block_frames, data, 2 * (1 + sub_blocks) * channels * 4);
+            audio_decodeIMAADPCM(&wave, 2 * block_frames, expected);
+            SDL_snprintf(what, sizeof(what), "A file with %d channels and %d frames per block", channels, block_frames);
+            audio_checkWave16(&wave, expected, 2 * block_frames, what);
+            audio_checkWaveFactLengths(&wave, 2 * block_frames);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3145,6 +3283,10 @@ static const SDLTest_TestCaseReference audioTestLoadMSADPCMFactLength = {
     audio_loadMSADPCMFactLength, "audio_loadMSADPCMFactLength", "Limit MS ADPCM files to every number of sample frames.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadIMAADPCMPartialSubBlock = {
+    audio_loadIMAADPCMPartialSubBlock, "audio_loadIMAADPCMPartialSubBlock", "Load IMA ADPCM files that end in the middle of a sub-block.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3164,6 +3306,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestReadWholeNoCopyBuffer,
     &audioTestConvertToUnalignedBuffer,
     &audioTestLoadMSADPCMFactLength,
+    &audioTestLoadIMAADPCMPartialSubBlock,
     NULL
 };
 

@@ -1012,7 +1012,7 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
                 if (i & 1) {
                     nybble >>= 4;
                 } else {
-                    nybble = state->block.data[blockpos++];
+                    nybble = state->block.data[blockpos + c * 4 + i / 2];
                 }
 
                 sample = IMA_ADPCM_ProcessNibble((Sint8 *)state->cstate + c, sample, nybble & 0x0f);
@@ -1020,6 +1020,7 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
             }
         }
 
+        blockpos += subblockframesize;
         outpos += channels * subblocksamples;
         state->framesleft -= subblocksamples;
         blockframesleft -= subblocksamples;
