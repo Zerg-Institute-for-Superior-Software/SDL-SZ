@@ -1049,6 +1049,47 @@ static void failed_connect(void)
     CHECK_INT(SDL_GetAtomicInt(&num_properties), 0);
 }
 
+static void open_second_camera(void)
+{
+    SDL_Camera *camera;
+    SDL_Surface *frame;
+
+    /* The description is the name for the user, it doesn't identify the camera. */
+    SetupRGB(&nodes[0], "Integrated Camera");
+    SetupRGB(&nodes[1], "USB Camera");
+    nodes[0].name = "v4l2_input.pci-0000_00_14.0-usb-0_1_1.0";
+    nodes[1].name = "v4l2_input.pci-0000_00_14.0-usb-0_2_1.0";
+    StartCameras();
+
+    camera = OpenCamera("USB Camera");
+    frame = WaitForPicture(camera);
+    CHECK(IsPictureOf(frame, &nodes[1]));
+    SDL_ReleaseCameraFrame(camera, frame);
+    SDL_CloseCamera(camera);
+
+    camera = OpenCamera("Integrated Camera");
+    frame = WaitForPicture(camera);
+    CHECK(IsPictureOf(frame, &nodes[0]));
+    SDL_ReleaseCameraFrame(camera, frame);
+    SDL_CloseCamera(camera);
+    SDL_Quit();
+}
+
+static void open_unplugged_camera(void)
+{
+    SDL_CameraID id;
+
+    SetupRGB(&nodes[0], "Integrated Camera");
+    SetupRGB(&nodes[1], "USB Camera");
+    StartCameras();
+    id = FindCamera("USB Camera");
+
+    /* SDL hasn't handled this yet when the app opens the camera. It mustn't get the other one instead. */
+    RunOnLoop(UnplugNode, &nodes[1]);
+    CHECK(SDL_OpenCamera(id, NULL) == NULL);
+    SDL_Quit();
+}
+
 static SDL_Semaphore *restart_started;
 static SDL_AtomicInt num_restarts;
 
@@ -1208,6 +1249,8 @@ static void unplug_while_open(void)
 static const RegressionCase cases[] = {
     { "capture", capture },
     { "failed_connect", failed_connect },
+    { "open_second_camera", open_second_camera },
+    { "open_unplugged_camera", open_unplugged_camera },
     { "properties_are_freed", properties_are_freed },
     { "stream_restarts", stream_restarts },
     { "unplug", unplug },

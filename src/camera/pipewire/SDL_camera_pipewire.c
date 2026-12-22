@@ -267,6 +267,7 @@ struct global
     uint32_t permissions;
 
     char *name;
+    char *target;  // what PW_KEY_TARGET_OBJECT has to be to get this camera
 
     struct pw_proxy *proxy;
     struct spa_hook proxy_listener;
@@ -470,6 +471,7 @@ static const struct pw_stream_events stream_events = {
 static bool PIPEWIRECAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
 {
     struct pw_properties *props;
+    struct global *g, *camera = NULL;
     const struct spa_pod *params[3];
     int res, n_params = 0;
     uint8_t buffer[1024];
@@ -485,10 +487,21 @@ static bool PIPEWIRECAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
 
     PIPEWIRE_pw_thread_loop_lock(hotplug.loop);
 
+    spa_list_for_each (g, &hotplug.global_list, link) {
+        if (g->handle == device->handle) {
+            camera = g;
+            break;
+        }
+    }
+    if (camera == NULL) {
+        PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
+        return SDL_SetError("Camera was disconnected");
+    }
+
     props = PIPEWIRE_pw_properties_new(PW_KEY_MEDIA_TYPE, "Video",
                     PW_KEY_MEDIA_CATEGORY, "Capture",
                     PW_KEY_MEDIA_ROLE, "Camera",
-                    PW_KEY_TARGET_OBJECT, device->name,
+                    PW_KEY_TARGET_OBJECT, camera->target,
                     NULL);
     if (props == NULL) {
         PIPEWIRE_pw_thread_loop_unlock(hotplug.loop);
@@ -994,6 +1007,7 @@ static void proxy_destroy(void *data)
     param_clear(&g->param_list, SPA_ID_INVALID);
     param_clear(&g->pending_list, SPA_ID_INVALID);
     free(g->name); // This should NOT be SDL_free()
+    free(g->target); // This should NOT be SDL_free()
 }
 
 static const struct pw_proxy_events proxy_events = {
@@ -1037,6 +1051,10 @@ static void hotplug_registry_global_callback(void *object, uint32_t id,
         g->permissions = permissions;
         g->proxy = proxy;
         g->name = strdup(name); // This should NOT be SDL_strdup()
+        if ((str = spa_dict_lookup(props, PW_KEY_OBJECT_SERIAL)) != NULL ||
+            (str = spa_dict_lookup(props, PW_KEY_NODE_NAME)) != NULL) {
+            g->target = strdup(str); // This should NOT be SDL_strdup()
+        }
         spa_list_init(&g->pending_list);
         spa_list_init(&g->param_list);
         spa_list_append(&hotplug.global_list, &g->link);

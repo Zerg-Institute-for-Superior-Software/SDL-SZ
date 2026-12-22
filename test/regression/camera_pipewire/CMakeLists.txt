@@ -8,6 +8,8 @@ add_sdl_regression_test(camera_pipewire
     CASES
         capture
         failed_connect
+        open_second_camera
+        open_unplugged_camera
         properties_are_freed
         stream_restarts
         unplug
