@@ -265,6 +265,9 @@ struct SDL_LogicalAudioDevice
     // Volume of the device output.
     float gain;
 
+    // true if bound streams get recorded data as float, because of the gain or a postmix callback. Unused for playback.
+    bool records_float;
+
     // double-linked list of all audio streams currently bound to this opened device.
     SDL_AudioStream *bound_streams;
 

@@ -686,6 +686,94 @@ static void recording_gain(void)
     }
 }
 
+static SDL_AudioDeviceID recording_id;
+static void (*on_next_recording)(void);
+
+static void SDLCALL RecordingArrived(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    void (*callback)(void) = on_next_recording;
+
+    if (callback) {
+        on_next_recording = NULL;
+        callback();
+    }
+}
+
+static void SetRecordingGain(void)
+{
+    CHECK(SDL_SetAudioDeviceGain(recording_id, 0.5f));
+}
+
+static void ResetRecordingGain(void)
+{
+    CHECK(SDL_SetAudioDeviceGain(recording_id, 1.0f));
+}
+
+static void SetRecordingPostmix(void)
+{
+    CHECK(SDL_SetAudioPostmixCallback(recording_id, HalveSamples, NULL));
+}
+
+static void RemoveRecordingPostmix(void)
+{
+    CHECK(SDL_SetAudioPostmixCallback(recording_id, NULL, NULL));
+}
+
+/* The recording thread switches between S16 and float when a put callback changes the gain or the postmix
+   callback. All streams of the device must still get the same data. */
+static void recording_change_in_callback(void)
+{
+    static const struct
+    {
+        const char *name;
+        void (*action)(void);
+        float gain_before;
+        float gain_after;
+    } changes[] = {
+        { "SetRecordingGain", SetRecordingGain, 1.0f, 0.5f },
+        { "ResetRecordingGain", ResetRecordingGain, 0.5f, 1.0f },
+        { "SetRecordingPostmix", SetRecordingPostmix, 1.0f, 0.5f },
+        { "RemoveRecordingPostmix", RemoveRecordingPostmix, 0.5f, 1.0f }
+    };
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioStream *streams[3];
+    SDL_AudioDevice *device;
+    size_t c;
+    int i;
+
+    StartAudio();
+    device = recording_devices[0];
+    recording_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec);
+    REQUIRE(recording_id);
+    for (i = 0; i < 3; i++) {
+        streams[i] = SDL_CreateAudioStream(&spec, &spec);
+        REQUIRE(streams[i] && SDL_BindAudioStream(recording_id, streams[i]));
+    }
+    /* the thread handles the newest stream first */
+    REQUIRE(SDL_SetAudioStreamPutCallback(streams[2], RecordingArrived, NULL));
+
+    for (c = 0; c < SDL_arraysize(changes); c++) {
+        printf("%s\n", changes[c].name);
+        on_next_recording = changes[c].action;
+        SDL_RecordingAudioThreadIterate(device);
+        CHECK(on_next_recording == NULL);
+        CHECK_INT(SDL_GetAtomicInt(&device->zombie), 0);
+        for (i = 0; i < 3; i++) {
+            CheckRecording(streams[i], 2, changes[c].gain_before);
+        }
+        SDL_RecordingAudioThreadIterate(device);
+        for (i = 0; i < 3; i++) {
+            CheckRecording(streams[i], 2, changes[c].gain_after);
+        }
+    }
+
+    SDL_CloseAudioDevice(recording_id);
+    for (i = 0; i < 3; i++) {
+        SDL_DestroyAudioStream(streams[i]);
+    }
+    SDL_Quit();
+}
+
 static void recording_shared_device(void)
 {
     const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
@@ -790,6 +878,7 @@ static const RegressionCase cases[] = {
     { "device_channel_count", device_channel_count },
     { "format_change_while_opening", format_change_while_opening },
     { "recording_gain", recording_gain },
+    { "recording_change_in_callback", recording_change_in_callback },
     { "recording_shared_device", recording_shared_device },
     { "recording_channel_map", recording_channel_map },
     { NULL, NULL }

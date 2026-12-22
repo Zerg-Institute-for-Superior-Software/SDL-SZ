@@ -9,6 +9,7 @@ add_sdl_regression_test(audio_thread
         device_channel_count
         format_change_while_opening
         recording_gain
+        recording_change_in_callback
         recording_shared_device
         recording_channel_map
 )

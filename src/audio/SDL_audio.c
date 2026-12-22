@@ -307,8 +307,10 @@ static void UpdateAudioStreamFormatsPhysical(SDL_AudioDevice *device)
 
     for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
         if (recording) {
-            const bool need_float32 = (logdev->postmix || logdev->gain != 1.0f);
-            spec.format = need_float32 ? SDL_AUDIO_F32 : devformat;
+            if (!device->processing) {
+                logdev->records_float = (logdev->postmix || logdev->gain != 1.0f);
+            }
+            spec.format = logdev->records_float ? SDL_AUDIO_F32 : devformat;
         }
 
         for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
@@ -1466,6 +1468,8 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
         if (br < 0) {  // uhoh, device failed for some reason!
             failed = true;
         } else if (br > 0) {  // queue the new data to each bound stream.
+            device->processing = true;
+
             for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
                 if (SDL_GetAtomicInt(&logdev->paused)) {
                     continue;  // paused? Skip this logical device.
@@ -1477,7 +1481,7 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
                 SDL_copyp(&outspec, &device->spec);
 
                 // I don't know why someone would want a postmix on a recording device, but we offer it for API consistency.
-                if (logdev->postmix || (logdev->gain != 1.0f)) {
+                if (logdev->records_float) {
                     // move to float format.
                     outspec.format = SDL_AUDIO_F32;
                     output_buffer = device->postmix_buffer;
@@ -1491,7 +1495,7 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
 
                 for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
                     // We should have updated this elsewhere if the format changed!
-                    SDL_assert(stream->src_spec.format == ((logdev->postmix || (logdev->gain != 1.0f)) ? SDL_AUDIO_F32 : device->spec.format));
+                    SDL_assert(stream->src_spec.format == outspec.format);
                     SDL_assert(stream->src_spec.channels == device->spec.channels);
                     SDL_assert(stream->src_spec.freq == device->spec.freq);
                     SDL_assert(stream->dst_spec.format != SDL_AUDIO_UNKNOWN);
@@ -1516,6 +1520,9 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
                     }
                 }
             }
+
+            device->processing = false;
+            UpdateAudioStreamFormatsPhysical(device);  // if a callback changed something, switch over for the next buffer.
         }
     }
 
