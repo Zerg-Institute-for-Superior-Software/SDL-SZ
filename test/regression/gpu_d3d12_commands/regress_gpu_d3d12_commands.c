@@ -1531,6 +1531,90 @@ static void removed_device_fence(void)
     DestroyDevice(device);
 }
 
+/* Such a device can't create new descriptor heaps, so there are only the ones that weren't used yet. */
+static void removed_device_descriptors(void)
+{
+    static const char vertex_source[] =
+        "float4 main(uint id : SV_VertexID) : SV_Position\n"
+        "{\n"
+        "    return float4((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0, 0.0, 1.0);\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return float4(1.0, 1.0, 1.0, 1.0);\n"
+        "}\n";
+    static const char compute_source[] =
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.Store(0, 1);\n"
+        "}\n";
+    SDL_GPUDevice *device;
+    SDL_GPUGraphicsPipeline *graphics_pipeline;
+    SDL_GPUComputePipeline *compute_pipeline;
+    SDL_GPUBuffer *indirect_buffer;
+    SDL_GPUBufferBinding index_binding;
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPUStorageBufferReadWriteBinding write_binding;
+    SDL_GPUCommandBuffer *commands[6];
+    Uint32 num_heaps, i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL);
+    compute_pipeline = CreateComputePipeline(device, compute_source, 0, 1, 0);
+    indirect_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDIRECT, 64);
+    SDL_zero(index_binding);
+    index_binding.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDEX, 64);
+    SDL_zero(target_info);
+    target_info.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
+    SDL_zero(write_binding);
+    write_binding.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 64);
+    for (i = 0; i < SDL_arraysize(commands); ++i) {
+        commands[i] = AcquireCommandBuffer(device);
+    }
+    num_heaps = test_renderer->gpuDescriptorHeapPools[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV].count;
+    REQUIRE(num_heaps < SDL_arraysize(commands));
+
+    RemoveDevice();
+    for (i = 0; i < SDL_arraysize(commands); ++i) {
+        SDL_GPURenderPass *render_pass;
+        SDL_GPUComputePass *compute_pass;
+
+        SDL_ClearError();
+        render_pass = SDL_BeginGPURenderPass(commands[i], &target_info, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(render_pass, graphics_pipeline);
+        SDL_BindGPUIndexBuffer(render_pass, &index_binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+        SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+        SDL_DrawGPUIndexedPrimitives(render_pass, 3, 1, 0, 0, 0);
+        SDL_DrawGPUPrimitivesIndirect(render_pass, indirect_buffer, 0, 1);
+        SDL_DrawGPUIndexedPrimitivesIndirect(render_pass, indirect_buffer, 0, 1);
+        SDL_EndGPURenderPass(render_pass);
+        CHECK((*SDL_GetError() != '\0') == (i >= num_heaps));
+
+        SDL_ClearError();
+        compute_pass = SDL_BeginGPUComputePass(commands[i], NULL, 0, &write_binding, 1);
+        SDL_BindGPUComputePipeline(compute_pass, compute_pipeline);
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+        SDL_DispatchGPUComputeIndirect(compute_pass, indirect_buffer, 0);
+        SDL_EndGPUComputePass(compute_pass);
+        CHECK((*SDL_GetError() != '\0') == (i >= num_heaps));
+    }
+    for (i = 0; i < SDL_arraysize(commands); ++i) {
+        SDL_SubmitGPUCommandBuffer(commands[i]);
+    }
+
+    SDL_ReleaseGPUBuffer(device, write_binding.buffer);
+    SDL_ReleaseGPUTexture(device, target_info.texture);
+    SDL_ReleaseGPUBuffer(device, index_binding.buffer);
+    SDL_ReleaseGPUBuffer(device, indirect_buffer);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+    SDL_ReleaseGPUGraphicsPipeline(device, graphics_pipeline);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1555,6 +1639,7 @@ static const RegressionCase cases[] = {
     { "window_after_failed_submission", window_after_failed_submission },
     { "large_uniform_data", large_uniform_data },
     { "removed_device_fence", removed_device_fence },
+    { "removed_device_descriptors", removed_device_descriptors },
     { NULL, NULL }
 };
 
