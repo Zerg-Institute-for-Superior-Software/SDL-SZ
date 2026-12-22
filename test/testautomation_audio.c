@@ -2080,6 +2080,271 @@ static int SDLCALL audio_closedDeviceFormat(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Memory functions that clear the blocks that this thread frees, as if they were used for something else right away */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    struct
+    {
+        void *mem;
+        size_t size;
+    } blocks[256];
+} audio_memory;
+
+static void audio_trackBlock(void *old_mem, void *mem, size_t size)
+{
+    int i;
+
+    if (SDL_GetCurrentThreadID() == audio_memory.thread) {
+        for (i = 0; i < SDL_arraysize(audio_memory.blocks); ++i) {
+            if (audio_memory.blocks[i].mem == old_mem) {
+                audio_memory.blocks[i].mem = mem;
+                audio_memory.blocks[i].size = size;
+                break;
+            }
+        }
+    }
+}
+
+static void *SDLCALL audio_trackingMalloc(size_t size)
+{
+    void *mem = audio_memory.malloc_func(size);
+    audio_trackBlock(NULL, mem, size);
+    return mem;
+}
+
+static void *SDLCALL audio_trackingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = audio_memory.calloc_func(nmemb, size);
+    audio_trackBlock(NULL, mem, nmemb * size);
+    return mem;
+}
+
+static void *SDLCALL audio_trackingRealloc(void *old_mem, size_t size)
+{
+    void *mem = audio_memory.realloc_func(old_mem, size);
+    if (mem) {
+        audio_trackBlock(old_mem, mem, size);
+    }
+    return mem;
+}
+
+static void SDLCALL audio_trackingFree(void *mem)
+{
+    int i;
+
+    if (mem && SDL_GetCurrentThreadID() == audio_memory.thread) {
+        for (i = 0; i < SDL_arraysize(audio_memory.blocks); ++i) {
+            if (audio_memory.blocks[i].mem == mem) {
+                SDL_memset(mem, 0, audio_memory.blocks[i].size);
+                audio_memory.blocks[i].mem = NULL;
+                break;
+            }
+        }
+    }
+    audio_memory.free_func(mem);
+}
+
+static void audio_startTrackingMemory(void)
+{
+    SDL_zero(audio_memory);
+    SDL_GetMemoryFunctions(&audio_memory.malloc_func, &audio_memory.calloc_func, &audio_memory.realloc_func, &audio_memory.free_func);
+    audio_memory.thread = SDL_GetCurrentThreadID();
+    SDL_SetMemoryFunctions(audio_trackingMalloc, audio_trackingCalloc, audio_trackingRealloc, audio_trackingFree);
+}
+
+static void audio_stopTrackingMemory(void)
+{
+    SDL_SetMemoryFunctions(audio_memory.malloc_func, audio_memory.calloc_func, audio_memory.realloc_func, audio_memory.free_func);
+}
+
+/* What an app needs to play the same buffer several times with SDL_PutAudioStreamDataNoCopy() */
+typedef struct
+{
+    SDL_AudioStream *stream;
+    const void *buf;
+    int len;
+    int repeats;
+    int completed;
+} audio_RepeatedBuffer;
+
+static void SDLCALL audio_putBufferAgain(void *userdata, const void *buf, int len)
+{
+    audio_RepeatedBuffer *repeated = (audio_RepeatedBuffer *)userdata;
+
+    ++repeated->completed;
+    if (repeated->repeats > 0) {
+        --repeated->repeats;
+        SDL_PutAudioStreamDataNoCopy(repeated->stream, repeated->buf, repeated->len, audio_putBufferAgain, repeated);
+    }
+}
+
+/**
+ * Check that the input channel map is applied to all the data that is read at once
+ *
+ * \sa SDL_SetAudioStreamInputChannelMap
+ */
+static int SDLCALL audio_inputChannelMapQueuedTracks(void *arg)
+{
+    static const int swapped[] = { 1, 0 };
+    static const int freqs[] = { 48000, 22050 };
+    const SDL_AudioSpec dst_spec = { SDL_AUDIO_S16, 2, 48000 };
+    Sint16 input[480 * 2];
+    Sint16 output[1024 * 2];
+    audio_RepeatedBuffer repeated;
+    SDL_AudioStream *stream;
+    int i, j, result;
+
+    for (i = 0; i < SDL_arraysize(input); i += 2) {
+        input[i] = 10000;
+        input[i + 1] = -20000;
+    }
+
+    SDLTest_Log("Data that is put into the stream during the read, without the channel map");
+    stream = SDL_CreateAudioStream(&dst_spec, &dst_spec);
+    SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+    if (!stream) {
+        return TEST_ABORTED;
+    }
+    SDL_zero(repeated);
+    repeated.stream = stream;
+    repeated.buf = input;
+    repeated.len = 100 * SDL_AUDIO_FRAMESIZE(dst_spec);
+    repeated.repeats = 3;
+    result = SDL_SetAudioStreamInputChannelMap(stream, swapped, 2);
+    SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamInputChannelMap() should succeed");
+    for (i = 0; i < 4; ++i) {
+        SDL_PutAudioStreamDataNoCopy(stream, repeated.buf, repeated.len, audio_putBufferAgain, &repeated);
+    }
+    result = SDL_SetAudioStreamInputChannelMap(stream, NULL, 2);
+    SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamInputChannelMap() should succeed");
+    SDL_zeroa(output);
+    result = SDL_GetAudioStreamData(stream, output, 4 * repeated.len);
+    SDLTest_AssertCheck(result == 4 * repeated.len, "SDL_GetAudioStreamData() should return %d bytes, got %d", 4 * repeated.len, result);
+    for (i = 0; i < 4 * 100 && output[i * 2] == -20000 && output[i * 2 + 1] == 10000; ++i) {
+    }
+    SDLTest_AssertCheck(i == 4 * 100, "All 400 frames should be swapped, got %d frames before { %d, %d }", i, output[i * 2], output[i * 2 + 1]);
+    result = SDL_GetAudioStreamData(stream, output, repeated.len);
+    SDLTest_AssertCheck(result == repeated.len, "SDL_GetAudioStreamData() should return %d bytes, got %d", repeated.len, result);
+    SDLTest_AssertCheck(output[0] == 10000 && output[1] == -20000, "The data without a channel map should not be swapped, got { %d, %d }", output[0], output[1]);
+    SDL_DestroyAudioStream(stream);
+
+    for (i = 0; i < SDL_arraysize(freqs); ++i) {
+        const SDL_AudioSpec src_spec = { SDL_AUDIO_S16, 2, freqs[i] };
+        const int num_puts = 100;
+        const int num_frames = (int)((Sint64)num_puts * (SDL_arraysize(input) / 2) * dst_spec.freq / src_spec.freq);
+        const int margin = (src_spec.freq != dst_spec.freq) ? 100 : 0; /* the resampler blends the ends with silence */
+        int total = 0;
+        int wrong = 0;
+
+        SDLTest_Log("%d packets from %d Hz to %d Hz", num_puts, src_spec.freq, dst_spec.freq);
+        audio_startTrackingMemory();
+        stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+        if (stream) {
+            SDL_SetAudioStreamInputChannelMap(stream, swapped, 2);
+            for (j = 0; j < num_puts; ++j) {
+                SDL_PutAudioStreamData(stream, input, sizeof(input));
+            }
+            SDL_FlushAudioStream(stream);
+            while ((result = SDL_GetAudioStreamData(stream, output, sizeof(output))) > 0) {
+                result /= SDL_AUDIO_FRAMESIZE(dst_spec);
+                for (j = 0; j < result; ++j) {
+                    const int frame = total + j;
+                    if (frame >= margin && frame < num_frames - margin &&
+                        (SDL_abs(output[j * 2] - -20000) > 200 || SDL_abs(output[j * 2 + 1] - 10000) > 200)) {
+                        if (++wrong == 1) {
+                            SDLTest_LogError("Frame %d is { %d, %d }, expected { -20000, 10000 }", frame, output[j * 2], output[j * 2 + 1]);
+                        }
+                    }
+                }
+                total += result;
+            }
+            SDL_DestroyAudioStream(stream);
+        }
+        audio_stopTrackingMemory();
+        SDLTest_AssertCheck(SDL_abs(total - num_frames) <= 1, "The stream should return %d frames, got %d", num_frames, total);
+        SDLTest_AssertCheck(wrong == 0, "All frames should be swapped, got %d wrong ones", wrong);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/* A buffer for SDL_PutAudioStreamDataNoCopy() that stops the playback when it is over */
+typedef struct
+{
+    SDL_AudioStream *stream;
+    Sint16 samples[256];
+    int completed;
+} audio_StopBuffer;
+
+static void SDLCALL audio_clearStreamAndReuseBuffer(void *userdata, const void *buf, int len)
+{
+    audio_StopBuffer *buffer = (audio_StopBuffer *)userdata;
+
+    ++buffer->completed;
+    SDL_memset(buffer->samples, 0x7f, sizeof(buffer->samples));
+    SDL_ClearAudioStream(buffer->stream);
+}
+
+/**
+ * Check that buffers aren't used anymore after their completion callback was called, even if a callback clears the stream
+ *
+ * \sa SDL_PutAudioStreamDataNoCopy
+ * \sa SDL_ClearAudioStream
+ */
+static int SDLCALL audio_clearFromCompleteCallback(void *arg)
+{
+    static const int freqs[] = { 48000, 96000 };
+    const SDL_AudioSpec src_spec = { SDL_AUDIO_S16, 1, 48000 };
+    audio_StopBuffer buffers[3];
+    Sint16 output[1200];
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(freqs); ++i) {
+        const SDL_AudioSpec dst_spec = { SDL_AUDIO_S16, 1, freqs[i] };
+        const int num_frames = 600 * (freqs[i] / src_spec.freq); /* ends in the third buffer */
+        SDL_AudioStream *stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+        int max_sample = 0;
+        int result;
+
+        SDLTest_AssertCheck(stream != NULL, "Create a stream from %d Hz to %d Hz", src_spec.freq, dst_spec.freq);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDL_zeroa(buffers);
+        for (j = 0; j < SDL_arraysize(buffers); ++j) {
+            int k;
+            for (k = 0; k < SDL_arraysize(buffers[j].samples); ++k) {
+                buffers[j].samples[k] = 1000;
+            }
+            buffers[j].stream = stream;
+            SDL_PutAudioStreamDataNoCopy(stream, buffers[j].samples, sizeof(buffers[j].samples), audio_clearStreamAndReuseBuffer, &buffers[j]);
+        }
+
+        SDL_zeroa(output);
+        result = SDL_GetAudioStreamData(stream, output, num_frames * sizeof(*output));
+        SDLTest_AssertCheck(result == num_frames * (int)sizeof(*output), "SDL_GetAudioStreamData() should return %d bytes, got %d", num_frames * (int)sizeof(*output), result);
+        for (j = 0; j < num_frames; ++j) {
+            max_sample = SDL_max(max_sample, output[j]);
+        }
+        SDLTest_AssertCheck(max_sample >= 1000 && max_sample < 1200, "The output should be the original data with a maximum of about 1000, got %d", max_sample);
+        for (j = 0; j < SDL_arraysize(buffers); ++j) {
+            SDLTest_AssertCheck(buffers[j].completed == 1, "The callback of buffer %d should be called once, got %d", j, buffers[j].completed);
+        }
+        result = SDL_GetAudioStreamQueued(stream);
+        SDLTest_AssertCheck(result == 0, "The stream should be empty, got %d queued bytes", result);
+
+        SDL_DestroyAudioStream(stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2197,6 +2462,14 @@ static const SDLTest_TestCaseReference audioTestClosedDeviceFormat = {
     audio_closedDeviceFormat, "audio_closedDeviceFormat", "Get the format of a device that was opened and closed.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestInputChannelMapQueuedTracks = {
+    audio_inputChannelMapQueuedTracks, "audio_inputChannelMapQueuedTracks", "Read data with an input channel map from many queued tracks.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference audioTestClearFromCompleteCallback = {
+    audio_clearFromCompleteCallback, "audio_clearFromCompleteCallback", "Clear a stream from the callback of a completed buffer.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2208,6 +2481,8 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
     &audioTestBoundStreamChannelMap, &audioTestClosedDeviceFormat,
+    &audioTestInputChannelMapQueuedTracks,
+    &audioTestClearFromCompleteCallback,
     NULL
 };
 

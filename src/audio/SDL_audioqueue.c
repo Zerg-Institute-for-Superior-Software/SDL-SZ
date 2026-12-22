@@ -175,6 +175,16 @@ static void DestroyAudioTrack(SDL_AudioQueue *queue, SDL_AudioTrack *track)
     FreeMemoryPoolBlock(&queue->track_pool, track);
 }
 
+// Destroy a list of tracks. They must not be in the queue anymore, because their callbacks can use it.
+static void DestroyAudioTracks(SDL_AudioQueue *queue, SDL_AudioTrack *track)
+{
+    while (track) {
+        SDL_AudioTrack *next = track->next;
+        DestroyAudioTrack(queue, track);
+        track = next;
+    }
+}
+
 void SDL_ClearAudioQueue(SDL_AudioQueue *queue)
 {
     SDL_AudioTrack *track = queue->head;
@@ -183,11 +193,7 @@ void SDL_ClearAudioQueue(SDL_AudioQueue *queue)
     queue->tail = NULL;
     queue->history_length = 0;
 
-    while (track) {
-        SDL_AudioTrack *next = track->next;
-        DestroyAudioTrack(queue, track);
-        track = next;
-    }
+    DestroyAudioTracks(queue, track);
 }
 
 static void FlushAudioTrack(SDL_AudioTrack *track)
@@ -442,7 +448,8 @@ static void UpdateAudioQueueHistory(SDL_AudioQueue *queue,
     }
 }
 
-static const Uint8 *ReadFromAudioQueue(SDL_AudioQueue *queue, Uint8 *data, size_t len)
+// Tracks that were read to the end are moved to the `finished` list, the caller has to destroy them.
+static const Uint8 *ReadFromAudioQueue(SDL_AudioQueue *queue, Uint8 *data, size_t len, SDL_AudioTrack **finished)
 {
     SDL_AudioTrack *track = queue->head;
 
@@ -479,7 +486,9 @@ static const Uint8 *ReadFromAudioQueue(SDL_AudioQueue *queue, Uint8 *data, size_
         UpdateAudioQueueHistory(queue, track->data, track->tail);
 
         queue->head = next;
-        DestroyAudioTrack(queue, track);
+        track->next = NULL;
+        *finished = track;
+        finished = &track->next;
         track = next;
     }
 
@@ -579,6 +588,7 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
     }
 
     Uint8 *ptr = dst;
+    SDL_AudioTrack *finished = NULL;
 
     if (src_past_bytes) {
         ConvertAudio(past_frames, PeekIntoAudioQueuePast(queue, scratch, src_past_bytes), src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
@@ -587,7 +597,7 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
     }
 
     if (src_present_bytes) {
-        ConvertAudio(present_frames, ReadFromAudioQueue(queue, scratch, src_present_bytes), src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
+        ConvertAudio(present_frames, ReadFromAudioQueue(queue, scratch, src_present_bytes, &finished), src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
         dst += dst_present_bytes;
         scratch += dst_present_bytes;
     }
@@ -597,6 +607,9 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
         dst += dst_future_bytes;
         scratch += dst_future_bytes;
     }
+
+    // Not earlier, because src_map is in the first track, and the callbacks of the tracks can clear the queue.
+    DestroyAudioTracks(queue, finished);
 
     return ptr;
 }
