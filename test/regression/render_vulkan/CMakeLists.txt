@@ -7,4 +7,5 @@ add_sdl_regression_test(render_vulkan
         out_of_memory_constants
         out_of_memory_read_pixels
         update_planar_texture
+        render_target_without_swapchain
 )

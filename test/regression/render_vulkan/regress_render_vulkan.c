@@ -337,6 +337,67 @@ static void out_of_memory_vertices(void)
     DestroyRenderer(renderer);
 }
 
+/* Returns the image of the last render pass */
+static Uint64 GetTargetImage(void)
+{
+    const FakeObject *view = NULL;
+    if (fake.framebuffer) {
+        view = FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(fake.framebuffer->attachments[0]));
+    }
+    REQUIRE(view != NULL);
+    return FAKE_HANDLE(view->image);
+}
+
+/* As long as the window is minimized, a new swapchain can't be created */
+static void LoseSwapchain(SDL_Renderer *renderer, int vsync)
+{
+    fake_queue.minimized = true;
+    CHECK(SDL_SetRenderVSync(renderer, vsync));
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(!SDL_FlushRenderer(renderer));
+}
+
+/* An old render target must not be used any more, also if it's replaced or destroyed while there is no swapchain */
+static void render_target_without_swapchain(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        SDL_Texture *target = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 16, 16);
+        const Uint64 image = (Uint64)SDL_GetNumberProperty(SDL_GetTextureProperties(target), SDL_PROP_TEXTURE_VULKAN_TEXTURE_NUMBER, 0);
+
+        CHECK(SDL_SetRenderTarget(renderer, target));
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK(GetTargetImage() == image);
+
+        LoseSwapchain(renderer, (i + 1) % 2);
+        if (i != 1) {
+            CHECK(!SDL_SetRenderTarget(renderer, NULL));
+        }
+        if (i != 0) {
+            SDL_DestroyTexture(target);
+        }
+        fake_queue.minimized = false;
+
+        fake.num_draws = 0;
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(fake.num_draws, 1);
+        CHECK_INT(fake.num_errors, 0);
+        CHECK(GetTargetImage() != image);
+        if (i == 0) {
+            DrawRect(renderer, target, 1.0f, 2.0f);
+            CHECK(SDL_FlushRenderer(renderer));
+            SDL_DestroyTexture(target);
+        }
+        CHECK(SDL_RenderPresent(renderer));
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
@@ -344,6 +405,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_constants", out_of_memory_constants },
     { "out_of_memory_read_pixels", out_of_memory_read_pixels },
     { "update_planar_texture", update_planar_texture },
+    { "render_target_without_swapchain", render_target_without_swapchain },
     { NULL, NULL }
 };
 

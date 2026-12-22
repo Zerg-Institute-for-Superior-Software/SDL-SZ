@@ -3411,6 +3411,10 @@ static void VULKAN_DestroyTexture(SDL_Renderer *renderer,
         VULKAN_DestroyImage(rendererData, &textureData->images[i]);
     }
 
+    if (rendererData->textureRenderTarget == textureData) {
+        rendererData->textureRenderTarget = NULL;
+    }
+
     VULKAN_DestroyBuffer(rendererData, &textureData->stagingBuffer);
     if (textureData->mainFramebuffer != VK_NULL_HANDLE) {
         vkDestroyFramebuffer(rendererData->device, textureData->mainFramebuffer, NULL);
@@ -3805,6 +3809,10 @@ static bool VULKAN_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     VULKAN_TextureData *textureData = NULL;
 
     if (!VULKAN_EnsureCommandBuffer(rendererData)) {
+        if (!texture) {
+            // Once there is a swapchain again, the window has to be the target
+            rendererData->textureRenderTarget = NULL;
+        }
         return false;
     }
 
