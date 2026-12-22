@@ -1,4 +1,4 @@
-# Runs the file dialogs against a message bus and a desktop portal of the test itself
+# Runs the file dialogs against a message bus, a desktop portal and a zenity program of the test itself
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT HAVE_DBUS OR NOT SDL_DIALOG)
     return()
 endif()
@@ -13,11 +13,12 @@ add_sdl_regression_test(unixdialog
     SOURCES regress_unixdialog.c ../dbus/testbus.c
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../dbus"
     LIBRARIES PkgConfig::PkgDBus
-    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../dbus"
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../dbus" TEST_BIN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/bin"
     CASES
         portal_uris
         portal_response_without_uris
         portal_request_fails
         portal_match_rules
         portal_save_name
+        zenity_ignored_filter_count
 )

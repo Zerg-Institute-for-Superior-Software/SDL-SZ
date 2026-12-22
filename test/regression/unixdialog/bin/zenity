@@ -1,0 +1,7 @@
+#!/bin/sh
+# Takes the place of the zenity program in the tests, and chooses its own arguments as the files
+if [ "$1" = "--version" ]; then
+    echo "4.0.1"
+else
+    printf '%s\n' "$@"
+fi

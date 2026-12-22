@@ -10,12 +10,14 @@
   freely.
 */
 
-/* File dialogs of the public API, with a desktop portal that belongs to the test. */
+/* File dialogs of the public API, with a desktop portal and a zenity program that belong to the test. */
 #include "testbus.h"
 
 #include "regression.h"
 
 #include "dbustest.h"
+
+#include <unistd.h>
 
 #define PORTAL_NAME    "org.freedesktop.portal.Desktop"
 #define CHOOSER_NAME   "org.freedesktop.portal.FileChooser"
@@ -33,6 +35,7 @@ typedef struct DialogResult
 } DialogResult;
 
 static DialogResult result;
+static SDL_Semaphore *zenity_done; /* the callback is called by another thread for zenity */
 
 static void SDLCALL dialog_callback(void *userdata, const char *const *files, int filter)
 {
@@ -47,6 +50,9 @@ static void SDLCALL dialog_callback(void *userdata, const char *const *files, in
         REQUIRE(result.num_files < (int)SDL_arraysize(result.files));
         SDL_strlcpy(result.files[result.num_files], files[result.num_files], sizeof(result.files[0]));
         ++result.num_files;
+    }
+    if (zenity_done) {
+        SDL_SignalSemaphore(zenity_done);
     }
 }
 
@@ -509,17 +515,75 @@ static void portal_save_name(void)
     stop();
 }
 
+static void start_zenity(void)
+{
+    if (access(TEST_BIN_DIR "/zenity", X_OK) != 0) {
+        SKIP("the zenity program of the test isn't executable");
+    }
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "zenity");
+    zenity_done = SDL_CreateSemaphore(0);
+    REQUIRE(zenity_done != NULL);
+}
+
+/* Opens a dialog. The files of the result are the arguments that zenity got. */
+static void show_zenity(const SDL_DialogFileFilter *filters, int nfilters)
+{
+    SDL_zero(result);
+    SDL_ShowOpenFileDialog(dialog_callback, NULL, NULL, filters, nfilters, NULL, false);
+    REQUIRE(SDL_WaitSemaphoreTimeout(zenity_done, 10000));
+    CHECK_INT(result.count, 1);
+}
+
+/* Refuses huge sizes, no matter how much memory the machine has */
+static void *SDLCALL limited_malloc(size_t size)
+{
+    return (size <= 1024 * 1024) ? malloc(size) : NULL;
+}
+
+/* The number of filters doesn't matter if there is no list of filters */
+static void zenity_ignored_filter_count(void)
+{
+    static const SDL_DialogFileFilter filter = { "Images", "png" };
+    static const int counts[] = { 0, 1, -1, SDL_MAX_SINT32, SDL_MIN_SINT32, -20 };
+    int num_arguments = 0;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(limited_malloc, calloc, realloc, free));
+    start_zenity();
+
+    for (i = 0; i < (int)SDL_arraysize(counts); ++i) {
+        show_zenity(NULL, counts[i]);
+        REQUIRE(!result.failed);
+        CHECK(SDL_strcmp(result.files[0], "--file-selection") == 0);
+        if (i == 0) {
+            num_arguments = result.num_files;
+        }
+        CHECK_INT(result.num_files, num_arguments);
+    }
+
+    show_zenity(&filter, 1);
+    CHECK_INT(result.num_files, num_arguments + 1);
+    show_zenity(&filter, -20);
+    CHECK_INT(result.num_files, num_arguments);
+}
+
 static const RegressionCase cases[] = {
     { "portal_uris", portal_uris },
     { "portal_response_without_uris", portal_response_without_uris },
     { "portal_request_fails", portal_request_fails },
     { "portal_match_rules", portal_match_rules },
     { "portal_save_name", portal_save_name },
+    { "zenity_ignored_filter_count", zenity_ignored_filter_count },
     { NULL, NULL }
 };
 
 int main(int argc, char *argv[])
 {
+    char path[4096];
+
+    SDL_snprintf(path, sizeof(path), "%s:%s", TEST_BIN_DIR, getenv("PATH"));
+    setenv("PATH", path, 1);
     if (!StartTestBus()) {
         SKIP("dbus-daemon isn't available");
     }
