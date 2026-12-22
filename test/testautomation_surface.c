@@ -2324,6 +2324,190 @@ static int SDLCALL surface_testBlitScaledBitmapBlendMode(void *arg)
 }
 
 /**
+ * Tests clipped scaled blits from formats with less than 8 bits per pixel
+ */
+static int SDLCALL surface_testBlitScaledClippedBitmap(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX1LSB,
+        SDL_PIXELFORMAT_INDEX1MSB,
+        SDL_PIXELFORMAT_INDEX2LSB,
+        SDL_PIXELFORMAT_INDEX2MSB,
+        SDL_PIXELFORMAT_INDEX4LSB,
+        SDL_PIXELFORMAT_INDEX4MSB,
+    };
+    static const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const SDL_Rect srcrect = { 3, 1, 9, 5 };
+    const SDL_Rect dstrect = { -5, 2, 18, 10 }; /* Clipped at the left and at the bottom */
+    const SDL_Rect fullrect = { 5, 2, 18, 10 };
+    const int shift = 10; /* From dstrect to fullrect */
+    const Uint32 background = 0x123456;
+    int i, j, x, y, colorkey;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int bits = SDL_BITSPERPIXEL(formats[i]);
+        const bool msb = (SDL_PIXELORDER(formats[i]) == SDL_BITMAPORDER_1234);
+        SDL_Surface *src = SDL_CreateSurface(24, 8, formats[i]);
+        SDL_Surface *dst = SDL_CreateSurface(15, 9, SDL_PIXELFORMAT_XRGB8888);
+        SDL_Surface *full = SDL_CreateSurface(30, 20, SDL_PIXELFORMAT_XRGB8888);
+        SDL_Palette *palette = src ? SDL_CreateSurfacePalette(src) : NULL;
+        Uint32 seed = 12345;
+
+        SDLTest_AssertCheck(src && dst && full && palette, "Create the surfaces");
+        if (!src || !dst || !full || !palette) {
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+            SDL_DestroySurface(full);
+            return TEST_ABORTED;
+        }
+
+        for (x = 0; x < palette->ncolors; ++x) {
+            SDL_Color color;
+            color.r = (Uint8)(x * 16);
+            color.g = (Uint8)(255 - x * 16);
+            color.b = (Uint8)(x * 5 + 3);
+            color.a = SDL_ALPHA_OPAQUE;
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, &color, x, 1));
+        }
+        for (y = 0; y < src->h; ++y) {
+            for (x = 0; x < src->w * bits / 8; ++x) {
+                seed = seed * 1103515245 + 12345;
+                ((Uint8 *)src->pixels)[y * src->pitch + x] = (Uint8)(seed >> 16);
+            }
+        }
+
+        for (colorkey = 0; colorkey < 2; ++colorkey) {
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (src, colorkey != 0, 1));
+
+            for (j = 0; j < SDL_arraysize(modes); ++j) {
+                int wrong = 0;
+
+                CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+                CHECK_FUNC(SDL_FillSurfaceRect, (full, NULL, background));
+                CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, full, &fullrect, modes[j]));
+                CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, dst, &dstrect, modes[j]));
+
+                for (y = 0; y < dst->h; ++y) {
+                    for (x = 0; x < dst->w; ++x) {
+                        const Uint32 got = ((Uint32 *)((Uint8 *)dst->pixels + y * dst->pitch))[x] & 0xFFFFFF;
+                        Uint32 expected = ((Uint32 *)((Uint8 *)full->pixels + y * full->pitch))[x + shift] & 0xFFFFFF;
+
+                        if (modes[j] == SDL_SCALEMODE_NEAREST) {
+                            /* Calculate the color from the pixels of the source */
+                            expected = background;
+                            if (x < dstrect.x + dstrect.w && y >= dstrect.y) {
+                                const int bit = (srcrect.x + (x - dstrect.x) / 2) * bits;
+                                const Uint8 value = ((Uint8 *)src->pixels)[(srcrect.y + (y - dstrect.y) / 2) * src->pitch + bit / 8];
+                                const int index = (value >> (msb ? (8 - bits - bit % 8) : (bit % 8))) & ((1 << bits) - 1);
+                                if (!colorkey || index != 1) {
+                                    const SDL_Color *color = &palette->colors[index];
+                                    expected = ((Uint32)color->r << 16) | ((Uint32)color->g << 8) | color->b;
+                                }
+                            }
+                        }
+                        if (got != expected) {
+                            if (!wrong) {
+                                SDLTest_LogError("%s, scale mode %d, colorkey %d, pixel %d,%d: expected 0x%.6" SDL_PRIx32 ", got 0x%.6" SDL_PRIx32,
+                                                 SDL_GetPixelFormatName(formats[i]), (int)modes[j], colorkey, x, y, expected, got);
+                            }
+                            ++wrong;
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0, "%s, scale mode %d, colorkey %d: wrong pixels, expected: 0, got: %d",
+                                    SDL_GetPixelFormatName(formats[i]), (int)modes[j], colorkey, wrong);
+            }
+        }
+
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+        SDL_DestroySurface(full);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests clipped scaled blits from YUV formats
+ */
+static int SDLCALL surface_testBlitScaledClippedYUV(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12,
+        SDL_PIXELFORMAT_IYUV,
+        SDL_PIXELFORMAT_YUY2,
+    };
+    static const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const SDL_Rect left = { 0, 0, 8, 16 };
+    const SDL_Rect srcrect = { 4, 2, 8, 8 };
+    const SDL_Rect dstrect = { 8, 8, 16, 16 }; /* Clipped at the right and at the bottom */
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *rgb = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_XRGB8888);
+        SDL_Surface *dst = SDL_CreateSurface(20, 20, SDL_PIXELFORMAT_XRGB8888);
+        SDL_Surface *full = SDL_CreateSurface(24, 24, SDL_PIXELFORMAT_XRGB8888);
+        SDL_Surface *src;
+
+        SDLTest_AssertCheck(rgb && dst && full, "Create the surfaces");
+        if (!rgb || !dst || !full) {
+            SDL_DestroySurface(rgb);
+            SDL_DestroySurface(dst);
+            SDL_DestroySurface(full);
+            return TEST_ABORTED;
+        }
+
+        CHECK_FUNC(SDL_FillSurfaceRect, (rgb, NULL, 0x2060C0));
+        CHECK_FUNC(SDL_FillSurfaceRect, (rgb, &left, 0xC08020));
+        src = SDL_ConvertSurface(rgb, formats[i]);
+        SDLTest_AssertCheck(src != NULL, "Convert to %s", SDL_GetPixelFormatName(formats[i]));
+        SDL_DestroySurface(rgb);
+        if (!src) {
+            SDL_DestroySurface(dst);
+            SDL_DestroySurface(full);
+            return TEST_ABORTED;
+        }
+
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            int wrong = 0;
+            Uint8 r = 0, g = 0, b = 0;
+
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+            CHECK_FUNC(SDL_FillSurfaceRect, (full, NULL, 0));
+            CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, full, &dstrect, modes[j]));
+            CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, dst, &dstrect, modes[j]));
+
+            for (y = 0; y < dst->h; ++y) {
+                for (x = 0; x < dst->w; ++x) {
+                    const Uint32 got = ((Uint32 *)((Uint8 *)dst->pixels + y * dst->pitch))[x] & 0xFFFFFF;
+                    const Uint32 expected = ((Uint32 *)((Uint8 *)full->pixels + y * full->pitch))[x] & 0xFFFFFF;
+                    if (got != expected) {
+                        ++wrong;
+                    }
+                }
+            }
+            SDLTest_AssertCheck(wrong == 0, "%s, scale mode %d: wrong pixels, expected: 0, got: %d",
+                                SDL_GetPixelFormatName(formats[i]), (int)modes[j], wrong);
+
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 9, 12, &r, &g, &b, NULL));
+            SDLTest_AssertCheck(SDL_abs(r - 0xC0) <= 8 && SDL_abs(g - 0x80) <= 8 && SDL_abs(b - 0x20) <= 8,
+                                "%s, scale mode %d, left color, expected: about 192,128,32, got: %d,%d,%d",
+                                SDL_GetPixelFormatName(formats[i]), (int)modes[j], r, g, b);
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 19, 12, &r, &g, &b, NULL));
+            SDLTest_AssertCheck(SDL_abs(r - 0x20) <= 8 && SDL_abs(g - 0x60) <= 8 && SDL_abs(b - 0xC0) <= 8,
+                                "%s, scale mode %d, right color, expected: about 32,96,192, got: %d,%d,%d",
+                                SDL_GetPixelFormatName(formats[i]), (int)modes[j], r, g, b);
+        }
+
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+        SDL_DestroySurface(full);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -11473,6 +11657,14 @@ static const SDLTest_TestCaseReference surfaceTestBlitScaledBitmapBlendMode = {
     surface_testBlitScaledBitmapBlendMode, "surface_testBlitScaledBitmapBlendMode", "Tests blend modes of scaled blits from bitmap formats.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedBitmap = {
+    surface_testBlitScaledClippedBitmap, "surface_testBlitScaledClippedBitmap", "Tests clipped scaled blitting from bitmap formats.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedYUV = {
+    surface_testBlitScaledClippedYUV, "surface_testBlitScaledClippedYUV", "Tests clipped scaled blitting from YUV formats.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitScaledLargeSourceRect = {
     surface_testBlitScaledLargeSourceRect, "surface_testBlitScaledLargeSourceRect", "Tests scaled blitting with a very large source rectangle.", TEST_ENABLED
 };
@@ -11953,6 +12145,8 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitScaledClippedSelf,
     &surfaceTestBlitScaledLinearColorkey,
     &surfaceTestBlitScaledBitmapBlendMode,
+    &surfaceTestBlitScaledClippedBitmap,
+    &surfaceTestBlitScaledClippedYUV,
     &surfaceTestBlitScaledLargeSourceRect,
     &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,

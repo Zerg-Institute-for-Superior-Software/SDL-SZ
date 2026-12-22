@@ -1243,7 +1243,7 @@ static bool SDL_GetSurfaceColorKeyRGB(SDL_Surface *surface, Uint8 *r, Uint8 *g, 
     return true;
 }
 
-// Scaling formats with less than 8 bits per pixel isn't supported, convert the surface to RGBA for that
+// Scaling formats with less than 8 bits per pixel (this includes YUV) isn't supported, convert the surface to RGBA for that
 static SDL_Surface *SDL_ConvertSurfaceForScaling(SDL_Surface *surface)
 {
     SDL_BlendMode blendMode;
@@ -1274,6 +1274,17 @@ static bool SDL_BlitSurfaceClippedScaled(SDL_Surface *src, const SDL_Rect *srcre
 {
     // We need to scale first, then blit into dst because we're clipping in the destination surface pixel coordinates
     bool result;
+
+    if (SDL_BITSPERPIXEL(src->format) < 8) {
+        // Convert the whole surface, the source rectangle might not start at a byte boundary
+        SDL_Surface *tmp = SDL_ConvertSurfaceForScaling(src);
+        if (!tmp) {
+            return false;
+        }
+        result = SDL_BlitSurfaceClippedScaled(tmp, srcrect, dst, dstrect, scaleMode);
+        SDL_DestroySurface(tmp);
+        return result;
+    }
 
     if (SDL_MUSTLOCK(src)) {
         // Locking restores the pixels of an RLE encoded surface, but the scaled blit doesn't accept locked surfaces
