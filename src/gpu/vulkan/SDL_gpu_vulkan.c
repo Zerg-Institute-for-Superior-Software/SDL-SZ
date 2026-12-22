@@ -11445,6 +11445,57 @@ static bool VULKAN_WaitForSwapchain(
     return true;
 }
 
+// Makes room for one more swapchain image
+static bool VULKAN_INTERNAL_ReservePresentData(
+    VulkanCommandBuffer *commandBuffer)
+{
+    if (commandBuffer->presentDataCount == commandBuffer->presentDataCapacity) {
+        VulkanPresentData *presentDatas = SDL_realloc(
+            commandBuffer->presentDatas,
+            (commandBuffer->presentDataCapacity + 1) * sizeof(VulkanPresentData));
+        if (!presentDatas) {
+            return false;
+        }
+        commandBuffer->presentDatas = presentDatas;
+        commandBuffer->presentDataCapacity += 1;
+    }
+
+    if (commandBuffer->waitSemaphoreCount == commandBuffer->waitSemaphoreCapacity) {
+        VkSemaphore *waitSemaphores;
+        VkPipelineStageFlags *waitStages;
+
+        waitSemaphores = SDL_realloc(
+            commandBuffer->waitSemaphores,
+            (commandBuffer->waitSemaphoreCapacity + 1) * sizeof(VkSemaphore));
+        if (!waitSemaphores) {
+            return false;
+        }
+        commandBuffer->waitSemaphores = waitSemaphores;
+
+        waitStages = SDL_realloc(
+            commandBuffer->waitStages,
+            (commandBuffer->waitSemaphoreCapacity + 1) * sizeof(VkPipelineStageFlags));
+        if (!waitStages) {
+            return false;
+        }
+        commandBuffer->waitStages = waitStages;
+        commandBuffer->waitSemaphoreCapacity += 1;
+    }
+
+    if (commandBuffer->signalSemaphoreCount == commandBuffer->signalSemaphoreCapacity) {
+        VkSemaphore *signalSemaphores = SDL_realloc(
+            commandBuffer->signalSemaphores,
+            (commandBuffer->signalSemaphoreCapacity + 1) * sizeof(VkSemaphore));
+        if (!signalSemaphores) {
+            return false;
+        }
+        commandBuffer->signalSemaphores = signalSemaphores;
+        commandBuffer->signalSemaphoreCapacity += 1;
+    }
+
+    return true;
+}
+
 static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
     bool block,
     SDL_GPUCommandBuffer *commandBuffer,
@@ -11556,6 +11607,11 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
         windowData->inFlightFences[windowData->frameCounter] = NULL;
     }
 
+    // This has to come first, because an acquired image can't be given back without presenting it
+    if (!VULKAN_INTERNAL_ReservePresentData(vulkanCommandBuffer)) {
+        return false;
+    }
+
     // Finally, try to acquire!
     while (true) {
         acquireResult = renderer->vkAcquireNextImageKHR(
@@ -11629,13 +11685,6 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
 
     // Set up present struct
 
-    if (vulkanCommandBuffer->presentDataCount == vulkanCommandBuffer->presentDataCapacity) {
-        vulkanCommandBuffer->presentDataCapacity += 1;
-        vulkanCommandBuffer->presentDatas = SDL_realloc(
-            vulkanCommandBuffer->presentDatas,
-            vulkanCommandBuffer->presentDataCapacity * sizeof(VulkanPresentData));
-    }
-
     presentData = &vulkanCommandBuffer->presentDatas[vulkanCommandBuffer->presentDataCount];
     vulkanCommandBuffer->presentDataCount += 1;
 
@@ -11644,28 +11693,11 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
 
     // Set up present semaphores
 
-    if (vulkanCommandBuffer->waitSemaphoreCount == vulkanCommandBuffer->waitSemaphoreCapacity) {
-        vulkanCommandBuffer->waitSemaphoreCapacity += 1;
-        vulkanCommandBuffer->waitSemaphores = SDL_realloc(
-            vulkanCommandBuffer->waitSemaphores,
-            vulkanCommandBuffer->waitSemaphoreCapacity * sizeof(VkSemaphore));
-        vulkanCommandBuffer->waitStages = SDL_realloc(
-            vulkanCommandBuffer->waitStages,
-            vulkanCommandBuffer->waitSemaphoreCapacity * sizeof(VkPipelineStageFlags));
-    }
-
     vulkanCommandBuffer->waitSemaphores[vulkanCommandBuffer->waitSemaphoreCount] =
         windowData->imageAvailableSemaphore[windowData->frameCounter];
     vulkanCommandBuffer->waitStages[vulkanCommandBuffer->waitSemaphoreCount] =
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     vulkanCommandBuffer->waitSemaphoreCount += 1;
-
-    if (vulkanCommandBuffer->signalSemaphoreCount == vulkanCommandBuffer->signalSemaphoreCapacity) {
-        vulkanCommandBuffer->signalSemaphoreCapacity += 1;
-        vulkanCommandBuffer->signalSemaphores = SDL_realloc(
-            vulkanCommandBuffer->signalSemaphores,
-            vulkanCommandBuffer->signalSemaphoreCapacity * sizeof(VkSemaphore));
-    }
 
     vulkanCommandBuffer->signalSemaphores[vulkanCommandBuffer->signalSemaphoreCount] =
         windowData->renderFinishedSemaphore[swapchainImageIndex];

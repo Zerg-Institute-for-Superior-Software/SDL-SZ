@@ -12,4 +12,5 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         window_claimed_twice
         present_to_many_windows
         out_of_memory_claim
+        out_of_memory_acquire
 )

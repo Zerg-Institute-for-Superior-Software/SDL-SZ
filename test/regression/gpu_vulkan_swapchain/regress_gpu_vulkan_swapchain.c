@@ -656,6 +656,51 @@ static void out_of_memory_claim(void)
     SDL_Quit();
 }
 
+/* The first window is still presented if there is no memory for the second one */
+static void out_of_memory_acquire(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *textures[2];
+    SDL_Window *windows[2];
+    int index;
+    bool acquired, failed = true;
+
+    for (index = 0; index < 100 && failed; ++index) {
+        if (index > 0) {
+            device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+            REQUIRE(device != NULL);
+        }
+        windows[0] = CreateClaimedWindow(device);
+        windows[1] = CreateClaimedWindow(device);
+        SDL_zeroa(textures);
+        fake_queue.num_presents = 0;
+
+        command_buffer = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffer != NULL);
+        CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, windows[0], &textures[0], NULL, NULL));
+        CHECK(textures[0] != NULL);
+        FailAllocation(index);
+        acquired = SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, windows[1], &textures[1], NULL, NULL);
+        failed = RestoreAllocations();
+        CHECK(acquired == !failed);
+        CHECK((textures[1] != NULL) == acquired);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        CHECK_INT(fake_queue.num_presents, acquired ? 2 : 1);
+
+        CHECK_INT(PresentFrame(device, windows[0]), FRAME_PRESENTED);
+        CHECK_INT(PresentFrame(device, windows[1]), FRAME_PRESENTED);
+
+        SDL_DestroyGPUDevice(device);
+        SDL_DestroyWindow(windows[0]);
+        SDL_DestroyWindow(windows[1]);
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.num_errors, 0);
+    }
+    CHECK(!failed && index > 1);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -668,6 +713,7 @@ static const RegressionCase cases[] = {
     { "window_claimed_twice", window_claimed_twice },
     { "present_to_many_windows", present_to_many_windows },
     { "out_of_memory_claim", out_of_memory_claim },
+    { "out_of_memory_acquire", out_of_memory_acquire },
     { NULL, NULL }
 };
 
