@@ -1747,6 +1747,58 @@ static int SDLCALL rect_testUnionRectParam(void *arg)
 }
 
 /**
+ * Tests SDL_GetRectUnion() with rectangles that are so far apart that the union is larger than an int
+ *
+ * \sa SDL_GetRectUnion
+ */
+static int SDLCALL rect_testUnionRectTooLarge(void *arg)
+{
+    const int far_away = SDL_MAX_SINT32 / 2 - 1000;
+    const SDL_Rect left = { -far_away, 10, 100, 20 };
+    const SDL_Rect right = { far_away, 10, 100, 20 };
+    const SDL_Rect wide = { far_away, 30, 2001, 20 };
+    const SDL_Rect wider = { far_away, 30, 2002, 20 };
+    const SDL_Rect top = { 10, -far_away, 20, 100 };
+    const SDL_Rect bottom = { 10, far_away, 20, 2002 };
+    const struct
+    {
+        const SDL_Rect *A;
+        const SDL_Rect *B;
+        bool ok;
+        SDL_Rect result;
+    } tests[] = {
+        /* This is 2 * far_away + 100 */
+        { &left, &right, true, { -far_away, 10, SDL_MAX_SINT32 - 1901, 20 } },
+        { &left, &wide, true, { -far_away, 10, SDL_MAX_SINT32, 40 } },
+        /* This is SDL_MAX_SINT32 + 1 */
+        { &left, &wider, false, { 0, 0, 0, 0 } },
+        { &top, &bottom, false, { 0, 0, 0, 0 } },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        for (j = 0; j < 3; ++j) {
+            const SDL_Rect unchanged = { 1, 2, 3, 4 };
+            SDL_Rect rectA = (j == 1) ? *tests[i].B : *tests[i].A;
+            SDL_Rect rectB = (j == 1) ? *tests[i].A : *tests[i].B;
+            /* The result can be one of the parameters */
+            SDL_Rect result = unchanged;
+            SDL_Rect *presult = (j == 2) ? &rectA : &result;
+            const SDL_Rect expected = tests[i].ok ? tests[i].result : *presult;
+            bool ok = SDL_GetRectUnion(&rectA, &rectB, presult);
+
+            SDLTest_AssertCheck(ok == tests[i].ok, "Union of (%d,%d,%d,%d) and (%d,%d,%d,%d), expected: %s, got: %s",
+                                tests[i].A->x, tests[i].A->y, tests[i].A->w, tests[i].A->h, tests[i].B->x, tests[i].B->y, tests[i].B->w, tests[i].B->h,
+                                tests[i].ok ? "true" : "false", ok ? "true" : "false");
+            SDLTest_AssertCheck(SDL_RectsEqual(presult, &expected), "Check the result, expected: (%d,%d,%d,%d), got: (%d,%d,%d,%d)",
+                                expected.x, expected.y, expected.w, expected.h, presult->x, presult->y, presult->w, presult->h);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests SDL_RectEmptyFloat() with various inputs
  *
  * \sa SDL_RectEmptyFloat
@@ -2312,6 +2364,10 @@ static const SDLTest_TestCaseReference rectTestUnionRectParam = {
     rect_testUnionRectParam, "rect_testUnionRectParam", "Negative tests against SDL_GetRectUnion with invalid parameters", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference rectTestUnionRectTooLarge = {
+    rect_testUnionRectTooLarge, "rect_testUnionRectTooLarge", "Tests SDL_GetRectUnion where the union doesn't fit into a rect", TEST_ENABLED
+};
+
 /* SDL_RectEmptyFloat */
 static const SDLTest_TestCaseReference rectTestRectEmptyFloat = {
     rect_testRectEmptyFloat, "rect_testRectEmptyFloat", "Tests SDL_RectEmptyFloat with various inputs", TEST_ENABLED
@@ -2396,6 +2452,7 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestUnionRectOutside,
     &rectTestUnionRectEmpty,
     &rectTestUnionRectParam,
+    &rectTestUnionRectTooLarge,
     &rectTestRectEmptyFloat,
     &rectTestRectEmpty,
     &rectTestRectEmptyParam,

@@ -137,6 +137,7 @@ bool SDL_INTERSECTRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
 bool SDL_UNIONRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
 {
     SCALARTYPE Amin, Amax, Bmin, Bmax;
+    RECTTYPE rect;
 
     CHECK_PARAM(!A) {
         return SDL_InvalidParamError("A");
@@ -171,11 +172,14 @@ bool SDL_UNIONRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
     if (Bmin < Amin) {
         Amin = Bmin;
     }
-    result->x = Amin;
     if (Bmax > Amax) {
         Amax = Bmax;
     }
-    result->w = Amax - Amin;
+    if (((BIGSCALARTYPE)Amax - Amin) > SCALARTYPE_MAX) {
+        return SDL_SetError("Potential rect math overflow");
+    }
+    rect.x = Amin;
+    rect.w = Amax - Amin;
 
     // Vertical union
     Amin = A->y;
@@ -185,11 +189,16 @@ bool SDL_UNIONRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
     if (Bmin < Amin) {
         Amin = Bmin;
     }
-    result->y = Amin;
     if (Bmax > Amax) {
         Amax = Bmax;
     }
-    result->h = Amax - Amin;
+    if (((BIGSCALARTYPE)Amax - Amin) > SCALARTYPE_MAX) {
+        return SDL_SetError("Potential rect math overflow");
+    }
+    rect.y = Amin;
+    rect.h = Amax - Amin;
+
+    *result = rect;
     return true;
 }
 
@@ -477,6 +486,7 @@ bool SDL_INTERSECTRECTANDLINE(const RECTTYPE *rect, SCALARTYPE *X1, SCALARTYPE *
 #undef POINTTYPE
 #undef SCALARTYPE
 #undef BIGSCALARTYPE
+#undef SCALARTYPE_MAX
 #undef COMPUTEOUTCODE
 #undef ENCLOSEPOINTS_EPSILON
 #undef SDL_RECT_CAN_OVERFLOW
