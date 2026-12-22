@@ -76,6 +76,7 @@ struct SDL_TrayEntry {
     SDL_TrayMenu *parent;
     UINT_PTR id;
 
+    bool separator;
     char label_cache[4096];
     SDL_TrayEntryFlags flags;
     SDL_TrayCallback callback;
@@ -696,6 +697,7 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
     entry->callback = NULL;
     entry->userdata = NULL;
     entry->submenu = NULL;
+    entry->separator = (label == NULL);
     SDL_snprintf(entry->label_cache, sizeof(entry->label_cache), "%s", label ? label : "");
 
     if (label != NULL && flags & SDL_TRAYENTRY_SUBMENU) {
@@ -764,7 +766,8 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
 
 void SDL_SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
 {
-    if (!entry) {
+    // An entry can't change between a separator and an ordinary entry
+    if (!entry || entry->separator || !label) {
         return;
     }
 
@@ -797,7 +800,7 @@ const char *SDL_GetTrayEntryLabel(SDL_TrayEntry *entry)
         return NULL;
     }
 
-    return entry->label_cache;
+    return entry->separator ? NULL : entry->label_cache;
 }
 
 void SDL_SetTrayEntryChecked(SDL_TrayEntry *entry, bool checked)

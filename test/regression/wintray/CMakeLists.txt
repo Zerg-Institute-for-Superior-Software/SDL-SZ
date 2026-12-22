@@ -4,5 +4,7 @@ if(WIN32)
         CASES
             entry_enabled
             submenu_position
+            null_label
+            separator_label
     )
 endif()

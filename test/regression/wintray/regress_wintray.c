@@ -151,9 +151,67 @@ static void submenu_position(void)
     destroy_tray(tray);
 }
 
+static void check_label(SDL_TrayEntry *entry, UINT pos, const char *expected)
+{
+    const char *label = SDL_GetTrayEntryLabel(entry);
+    char shown[32] = "";
+
+    CHECK(label && SDL_strcmp(label, expected) == 0);
+    GetMenuStringA(entry->parent->hMenu, pos, shown, sizeof(shown), MF_BYPOSITION);
+    CHECK(SDL_strcmp(shown, expected) == 0);
+}
+
+static void null_label(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *button = SDL_InsertTrayEntryAt(menu, -1, "Button", SDL_TRAYENTRY_BUTTON);
+    SDL_TrayEntry *submenu = SDL_InsertTrayEntryAt(menu, -1, "Submenu", SDL_TRAYENTRY_SUBMENU);
+
+    REQUIRE(button != NULL && submenu != NULL);
+    SDL_SetTrayEntryLabel(button, "New button");
+    SDL_SetTrayEntryLabel(submenu, "New submenu");
+    check_label(button, 0, "New button");
+    check_label(submenu, 1, "New submenu");
+
+    /* An ordinary entry can't become a separator, so this does nothing */
+    SDL_SetTrayEntryLabel(button, NULL);
+    SDL_SetTrayEntryLabel(submenu, NULL);
+    check_label(button, 0, "New button");
+    check_label(submenu, 1, "New submenu");
+
+    destroy_tray(tray);
+}
+
+static void separator_label(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *separator = SDL_InsertTrayEntryAt(menu, -1, NULL, SDL_TRAYENTRY_BUTTON);
+    SDL_TrayEntry *empty = SDL_InsertTrayEntryAt(menu, -1, "", SDL_TRAYENTRY_BUTTON);
+
+    REQUIRE(separator != NULL && empty != NULL);
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+    CHECK(GetMenuState(menu->hMenu, 0, MF_BYPOSITION) & MF_SEPARATOR);
+    check_label(empty, 1, "");
+
+    /* A separator can't become an ordinary entry, so this does nothing */
+    SDL_SetTrayEntryLabel(separator, "Text");
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+    CHECK(GetMenuState(menu->hMenu, 0, MF_BYPOSITION) & MF_SEPARATOR);
+    CHECK_INT(GetMenuStringA(menu->hMenu, 0, NULL, 0, MF_BYPOSITION), 0);
+
+    SDL_SetTrayEntryLabel(separator, NULL);
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
     { "submenu_position", submenu_position },
+    { "null_label", null_label },
+    { "separator_label", separator_label },
     { NULL, NULL }
 };
 
