@@ -601,7 +601,7 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
     size_t size = 0;
     void *png = tdefl_write_image_to_png_file_in_memory_ex(surface->pixels, surface->w, surface->h, SDL_BYTESPERPIXEL(surface->format), surface->pitch, &size, 6, MZ_FALSE, plte, plte_size, trns, trns_size);
     if (png) {
-        if (SDL_WriteIO(dst, png, size)) {
+        if (SDL_WriteIO(dst, png, size) == size) {
             retval = true;
         }
         mz_free(png); /* calls SDL_free() */

@@ -4553,6 +4553,58 @@ static int SDLCALL surface_testLoadJPGReadError(void *arg)
 }
 
 /**
+ * Tests that SDL_SavePNG_IO fails if the stream can't take the whole file
+ */
+static int SDLCALL surface_testSavePNGWriteError(void *arg)
+{
+    static Uint8 buffer[1024];
+    SDL_Surface *surface;
+    SDL_Surface *loaded;
+    SDL_IOStream *stream;
+    bool result;
+    int size, needed;
+    int saved = 0;
+    int saved_and_closed = 0;
+
+    surface = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGB24);
+    SDLTest_AssertCheck(surface != NULL, "Verify surface is not NULL");
+    if (surface == NULL) {
+        return TEST_ABORTED;
+    }
+
+    stream = SDL_IOFromMem(buffer, sizeof(buffer));
+    result = SDL_SavePNG_IO(surface, stream, false);
+    needed = (int)SDL_TellIO(stream);
+    SDL_CloseIO(stream);
+    SDLTest_AssertCheck(result == true, "Verify result from SDL_SavePNG_IO with enough space, expected: true, got: %i", result);
+
+    /* Let the stream run full at each possible position */
+    for (size = 1; size < needed; ++size) {
+        stream = SDL_IOFromMem(buffer, size);
+        if (SDL_SavePNG_IO(surface, stream, false)) {
+            ++saved;
+        }
+        SDL_CloseIO(stream);
+        if (SDL_SavePNG_IO(surface, SDL_IOFromMem(buffer, size), true)) {
+            ++saved_and_closed;
+        }
+    }
+    SDLTest_AssertCheck(saved == 0, "Verify that saving to a stream with less than %d bytes fails, expected: 0 successful calls, got: %d", needed, saved);
+    SDLTest_AssertCheck(saved_and_closed == 0, "Verify that saving to a stream with less than %d bytes and closing it fails, expected: 0 successful calls, got: %d", needed, saved_and_closed);
+
+    /* The file fits exactly */
+    result = SDL_SavePNG_IO(surface, SDL_IOFromMem(buffer, needed), true);
+    SDLTest_AssertCheck(result == true, "Verify result from SDL_SavePNG_IO to a stream with %d bytes, expected: true, got: %i", needed, result);
+    loaded = SDL_LoadPNG_IO(SDL_IOFromConstMem(buffer, needed), true);
+    SDLTest_AssertCheck(loaded != NULL, "Verify that the saved file can be loaded");
+
+    SDL_DestroySurface(loaded);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7383,6 +7435,10 @@ static const SDLTest_TestCaseReference surfaceTestLoadJPGReadError = {
     surface_testLoadJPGReadError, "surface_testLoadJPGReadError", "Tests that loading a JPEG file ends if its stream fails.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSavePNGWriteError = {
+    surface_testSavePNGWriteError, "surface_testSavePNGWriteError", "Tests that SDL_SavePNG_IO fails if the stream can't take the whole file.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7684,6 +7740,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertMJPGSubsampling,
     &surfaceTestConvertMJPGOddPitch,
     &surfaceTestLoadJPGReadError,
+    &surfaceTestSavePNGWriteError,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
