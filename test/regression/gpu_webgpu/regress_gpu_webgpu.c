@@ -187,6 +187,107 @@ static void index_buffer_offset(void)
     DestroyDevice(device);
 }
 
+/* Draws with a pipeline that has a depth target, and returns the depth state that was used */
+static WGPUDepthStencilState DrawWithDepthState(SDL_GPUDevice *device, const SDL_GPUDepthStencilState *depth_stencil_state, const SDL_GPURasterizerState *rasterizer_state)
+{
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 4, 4);
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUDepthStencilTargetInfo target_info;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass;
+    WGPUDepthStencilState result;
+
+    SDL_zero(info);
+    info.depth_stencil_state = *depth_stencil_state;
+    info.rasterizer_state = *rasterizer_state;
+    info.target_info.has_depth_stencil_target = true;
+    info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    pipeline = CreatePipelineFromInfo(device, &info);
+
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(cmd, NULL, 0, &target_info);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    REQUIRE(fake.num_draws > 0 && fake.draws[fake.num_draws - 1].render_pipeline != NULL);
+    result = fake.draws[fake.num_draws - 1].render_pipeline->depth_stencil;
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, target);
+    return result;
+}
+
+static void depth_test_and_write(void)
+{
+    static const struct
+    {
+        bool enable_depth_test;
+        bool enable_depth_write;
+        SDL_GPUCompareOp compare_op;
+        WGPUCompareFunction expected_compare;
+        bool expected_write;
+    } tests[] = {
+        { true, true, SDL_GPU_COMPAREOP_LESS, WGPUCompareFunction_Less, true },
+        { true, false, SDL_GPU_COMPAREOP_LESS, WGPUCompareFunction_Less, false },
+        { true, false, SDL_GPU_COMPAREOP_EQUAL, WGPUCompareFunction_Equal, false },
+        { false, true, SDL_GPU_COMPAREOP_LESS, WGPUCompareFunction_Always, false },
+        { false, false, SDL_GPU_COMPAREOP_LESS, WGPUCompareFunction_Always, false },
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUDepthStencilState depth_stencil_state;
+    SDL_GPURasterizerState rasterizer_state;
+    WGPUDepthStencilState state;
+    int i;
+
+    SDL_zero(rasterizer_state);
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_zero(depth_stencil_state);
+        depth_stencil_state.enable_depth_test = tests[i].enable_depth_test;
+        depth_stencil_state.enable_depth_write = tests[i].enable_depth_write;
+        depth_stencil_state.compare_op = tests[i].compare_op;
+        state = DrawWithDepthState(device, &depth_stencil_state, &rasterizer_state);
+        printf("depth test %d, depth write %d\n", tests[i].enable_depth_test, tests[i].enable_depth_write);
+        CHECK_INT(state.depthCompare, tests[i].expected_compare);
+        CHECK_INT(state.depthWriteEnabled, tests[i].expected_write ? WGPUOptionalBool_True : WGPUOptionalBool_False);
+    }
+    DestroyDevice(device);
+}
+
+static void depth_bias(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUDepthStencilState depth_stencil_state;
+    SDL_GPURasterizerState rasterizer_state;
+    WGPUDepthStencilState state;
+
+    SDL_zero(depth_stencil_state);
+    SDL_zero(rasterizer_state);
+    rasterizer_state.depth_bias_constant_factor = 1000.0f;
+    rasterizer_state.depth_bias_slope_factor = -2.5f;
+    rasterizer_state.depth_bias_clamp = 0.25f;
+    state = DrawWithDepthState(device, &depth_stencil_state, &rasterizer_state);
+    CHECK_INT(state.depthBias, 0);
+    CHECK(state.depthBiasSlopeScale == 0.0f);
+    CHECK(state.depthBiasClamp == 0.0f);
+
+    rasterizer_state.enable_depth_bias = true;
+    state = DrawWithDepthState(device, &depth_stencil_state, &rasterizer_state);
+    CHECK_INT(state.depthBias, 1000);
+    CHECK(state.depthBiasSlopeScale == -2.5f);
+    CHECK(state.depthBiasClamp == 0.25f);
+
+    rasterizer_state.depth_bias_constant_factor = -3.0f;
+    state = DrawWithDepthState(device, &depth_stencil_state, &rasterizer_state);
+    CHECK_INT(state.depthBias, -3);
+    DestroyDevice(device);
+}
+
 static Uint8 *GetBufferData(SDL_GPUBuffer *buffer)
 {
     return ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer->data;
@@ -719,6 +820,8 @@ static const RegressionCase cases[] = {
     { "texture_copy_blocks", texture_copy_blocks },
     { "texture_copy_small_texels", texture_copy_small_texels },
     { "texture_to_buffer_cycle", texture_to_buffer_cycle },
+    { "depth_test_and_write", depth_test_and_write },
+    { "depth_bias", depth_bias },
     { NULL, NULL }
 };
 

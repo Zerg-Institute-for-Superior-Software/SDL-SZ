@@ -13,4 +13,6 @@ add_sdl_regression_test(gpu_webgpu
         texture_copy_blocks
         texture_copy_small_texels
         texture_to_buffer_cycle
+        depth_test_and_write
+        depth_bias
 )

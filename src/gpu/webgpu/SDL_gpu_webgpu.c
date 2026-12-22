@@ -3567,11 +3567,11 @@ static void WEBGPU_INTERNAL_EnsureGraphicsPipelineExists(WebGPURenderer *rendere
     WebGPUShader *fragmentShader = (WebGPUShader *)pipeline->createInfo.fragment_shader;
 
     WGPUDepthStencilState depthStencilState = {
-        .depthBias = (Uint32)pipeline->createInfo.rasterizer_state.depth_bias_constant_factor,
-        .depthBiasClamp = pipeline->createInfo.rasterizer_state.depth_bias_clamp,
-        .depthBiasSlopeScale = pipeline->createInfo.rasterizer_state.depth_bias_slope_factor,
-        .depthCompare = pipeline->createInfo.depth_stencil_state.enable_depth_test && pipeline->createInfo.depth_stencil_state.enable_depth_write ? SDLToWebGPU_CompareFunc[pipeline->createInfo.depth_stencil_state.compare_op] : WGPUCompareFunction_Always,
-        .depthWriteEnabled = pipeline->createInfo.depth_stencil_state.enable_depth_write,
+        .depthBias = pipeline->createInfo.rasterizer_state.enable_depth_bias ? (Sint32)pipeline->createInfo.rasterizer_state.depth_bias_constant_factor : 0,
+        .depthBiasClamp = pipeline->createInfo.rasterizer_state.enable_depth_bias ? pipeline->createInfo.rasterizer_state.depth_bias_clamp : 0.0f,
+        .depthBiasSlopeScale = pipeline->createInfo.rasterizer_state.enable_depth_bias ? pipeline->createInfo.rasterizer_state.depth_bias_slope_factor : 0.0f,
+        .depthCompare = pipeline->createInfo.depth_stencil_state.enable_depth_test ? SDLToWebGPU_CompareFunc[pipeline->createInfo.depth_stencil_state.compare_op] : WGPUCompareFunction_Always,
+        .depthWriteEnabled = pipeline->createInfo.depth_stencil_state.enable_depth_test && pipeline->createInfo.depth_stencil_state.enable_depth_write,
         .stencilBack = pipeline->createInfo.depth_stencil_state.enable_stencil_test ? (WGPUStencilFaceState){
                                                                                           .compare = SDLToWebGPU_CompareFunc[pipeline->createInfo.depth_stencil_state.back_stencil_state.compare_op],
                                                                                           .depthFailOp = SDLToWebGPU_StencilOp[pipeline->createInfo.depth_stencil_state.back_stencil_state.depth_fail_op],
