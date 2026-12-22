@@ -1784,6 +1784,55 @@ static int SDLCALL surface_testSurfaceNULLPixels(void *arg)
 }
 
 /**
+ *  Tests tiled blitting with surfaces that have no pixels at the moment
+ */
+static int SDLCALL surface_testBlitTiledNULLPixels(void *arg)
+{
+    const Uint32 color = 0xFF112233;
+    SDL_Surface *valid, *invalid, *dst;
+    bool ok;
+
+    valid = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(valid != NULL, "SDL_CreateSurface()");
+    invalid = SDL_CreateSurfaceFrom(4, 4, SDL_PIXELFORMAT_ARGB8888, NULL, 0);
+    SDLTest_AssertCheck(invalid != NULL, "SDL_CreateSurfaceFrom() with NULL pixels");
+    dst = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!valid || !invalid || !dst) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_FillSurfaceRect, (valid, NULL, color));
+
+    ok = SDL_BlitSurfaceTiled(invalid, NULL, dst, NULL);
+    SDLTest_AssertCheck(!ok, "SDL_BlitSurfaceTiled() with src having NULL pixels should fail");
+    ok = SDL_BlitSurfaceTiled(valid, NULL, invalid, NULL);
+    SDLTest_AssertCheck(!ok, "SDL_BlitSurfaceTiled() with dst having NULL pixels should fail");
+    ok = SDL_BlitSurfaceTiledWithScale(invalid, NULL, 2.0f, SDL_SCALEMODE_NEAREST, dst, NULL);
+    SDLTest_AssertCheck(!ok, "SDL_BlitSurfaceTiledWithScale() with src having NULL pixels should fail");
+    ok = SDL_BlitSurfaceTiledWithScale(valid, NULL, 2.0f, SDL_SCALEMODE_NEAREST, invalid, NULL);
+    SDLTest_AssertCheck(!ok, "SDL_BlitSurfaceTiledWithScale() with dst having NULL pixels should fail");
+
+    /* The pixels of an RLE surface are not available after the first blit, but it can be used */
+    CHECK_FUNC(SDL_SetSurfaceRLE, (valid, true));
+    CHECK_FUNC(SDL_BlitSurface, (valid, NULL, dst, NULL));
+    SDLTest_AssertCheck(!valid->pixels || !SDL_MUSTLOCK(valid), "An RLE surface has no pixels after it was used");
+    CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+    ok = SDL_BlitSurfaceTiled(valid, NULL, dst, NULL);
+    SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiled() with an RLE surface");
+    SDLTest_AssertCheck(*(Uint32 *)dst->pixels == color, "First pixel, expected: 0x%.8" SDL_PRIx32 ", got: 0x%.8" SDL_PRIx32, color, *(Uint32 *)dst->pixels);
+    CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+    ok = SDL_BlitSurfaceTiledWithScale(valid, NULL, 2.0f, SDL_SCALEMODE_NEAREST, dst, NULL);
+    SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiledWithScale() with an RLE surface");
+    SDLTest_AssertCheck(*(Uint32 *)dst->pixels == color, "First pixel, expected: 0x%.8" SDL_PRIx32 ", got: 0x%.8" SDL_PRIx32, color, *(Uint32 *)dst->pixels);
+
+    SDL_DestroySurface(valid);
+    SDL_DestroySurface(invalid);
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests operations on surfaces with RLE pixels
  */
 static int SDLCALL surface_testSurfaceRLEPixels(void *arg)
@@ -4102,6 +4151,10 @@ static const SDLTest_TestCaseReference surfaceTestNULLPixels = {
     surface_testSurfaceNULLPixels, "surface_testSurfaceNULLPixels", "Tests surface operations with NULL pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitTiledNULLPixels = {
+    surface_testBlitTiledNULLPixels, "surface_testBlitTiledNULLPixels", "Tests tiled blitting with NULL pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestRLEPixels = {
     surface_testSurfaceRLEPixels, "surface_testSurfaceRLEPixels", "Tests surface operations with RLE surfaces.", TEST_ENABLED
 };
@@ -4227,6 +4280,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitMultiple,
     &surfaceTestLoadFailure,
     &surfaceTestNULLPixels,
+    &surfaceTestBlitTiledNULLPixels,
     &surfaceTestRLEPixels,
     &surfaceTestSurfaceConversion,
     &surfaceTestCompleteSurfaceConversion,
