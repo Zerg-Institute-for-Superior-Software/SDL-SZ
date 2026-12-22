@@ -1401,13 +1401,13 @@ static SDL_NotificationID ShowPortalNotification(SDL_DBusContext *dbus, SDL_Prop
         dbus->error_init(&err);
         DBusMessage *reply = dbus->connection_send_with_reply_and_block(conn, msg, -1, &err);
         dbus->message_unref(msg);
+        msg = NULL;
 
         if (!reply) {
             if (err.message) {
                 SDL_SetError("Notification failed: %s", err.message);
                 error_set = true;
             }
-            dbus->message_unref(reply);
             dbus->error_free(&err);
             goto failure;
         }
