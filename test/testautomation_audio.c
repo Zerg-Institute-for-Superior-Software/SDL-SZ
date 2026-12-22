@@ -3646,6 +3646,57 @@ static int SDLCALL audio_unbindDeviceStream(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check which gains a device accepts
+ *
+ * \sa SDL_SetAudioDeviceGain
+ * \sa SDL_GetAudioDeviceGain
+ */
+static int SDLCALL audio_invalidDeviceGain(void *arg)
+{
+    const union
+    {
+        Uint32 bits;
+        float value;
+    } positive_nan = { 0x7FC00000 }, negative_nan = { 0xFFC00000 };
+    const struct
+    {
+        float value;
+        bool valid;
+    } tests[] = {
+        { 0.0f, true },
+        { 2.0f, true },
+        { -1.0f, false },
+        { positive_nan.value, false },
+        { 0.5f, true },
+        { negative_nan.value, false }
+    };
+    SDL_AudioDeviceID device;
+    float expected = 1.0f;
+    int i;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    SDLTest_AssertCheck(device != 0, "Open a playback device: %s", device ? "ok" : SDL_GetError());
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const bool result = SDL_SetAudioDeviceGain(device, tests[i].value);
+        const float gain = SDL_GetAudioDeviceGain(device);
+        SDLTest_AssertCheck(result == tests[i].valid, "SDL_SetAudioDeviceGain(%f) should return %d, got %d", tests[i].value, tests[i].valid, result);
+        if (tests[i].valid) {
+            expected = tests[i].value;
+        }
+        SDLTest_AssertCheck(gain == expected, "The gain should be %f, got %f", expected, gain);
+    }
+
+    SDL_CloseAudioDevice(device);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3835,6 +3886,10 @@ static const SDLTest_TestCaseReference audioTestUnbindDeviceStream = {
     audio_unbindDeviceStream, "audio_unbindDeviceStream", "Try to unbind a stream that owns its device.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestInvalidDeviceGain = {
+    audio_invalidDeviceGain, "audio_invalidDeviceGain", "Set gains of a device that are out of range.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3864,6 +3919,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadWaveWithoutRIFF,
     &audioTestLoadWaveManyChannels,
     &audioTestUnbindDeviceStream,
+    &audioTestInvalidDeviceGain,
     NULL
 };
 

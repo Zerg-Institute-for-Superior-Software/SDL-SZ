@@ -2267,7 +2267,7 @@ float SDL_GetAudioDeviceGain(SDL_AudioDeviceID devid)
 
 bool SDL_SetAudioDeviceGain(SDL_AudioDeviceID devid, float gain)
 {
-    CHECK_PARAM(gain < 0.0f) {
+    CHECK_PARAM(!(gain >= 0.0f)) {  // this also rejects NaN.
         return SDL_InvalidParamError("gain");
     }
 
