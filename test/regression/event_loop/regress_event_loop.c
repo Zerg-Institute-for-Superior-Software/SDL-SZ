@@ -188,9 +188,79 @@ static void wait_window_destroyed_by_callback(void)
     SDL_Quit();
 }
 
+/* Freed memory can have any content. This keeps the memory of the video device and fills in
+   what makes SDL call one of the hooks if it still uses the device, or shows if it writes to it. */
+static void (*original_free_device)(SDL_VideoDevice *device);
+static bool device_freed;
+
+static void FreeDeviceHook(SDL_VideoDevice *device)
+{
+    static SDL_Window garbage;
+
+    CHECK(device == video);
+    device->windows = &garbage;
+    device->wakeup_window = &garbage;
+    device_freed = true;
+}
+
+static void SDLCALL QuitVideo(void *userdata)
+{
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+static int SDLCALL QuitVideoOnMainThread(void *userdata)
+{
+    CHECK(SDL_RunOnMainThread(QuitVideo, NULL, false));
+    return 0;
+}
+
+static void QuitVideoThenPush(int count)
+{
+    CHECK(!device_freed);
+    RunThread((count == 1) ? QuitVideoOnMainThread : PushUserEvent, NULL);
+}
+
+/* Some drivers dispatch native events while they wait. An event watch or a hook of the app may react like this. */
+static void QuitVideoInWait(int count)
+{
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+static void CheckWaitThatQuitsVideo(void (*hook)(int count))
+{
+    SDL_Event event;
+
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    InitWaitingVideo(hook);
+    original_free_device = video->free;
+    video->free = FreeDeviceHook;
+    CreateHiddenWindow();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    CHECK(!SDL_WaitEventTimeout(&event, 50));
+    CHECK(device_freed);
+    CHECK_INT(num_waits, 1);
+    CHECK(video->wakeup_window == video->windows);
+
+    original_free_device(video);
+    SDL_Quit();
+}
+
+static void wait_video_quit_by_callback(void)
+{
+    CheckWaitThatQuitsVideo(QuitVideoThenPush);
+}
+
+static void wait_video_quit_in_wait(void)
+{
+    CheckWaitThatQuitsVideo(QuitVideoInWait);
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
+    { "wait_video_quit_by_callback", wait_video_quit_by_callback },
+    { "wait_video_quit_in_wait", wait_video_quit_in_wait },
     { NULL, NULL }
 };
 

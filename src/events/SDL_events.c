@@ -1684,7 +1684,7 @@ static SDL_Window *SDL_find_active_window(SDL_VideoDevice *_this)
     return NULL;
 }
 
-static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Event *event, Uint64 start, Sint64 timeoutNS)
+static int SDL_WaitEventTimeout_Device(SDL_Event *event, Uint64 start, Sint64 timeoutNS)
 {
     Sint64 loop_timeoutNS = timeoutNS;
     Sint64 poll_intervalNS = SDL_events_get_polling_interval();
@@ -1724,8 +1724,13 @@ static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Event *event,
                 loop_timeoutNS = poll_intervalNS;
             }
         }
-        // Look if a window is available to send the wakeup event.
-        // Pumping events runs callbacks, which may have destroyed the window of the previous wait.
+        // Look if the driver can wait and if a window is available to send the wakeup event.
+        // Pumping events runs callbacks, which may have shut down the video subsystem or destroyed
+        // the window of the previous wait.
+        SDL_VideoDevice *_this = SDL_GetVideoDevice();
+        if (!_this || !_this->WaitEventTimeout || !_this->SendWakeupEvent) {
+            return -1;
+        }
         SDL_Window *wakeup_window = SDL_find_active_window(_this);
         if (!wakeup_window) {
             return -1;
@@ -1739,7 +1744,10 @@ static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Event *event,
             continue;
         }
         status = _this->WaitEventTimeout(_this, loop_timeoutNS);
-        SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+        // Some drivers dispatch events while they wait, so the device may be gone here as well
+        if (_this == SDL_GetVideoDevice()) {
+            SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+        }
         if (status == 0 && poll_intervalNS != SDL_MAX_SINT64 && loop_timeoutNS == poll_intervalNS) {
             // We may have woken up to poll. Try again
             continue;
@@ -1854,18 +1862,15 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
         Android_PumpEvents(delay);
     }
 #else
-    SDL_VideoDevice *_this = SDL_GetVideoDevice();
-    if (_this && _this->WaitEventTimeout && _this->SendWakeupEvent) {
-        result = SDL_WaitEventTimeout_Device(_this, event, start, timeoutNS);
-        if (result > 0) {
-            return true;
-        } else if (result == 0) {
-            return false;
-        } else {
-            /* There may be implementation-defined conditions where the backend cannot
-             * reliably wait for the next event. If that happens, fall back to polling.
-             */
-        }
+    result = SDL_WaitEventTimeout_Device(event, start, timeoutNS);
+    if (result > 0) {
+        return true;
+    } else if (result == 0) {
+        return false;
+    } else {
+        /* There may be implementation-defined conditions where the backend cannot
+         * reliably wait for the next event. If that happens, fall back to polling.
+         */
     }
 
     for (;;) {
