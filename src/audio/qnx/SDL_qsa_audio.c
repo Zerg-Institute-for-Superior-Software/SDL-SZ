@@ -119,7 +119,7 @@ static bool QSA_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buf
     int towrite = buflen;
 
     // Write the audio data, checking for EAGAIN (buffer full) and underrun
-    while ((towrite > 0) && !SDL_GetAtomicInt(&device->shutdown));
+    while ((towrite > 0) && !SDL_GetAtomicInt(&device->shutdown)) {
         const int bw = snd_pcm_plugin_write(device->hidden->audio_handle, buffer, towrite);
         if (bw != towrite) {
             // Check if samples playback got stuck somewhere in hardware or in the audio device driver
@@ -229,12 +229,12 @@ static bool QSA_OpenDevice(SDL_AudioDevice *device)
         #define CHECKFMT(sdlfmt, qsafmt) case SDL_AUDIO_##sdlfmt: cparams.format.format = SND_PCM_SFMT_##qsafmt; break
         CHECKFMT(U8, U8);
         CHECKFMT(S8, S8);
-        CHECKFMT(S16LSB, S16_LE);
-        CHECKFMT(S16MSB, S16_BE);
-        CHECKFMT(S32LSB, S32_LE);
-        CHECKFMT(S32MSB, S32_BE);
-        CHECKFMT(F32LSB, FLOAT_LE);
-        CHECKFMT(F32MSB, FLOAT_BE);
+        CHECKFMT(S16LE, S16_LE);
+        CHECKFMT(S16BE, S16_BE);
+        CHECKFMT(S32LE, S32_LE);
+        CHECKFMT(S32BE, S32_BE);
+        CHECKFMT(F32LE, FLOAT_LE);
+        CHECKFMT(F32BE, FLOAT_BE);
         #undef CHECKFMT
         default: continue;
         }
@@ -286,7 +286,7 @@ static bool QSA_OpenDevice(SDL_AudioDevice *device)
     }
 
     // Prepare an audio channel
-    status = snd_pcm_plugin_prepare(device->hidden->audio_handle, csetup.channel)
+    status = snd_pcm_plugin_prepare(device->hidden->audio_handle, csetup.channel);
     if (status < 0) {
         return QSA_SetError("snd_pcm_plugin_prepare", status);
     }
@@ -300,12 +300,12 @@ static SDL_AudioFormat QnxFormatToSDLFormat(const int32_t qnxfmt)
         #define CHECKFMT(sdlfmt, qsafmt) case SND_PCM_SFMT_##qsafmt: return SDL_AUDIO_##sdlfmt
         CHECKFMT(U8, U8);
         CHECKFMT(S8, S8);
-        CHECKFMT(S16LSB, S16_LE);
-        CHECKFMT(S16MSB, S16_BE);
-        CHECKFMT(S32LSB, S32_LE);
-        CHECKFMT(S32MSB, S32_BE);
-        CHECKFMT(F32LSB, FLOAT_LE);
-        CHECKFMT(F32MSB, FLOAT_BE);
+        CHECKFMT(S16LE, S16_LE);
+        CHECKFMT(S16BE, S16_BE);
+        CHECKFMT(S32LE, S32_LE);
+        CHECKFMT(S32BE, S32_BE);
+        CHECKFMT(F32LE, FLOAT_LE);
+        CHECKFMT(F32BE, FLOAT_BE);
         #undef CHECKFMT
         default: break;
     }
@@ -317,7 +317,7 @@ static void QSA_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevic
     // Detect amount of available devices
     // this value can be changed in the runtime
     int num_cards = 0;
-    (void) snd_cards_list(NULL, 0, &alloc_num_cards);
+    (void) snd_cards_list(NULL, 0, &num_cards);
     bool isstack = false;
     int *cards = SDL_small_alloc(int, num_cards, &isstack);
     if (!cards) {
@@ -369,11 +369,11 @@ static void QSA_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevic
                     SDL_zero(csetup);
                     csetup.channel = recording ? SND_PCM_CHANNEL_CAPTURE : SND_PCM_CHANNEL_PLAYBACK;
 
-                    if (snd_pcm_plugin_setup(device->hidden->audio_handle, &csetup) < 0) {
+                    if (snd_pcm_plugin_setup(handle, &csetup) < 0) {
                         pspec = NULL;  // go on without spec info.
                     } else {
                         spec.format = QnxFormatToSDLFormat(csetup.format.format);
-                        spec.channels = csetup.format.channels;
+                        spec.channels = csetup.format.voices;
                         spec.freq = csetup.format.rate;
                     }
 
@@ -400,14 +400,14 @@ static void QSA_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevic
     SDL_small_free(cards, isstack);
 
     // Try to open the "preferred" devices, which will tell us the card/device pairs for the default devices.
-    snd_pcm_t handle;
+    snd_pcm_t *handle;
     int cardno, deviceno;
     if (snd_pcm_open_preferred(&handle, &cardno, &deviceno, SND_PCM_OPEN_PLAYBACK) == 0) {
         snd_pcm_close(handle);
         // !!! FIXME: I'm assuming each of these values are way less than 0xFFFF. Fix this if not.
         SDL_assert(cardno <= 0xFFFF);
         SDL_assert(deviceno <= 0xFFFF);
-        const Uint32 sdlhandle = ((Uint32) card) | (((Uint32) deviceno) << 16);
+        const Uint32 sdlhandle = ((Uint32) cardno) | (((Uint32) deviceno) << 16);
         *default_playback = SDL_FindPhysicalAudioDeviceByHandle((void *) ((size_t) sdlhandle));
     }
 
@@ -416,7 +416,7 @@ static void QSA_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevic
         // !!! FIXME: I'm assuming each of these values are way less than 0xFFFF. Fix this if not.
         SDL_assert(cardno <= 0xFFFF);
         SDL_assert(deviceno <= 0xFFFF);
-        const Uint32 sdlhandle = ((Uint32) card) | (((Uint32) deviceno) << 16);
+        const Uint32 sdlhandle = ((Uint32) cardno) | (((Uint32) deviceno) << 16);
         *default_recording = SDL_FindPhysicalAudioDeviceByHandle((void *) ((size_t) sdlhandle));
     }
 }
