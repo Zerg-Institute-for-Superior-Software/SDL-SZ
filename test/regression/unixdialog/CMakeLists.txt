@@ -24,4 +24,5 @@ add_sdl_regression_test(unixdialog
         driver_hint
         zenity_ignored_filter_count
         zenity_all_files
+        zenity_message_box_closed
 )

@@ -111,6 +111,11 @@ bool SDL_Zenity_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *bu
     };
     SDL_Process *process;
 
+    // This is the result if the message box is closed without a button.
+    if (buttonID) {
+        *buttonID = -1;
+    }
+
     if (messageboxdata->numbuttons > MAX_BUTTONS) {
         return SDL_SetError("Too many buttons (%d max allowed)", MAX_BUTTONS);
     }

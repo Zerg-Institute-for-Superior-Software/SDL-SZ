@@ -13,6 +13,8 @@
 /* File dialogs of the public API, with a desktop portal and a zenity program that belong to the test. */
 #include "testbus.h"
 
+#include "dialog/unix/SDL_zenitymessagebox.h"
+
 #include "regression.h"
 
 #include "dbustest.h"
@@ -659,6 +661,35 @@ static void zenity_all_files(void)
     CHECK(SDL_strcmp(result.files[result.num_files - 1], "--file-filter=Archives | *.7[zZ]") == 0);
 }
 
+static int show_message_box(const char *clicked)
+{
+    static const SDL_MessageBoxButtonData buttons[] = {
+        { 0, 5, "Yes" },
+        { 0, 6, "No" }
+    };
+    SDL_MessageBoxData data;
+    int button = 1234;
+
+    SDL_zero(data);
+    data.title = "Title";
+    data.message = "Message";
+    data.numbuttons = SDL_arraysize(buttons);
+    data.buttons = buttons;
+    REQUIRE(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "TEST_ZENITY_BUTTON", clicked, true));
+    CHECK(SDL_Zenity_ShowMessageBox(&data, &button));
+    return button;
+}
+
+/* The caller of SDL_ShowMessageBox() has to know that none of the buttons was clicked */
+static void zenity_message_box_closed(void)
+{
+    start_zenity();
+
+    CHECK_INT(show_message_box("Yes"), 5);
+    CHECK_INT(show_message_box("No"), 6);
+    CHECK_INT(show_message_box(""), -1);
+}
+
 static const RegressionCase cases[] = {
     { "portal_uris", portal_uris },
     { "portal_response_without_uris", portal_response_without_uris },
@@ -669,6 +700,7 @@ static const RegressionCase cases[] = {
     { "driver_hint", driver_hint },
     { "zenity_ignored_filter_count", zenity_ignored_filter_count },
     { "zenity_all_files", zenity_all_files },
+    { "zenity_message_box_closed", zenity_message_box_closed },
     { NULL, NULL }
 };
 
