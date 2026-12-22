@@ -76,6 +76,11 @@ static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
     SW_RenderData *data = (SW_RenderData *)renderer->internal;
     SDL_Window *window = renderer->window;
 
+    if (renderer->target) {
+        // We're drawing to a texture, so it doesn't matter whether the window surface is valid
+        return data->surface;
+    }
+
     if (!data->surface) {
         data->surface = data->window;
     }
@@ -93,7 +98,9 @@ static void SW_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event)
     SW_RenderData *data = (SW_RenderData *)renderer->internal;
 
     if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-        data->surface = NULL;
+        if (!renderer->target) {
+            data->surface = NULL;
+        }
         data->window = NULL;
     }
 }

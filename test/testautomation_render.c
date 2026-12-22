@@ -4445,6 +4445,71 @@ static int SDLCALL render_testSoftwareOutputSize(void *arg)
 }
 
 /**
+ * Helper: Check the color of one pixel of the current render target
+ */
+static void checkTargetPixel(SDL_Renderer *target, int x, int y, int r, int g, int b, const char *what)
+{
+    const SDL_Rect rect = { x, y, 1, 1 };
+    SDL_Surface *pixel = SDL_RenderReadPixels(target, &rect);
+    SDLTest_AssertCheck(pixel != NULL, "Verify SDL_RenderReadPixels() result: %s", pixel ? "success" : SDL_GetError());
+    if (pixel) {
+        checkBlendedPixel(pixel, 0, 0, r, g, b, what);
+        SDL_DestroySurface(pixel);
+    }
+}
+
+/**
+ * Tests that a texture stays the render target if the window is resized
+ */
+static int SDLCALL render_testSoftwareResizeWithTarget(void *arg)
+{
+    const SDL_FRect rect = { 8.0f, 8.0f, 16.0f, 16.0f };
+    const SDL_FRect dst = { 32.0f, 0.0f, 32.0f, 32.0f };
+    SDL_Window *software_window;
+    SDL_Renderer *software = createWindowRenderer(64, 48, &software_window);
+    int i;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    /* The first texture is drawn without resizing the window */
+    for (i = 0; i < 2; ++i) {
+        SDL_Texture *texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 32, 32);
+        SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+
+        CHECK_FUNC(SDL_SetRenderTarget, (software, texture))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        if (i == 1) {
+            CHECK_FUNC(SDL_SetWindowSize, (software_window, 100, 80))
+            CHECK_FUNC(SDL_SyncWindow, (software_window))
+            SDL_PumpEvents();
+        }
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderFillRect, (software, &rect))
+        checkTargetPixel(software, 10, 10, 255, 0, 0, "the rectangle in the target");
+        checkTargetPixel(software, 2, 2, 0, 0, 255, "the background of the target");
+
+        /* Draw the texture to the right half of the window */
+        CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &dst))
+        checkTargetPixel(software, 10, 10, 0, 255, 0, "the background of the window");
+        checkTargetPixel(software, 42, 10, 255, 0, 0, "the rectangle in the window");
+        checkTargetPixel(software, 34, 2, 0, 0, 255, "the background of the texture in the window");
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroyWindow(software_window);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4673,6 +4738,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareOutputSize = {
     render_testSoftwareOutputSize, "render_testSoftwareOutputSize", "Tests the output size of the software renderer with a render target", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareResizeWithTarget = {
+    render_testSoftwareResizeWithTarget, "render_testSoftwareResizeWithTarget", "Tests a render target of the software renderer when the window is resized", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4722,6 +4791,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGeometryLargeTriangles,
     &renderTestGeometryHugeTriangles,
     &renderTestSoftwareOutputSize,
+    &renderTestSoftwareResizeWithTarget,
     &renderTestSoftware,
     NULL
 };
