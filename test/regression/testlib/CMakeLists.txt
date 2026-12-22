@@ -3,6 +3,7 @@ add_sdl_regression_test(testlib/harness
     CASES
         random_order_of_one_suite
         random_order_of_empty_suite
+        destroy_runner
 )
 
 add_sdl_regression_test(testlib/memory

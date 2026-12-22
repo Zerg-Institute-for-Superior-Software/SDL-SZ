@@ -127,7 +127,8 @@ SDLTest_TestSuiteRunner * SDLCALL SDLTest_CreateTestSuiteRunner(SDLTest_CommonSt
 
 /*
  * Destroy a test suite runner.
- * It will unregister the harness cli arguments to the common SDL state.
+ * It will unregister the harness cli arguments to the common SDL state,
+ * so this must be called before the common SDL state is destroyed.
  *
  * \param runner The runner that should be destroyed.
  */

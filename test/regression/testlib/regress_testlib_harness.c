@@ -185,9 +185,58 @@ static void random_order_of_empty_suite(void)
     RunInRandomOrder(suites);
 }
 
+static SDLTest_ArgumentParser *GetLastArgumentParser(SDLTest_CommonState *state)
+{
+    SDLTest_ArgumentParser *argparser = state->argparser;
+
+    while (argparser->next) {
+        argparser = argparser->next;
+    }
+    return argparser;
+}
+
+/* The arguments of a runner are available from its creation to its destruction */
+static void destroy_runner(void)
+{
+    SDLTest_TestSuiteReference *suites[] = { &good_suite, NULL };
+    char *argv[] = { "harness", "--random-order", NULL };
+    SDLTest_CommonState *state;
+    SDLTest_TestSuiteRunner *first, *second;
+    SDLTest_ArgumentParser *own_last, *second_last;
+
+    state = SDLTest_CommonCreateState(argv, 0);
+    REQUIRE(state != NULL);
+    own_last = GetLastArgumentParser(state);
+    CHECK_INT(SDLTest_CommonArg(state, 1), 0);
+
+    first = SDLTest_CreateTestSuiteRunner(state, suites);
+    REQUIRE(first != NULL);
+    CHECK_INT(SDLTest_CommonArg(state, 1), 1);
+    second = SDLTest_CreateTestSuiteRunner(state, suites);
+    REQUIRE(second != NULL);
+    second_last = GetLastArgumentParser(state);
+
+    /* The other runner is still there after the first one is gone */
+    SDLTest_DestroyTestSuiteRunner(first);
+    CHECK(own_last->next == second_last);
+    if (own_last->next == second_last) {
+        CHECK_INT(SDLTest_CommonArg(state, 1), 1);
+    }
+
+    SDLTest_DestroyTestSuiteRunner(second);
+    CHECK(own_last->next == NULL);
+    if (own_last->next == NULL) {
+        CHECK_INT(SDLTest_CommonArg(state, 1), 0);
+        SDLTest_CommonLogUsage(state, argv[0], NULL);
+    }
+
+    SDLTest_CommonDestroyState(state);
+}
+
 static const RegressionCase cases[] = {
     { "random_order_of_one_suite", random_order_of_one_suite },
     { "random_order_of_empty_suite", random_order_of_empty_suite },
+    { "destroy_runner", destroy_runner },
     { NULL, NULL }
 };
 

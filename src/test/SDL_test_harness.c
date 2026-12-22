@@ -50,6 +50,7 @@ struct SDLTest_TestSuiteRunner {
         bool randomOrder;
     } user;
 
+    SDLTest_CommonState *state;
     SDLTest_ArgumentParser argparser;
 };
 
@@ -834,6 +835,7 @@ SDLTest_TestSuiteRunner *SDLTest_CreateTestSuiteRunner(SDLTest_CommonState *stat
         return NULL;
     }
     runner->user.testSuites = testSuites;
+    runner->state = state;
 
     runner->argparser.parse_arguments = SDLTest_TestSuiteCommonArg;
     runner->argparser.usage = common_harness_usage;
@@ -854,6 +856,15 @@ SDLTest_TestSuiteRunner *SDLTest_CreateTestSuiteRunner(SDLTest_CommonState *stat
 }
 
 void SDLTest_DestroyTestSuiteRunner(SDLTest_TestSuiteRunner *runner) {
+    SDLTest_ArgumentParser **argparser;
+
+    /* Find our argument description and remove it */
+    for (argparser = &runner->state->argparser; *argparser; argparser = &(*argparser)->next) {
+        if (*argparser == &runner->argparser) {
+            *argparser = runner->argparser.next;
+            break;
+        }
+    }
 
     SDL_free(runner->user.filter);
     SDL_free(runner->user.runSeed);
