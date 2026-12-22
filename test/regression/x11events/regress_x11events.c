@@ -50,6 +50,8 @@ static bool owner_omits_target;         /* if it refuses, it doesn't say what, l
 static Atom owner_targets[4];           /* the types that it has the data in */
 static int owner_num_targets;
 static int owner_targets_format = 32;
+static bool owner_holds_targets;        /* it takes its time to answer requests for the types */
+static XSelectionRequestEvent held_request;
 
 /* What the peer got when it asked SDL for a selection */
 static int paste_count;
@@ -67,6 +69,10 @@ static void AnswerRequest(const XSelectionRequestEvent *request)
     XEvent reply;
 
     if (owner_silent) {
+        return;
+    }
+    if (owner_holds_targets && request->target == PeerAtom("TARGETS")) {
+        held_request = *request;
         return;
     }
 
@@ -736,6 +742,24 @@ static void primary_selection_set_before_loss_is_noticed(void)
     SDL_Quit();
 }
 
+/* SDL asks for the types on the clipboard when it starts. The answer comes after the application has set its own data. */
+static void clipboard_set_before_targets_arrive(void)
+{
+    owner_holds_targets = true;
+    StartWithText("theirs");
+    REQUIRE(held_request.type == SelectionRequest);
+    CHECK(SDL_SetClipboardText("ours"));
+    SDL_PumpEvents();
+
+    owner_holds_targets = false;
+    AnswerRequest(&held_request);
+    SDL_PumpEvents();
+    CHECK_CLIPBOARD("ours");
+    PeerPaste(PeerAtom("CLIPBOARD"), "UTF8_STRING");
+    CHECK_PASTED("ours");
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -753,6 +777,7 @@ static const RegressionCase cases[] = {
     { "clipboard_unanswered_after_paste", clipboard_unanswered_after_paste },
     { "clipboard_set_before_loss_is_noticed", clipboard_set_before_loss_is_noticed },
     { "primary_selection_set_before_loss_is_noticed", primary_selection_set_before_loss_is_noticed },
+    { "clipboard_set_before_targets_arrive", clipboard_set_before_targets_arrive },
     { NULL, NULL }
 };
 
