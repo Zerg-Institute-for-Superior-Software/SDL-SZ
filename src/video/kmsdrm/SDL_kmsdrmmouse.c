@@ -307,9 +307,11 @@ static bool KMSDRM_ShowCursor(SDL_Cursor *cursor)
         SDL_DisplayID *displays = SDL_GetDisplays(NULL);
         if (displays) {
             // Iterate on the displays, hiding the cursor.
-            for (i = 0; i < displays[i]; i++) {
+            for (i = 0; displays[i]; i++) {
                 display = SDL_GetVideoDisplay(displays[i]);
-                result = KMSDRM_RemoveCursorFromBO(display);
+                if (!KMSDRM_RemoveCursorFromBO(display)) {
+                    result = false;
+                }
             }
             SDL_free(displays);
         }

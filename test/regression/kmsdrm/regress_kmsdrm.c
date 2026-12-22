@@ -906,6 +906,44 @@ static void mode_blobs_are_destroyed(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* The cursor is hidden on all displays, whatever their order is. */
+static void hidden_cursor(void)
+{
+    SDL_DisplayID *displays;
+    int display;
+
+    fakekms.num_displays = 3;
+    SDL_SetHint(SDL_HINT_VIDEO_DISPLAY_PRIORITY, "HDMI-A-2");
+    Init(SWAP_LEGACY);
+
+    /* The IDs grow with each display that SDL finds, so this has to be the first time. */
+    displays = SDL_GetDisplays(NULL);
+    REQUIRE(displays != NULL);
+    CHECK_INT(displays[0], 2);
+    CHECK_INT(displays[1], 1);
+    CHECK_INT(displays[2], 3);
+    SDL_free(displays);
+
+    for (display = 0; display < fakekms.num_displays; ++display) {
+        SDL_Window *window = CreateWindowOnDisplay(SDL_WINDOW_OPENGL, display);
+        int screen, num_cursors = 0;
+
+        for (screen = 0; screen < fakekms.num_displays; ++screen) {
+            num_cursors += (fakekms.screens[screen].cursor != NULL);
+        }
+        CHECK_INT(num_cursors, 1);
+
+        CHECK(SDL_HideCursor());
+        for (screen = 0; screen < fakekms.num_displays; ++screen) {
+            CHECK(fakekms.screens[screen].cursor == NULL);
+        }
+        CHECK(SDL_ShowCursor());
+        SDL_DestroyWindow(window);
+    }
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -924,6 +962,7 @@ int main(int argc, char *argv[])
         { "panel_orientation", panel_orientation },
         { "drm_objects_are_freed", drm_objects_are_freed },
         { "mode_blobs_are_destroyed", mode_blobs_are_destroyed },
+        { "hidden_cursor", hidden_cursor },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
