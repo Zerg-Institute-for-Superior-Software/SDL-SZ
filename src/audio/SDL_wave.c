@@ -985,11 +985,13 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
     bytesrequired = (blockframesleft + 7) / 8 * subblockframesize;
     if (blockleft < bytesrequired) {
         // Data truncated. Calculate how many samples we can get out if it.
-        const size_t guaranteedframes = blockleft / subblockframesize;
         const size_t remainingbytes = blockleft % subblockframesize;
-        blockframesleft = guaranteedframes;
+        Sint64 availableframes = (Sint64)(blockleft / subblockframesize) * 8;
         if (remainingbytes > subblockframesize - 4) {
-            blockframesleft += (Sint64)(remainingbytes % 4) * 2;
+            availableframes += (Sint64)(remainingbytes % 4) * 2;
+        }
+        if (blockframesleft > availableframes) {
+            blockframesleft = availableframes;
         }
         // Signal the truncation.
         result = false;

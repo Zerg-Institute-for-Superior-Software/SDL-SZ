@@ -3134,6 +3134,63 @@ static int SDLCALL audio_loadIMAADPCMPartialSubBlock(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Counts the sample frames at the start of an IMA ADPCM block that have the bytes for all channels. */
+static int audio_countIMAADPCMFrames(int channels, int block_frames, int len)
+{
+    int frames;
+
+    for (frames = 1; frames < block_frames; ++frames) {
+        const int i = frames - 1;
+        const int last_byte = (1 + i / 8) * channels * 4 + (channels - 1) * 4 + i % 8 / 2;
+        if (last_byte >= len) {
+            break;
+        }
+    }
+    return frames;
+}
+
+/**
+ * Check that all complete sample frames of a truncated IMA ADPCM file are loaded if the app wants them
+ *
+ * \sa SDL_LoadWAV_IO
+ * \sa SDL_HINT_WAVE_TRUNCATION
+ */
+static int SDLCALL audio_loadIMAADPCMDropFrame(void *arg)
+{
+    static const struct
+    {
+        int sub_blocks;
+        Uint16 block_frames;
+    } blocks[] = { { 4, 33 }, { 4, 30 }, { 1, 9 }, { 1, 2 } };
+    int channels, i;
+
+    SDL_SetHint(SDL_HINT_WAVE_TRUNCATION, "dropframe");
+    for (channels = 1; channels <= 3; ++channels) {
+        for (i = 0; i < SDL_arraysize(blocks); ++i) {
+            const int block_frames = blocks[i].block_frames;
+            const int block_align = (1 + blocks[i].sub_blocks) * channels * 4;
+            Uint8 data[2 * (1 + 4) * 3 * 4];
+            Sint16 expected[2 * 33 * 3];
+            audio_Wave wave;
+            int len;
+
+            audio_initIMAADPCM(&wave, channels, blocks[i].sub_blocks, &blocks[i].block_frames, data, 2 * block_align);
+            audio_decodeIMAADPCM(&wave, 2 * block_frames, expected);
+            for (len = channels * 4; len <= block_align; ++len) {
+                const int frames = audio_countIMAADPCMFrames(channels, block_frames, len);
+                char what[128];
+
+                SDL_snprintf(what, sizeof(what), "A file with %d channels, %d frames per block and %d of %d bytes in the last block", channels, block_frames, len, block_align);
+                wave.data_len = block_align + len;
+                audio_checkWave16(&wave, expected, block_frames + frames, what);
+            }
+        }
+    }
+    SDL_ResetHint(SDL_HINT_WAVE_TRUNCATION);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3287,6 +3344,10 @@ static const SDLTest_TestCaseReference audioTestLoadIMAADPCMPartialSubBlock = {
     audio_loadIMAADPCMPartialSubBlock, "audio_loadIMAADPCMPartialSubBlock", "Load IMA ADPCM files that end in the middle of a sub-block.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadIMAADPCMDropFrame = {
+    audio_loadIMAADPCMDropFrame, "audio_loadIMAADPCMDropFrame", "Load truncated IMA ADPCM files up to the last complete sample frame.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3307,6 +3368,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestConvertToUnalignedBuffer,
     &audioTestLoadMSADPCMFactLength,
     &audioTestLoadIMAADPCMPartialSubBlock,
+    &audioTestLoadIMAADPCMDropFrame,
     NULL
 };
 
