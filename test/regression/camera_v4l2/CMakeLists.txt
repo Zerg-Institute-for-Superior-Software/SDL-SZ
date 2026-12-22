@@ -13,4 +13,6 @@ add_sdl_regression_test(camera_v4l2
         capture_padded_userptr
         capture_read_without_size
         capture_mjpg_read
+        replug_while_open
+        replug_while_open_same_path
 )

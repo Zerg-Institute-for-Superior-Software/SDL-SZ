@@ -763,6 +763,9 @@ static bool V4L2_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
 
 static bool FindV4L2CameraByBusInfoCallback(void *userdata, SDL_Camera *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // the app hasn't closed it yet, but it's gone. If it was plugged in again, that's a new camera.
+    }
     const V4L2DeviceHandle *handle = (const V4L2DeviceHandle *) device->handle;
     return (SDL_strcmp(handle->bus_info, (const char *) userdata) == 0);
 }
@@ -1024,6 +1027,9 @@ static bool V4L2_udev_initialized;
 
 static bool FindV4L2CameraByPathCallback(void *userdata, SDL_Camera *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // this is gone already, and a new camera might have the same path.
+    }
     const V4L2DeviceHandle *handle = (const V4L2DeviceHandle *) device->handle;
     return (SDL_strcmp(handle->path, (const char *) userdata) == 0);
 }

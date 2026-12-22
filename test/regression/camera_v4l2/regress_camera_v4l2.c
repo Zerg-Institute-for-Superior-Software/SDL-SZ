@@ -341,6 +341,14 @@ static void Plug(FakeCamera *camera)
 #endif
 }
 
+#ifdef SDL_USE_LIBUDEV
+static void Unplug(FakeCamera *camera)
+{
+    SDL_SetAtomicInt(&camera->plugged, 0);
+    udev_callback(SDL_UDEV_DEVICEREMOVED, SDL_UDEV_DEVICE_VIDEO_CAPTURE, camera->path);
+}
+#endif
+
 /* The pipe has no byte before this. It only has a few, even if SDL doesn't read them. */
 static void TakePicture(FakeCamera *camera)
 {
@@ -583,6 +591,98 @@ static void capture_mjpg_read(void)
     Cleanup();
 }
 
+#ifdef SDL_USE_LIBUDEV
+/* Returns the camera of the only event of this type, and drops all events */
+static SDL_CameraID GetCameraEvent(Uint32 type)
+{
+    SDL_CameraID result = 0;
+    SDL_Event event;
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == type) {
+            CHECK_INT(result, 0);
+            result = event.cdevice.which;
+        }
+    }
+    return result;
+}
+
+/* The camera is unplugged for a moment, and the app hasn't closed it when it's back */
+static void CheckReplug(const char *new_path)
+{
+    const SDL_CameraSpec spec = { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 64, 48, 100, 1 };
+    SDL_Camera *device, *new_device;
+    SDL_CameraID id, new_id;
+    SDL_Surface *frame;
+    int i;
+
+    SetupYUYV(&cameras[0], 64, 48, 128);
+    SetupYUYV(&cameras[1], 64, 48, 128);
+    cameras[1].path = new_path;
+
+    StartCameras();
+    Plug(&cameras[0]);
+    id = GetCameraEvent(SDL_EVENT_CAMERA_DEVICE_ADDED);
+    REQUIRE(id != 0);
+    device = SDL_OpenCamera(id, &spec);
+    REQUIRE(device != NULL);
+    SDL_ReleaseCameraFrame(device, WaitForFrame(&cameras[0], device));
+
+    Unplug(&cameras[0]);
+    CHECK_INT(GetCameraEvent(SDL_EVENT_CAMERA_DEVICE_REMOVED), id);
+    Plug(&cameras[1]);
+    new_id = GetCameraEvent(SDL_EVENT_CAMERA_DEVICE_ADDED);
+    CHECK(new_id != 0);
+    CHECK(new_id != id);
+
+    /* If the new one is unplugged, SDL mustn't take the old one for it either. Which of them it finds first depends on
+       the IDs, so try that with a few of them. */
+    for (i = 0; i < 8; i++) {
+        Unplug(&cameras[1]);
+        CHECK_INT(GetCameraEvent(SDL_EVENT_CAMERA_DEVICE_REMOVED), new_id);
+        close(cameras[1].pipe[0]);
+        close(cameras[1].pipe[1]);
+        Plug(&cameras[1]);
+        new_id = GetCameraEvent(SDL_EVENT_CAMERA_DEVICE_ADDED);
+        CHECK(new_id != 0);
+    }
+    SDL_CloseCamera(device);
+    REQUIRE(GetOnlyCamera() == new_id && new_id != 0);
+
+    new_device = SDL_OpenCamera(new_id, &spec);
+    REQUIRE(new_device != NULL);
+    frame = WaitForFrame(&cameras[1], new_device);
+    REQUIRE(frame != NULL);
+    CheckPicture(frame);
+    SDL_ReleaseCameraFrame(new_device, frame);
+    Unplug(&cameras[1]);
+    CHECK_INT(GetCameraEvent(SDL_EVENT_CAMERA_DEVICE_REMOVED), new_id);
+    SDL_CloseCamera(new_device);
+    CHECK_INT(GetOnlyCamera(), 0);
+    Cleanup();
+}
+
+static void replug_while_open(void)
+{
+    CheckReplug("/dev/video-test1");
+}
+
+static void replug_while_open_same_path(void)
+{
+    CheckReplug("/dev/video-test0");
+}
+#else
+static void replug_while_open(void)
+{
+    SKIP("SDL was built without udev");
+}
+
+static void replug_while_open_same_path(void)
+{
+    SKIP("SDL was built without udev");
+}
+#endif
+
 static const RegressionCase cases[] = {
     { "capture", capture },
     { "capture_large_descriptor", capture_large_descriptor },
@@ -591,6 +691,8 @@ static const RegressionCase cases[] = {
     { "capture_padded_userptr", capture_padded_userptr },
     { "capture_read_without_size", capture_read_without_size },
     { "capture_mjpg_read", capture_mjpg_read },
+    { "replug_while_open", replug_while_open },
+    { "replug_while_open_same_path", replug_while_open_same_path },
     { NULL, NULL }
 };
 
