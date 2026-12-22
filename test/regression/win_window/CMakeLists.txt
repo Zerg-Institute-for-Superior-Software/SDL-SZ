@@ -4,6 +4,7 @@ if(WIN32)
         CASES
             nolegacy_hint_after_quit
             utility_window_with_parent
+            failed_child_window
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers

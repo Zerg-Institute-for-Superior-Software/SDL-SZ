@@ -154,9 +154,62 @@ static void utility_window_with_parent(void)
     SDL_Quit();
 }
 
+/* Lets the allocation of the driver's data for a window fail. */
+static SDL_calloc_func original_calloc;
+static bool fail_window_data;
+
+static void *SDLCALL FailingCalloc(size_t nmemb, size_t size)
+{
+    if (fail_window_data && nmemb * size == sizeof(SDL_WindowData)) {
+        fail_window_data = false;
+        return NULL;
+    }
+    return original_calloc(nmemb, size);
+}
+
+static void InstallFailingCalloc(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+
+    SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &free_func);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, FailingCalloc, realloc_func, free_func));
+}
+
+static void failed_child_window(void)
+{
+    static const SDL_WindowFlags flags[] = { 0, SDL_WINDOW_MODAL, SDL_WINDOW_UTILITY, SDL_WINDOW_TOOLTIP, SDL_WINDOW_POPUP_MENU };
+    SDL_Window *parent;
+    HWND parent_hwnd;
+
+    InitVideo();
+    InstallFailingCalloc();
+    parent = CreateTestWindow(SDL_WINDOW_HIDDEN, NULL);
+    parent_hwnd = parent->internal->hwnd;
+
+    for (int i = 0; i < (int)SDL_arraysize(flags); ++i) {
+        fail_window_data = true;
+        CHECK(TryCreateWindow(flags[i] | SDL_WINDOW_HIDDEN, parent) == NULL);
+        CHECK(!fail_window_data);
+        CHECK(IsWindow(parent_hwnd));
+        CHECK_INT(CountNativeWindows(), 1);
+    }
+
+    /* The hidden owner of such a window is only there for this window */
+    fail_window_data = true;
+    CHECK(TryCreateWindow(SDL_WINDOW_UTILITY | SDL_WINDOW_HIDDEN, NULL) == NULL);
+    CHECK(!fail_window_data);
+    CHECK_INT(CountNativeWindows(), 1);
+
+    CHECK(TryCreateWindow(SDL_WINDOW_HIDDEN, parent) != NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
+    { "failed_child_window", failed_child_window },
     { NULL, NULL }
 };
 

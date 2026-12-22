@@ -782,7 +782,7 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
 
         if (!SetupWindowData(_this, window, hwnd, parent)) {
             DestroyWindow(hwnd);
-            if (parent) {
+            if (parent && !window->parent) {
                 DestroyWindow(parent);
             }
             return false;
