@@ -3475,6 +3475,10 @@ static SDL_Surface *D3D12_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
     } else {
         backBuffer = data->renderTargets[data->currentBackBufferIndex];
     }
+    if (!backBuffer) {
+        SDL_SetError("Back buffer is not currently available");
+        return NULL;
+    }
 
     // Create a staging texture to copy the screen's data to:
     SDL_zero(textureDesc);

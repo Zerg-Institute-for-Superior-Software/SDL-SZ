@@ -989,7 +989,7 @@ static void D3D11_UpdatePresentFlags(SDL_Renderer *renderer)
         data->presentFlags = DXGI_PRESENT_DO_NOT_WAIT;
 #ifdef HAVE_DXGI1_5_H
         // Present tearing requires sync interval 0, a swap chain flag, and not in exclusive fullscreen mode.
-        if ((data->swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)) {
+        if (data->swapChain && (data->swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)) {
             HRESULT result = S_OK;
             BOOL fullscreenState = FALSE;
             result = IDXGISwapChain_GetFullscreenState(data->swapChain, &fullscreenState, NULL);

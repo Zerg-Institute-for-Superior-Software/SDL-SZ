@@ -719,6 +719,51 @@ static void d3d12_device_lost_before_big_frame(void)
     CloseRenderer();
 }
 
+/* Loses the device while the program holds a reference to the swap chain, so there can't be a new one for the window */
+static IUnknown *LoseDeviceForever(const char *swapchain_property, void (*lose_device)(void))
+{
+    IUnknown *swapchain = (IUnknown *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), swapchain_property, NULL);
+
+    REQUIRE(swapchain != NULL);
+    IUnknown_AddRef(swapchain);
+    LoadLibraryA("dxgi.dll"); /* The renderer unloads the libraries, but the swap chain still needs them */
+    LoadLibraryA("d3d11.dll");
+    LoadLibraryA("d3d12.dll");
+    Clear(0, 0, 0);
+    lose_device();
+    SDL_RenderPresent(renderer);
+    CHECK_INT(GetDeviceEvent(), SDL_EVENT_RENDER_DEVICE_LOST);
+    return swapchain;
+}
+
+static void d3d11_vsync_after_failed_recovery(void)
+{
+    IUnknown *swapchain;
+
+    OpenRenderer("direct3d11");
+    CHECK(SDL_SetRenderVSync(renderer, 1));
+    CHECK(SDL_SetRenderVSync(renderer, 0));
+    swapchain = LoseDeviceForever(SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER, LoseD3D11Device);
+    SDL_SetRenderVSync(renderer, 1);
+    SDL_SetRenderVSync(renderer, 0);
+    CHECK(SDL_RenderReadPixels(renderer, NULL) == NULL);
+    IUnknown_Release(swapchain);
+    CloseRenderer();
+}
+
+static void d3d12_read_after_failed_recovery(void)
+{
+    IUnknown *swapchain;
+
+    OpenRenderer("direct3d12");
+    swapchain = LoseDeviceForever(SDL_PROP_RENDERER_D3D12_SWAPCHAIN_POINTER, LoseD3D12Device);
+    SDL_SetRenderVSync(renderer, 1);
+    SDL_SetRenderVSync(renderer, 0);
+    CHECK(SDL_RenderReadPixels(renderer, NULL) == NULL);
+    IUnknown_Release(swapchain);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -733,6 +778,8 @@ int main(int argc, char *argv[])
         { "d3d11_set_target_after_device_lost", d3d11_set_target_after_device_lost },
         { "d3d12_set_target_after_device_lost", d3d12_set_target_after_device_lost },
         { "d3d12_device_lost_before_big_frame", d3d12_device_lost_before_big_frame },
+        { "d3d11_vsync_after_failed_recovery", d3d11_vsync_after_failed_recovery },
+        { "d3d12_read_after_failed_recovery", d3d12_read_after_failed_recovery },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
