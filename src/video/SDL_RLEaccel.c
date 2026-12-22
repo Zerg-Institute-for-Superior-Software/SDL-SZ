@@ -941,7 +941,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
 {
     SDL_Surface *dest;
     const SDL_PixelFormatDetails *df;
-    int maxsize = 0;
+    Uint64 maxsize = 0;
     int max_opaque_run;
     int max_transl_run = 65535;
     unsigned masksum;
@@ -990,7 +990,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
 
         /* worst case is alternating opaque and translucent pixels,
            with room for alignment padding between lines */
-        maxsize = surface->h * (2 + (4 + 2) * (surface->w + 1)) + 2;
+        maxsize = (Uint64)surface->h * (2 + (4 + 2) * ((Uint64)surface->w + 1)) + 2;
         break;
     case 4:
         if (masksum != 0x00ffffff) {
@@ -1001,14 +1001,17 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
         max_opaque_run = 255; // runs stored as short ints
 
         // worst case is alternating opaque and translucent pixels
-        maxsize = surface->h * 2 * 4 * (surface->w + 1) + 4;
+        maxsize = (Uint64)surface->h * 2 * 4 * ((Uint64)surface->w + 1) + 4;
         break;
     default:
         return false; // anything else unsupported right now
     }
 
     maxsize += sizeof(SDL_PixelFormat);
-    rlebuf = (Uint8 *)SDL_malloc(maxsize);
+    if (maxsize > SDL_SIZE_MAX) {
+        return false;
+    }
+    rlebuf = (Uint8 *)SDL_malloc((size_t)maxsize);
     if (!rlebuf) {
         return false;
     }
@@ -1175,7 +1178,7 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
     int maxn;
     int y;
     Uint8 *srcbuf, *lastline;
-    int maxsize = 0;
+    Uint64 maxsize = 0;
     const int bpp = surface->fmt->bytes_per_pixel;
     getpix_func getpix;
     Uint32 ckey, rgbmask;
@@ -1191,16 +1194,16 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
     case 1:
         /* worst case is alternating opaque and transparent pixels,
            starting with an opaque pixel */
-        maxsize = surface->h * 3 * (surface->w / 2 + 1) + 2;
+        maxsize = (Uint64)surface->h * 3 * (surface->w / 2 + 1) + 2;
         break;
     case 2:
     case 3:
         // worst case is solid runs, at most 255 pixels wide
-        maxsize = surface->h * (2 * (surface->w / 255 + 1) + surface->w * bpp) + 2;
+        maxsize = (Uint64)surface->h * (2 * (surface->w / 255 + 1) + (Uint64)surface->w * bpp) + 2;
         break;
     case 4:
         // worst case is solid runs, at most 65535 pixels wide
-        maxsize = surface->h * (4 * (surface->w / 65535 + 1) + surface->w * 4) + 4;
+        maxsize = (Uint64)surface->h * (4 * (surface->w / 65535 + 1) + (Uint64)surface->w * 4) + 4;
         break;
 
     default:
@@ -1208,7 +1211,10 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
     }
 
     maxsize += sizeof(SDL_PixelFormat);
-    rlebuf = (Uint8 *)SDL_malloc(maxsize);
+    if (maxsize > SDL_SIZE_MAX) {
+        return false;
+    }
+    rlebuf = (Uint8 *)SDL_malloc((size_t)maxsize);
     if (!rlebuf) {
         return false;
     }

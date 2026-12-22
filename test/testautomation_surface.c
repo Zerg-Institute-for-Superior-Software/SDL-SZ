@@ -4874,6 +4874,117 @@ static int SDLCALL surface_testRLEAlphaMod10Bit(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Memory functions that refuse to allocate memory on this thread, and remember the smallest size that was requested */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int num_requests;
+    size_t smallest;
+} refused_memory;
+
+static void *SDLCALL RefusedMemoryMalloc(size_t size)
+{
+    if (SDL_GetCurrentThreadID() != refused_memory.thread) {
+        return refused_memory.malloc_func(size);
+    }
+    if (refused_memory.num_requests++ == 0 || size < refused_memory.smallest) {
+        refused_memory.smallest = size;
+    }
+    return NULL;
+}
+
+/**
+ * Tests that the memory for RLE data is large enough if its size doesn't fit into 32 bits
+ */
+static int SDLCALL surface_testRLEHugeSurface(void *arg)
+{
+    /* The worst case sizes of these surfaces are a few bytes more than 4 GB */
+    const struct
+    {
+        SDL_PixelFormat src_format;
+        SDL_PixelFormat dst_format;
+        bool colorkey;
+        int width;
+        int height;
+    } tests[] = {
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888, false, 1, 268435456 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565, false, 1, 306783379 },
+        { SDL_PIXELFORMAT_RGB332, SDL_PIXELFORMAT_RGB332, true, 2, 715827883 },
+        { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB24, true, 1, 858993460 },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_XRGB8888, true, 1, 536870912 }
+    };
+    const SDL_Rect srcrect = { 0, 2, 1, 1 };
+    size_t size = 0;
+    Uint8 *pixels;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        size = SDL_max(size, (size_t)tests[i].height * tests[i].width * SDL_BYTESPERPIXEL(tests[i].src_format));
+    }
+    if (sizeof(void *) < 8) {
+        SDLTest_Log("The address space is too small");
+        return TEST_SKIPPED;
+    }
+    /* Only a few bytes of this are used */
+    pixels = (Uint8 *)SDL_malloc(size);
+    if (!pixels) {
+        SDLTest_Log("Can't allocate the pixels: %s", SDL_GetError());
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const char *src_name = SDL_GetPixelFormatName(tests[i].src_format);
+        const char *dst_name = SDL_GetPixelFormatName(tests[i].dst_format);
+        const int pitch = tests[i].width * SDL_BYTESPERPIXEL(tests[i].src_format);
+        /* An opaque surface has all its pixels in the RLE data, in the format of the destination */
+        const size_t needed = (size_t)tests[i].height * tests[i].width * SDL_BYTESPERPIXEL(tests[i].dst_format);
+        SDL_Surface *src = SDL_CreateSurfaceFrom(tests[i].width, tests[i].height, tests[i].src_format, pixels, pitch);
+        SDL_Surface *dst = SDL_CreateSurface(1, 1, tests[i].dst_format);
+        bool blitted;
+        Uint8 r, g, b;
+
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create a %dx%d %s surface and a %s surface", tests[i].width, tests[i].height, src_name, dst_name);
+        if (!src || !dst) {
+            SDL_free(pixels);
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_WriteSurfacePixel, (src, srcrect.x, srcrect.y, 0xFF, 0x00, 0xFF, 0xFF));
+        CHECK_FUNC(SDL_SetSurfaceRLE, (src, true));
+        if (tests[i].colorkey) {
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, 0));
+        } else {
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+        }
+
+        refused_memory.thread = SDL_GetCurrentThreadID();
+        refused_memory.num_requests = 0;
+        refused_memory.smallest = 0;
+        SDL_GetMemoryFunctions(&refused_memory.malloc_func, &refused_memory.calloc_func, &refused_memory.realloc_func, &refused_memory.free_func);
+        SDL_SetMemoryFunctions(RefusedMemoryMalloc, refused_memory.calloc_func, refused_memory.realloc_func, refused_memory.free_func);
+        blitted = SDL_BlitSurface(src, &srcrect, dst, NULL);
+        SDL_SetMemoryFunctions(refused_memory.malloc_func, refused_memory.calloc_func, refused_memory.realloc_func, refused_memory.free_func);
+
+        SDLTest_AssertCheck(refused_memory.num_requests == 0 || refused_memory.smallest >= needed,
+                            "Memory for the RLE data, expected: none or at least %" SDL_PRIu64 " bytes, got: %d request(s) of %" SDL_PRIu64 " bytes",
+                            (Uint64)needed, refused_memory.num_requests, (Uint64)refused_memory.smallest);
+
+        /* It works without the RLE data as well */
+        SDLTest_AssertCheck(blitted, "SDL_BlitSurface() from %s to %s", src_name, dst_name);
+        CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 0, 0, &r, &g, &b, NULL));
+        SDLTest_AssertCheck(r == 0xFF && g == 0x00 && b == 0xFF, "Blitted pixel, expected: 0xff,0x00,0xff, got: 0x%.2x,0x%.2x,0x%.2x", r, g, b);
+
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
@@ -5654,6 +5765,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEAlphaMod10Bit = {
     surface_testRLEAlphaMod10Bit, "surface_testRLEAlphaMod10Bit", "Test blitting 10-bit surfaces with a colorkey, an alpha mod and RLE.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEHugeSurface = {
+    surface_testRLEHugeSurface, "surface_testRLEHugeSurface", "Test the size of the RLE data for very large surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -5745,6 +5860,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFlipRLE,
     &surfaceTestFillRLE,
     &surfaceTestRLEAlphaMod10Bit,
+    &surfaceTestRLEHugeSurface,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,
