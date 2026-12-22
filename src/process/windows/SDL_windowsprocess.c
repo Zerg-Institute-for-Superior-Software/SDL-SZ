@@ -108,6 +108,15 @@ static bool escape_backslash(const char *a, bool quotes)
     return *a == '"' || (quotes && *a == '\0');
 }
 
+/* surround an argument with double quotes if it is empty or contains whitespaces */
+static bool needs_quotes(const char *a, bool batch_path)
+{
+    /* CreateProcess() looks for a batch file before it starts cmd.exe, so the path can't have carets.
+       It needs quotes for everything that is special for cmd.exe. */
+    const char *special = batch_path ? " \r\n\t\v,;=()^&|<>" : " \r\n\t\v";
+    return *a == '\0' || SDL_strpbrk(a, special) != NULL;
+}
+
 static bool join_arguments(const char * const *args, LPWSTR *args_out)
 {
     size_t len;
@@ -119,10 +128,9 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
     len = 0;
     for (i = 0; args[i]; i++) {
         const char *a = args[i];
-        bool quotes = *a == '\0' || SDL_strpbrk(a, " \r\n\t\v") != NULL;
+        bool quotes = needs_quotes(a, batch_file && i == 0);
 
         if (quotes) {
-            /* surround the argument with double quote if it is empty or contains whitespaces */
             len += 2;
         }
 
@@ -137,13 +145,12 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
             case '%':
                 len += (batch_file && i > 0) ? sizeof(BATCH_PERCENT) - 1 : 1;
                 break;
-            case ' ':
             case '^':
             case '&':
             case '|':
             case '<':
             case '>':
-                if (batch_file) {
+                if (batch_file && i > 0) {
                     len += 2;
                 } else {
                     len += 1;
@@ -167,7 +174,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
     i_out = 0;
     for (i = 0; args[i]; i++) {
         const char *a = args[i];
-        bool quotes = *a == '\0' || SDL_strpbrk(a, " \r\n\t\v") != NULL;
+        bool quotes = needs_quotes(a, batch_file && i == 0);
 
         if (quotes) {
             result[i_out++] = '"';
@@ -196,18 +203,14 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                     result[i_out++] = *a;
                 }
                 break;
-            case ' ':
-                if (batch_file) {
-                    result[i_out++] = '^';
-                }
-                result[i_out++] = *a;
-                break;
             case '^':
             case '&':
             case '|':
             case '<':
             case '>':
-                if (batch_file) {
+                /* cmd.exe only removes a caret outside of quotes, so the batch file sees it in an argument with a space.
+                   It is needed because a batch file that writes "%1" takes such an argument out of its quotes. */
+                if (batch_file && i > 0) {
                     result[i_out++] = '^';
                 }
                 result[i_out++] = *a;

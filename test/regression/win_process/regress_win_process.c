@@ -159,6 +159,79 @@ static void batch_percent(void)
     CHECK(SDL_RemovePath(injection[0]));
 }
 
+/* An argument with a space comes in quotes. With the ones around "%1" there are two on each side, so the text between
+   them isn't quoted anymore. An operator in it still must not start a command. */
+static void CheckBatchOperators(void)
+{
+    static const char * const arguments[] = {
+        "a&echo.ABCDE",
+        "a &echo.ABCDE",
+        "a |echo.ABCDE",
+        "\" &echo.ABCDE",
+        "x %CMDCMDLINE:~-1%&echo.ABCDE",
+    };
+    static const char script[] = "@echo off\r\necho \"%1\"\r\necho \"%~1\"\r\n";
+    const char *path = ".\\regress_quotes.bat";
+    int i;
+
+    REQUIRE(SDL_SaveFile(path, script, sizeof(script) - 1));
+    for (i = 0; i < SDL_arraysize(arguments); ++i) {
+        const char *args[] = { path, arguments[i], NULL };
+        SDL_Process *process = SDL_CreateProcess(args, true);
+        char *output;
+        int lines = 0;
+        int j;
+
+        REQUIRE(process != NULL);
+        output = (char *)SDL_ReadProcess(process, NULL, NULL);
+        REQUIRE(output != NULL);
+        for (j = 0; output[j]; ++j) {
+            lines += (output[j] == '\n');
+        }
+        printf("<%s> printed:\n%s", arguments[i], output);
+        CHECK(output[0] == '"');
+        CHECK_INT(lines, 2); /* the output of a command would be on a line of its own */
+        SDL_free(output);
+        SDL_DestroyProcess(process);
+    }
+    CHECK(SDL_RemovePath(path));
+}
+
+static void batch_quotes(void)
+{
+    static const char * const arguments[] = {
+        /* no quotes needed */
+        "plain",
+        "a^b&c|d<e>f",
+        /* spaces */
+        "John Smith",
+        "C:\\Program Files\\Game (x86)",
+        "50% off",
+    };
+    static const char * const folders[] = {
+        "regress my tools",
+        "regress_r&d",
+        "regress_a^b",
+        "regress_(a,b;c=d)",
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(arguments); ++i) {
+        CheckBatchArgument(".\\regress_quotes.bat", arguments[i]);
+    }
+    CheckBatchOperators();
+
+    for (i = 0; i < SDL_arraysize(folders); ++i) {
+        char path[64];
+
+        REQUIRE(SDL_CreateDirectory(folders[i]));
+        SDL_snprintf(path, sizeof(path), ".\\%s\\test.bat", folders[i]);
+        CheckBatchArgument(path, "plain");
+        CheckBatchArgument(path, "John Smith");
+        CHECK(SDL_RemovePath(folders[i]));
+    }
+}
+
 /* A console event goes to every process of a console, so this part runs in a console of its own. */
 static int StopConsoleChild(void)
 {
@@ -215,6 +288,7 @@ static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
     { "batch_percent", batch_percent },
+    { "batch_quotes", batch_quotes },
     { NULL, NULL }
 };
 
