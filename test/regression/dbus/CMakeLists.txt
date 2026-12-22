@@ -36,3 +36,12 @@ add_sdl_regression_test(dbus/tray
         label_of_separator
         label_from_old_label
 )
+
+add_sdl_regression_test(dbus/portal
+    SOURCES regress_dbus_portal.c testbus.c
+    LIBRARIES PkgConfig::PkgDBus
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    CASES
+        camera_access
+        camera_malformed_response
+)

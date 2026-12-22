@@ -996,11 +996,8 @@ int SDL_DBus_CameraPortalRequestAccess(void)
         ;
     }
 
-    dbus.bus_remove_match(dbus.session_conn, SIGNAL_NAMEOWNERCHANGED, &err);
-    if (dbus.error_is_set(&err)) {
-        SDL_free(data.path);
-        goto failed;
-    }
+    // The message handler may have set err already
+    dbus.bus_remove_match(dbus.session_conn, SIGNAL_NAMEOWNERCHANGED, NULL);
     dbus.connection_remove_filter(dbus.session_conn, SDL_DBus_CameraPortalMessageHandler, &data);
     SDL_free(data.path);
     if (!data.done) {
