@@ -499,6 +499,52 @@ static void two_viewports(void)
     quit();
 }
 
+static void clip_rect_larger_than_viewport(void)
+{
+    static const SDL_Rect viewports[] = { { 0, 0, 80, 60 }, { 100, 50, 80, 60 } };
+    static const struct
+    {
+        SDL_Rect clip_rect;
+        SDL_Rect expected; /* relative to the viewport */
+    } tests[] = {
+        { { 10, 10, 20, 30 }, { 10, 10, 20, 30 } },
+        { { 10, 10, 120, 30 }, { 10, 10, 70, 30 } },
+        { { 10, 10, 20, 100 }, { 10, 10, 20, 50 } },
+        { { -20, -10, 50, 40 }, { 0, 0, 30, 30 } },
+        { { -20, -10, 500, 400 }, { 0, 0, 80, 60 } },
+        { { 10, 10, 1 << 30, 1 << 30 }, { 10, 10, 70, 50 } },
+        { { -50, 10, 20, 20 }, { 0, 0, 0, 0 } },
+        { { 10, -50, 20, 20 }, { 0, 0, 0, 0 } },
+        { { 90, 10, 20, 20 }, { 0, 0, 0, 0 } },
+        { { 10, 70, 20, 20 }, { 0, 0, 0, 0 } }
+    };
+    static const SDL_Color green = { 0, 255, 0, 255 };
+    static const SDL_Color black = { 0, 0, 0, 255 };
+    SDL_Renderer *renderer = create_renderer();
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(viewports); ++i) {
+        for (j = 0; j < (int)SDL_arraysize(tests); ++j) {
+            const SDL_Rect *viewport = &viewports[i];
+            const SDL_Rect *clip_rect = &tests[j].clip_rect;
+            const SDL_Rect *expected = &tests[j].expected;
+
+            printf("%d,%d %dx%d in the viewport at %d,%d\n", clip_rect->x, clip_rect->y, clip_rect->w, clip_rect->h, viewport->x, viewport->y);
+            CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+            CHECK(SDL_RenderClear(renderer));
+            CHECK(SDL_SetRenderViewport(renderer, viewport));
+            CHECK(SDL_SetRenderClipRect(renderer, clip_rect));
+            fill_everything(renderer, green);
+            CHECK(SDL_SetRenderClipRect(renderer, NULL));
+            CHECK(SDL_SetRenderViewport(renderer, NULL));
+            CHECK(SDL_FlushRenderer(renderer));
+            check_rect(viewport->x + expected->x, viewport->y + expected->y, expected->w, expected->h, green, black);
+        }
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
@@ -508,6 +554,7 @@ static const RegressionCase cases[] = {
     { "too_many_vertices", too_many_vertices },
     { "too_many_vertices_to_clip", too_many_vertices_to_clip },
     { "two_viewports", two_viewports },
+    { "clip_rect_larger_than_viewport", clip_rect_larger_than_viewport },
     { NULL, NULL }
 };
 

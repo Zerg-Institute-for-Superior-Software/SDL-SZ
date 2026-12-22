@@ -840,8 +840,6 @@ static SceGxmTextureAddrMode TranslateAddressMode(SDL_TextureAddressMode mode)
 
 static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
 {
-    int max_x_v, max_y_v, max_x_c, max_y_c;
-
     if (clip->x < 0) {
         clip->w += clip->x;
         clip->x = 0;
@@ -852,19 +850,9 @@ static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
         clip->y = 0;
     }
 
-    max_x_c = clip->x + clip->w;
-    max_y_c = clip->y + clip->h;
-
-    max_x_v = viewport->x + viewport->w;
-    max_y_v = viewport->y + viewport->h;
-
-    if (max_x_c > max_x_v) {
-        clip->w -= (max_x_v - max_x_c);
-    }
-
-    if (max_y_c > max_y_v) {
-        clip->h -= (max_y_v - max_y_c);
-    }
+    // The clip rectangle is relative to the viewport, and it can be completely outside of it
+    clip->w = SDL_max(SDL_min(clip->w, viewport->w - clip->x), 0);
+    clip->h = SDL_max(SDL_min(clip->h, viewport->h - clip->y), 0);
 }
 
 static bool SetDrawState(VITA_GXM_RenderData *data, const SDL_RenderCommand *cmd)
