@@ -11,7 +11,8 @@
 */
 
 /* Timers that are added, finished and removed by several threads at the same time. The
-   hooks run in the middle of SDL's functions, as if the thread was interrupted there. */
+   hooks run in the middle of SDL's functions, as if the thread was interrupted there.
+   Also delays that don't end while the test runs. */
 
 #include "SDL_internal.h"
 
@@ -237,11 +238,59 @@ static void remove_timer_while_another_is_added(void)
     end_test();
 }
 
+typedef struct
+{
+    void (SDLCALL *function)(Uint64 ns);
+    Uint64 ns;
+    SDL_AtomicInt returned;
+} Delay;
+
+static int SDLCALL run_delay(void *data)
+{
+    Delay *delay = (Delay *)data;
+    delay->function(delay->ns);
+    SDL_SetAtomicInt(&delay->returned, 1);
+    return 0;
+}
+
+/* The threads are still waiting when the test exits */
+static void very_long_delays(void)
+{
+    static Delay delays[] = {
+        { SDL_DelayNS, SDL_MAX_SINT64, { 0 } },
+        { SDL_DelayNS, (Uint64)SDL_MAX_SINT64 + 1, { 0 } },
+        { SDL_DelayNS, SDL_MAX_UINT64, { 0 } },
+        { SDL_DelayPrecise, SDL_MAX_SINT64, { 0 } },
+        { SDL_DelayPrecise, (Uint64)SDL_MAX_SINT64 + 1, { 0 } },
+        { SDL_DelayPrecise, SDL_MAX_UINT64 - 1, { 0 } },
+        { SDL_DelayPrecise, SDL_MAX_UINT64, { 0 } },
+    };
+    static Delay short_delay = { SDL_DelayPrecise, 1000, { 0 } };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(delays); ++i) {
+        SDL_Thread *thread = SDL_CreateThread(run_delay, NULL, &delays[i]);
+        REQUIRE(thread != NULL);
+        SDL_DetachThread(thread);
+    }
+    run_delay(&short_delay);
+    SDL_DelayNS(200 * SDL_NS_PER_MS);
+
+    CHECK_INT(SDL_GetAtomicInt(&short_delay.returned), 1);
+    for (i = 0; i < SDL_arraysize(delays); ++i) {
+        if (SDL_GetAtomicInt(&delays[i].returned)) {
+            printf("%s(%" SDL_PRIu64 ") returned\n", (delays[i].function == SDL_DelayNS) ? "SDL_DelayNS" : "SDL_DelayPrecise", delays[i].ns);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&delays[i].returned), 0);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "id_if_callback_removes_timer", id_if_callback_removes_timer },
     { "id_if_timer_is_reused", id_if_timer_is_reused },
     { "remove_finished_timer", remove_finished_timer },
     { "remove_timer_while_another_is_added", remove_timer_while_another_is_added },
+    { "very_long_delays", very_long_delays },
     { NULL, NULL }
 };
 

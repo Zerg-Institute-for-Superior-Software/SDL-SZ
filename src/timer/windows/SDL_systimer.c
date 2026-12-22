@@ -126,7 +126,7 @@ void SDL_SYS_DelayNS(Uint64 ns)
     HANDLE timer = SDL_GetWaitableTimer();
     if (timer) {
         LARGE_INTEGER due_time;
-        due_time.QuadPart = -((LONGLONG)ns / 100);
+        due_time.QuadPart = -(LONGLONG)(ns / 100);
         if ((pSetWaitableTimerEx && pSetWaitableTimerEx(timer, &due_time, 0, NULL, NULL, NULL, 0)) || pSetWaitableTimer(timer, &due_time, 0, NULL, NULL, 0)) {
             WaitForSingleObject(timer, INFINITE);
         }

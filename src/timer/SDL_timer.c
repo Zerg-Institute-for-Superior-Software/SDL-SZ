@@ -692,7 +692,7 @@ void SDL_DelayNS(Uint64 ns)
 void SDL_DelayPrecise(Uint64 ns)
 {
     Uint64 current_value = SDL_GetTicksNS();
-    const Uint64 target_value = current_value + ns;
+    const Uint64 target_value = (ns < SDL_MAX_UINT64 - current_value) ? (current_value + ns) : SDL_MAX_UINT64;
 
     // Sleep for a short number of cycles when real sleeps are desired.
     // We'll use 1 ms, it's the minimum guaranteed to produce real sleeps across
