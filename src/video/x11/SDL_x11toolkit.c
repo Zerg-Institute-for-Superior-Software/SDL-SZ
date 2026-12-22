@@ -1936,17 +1936,23 @@ static void X11Toolkit_CalculateIconControl(SDL_ToolkitControlX11 *base_control)
 
 static void X11Toolkit_OnIconControlScaleChange(SDL_ToolkitControlX11 *base_control) {
     SDL_ToolkitIconControlX11 *control;
+    XFontStruct *icon_char_font;
     char *font;
 
     control = (SDL_ToolkitIconControlX11 *)base_control;
-    X11_XFreeFont(base_control->window->display, control->icon_char_font);
     SDL_asprintf(&font, g_IconFont, G_ICONFONT_SIZE * base_control->window->iscale);
-    control->icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
+    icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
     SDL_free(font);
-    if (!control->icon_char_font) {
+    if (!icon_char_font) {
         SDL_asprintf(&font, g_ToolkitFontLatin1, G_TOOLKITFONT_SIZE * base_control->window->iscale);
-        control->icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
+        icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
         SDL_free(font);
+    }
+
+    /* Keep the old font if there is none for the new scale */
+    if (icon_char_font) {
+        X11_XFreeFont(base_control->window->display, control->icon_char_font);
+        control->icon_char_font = icon_char_font;
     }
 }
 

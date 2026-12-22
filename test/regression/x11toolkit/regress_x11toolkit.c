@@ -736,6 +736,44 @@ static void scale_becomes_whole(void)
     ShowBoxAndChangeScale("1.5", steps);
 }
 
+static SDL_DYNX11FN_XLoadQueryFont real_XLoadQueryFont;
+static bool no_new_fonts;
+
+/* A server that only has the fonts in some sizes. "fixed" is the font that all servers have. */
+static XFontStruct *FailingLoadQueryFont(Display *display, _Xconst char *name)
+{
+    return no_new_fonts ? NULL : real_XLoadQueryFont(display, "fixed");
+}
+
+static void ChangeScaleWithoutFonts(SDL_ToolkitWindowX11 *window)
+{
+    CHECK_INT(window->controls_sz, 3); /* The icon, the text and the button */
+    no_new_fonts = true;
+    ChangeScaleTo200(window);
+    no_new_fonts = false;
+}
+
+/* The icon is a character in a circle. It stays there if its font doesn't exist in the new size. */
+static void scale_without_icon_font(void)
+{
+    static const UserStep steps[] = { Repaint, CheckContent, ChangeScaleWithoutFonts, Repaint, CheckContent, ChangeScaleTo100, Repaint, CheckContent, NULL };
+    static const SDL_MessageBoxButtonData button = { 0, 1, "A button that is wider than the message" };
+    SDL_MessageBoxData data;
+
+    NeedXServer();
+    real_XLoadQueryFont = X11_XLoadQueryFont;
+    X11_XLoadQueryFont = FailingLoadQueryFont;
+    SetScale("1");
+
+    SDL_zero(data);
+    data.flags = SDL_MESSAGEBOX_WARNING;
+    data.title = "Test";
+    data.message = "The message fills the upper half";
+    data.numbuttons = 1;
+    data.buttons = &button;
+    CHECK(ShowBox(&data, NULL, steps));
+}
+
 #ifdef X_HAVE_UTF8_STRING
 
 static SDL_DYNX11FN_XCreateFontSet real_XCreateFontSet;
@@ -1243,6 +1281,7 @@ static const RegressionCase cases[] = {
     { "shared_memory_failure", shared_memory_failure },
     { "scale_becomes_fractional", scale_becomes_fractional },
     { "scale_becomes_whole", scale_becomes_whole },
+    { "scale_without_icon_font", scale_without_icon_font },
     { "no_font_set", no_font_set },
     { "thai_without_libthai", thai_without_libthai },
     { "thai_without_converter", thai_without_converter },

@@ -13,6 +13,7 @@ add_sdl_regression_test(x11toolkit
         shared_memory_failure
         scale_becomes_fractional
         scale_becomes_whole
+        scale_without_icon_font
         no_font_set
         thai_without_libthai
         thai_without_converter
