@@ -15,4 +15,5 @@ add_sdl_regression_test(gpu_webgpu
         texture_to_buffer_cycle
         depth_test_and_write
         depth_bias
+        blend_constants
 )

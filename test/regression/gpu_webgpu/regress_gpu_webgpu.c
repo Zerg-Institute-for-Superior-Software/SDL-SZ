@@ -288,6 +288,31 @@ static void depth_bias(void)
     DestroyDevice(device);
 }
 
+static void blend_constants(void)
+{
+    const SDL_FColor color = { 0.125f, 0.25f, 0.5f, 0.75f };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUGraphicsPipeline *pipeline = CreatePipeline(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass = BeginRenderPass(cmd, target);
+
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_SetGPUBlendConstants(pass, color);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    REQUIRE(fake.num_draws == 1);
+    CHECK(fake.draws[0].blend_constant.r == 0.125);
+    CHECK(fake.draws[0].blend_constant.g == 0.25);
+    CHECK(fake.draws[0].blend_constant.b == 0.5);
+    CHECK(fake.draws[0].blend_constant.a == 0.75);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 static Uint8 *GetBufferData(SDL_GPUBuffer *buffer)
 {
     return ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer->data;
@@ -822,6 +847,7 @@ static const RegressionCase cases[] = {
     { "texture_to_buffer_cycle", texture_to_buffer_cycle },
     { "depth_test_and_write", depth_test_and_write },
     { "depth_bias", depth_bias },
+    { "blend_constants", blend_constants },
     { NULL, NULL }
 };
 
