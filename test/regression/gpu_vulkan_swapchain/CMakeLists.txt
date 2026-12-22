@@ -5,4 +5,6 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         released_fence_in_use
         minimized_window
         failed_swapchain_recreation
+        incomplete_swapchain
+        out_of_memory_swapchain
 )

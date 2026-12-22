@@ -16,6 +16,7 @@
 #include "regression.h"
 
 #include "fake_swapchain.h"
+#include "../../testautomation_memory.h"
 
 typedef enum FrameResult
 {
@@ -304,11 +305,173 @@ static void failed_swapchain_recreation(void)
     SDL_Quit();
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static SDL_AtomicInt num_allocations; /* SDL_GetNumAllocations() is disabled in normal builds */
+
+static void *SDLCALL TrackingMalloc(size_t size)
+{
+    void *memory = original_malloc(size);
+    if (memory) {
+        memset(memory, 0xCD, size);
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL TrackingCalloc(size_t count, size_t size)
+{
+    void *memory = original_calloc(count, size);
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL TrackingRealloc(void *memory, size_t size)
+{
+    void *result = original_realloc(memory, size);
+    if (result && !memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return result;
+}
+
+static void SDLCALL TrackingFree(void *memory)
+{
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    original_free(memory);
+}
+
+/* Counts the allocations, and makes sure that memory isn't zero by accident */
+static void TrackAllocations(void)
+{
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(TrackingMalloc, TrackingCalloc, TrackingRealloc, TrackingFree));
+}
+
+static void CheckNoWindowObjects(void)
+{
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 0);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 0);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_IMAGE_VIEW), 0);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SEMAPHORE), 0);
+}
+
+/* Creating a swapchain takes many steps. Whichever one fails, nothing of it must be left. */
+static void incomplete_swapchain(void)
+{
+    static const char *const functions[] = {
+        "vkCreateSwapchainKHR",
+        "vkGetSwapchainImagesKHR",
+        "vkCreateImageView",
+        "vkCreateSemaphore"
+    };
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    int function, calls, allocations, release;
+    bool success;
+
+    TrackAllocations();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CHECK(!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)); /* allocates the error message */
+    CheckNoWindowObjects();
+    CHECK(SDL_WaitForGPUIdle(device)); /* destroys the framebuffer */
+    allocations = SDL_GetAtomicInt(&num_allocations);
+
+    for (function = 0; function < SDL_arraysize(functions); ++function) {
+        for (calls = 0, success = false; calls < 100 && !success; ++calls) {
+            fake.failing_function = functions[function];
+            fake.failing_after = calls;
+            success = SDL_ClaimWindowForGPUDevice(device, window);
+            fake.failing_function = NULL;
+            if (success) {
+                SDL_ReleaseWindowFromGPUDevice(device, window);
+            }
+            CheckNoWindowObjects();
+            CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+        }
+        CHECK(success && calls > 1);
+        CHECK_INT(fake.num_errors, 0);
+    }
+
+    /* If the window had a swapchain before, it is still claimed */
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    for (release = 0; release < 2; ++release) {
+        for (function = 0; function < SDL_arraysize(functions); ++function) {
+            for (calls = 0, success = false; calls < 100 && !success; ++calls) {
+                CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+                fake.failing_function = functions[function];
+                fake.failing_after = calls;
+                success = SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+                fake.failing_function = NULL;
+                if (release) {
+                    SDL_ReleaseWindowFromGPUDevice(device, window);
+                    CheckNoWindowObjects();
+                    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+                }
+            }
+            CHECK(success && calls > 1);
+            CHECK_INT(fake.num_errors, 0);
+        }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+static void out_of_memory_swapchain(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    int index, allocations = 0;
+    bool success, failed = true;
+
+    TrackAllocations();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device);
+    for (index = 0; index < 100 && failed; ++index) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        FailAllocation(index);
+        success = SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+        failed = RestoreAllocations();
+        CHECK(success == !failed);
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+
+        /* A swapchain that nobody has used yet always takes the same memory. The first failure doesn't even reach the swapchain. */
+        CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC));
+        CHECK(SDL_WaitForGPUIdle(device));
+        if (index == 0) {
+            allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+    }
+    CHECK(!failed && index > 1);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
     { "minimized_window", minimized_window },
     { "failed_swapchain_recreation", failed_swapchain_recreation },
+    { "incomplete_swapchain", incomplete_swapchain },
+    { "out_of_memory_swapchain", out_of_memory_swapchain },
     { NULL, NULL }
 };
 

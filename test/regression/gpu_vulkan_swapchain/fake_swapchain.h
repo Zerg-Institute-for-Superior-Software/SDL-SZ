@@ -326,7 +326,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkResetFences(VkDevice devi
     return VK_SUCCESS;
 }
 
-FAKE_CREATE_FUNCTION(Semaphore, VK_OBJECT_TYPE_SEMAPHORE, (void)0)
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo *info, const VkAllocationCallbacks *allocator, VkSemaphore *semaphore)
+{
+    if (FakeFails("vkCreateSemaphore")) {
+        *semaphore = (VkSemaphore)(uintptr_t)0xBAD0; /* the result of a function that fails is undefined */
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    *semaphore = (VkSemaphore)(uintptr_t)FakeCreate(VK_OBJECT_TYPE_SEMAPHORE);
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_vkDestroySemaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks *allocator)
+{
+    FakeDestroy(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(semaphore));
+}
 
 static const struct
 {

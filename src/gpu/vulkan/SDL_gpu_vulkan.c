@@ -3500,16 +3500,28 @@ static void VULKAN_INTERNAL_DestroySwapchainImage(
     }
 
     for (i = 0; i < windowData->imageCount; i += 1) {
-        VULKAN_INTERNAL_RemoveFramebuffersContainingView(
-            renderer,
-            windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews[0]);
-        renderer->vkDestroyImageView(
-            renderer->logicalDevice,
-            windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews[0],
-            NULL);
-        SDL_free(windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews);
-        SDL_free(windowData->textureContainers[i].activeTexture->subresources);
-        SDL_free(windowData->textureContainers[i].activeTexture);
+        VulkanTexture *texture = windowData->textureContainers[i].activeTexture;
+
+        // Parts of the last texture and all the ones after it are missing if the swapchain could not be created completely
+        if (texture == NULL) {
+            break;
+        }
+        if (texture->subresources != NULL) {
+            if (texture->subresources[0].renderTargetViews != NULL) {
+                if (texture->subresources[0].renderTargetViews[0] != VK_NULL_HANDLE) {
+                    VULKAN_INTERNAL_RemoveFramebuffersContainingView(
+                        renderer,
+                        texture->subresources[0].renderTargetViews[0]);
+                    renderer->vkDestroyImageView(
+                        renderer->logicalDevice,
+                        texture->subresources[0].renderTargetViews[0],
+                        NULL);
+                }
+                SDL_free(texture->subresources[0].renderTargetViews);
+            }
+            SDL_free(texture->subresources);
+        }
+        SDL_free(texture);
     }
 
     SDL_free(windowData->textureContainers);
@@ -5097,17 +5109,22 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
         windowData->swapchain,
         &windowData->imageCount,
         NULL);
-    CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetSwapchainImagesKHR, false);
+    if (vulkanResult != VK_SUCCESS) {
+        windowData->imageCount = 0;
+        VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetSwapchainImagesKHR, false);
+    }
 
-    windowData->textureContainers = SDL_malloc(
-        sizeof(VulkanTextureContainer) * windowData->imageCount);
+    windowData->textureContainers = SDL_calloc(
+        windowData->imageCount,
+        sizeof(VulkanTextureContainer));
+    windowData->renderFinishedSemaphore = SDL_calloc(
+        windowData->imageCount,
+        sizeof(VkSemaphore));
 
-    if (!windowData->textureContainers) { // OOM
-        renderer->vkDestroySwapchainKHR(
-            renderer->logicalDevice,
-            windowData->swapchain,
-            NULL);
-        windowData->swapchain = VK_NULL_HANDLE;
+    if (!windowData->textureContainers || !windowData->renderFinishedSemaphore) { // OOM
+        windowData->imageCount = 0;
+        VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
         return false;
     }
 
@@ -5118,12 +5135,15 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
         windowData->swapchain,
         &windowData->imageCount,
         swapchainImages);
-    CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetSwapchainImagesKHR, false);
+    if (vulkanResult != VK_SUCCESS) {
+        windowData->imageCount = 0;
+        VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetSwapchainImagesKHR, false);
+    }
 
     for (i = 0; i < windowData->imageCount; i += 1) {
 
         // Initialize dummy container
-        SDL_zero(windowData->textureContainers[i]);
         windowData->textureContainers[i].canBeCycled = false;
         windowData->textureContainers[i].header.info.width = windowData->width;
         windowData->textureContainers[i].header.info.height = windowData->height;
@@ -5136,7 +5156,11 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
         windowData->textureContainers[i].header.info.sample_count = SDL_GPU_SAMPLECOUNT_1;
         windowData->textureContainers[i].header.info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
 
-        windowData->textureContainers[i].activeTexture = SDL_malloc(sizeof(VulkanTexture));
+        windowData->textureContainers[i].activeTexture = SDL_calloc(1, sizeof(VulkanTexture));
+        if (!windowData->textureContainers[i].activeTexture) { // OOM
+            VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+            return false;
+        }
         windowData->textureContainers[i].activeTexture->image = swapchainImages[i];
 
         // Swapchain memory is managed by the driver
@@ -5154,24 +5178,25 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
 
         // Create slice
         windowData->textureContainers[i].activeTexture->subresourceCount = 1;
-        windowData->textureContainers[i].activeTexture->subresources = SDL_malloc(sizeof(VulkanTextureSubresource));
+        windowData->textureContainers[i].activeTexture->subresources = SDL_calloc(1, sizeof(VulkanTextureSubresource));
+        if (!windowData->textureContainers[i].activeTexture->subresources) { // OOM
+            VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+            return false;
+        }
         windowData->textureContainers[i].activeTexture->subresources[0].parent = windowData->textureContainers[i].activeTexture;
         windowData->textureContainers[i].activeTexture->subresources[0].layer = 0;
         windowData->textureContainers[i].activeTexture->subresources[0].level = 0;
-        windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews = SDL_malloc(sizeof(VkImageView));
-        if (!VULKAN_INTERNAL_CreateRenderTargetView(
-            renderer,
-            windowData->textureContainers[i].activeTexture,
-            0,
-            0,
-            windowData->format,
-            windowData->swapchainSwizzle,
-            &windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews[0])) {
-            renderer->vkDestroySwapchainKHR(
-                renderer->logicalDevice,
-                windowData->swapchain,
-                NULL);
-            windowData->swapchain = VK_NULL_HANDLE;
+        windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews = SDL_calloc(1, sizeof(VkImageView));
+        if (!windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews ||
+            !VULKAN_INTERNAL_CreateRenderTargetView(
+                renderer,
+                windowData->textureContainers[i].activeTexture,
+                0,
+                0,
+                windowData->format,
+                windowData->swapchainSwizzle,
+                &windowData->textureContainers[i].activeTexture->subresources[0].renderTargetViews[0])) {
+            VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
             return false;
         }
     }
@@ -5190,19 +5215,14 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
             &windowData->imageAvailableSemaphore[i]);
 
         if (vulkanResult != VK_SUCCESS) {
-            renderer->vkDestroySwapchainKHR(
-                renderer->logicalDevice,
-                windowData->swapchain,
-                NULL);
-            windowData->swapchain = VK_NULL_HANDLE;
+            windowData->imageAvailableSemaphore[i] = VK_NULL_HANDLE;
+            VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
             CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateSemaphore, false);
         }
 
         windowData->inFlightFences[i] = NULL;
     }
 
-    windowData->renderFinishedSemaphore = SDL_malloc(
-        sizeof(VkSemaphore) * windowData->imageCount);
     for (i = 0; i < windowData->imageCount; i += 1) {
         vulkanResult = renderer->vkCreateSemaphore(
             renderer->logicalDevice,
@@ -5211,11 +5231,8 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
             &windowData->renderFinishedSemaphore[i]);
 
         if (vulkanResult != VK_SUCCESS) {
-            renderer->vkDestroySwapchainKHR(
-                renderer->logicalDevice,
-                windowData->swapchain,
-                NULL);
-            windowData->swapchain = VK_NULL_HANDLE;
+            windowData->renderFinishedSemaphore[i] = VK_NULL_HANDLE;
+            VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
             CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateSemaphore, false);
         }
     }
