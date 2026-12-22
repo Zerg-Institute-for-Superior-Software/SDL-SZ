@@ -368,6 +368,9 @@ static bool Emscripten_ShowMessagebox(const SDL_MessageBoxData *messageboxdata, 
         EM_ASM({
             alert(UTF8ToString($0) + "\n\n" + UTF8ToString($1));
         }, messageboxdata->title, messageboxdata->message);
+
+        // An alert only has an OK button, so this can't tell which one of several buttons the user wanted.
+        *buttonID = (messageboxdata->numbuttons == 1) ? messageboxdata->buttons[0].buttonID : -1;
     }
     return true;
 }

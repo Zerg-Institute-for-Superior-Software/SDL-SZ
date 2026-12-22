@@ -15,4 +15,18 @@
 #ifndef fake_emscripten_h_
 #define fake_emscripten_h_
 
+#define EMSCRIPTEN_KEEPALIVE __attribute__((used))
+
+/* There is no JavaScript here. The test has to define this function, which gets the code and its arguments. */
+int fake_em_asm(const char *code, ...);
+
+#define EM_ASM(code, ...)                 ((void)fake_em_asm(#code, ##__VA_ARGS__))
+#define EM_ASM_INT(code, ...)             fake_em_asm(#code, ##__VA_ARGS__)
+#define MAIN_THREAD_EM_ASM(code, ...)     ((void)fake_em_asm(#code, ##__VA_ARGS__))
+#define MAIN_THREAD_EM_ASM_INT(code, ...) fake_em_asm(#code, ##__VA_ARGS__)
+
+int emscripten_has_asyncify(void);
+void emscripten_sleep(unsigned int ms);
+void emscripten_set_window_title(const char *title);
+
 #endif /* fake_emscripten_h_ */

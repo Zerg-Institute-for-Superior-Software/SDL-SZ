@@ -33,3 +33,13 @@ add_emscripten_regression_test(timer
         remove_from_callback
         finished_timer
 )
+
+if(SDL_DUMMYVIDEO)
+    add_emscripten_regression_test(video
+        DEFINITIONS
+            SDL_VIDEO_DRIVER_EMSCRIPTEN=1
+            Emscripten_bootstrap=DUMMY_bootstrap
+        CASES
+            messagebox_button_id
+    )
+endif()
