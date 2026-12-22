@@ -77,6 +77,11 @@ static SDL_TimerData SDL_timer_data;
  * Timers are removed by simply setting a canceled flag
  */
 
+static Uint64 SDL_GetScheduledTime(Uint64 now, Uint64 interval)
+{
+    return (interval < SDL_MAX_UINT64 - now) ? (now + interval) : SDL_MAX_UINT64;
+}
+
 static void SDL_AddTimerInternal(SDL_TimerData *data, SDL_Timer *timer)
 {
     SDL_Timer *prev, *curr;
@@ -172,7 +177,7 @@ static int SDLCALL SDL_TimerThread(void *_data)
             if (interval > 0) {
                 // Reschedule this timer
                 current->interval = interval;
-                current->scheduled = tick + interval;
+                current->scheduled = SDL_GetScheduledTime(tick, interval);
                 SDL_AddTimerInternal(data, current);
             } else {
                 if (!freelist_head) {
@@ -332,7 +337,7 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
     timer->callback_ns = callback_ns;
     timer->userdata = userdata;
     timer->interval = interval;
-    timer->scheduled = SDL_GetTicksNS() + timer->interval;
+    timer->scheduled = SDL_GetScheduledTime(SDL_GetTicksNS(), timer->interval);
     SDL_SetAtomicInt(&timer->canceled, 0);
 
     entry = (SDL_TimerMap *)SDL_malloc(sizeof(*entry));

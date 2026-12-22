@@ -174,6 +174,81 @@ static int SDLCALL timer_addRemoveTimer(void *arg)
 #endif
 }
 
+#ifndef SDL_PLATFORM_EMSCRIPTEN
+
+typedef struct
+{
+    SDL_Semaphore *called;
+    SDL_AtomicInt calls;
+    Uint64 next_interval;
+} LongTimer;
+
+static Uint64 SDLCALL timerLongIntervalCallback(void *param, SDL_TimerID timerID, Uint64 interval)
+{
+    LongTimer *timer = (LongTimer *)param;
+
+    if (SDL_AddAtomicInt(&timer->calls, 1) == 0) {
+        SDL_SignalSemaphore(timer->called);
+    }
+    return timer->next_interval;
+}
+
+#endif
+
+/**
+ * Call to SDL_AddTimerNS with intervals that never end in practice
+ */
+static int SDLCALL timer_veryLongInterval(void *arg)
+{
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    SDLTest_Log("Timer callbacks on Emscripten require a main loop to handle events");
+    return TEST_SKIPPED;
+#else
+    static const Uint64 intervals[] = {
+        SDL_MAX_SINT64, (Uint64)SDL_MAX_SINT64 + 1, SDL_MAX_UINT64 - 1, SDL_MAX_UINT64
+    };
+    LongTimer timer;
+    SDL_TimerID id;
+    bool result;
+    int i, calls;
+
+    SDL_zero(timer);
+    timer.called = SDL_CreateSemaphore(0);
+    SDLTest_AssertCheck(timer.called != NULL, "Check result of SDL_CreateSemaphore(), expected: non-NULL, got: %p", (void *)timer.called);
+    if (!timer.called) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(intervals); ++i) {
+        /* The interval of a new timer */
+        SDL_SetAtomicInt(&timer.calls, 0);
+        timer.next_interval = 0;
+        id = SDL_AddTimerNS(intervals[i], timerLongIntervalCallback, &timer);
+        SDLTest_AssertCheck(id > 0, "Check result of SDL_AddTimerNS(%" SDL_PRIu64 "), expected: >0, got: %" SDL_PRIu32, intervals[i], id);
+        result = SDL_WaitSemaphoreTimeout(timer.called, 30);
+        SDLTest_AssertCheck(!result, "Check that the timer was not called within 30 ms");
+        result = SDL_RemoveTimer(id);
+        SDLTest_AssertCheck(result, "Check result of SDL_RemoveTimer(), expected: true, got: %d", result);
+
+        /* The interval that a callback returns */
+        SDL_SetAtomicInt(&timer.calls, 0);
+        timer.next_interval = intervals[i];
+        id = SDL_AddTimerNS(1, timerLongIntervalCallback, &timer);
+        SDLTest_AssertCheck(id > 0, "Check result of SDL_AddTimerNS(1), expected: >0, got: %" SDL_PRIu32, id);
+        result = SDL_WaitSemaphoreTimeout(timer.called, 10000);
+        SDLTest_AssertCheck(result, "Check that the timer was called");
+        SDL_Delay(30);
+        calls = SDL_GetAtomicInt(&timer.calls);
+        SDLTest_AssertCheck(calls == 1, "Check number of calls if the callback returns %" SDL_PRIu64 ", expected: 1, got: %d", intervals[i], calls);
+        result = SDL_RemoveTimer(id);
+        SDLTest_AssertCheck(result, "Check result of SDL_RemoveTimer(), expected: true, got: %d", result);
+    }
+
+    SDL_DestroySemaphore(timer.called);
+    return TEST_COMPLETED;
+#endif
+}
+
 /* ================= Test References ================== */
 
 /* Timer test cases */
@@ -193,9 +268,13 @@ static const SDLTest_TestCaseReference timerTest4 = {
     timer_addRemoveTimer, "timer_addRemoveTimer", "Call to SDL_AddTimer and SDL_RemoveTimer", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference timerTestVeryLongInterval = {
+    timer_veryLongInterval, "timer_veryLongInterval", "Call to SDL_AddTimerNS with very long intervals", TEST_ENABLED
+};
+
 /* Sequence of Timer test cases */
 static const SDLTest_TestCaseReference *timerTests[] = {
-    &timerTest1, &timerTest2, &timerTest3, &timerTest4, NULL
+    &timerTest1, &timerTest2, &timerTest3, &timerTest4, &timerTestVeryLongInterval, NULL
 };
 
 /* Timer test suite (global) */
