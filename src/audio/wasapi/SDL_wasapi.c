@@ -572,6 +572,7 @@ static bool mgmtthrtask_ActivateDevice(void *userdata)
     return true; // good to go.
 }
 
+// on success, the caller has to apply device->hidden->newspec to the device.
 static bool ActivateWasapiDevice(SDL_AudioDevice *device)
 {
     // this blocks because we're either being notified from a background thread or we're running during device open,
@@ -586,7 +587,7 @@ static bool RecoverWasapiDevice(SDL_AudioDevice *device)
     ResetWasapiDevice(device); // dump the lost device's handles.
 
     // This handles a non-default device that simply had its format changed in the Windows Control Panel.
-    if (!ActivateWasapiDevice(device)) {
+    if (!ActivateWasapiDevice(device) || !SDL_AudioDeviceFormatChanged(device, &device->hidden->newspec, device->hidden->new_sample_frames)) {
         WASAPI_DisconnectDevice(device);
         return false;
     }
@@ -948,12 +949,10 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
         new_sample_frames = (int) bufsize;
     }
 
-    // Update the fragment size as size in bytes
-    if (!SDL_AudioDeviceFormatChangedAlreadyLocked(device, &newspec, new_sample_frames)) {
-        return false;
-    }
-
-    device->hidden->framesize = SDL_AUDIO_FRAMESIZE(device->spec);
+    // The device lock might not be held, and we can't wait for it here, so the thread that waits for us updates the device.
+    SDL_copyp(&device->hidden->newspec, &newspec);
+    device->hidden->new_sample_frames = new_sample_frames;
+    device->hidden->framesize = SDL_AUDIO_FRAMESIZE(newspec);
 
     if (device->recording) {
         IAudioCaptureClient *capture = NULL;
@@ -1003,6 +1002,8 @@ static bool WASAPI_OpenDevice(SDL_AudioDevice *device)
         return false;
     } else if (!ActivateWasapiDevice(device)) {
         return false; // already set error.
+    } else if (!SDL_AudioDeviceFormatChangedAlreadyLocked(device, &device->hidden->newspec, device->hidden->new_sample_frames)) {
+        return false;
     }
 
     /* Ready, but possibly waiting for async device activation.

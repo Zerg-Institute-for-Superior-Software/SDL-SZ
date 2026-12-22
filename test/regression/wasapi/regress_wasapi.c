@@ -228,9 +228,99 @@ static void default_change_during_recovery(void)
     QuitAudio();
 }
 
+/* The user changes the format of a device, while the application uses a function that locks the device. Nothing may
+   change the device until that function is done. */
+
+static SDL_AtomicInt invalidate_stream;
+static SDL_Semaphore *stream_invalidated;
+static SDL_Semaphore *device_locked;
+
+/* This runs on the audio thread, which never holds the lock of the device when it waits */
+static void ChangeFormat(FakeEndpoint *endpoint)
+{
+    if (SDL_CompareAndSwapAtomicInt(&invalidate_stream, 1, 0)) {
+        SDL_SetAtomicInt(&endpoint->channels, 6);
+        SDL_AddAtomicInt(&endpoint->generation, 1);
+        SDL_SignalSemaphore(stream_invalidated);
+        SDL_WaitSemaphore(device_locked);
+    }
+}
+
+static int GetDeviceChannels(SDL_AudioDeviceID devid)
+{
+    SDL_AudioSpec spec;
+    return SDL_GetAudioDeviceFormat(devid, &spec, NULL) ? spec.channels : 0;
+}
+
+static void CheckFormatChange(FakeEndpoint *endpoint, SDL_AudioDevice *device)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_F32, 1, 48000 };
+    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(device->instance_id, &spec, NULL, NULL);
+    SDL_AudioDeviceID logical;
+    SDL_Event event;
+    int physical_events = 0;
+    int logical_events = 0;
+
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_ResumeAudioStreamDevice(stream));
+    logical = SDL_GetAudioStreamDevice(stream);
+    CHECK_INT(GetDeviceChannels(logical), 2);
+    CHECK_INT(SDL_GetAtomicInt(&endpoint->started), 1);
+    SDL_PumpEvents();
+    SDL_FlushEvent(SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED);
+
+    SDL_SetAtomicInt(&invalidate_stream, 1);
+    REQUIRE(SDL_WaitSemaphoreTimeout(stream_invalidated, 5000));
+    SDL_LockMutex(device->lock);
+    SDL_SignalSemaphore(device_locked);
+    WAIT_FOR(SDL_GetAtomicInt(&endpoint->started) == 2);
+    SDL_Delay(50);
+    CHECK_INT(device->spec.channels, 2);
+    SDL_UnlockMutex(device->lock);
+    WAIT_FOR(GetDeviceChannels(logical) == 6);
+
+    /* The sound goes on in the new format */
+    if (device->recording) {
+        SDL_ClearAudioStream(stream);
+        WAIT_FOR(SDL_GetAudioStreamAvailable(stream) > 0);
+        CHECK_INT(SDL_GetAudioStreamAvailable(stream) % (480 * sizeof(float)), 0);
+    } else {
+        const int rendered = SDL_GetAtomicInt(&endpoint->rendered);
+        WAIT_FOR(SDL_GetAtomicInt(&endpoint->rendered) > rendered + 1);
+    }
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED) {
+            physical_events += (event.adevice.which == device->instance_id);
+            logical_events += (event.adevice.which == logical);
+        }
+    }
+    CHECK_INT(physical_events, 1);
+    CHECK_INT(logical_events, 1);
+    SDL_DestroyAudioStream(stream);
+}
+
+static void format_change_of_locked_device(void)
+{
+    FakeEndpoint *speakers = FakeAddEndpoint(eRender, L"Speakers");
+    FakeEndpoint *microphone = FakeAddEndpoint(eCapture, L"Microphone");
+
+    stream_invalidated = SDL_CreateSemaphore(0);
+    device_locked = SDL_CreateSemaphore(0);
+    fake_hooks.get_current_padding = ChangeFormat;
+    InitAudio();
+
+    CheckFormatChange(speakers, FindDevice("Speakers", false));
+    CheckFormatChange(microphone, FindDevice("Microphone", true));
+
+    QuitAudio();
+    SDL_DestroySemaphore(stream_invalidated);
+    SDL_DestroySemaphore(device_locked);
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
+    { "format_change_of_locked_device", format_change_of_locked_device },
     { NULL, NULL }
 };
 
