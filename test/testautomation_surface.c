@@ -8059,6 +8059,117 @@ static int SDLCALL surface_testScale(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that a colorkey still works after scaling
+ */
+static int SDLCALL surface_testScaleColorkey(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8
+    };
+    /* Black is the pixel value 0 in all formats, and it isn't transparent */
+    const SDL_Color colors[] = {
+        { 0x00, 0x00, 0x00, 0xff }, { 0xff, 0x00, 0xff, 0xff }, { 0x00, 0xff, 0x00, 0xff }, { 0xff, 0xff, 0xff, 0xff }
+    };
+    const int key_index = 1;
+    const int image[2][2] = { { 1, 0 }, { 2, 1 } };
+    const SDL_Color background = { 0xff, 0xff, 0x00, 0xff };
+    const SDL_Point positions[] = {
+        { 0, 0 }, /* This one isn't clipped */
+        { 1, 0 }, { -1, 0 }, { 0, 2 }, { 0, -3 }, { 3, -2 }
+    };
+    SDL_Surface *surface, *scaled, *dst;
+    SDL_Palette *palette;
+    Uint32 key, scaled_key;
+    Uint8 r, g, b;
+    int i, j, x, y;
+
+    dst = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!dst) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        surface = SDL_CreateSurface(2, 2, formats[i]);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+        if (!surface) {
+            continue;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            palette = SDL_CreateSurfacePalette(surface);
+            SDLTest_AssertCheck(palette != NULL, "SDL_CreateSurfacePalette()");
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+        }
+        for (y = 0; y < 2; ++y) {
+            for (x = 0; x < 2; ++x) {
+                const SDL_Color *color = &colors[image[y][x]];
+                CHECK_FUNC(SDL_WriteSurfacePixel, (surface, x, y, color->r, color->g, color->b, color->a));
+            }
+        }
+        key = SDL_MapSurfaceRGB(surface, colors[key_index].r, colors[key_index].g, colors[key_index].b);
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, key));
+
+        scaled = SDL_ScaleSurface(surface, 4, 4, SDL_SCALEMODE_NEAREST);
+        SDLTest_AssertCheck(scaled != NULL, "SDL_ScaleSurface() with %s", name);
+        if (scaled) {
+            scaled_key = 0;
+            CHECK_FUNC(SDL_GetSurfaceColorKey, (scaled, &scaled_key));
+            SDLTest_AssertCheck(scaled_key == key, "Colorkey of the copy, expected: 0x%.8" SDL_PRIx32 ", got: 0x%.8" SDL_PRIx32, key, scaled_key);
+        }
+
+        /* Blit the scaled copy, and then let SDL_BlitSurfaceScaled() do the scaling */
+        for (j = -1; j < (int)SDL_arraysize(positions); ++j) {
+            const SDL_Point pos = positions[SDL_max(j, 0)];
+            const SDL_Rect dstrect = { pos.x, pos.y, 4, 4 };
+            int wrong = 0;
+
+            if (j < 0 && !scaled) {
+                continue;
+            }
+            if (j == 0 && SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+                /* The blitter for this case doesn't draw anything yet */
+                continue;
+            }
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, background.r, background.g, background.b)));
+            if (j < 0) {
+                CHECK_FUNC(SDL_BlitSurface, (scaled, NULL, dst, NULL));
+            } else {
+                CHECK_FUNC(SDL_BlitSurfaceScaled, (surface, NULL, dst, &dstrect, SDL_SCALEMODE_NEAREST));
+            }
+            for (y = 0; y < 4; ++y) {
+                for (x = 0; x < 4; ++x) {
+                    const SDL_Point point = { x, y };
+                    const SDL_Color *expected = &background;
+                    if (SDL_PointInRect(&point, &dstrect)) {
+                        const int index = image[(y - pos.y) / 2][(x - pos.x) / 2];
+                        if (index != key_index) {
+                            expected = &colors[index];
+                        }
+                    }
+                    CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, y, &r, &g, &b, NULL));
+                    if (r != expected->r || g != expected->g || b != expected->b) {
+                        ++wrong;
+                    }
+                }
+            }
+            if (j < 0) {
+                SDLTest_AssertCheck(wrong == 0, "Blit the scaled %s copy, wrong pixels, expected: 0, got: %d", name, wrong);
+            } else {
+                SDLTest_AssertCheck(wrong == 0, "Scaled %s blit to %d,%d, wrong pixels, expected: 0, got: %d", name, pos.x, pos.y, wrong);
+            }
+        }
+
+        SDL_DestroySurface(scaled);
+        SDL_DestroySurface(surface);
+    }
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -8548,6 +8659,10 @@ static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestScaleColorkey = {
+    surface_testScaleColorkey, "surface_testScaleColorkey", "Test scaling surfaces with a colorkey.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -8653,6 +8768,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestClearSurface,
     &surfaceTestPremultiplyAlpha,
     &surfaceTestScale,
+    &surfaceTestScaleColorkey,
     &surfaceTest16BitTo32Bit,
     NULL
 };

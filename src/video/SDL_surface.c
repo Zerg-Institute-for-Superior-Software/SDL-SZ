@@ -2539,6 +2539,7 @@ static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, in
         convert->map.info.b = copy_color.b;
         convert->map.info.a = copy_color.a;
         convert->map.info.flags = (copy_flags & ~(SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY));
+        convert->map.info.colorkey = surface->map.info.colorkey;
         surface->map.info.r = copy_color.r;
         surface->map.info.g = copy_color.g;
         surface->map.info.b = copy_color.b;
