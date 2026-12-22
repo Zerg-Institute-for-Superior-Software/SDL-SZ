@@ -1878,6 +1878,139 @@ static void leaked_properties(void)
     SDL_DestroyProperties(last);
 }
 
+/* The formats that SDL_gpu.h describes as universally supported */
+static const SDL_GPUTextureFormat sampler_formats[] = {
+    SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREFORMAT_R8_SNORM,
+    SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8_SNORM, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_SNORM, SDL_GPU_TEXTUREFORMAT_R16_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT, SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB,
+    SDL_GPU_TEXTUREFORMAT_D16_UNORM
+};
+static const SDL_GPUTextureFormat color_target_formats[] = {
+    SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREFORMAT_R16_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT, SDL_GPU_TEXTUREFORMAT_R8_UINT, SDL_GPU_TEXTUREFORMAT_R8G8_UINT, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UINT,
+    SDL_GPU_TEXTUREFORMAT_R16_UINT, SDL_GPU_TEXTUREFORMAT_R16G16_UINT, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UINT, SDL_GPU_TEXTUREFORMAT_R8_INT,
+    SDL_GPU_TEXTUREFORMAT_R8G8_INT, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_INT, SDL_GPU_TEXTUREFORMAT_R16_INT, SDL_GPU_TEXTUREFORMAT_R16G16_INT,
+    SDL_GPU_TEXTUREFORMAT_R16G16B16A16_INT, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB
+};
+static const SDL_GPUTextureFormat storage_formats[] = {
+    SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_SNORM, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTUREFORMAT_R32_FLOAT,
+    SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT, SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UINT, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UINT,
+    SDL_GPU_TEXTUREFORMAT_R8G8B8A8_INT, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_INT
+};
+static const SDL_GPUTextureFormat simultaneous_formats[] = {
+    SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREFORMAT_R32_UINT, SDL_GPU_TEXTUREFORMAT_R32_INT
+};
+
+static void CheckFormats(SDL_GPUDevice *device, const SDL_GPUTextureFormat *formats, int num_formats, SDL_GPUTextureUsageFlags usage)
+{
+    int i;
+
+    for (i = 0; i < num_formats; ++i) {
+        if (!SDL_GPUTextureSupportsFormat(device, formats[i], SDL_GPU_TEXTURETYPE_2D, usage)) {
+            printf("format %d, usage 0x%x\n", (int)formats[i], (unsigned int)usage);
+            CHECK(!"the format is not supported");
+        }
+    }
+}
+
+static void RemoveOptionalFeatures(void)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(WEBGPU_INTERNAL_OptionalFeatures); ++i) {
+        FakeWebGPU_RemoveFeature(WEBGPU_INTERNAL_OptionalFeatures[i]);
+    }
+}
+
+static void guaranteed_formats(void)
+{
+    static const SDL_GPUTextureUsageFlags storage_usages[] = {
+        SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE
+    };
+    const SDL_GPUTextureFormat rgb10a2 = SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM;
+    SDL_GPUDevice *device;
+    int i;
+
+    RemoveOptionalFeatures();
+    device = CreateDevice();
+    CheckFormats(device, sampler_formats, SDL_arraysize(sampler_formats), SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    CheckFormats(device, color_target_formats, SDL_arraysize(color_target_formats), SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    for (i = 0; i < SDL_arraysize(storage_usages); ++i) {
+        CheckFormats(device, storage_formats, SDL_arraysize(storage_formats), storage_usages[i]);
+    }
+    CheckFormats(device, simultaneous_formats, SDL_arraysize(simultaneous_formats), SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE);
+    CheckFormats(device, simultaneous_formats, SDL_arraysize(simultaneous_formats), SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE);
+
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET));
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D24_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) ||
+          SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET));
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) ||
+          SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET));
+
+    /* These are not in that list, but every WebGPU device has them */
+    CheckFormats(device, &rgb10a2, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    CheckFormats(device, &rgb10a2, 1, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_SAMPLER));
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ));
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ));
+    DestroyDevice(device);
+}
+
+/* The fragment shader samples a texture of each format, with a sampler that filters if it can */
+static void TestSampledFormats(const SDL_GPUTextureFormat *formats, int num_formats)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUTextureSamplerBinding binding;
+    SDL_GPUShaderCreateInfo2 bindings;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPURenderPass *pass;
+    int i;
+
+    SDL_zero(sampler_info);
+    sampler_info.min_filter = SDL_GPU_FILTER_LINEAR;
+    sampler_info.mag_filter = SDL_GPU_FILTER_LINEAR;
+    binding.sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(binding.sampler != NULL);
+    SDL_zero(bindings);
+    bindings.num_samplers = 1;
+
+    pass = BeginRenderPass(cmd, target);
+    for (i = 0; i < num_formats; ++i) {
+        const int num_errors = fake.num_errors;
+
+        pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings);
+        binding.texture = CreateTexture(device, formats[i], SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+        SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_ReleaseGPUTexture(device, binding.texture);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+        if (fake.num_errors != num_errors) {
+            printf("format %d\n", (int)formats[i]);
+        }
+    }
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(fake.num_draws, num_formats);
+
+    SDL_ReleaseGPUSampler(device, binding.sampler);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
+static void sample_formats(void)
+{
+    TestSampledFormats(sampler_formats, SDL_arraysize(sampler_formats));
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -1918,6 +2051,8 @@ static const RegressionCase cases[] = {
     { "compute_shader_code", compute_shader_code },
     { "compute_shader_unterminated", compute_shader_unterminated },
     { "leaked_properties", leaked_properties },
+    { "guaranteed_formats", guaranteed_formats },
+    { "sample_formats", sample_formats },
     { NULL, NULL }
 };
 

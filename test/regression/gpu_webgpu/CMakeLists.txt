@@ -40,4 +40,6 @@ add_sdl_regression_test(gpu_webgpu
         compute_shader_code
         compute_shader_unterminated
         leaked_properties
+        guaranteed_formats
+        sample_formats
 )
