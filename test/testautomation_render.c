@@ -3605,6 +3605,54 @@ static int SDLCALL render_testUpdateYUVTextureParts(void *arg)
 }
 
 /**
+ * Tests complete updates of YUV textures from pixels with padding at the end of the rows
+ */
+static int SDLCALL render_testUpdateYUVTexturePadding(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21,
+        SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_I0FL, SDL_PIXELFORMAT_I444, SDL_PIXELFORMAT_I4FL,
+        SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU
+    };
+    const struct {
+        int w, h;
+    } sizes[] = { { 8, 6 }, { 7, 5 } };
+    SDL_Renderer *software;
+    SDL_Surface *surface;
+    int i, j, padding;
+
+    software = createSurfaceRenderer(YUV_PICTURE_SIZE, YUV_PICTURE_SIZE, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(sizes); ++j) {
+            for (padding = 0; padding <= 8; ++padding) {
+                YUVPicture picture, update;
+                SDL_Texture *texture;
+
+                initYUVPicture(&picture, formats[i], sizes[j].w, sizes[j].h, 0);
+                initYUVPicture(&update, formats[i], sizes[j].w, sizes[j].h, 20);
+                texture = createYUVTexture(software, SDL_TEXTUREACCESS_STATIC, &picture);
+                if (texture) {
+                    int count;
+
+                    CHECK_FUNC(updateYUVTexture, (texture, NULL, &update, padding, false))
+                    count = compareYUVTexture(software, surface, texture, &update);
+                    SDLTest_AssertCheck(count == 0, "Wrong pixels after an update of a %dx%d %s texture with padding %d, expected: 0, got: %d",
+                                        sizes[j].w, sizes[j].h, SDL_GetPixelFormatName(formats[i]), padding, count);
+                    SDL_DestroyTexture(texture);
+                }
+            }
+        }
+    }
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -3793,6 +3841,10 @@ static const SDLTest_TestCaseReference renderTestUpdateYUVTextureParts = {
     render_testUpdateYUVTextureParts, "render_testUpdateYUVTextureParts", "Tests updating parts of YUV textures with three planes", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestUpdateYUVTexturePadding = {
+    render_testUpdateYUVTexturePadding, "render_testUpdateYUVTexturePadding", "Tests updating YUV textures from rows with padding", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -3832,6 +3884,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUpdateYUVTextureOutside,
     &renderTestLockTextureToSurfaceOutside,
     &renderTestUpdateYUVTextureParts,
+    &renderTestUpdateYUVTexturePadding,
     &renderTestSoftware,
     NULL
 };
