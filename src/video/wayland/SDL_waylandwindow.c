@@ -2824,7 +2824,7 @@ SDL_FullscreenResult Wayland_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
                                  SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
 {
     SDL_WindowData *wind = window->internal;
-    struct wl_output *output = display->internal->output;
+    const SDL_DisplayID displayID = display->id;
 
     // Custom surfaces have no toplevel to make fullscreen.
     if (wind->shell_surface_type == WAYLAND_SHELL_SURFACE_TYPE_CUSTOM) {
@@ -2848,6 +2848,14 @@ SDL_FullscreenResult Wayland_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
     wind->drop_fullscreen_requests = true;
     FlushPendingEvents(window);
     wind->drop_fullscreen_requests = false;
+
+    // The display is gone if one of the events above removed it.
+    display = SDL_GetVideoDisplay(displayID);
+    if (!display && fullscreen && window->fullscreen_exclusive) {
+        // The mode is gone too, so leave the window as it is.
+        return SDL_FULLSCREEN_PENDING;
+    }
+    struct wl_output *output = display ? display->internal->output : NULL;
 
     // Nothing to do if the window is not fullscreen, and this isn't an explicit enter request.
     if (!wind->is_fullscreen) {
@@ -2889,7 +2897,7 @@ SDL_FullscreenResult Wayland_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
          * If the window is already positioned on the target output, just update the
          * window geometry.
          */
-        if (wind->last_displayID != display->id) {
+        if (wind->last_displayID != displayID) {
             wind->fullscreen_was_positioned = true;
             SetFullscreen(window, output, true);
         } else {

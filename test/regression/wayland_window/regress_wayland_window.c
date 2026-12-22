@@ -217,6 +217,59 @@ static void window_on_removed_output(void)
     stop_video();
 }
 
+/* A new window goes fullscreen on a monitor that the user has just unplugged. The event is still unread. */
+static SDL_Window *enter_fullscreen_on_removed_output(bool exclusive)
+{
+    CompositorGlobal *output;
+    SDL_Window *window;
+
+    objects_leak = true;
+    output = AddOutput("TEST-2", OUTPUT_WIDTH, 0, 1280, 720, 1);
+    start_video();
+    window = create_window(320, 240);
+    if (exclusive) {
+        CHECK(SDL_SetWindowFullscreenMode(window, SDL_GetDesktopDisplayMode(get_second_display())));
+    } else {
+        SDL_SetWindowPosition(window, OUTPUT_WIDTH, 0);
+    }
+    CHECK(SDL_HideWindow(window));
+    CHECK(SDL_ShowWindow(window));
+
+    LockCompositor();
+    RemoveGlobal(output);
+    UnlockCompositor();
+    CHECK(get_second_display() != 0);
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(get_second_display(), 0);
+    CHECK(SDL_SyncWindow(window));
+    settle();
+    return window;
+}
+
+static void exclusive_fullscreen_on_removed_output(void)
+{
+    SDL_Window *window = enter_fullscreen_on_removed_output(true);
+
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+
+    CHECK(SDL_SetWindowFullscreenMode(window, SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay())));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(SDL_SyncWindow(window));
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+    stop_video();
+}
+
+static void desktop_fullscreen_on_removed_output(void)
+{
+    SDL_Window *window = enter_fullscreen_on_removed_output(false);
+    int w = 0;
+
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+    CHECK(SDL_GetWindowSize(window, &w, NULL));
+    CHECK_INT(w, OUTPUT_WIDTH);
+    stop_video();
+}
+
 /* Answers requests for an activation token, and ends the connection when the client makes one certain request. */
 static const char *last_request;
 
@@ -602,6 +655,8 @@ static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
     { "window_on_removed_output", window_on_removed_output },
+    { "exclusive_fullscreen_on_removed_output", exclusive_fullscreen_on_removed_output },
+    { "desktop_fullscreen_on_removed_output", desktop_fullscreen_on_removed_output },
     { "disconnect_with_pending_fullscreen", disconnect_with_pending_fullscreen },
     { "disconnect_before_sync", disconnect_before_sync },
     { "disconnect_before_show", disconnect_before_show },
