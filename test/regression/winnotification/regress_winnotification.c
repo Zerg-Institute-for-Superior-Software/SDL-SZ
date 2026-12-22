@@ -117,8 +117,8 @@ static void *SDLCALL checked_realloc(void *mem, size_t size)
     return new_mem;
 }
 
-/* The XML of a notification with one button, or NULL on failure */
-static WCHAR *build_xml(const char *label, const char *action_id)
+/* The XML of a notification, or NULL on failure. The message and the button are optional. */
+static WCHAR *build_xml(const char *title, const char *message, const char *label, const char *action_id)
 {
     SDL_NotificationAction action;
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -130,10 +130,14 @@ static WCHAR *build_xml(const char *label, const char *action_id)
     action.button.action_id = action_id;
     action.button.action_label = label;
 
-    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_TITLE_STRING, "Title");
-    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_MESSAGE_STRING, "Message");
-    SDL_SetPointerProperty(props, SDL_PROP_NOTIFICATION_ACTIONS_POINTER, &action);
-    SDL_SetNumberProperty(props, SDL_PROP_NOTIFICATION_ACTION_COUNT_NUMBER, 1);
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_TITLE_STRING, title);
+    if (message) {
+        SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_MESSAGE_STRING, message);
+    }
+    if (label) {
+        SDL_SetPointerProperty(props, SDL_PROP_NOTIFICATION_ACTIONS_POINTER, &action);
+        SDL_SetNumberProperty(props, SDL_PROP_NOTIFICATION_ACTION_COUNT_NUMBER, 1);
+    }
     xml = BuildNotificationXml(props, L"C:\\icon.png", &len);
     SDL_DestroyProperties(props);
 
@@ -154,7 +158,7 @@ static void check_long_action(size_t label_len)
     label[label_len] = '\0';
 
     SDL_swprintf(expected, SDL_arraysize(expected), L"<action content=\"%hs\" activationType=\"foreground\" arguments=\"%hs\"/></actions></toast>", label, "ok");
-    xml = build_xml(label, "ok");
+    xml = build_xml("Title", "Message", label, "ok");
     CHECK(xml != NULL);
     if (xml) {
         CHECK(SDL_wcsstr(xml, expected) != NULL);
@@ -162,7 +166,7 @@ static void check_long_action(size_t label_len)
     SDL_free(xml);
 
     SDL_swprintf(expected, SDL_arraysize(expected), L"<action content=\"%hs\" activationType=\"foreground\" arguments=\"%hs\"/></actions></toast>", "OK", label);
-    xml = build_xml("OK", label);
+    xml = build_xml("Title", "Message", "OK", label);
     CHECK(xml != NULL);
     if (xml) {
         CHECK(SDL_wcsstr(xml, expected) != NULL);
@@ -323,10 +327,42 @@ static void long_sound_path(void)
     CHECK_INT(overruns, 0);
 }
 
+static int count_text_elements(const WCHAR *xml)
+{
+    int count = 0;
+
+    while ((xml = SDL_wcsstr(xml, L"<text>")) != NULL) {
+        ++count;
+        ++xml;
+    }
+    return count;
+}
+
+static void no_message(void)
+{
+    WCHAR *xml = build_xml("Only a title", "A message", NULL, NULL);
+    CHECK(xml != NULL);
+    if (xml) {
+        CHECK(SDL_wcsstr(xml, L"Only a title") != NULL);
+        CHECK(SDL_wcsstr(xml, L"A message") != NULL);
+        CHECK_INT(count_text_elements(xml), 2);
+    }
+    SDL_free(xml);
+
+    xml = build_xml("Only a title", NULL, NULL, NULL);
+    CHECK(xml != NULL);
+    if (xml) {
+        CHECK(SDL_wcsstr(xml, L"Only a title") != NULL);
+        CHECK_INT(count_text_elements(xml), 1);
+    }
+    SDL_free(xml);
+}
+
 static const RegressionCase cases[] = {
     { "long_action", long_action },
     { "long_image_path", long_image_path },
     { "long_sound_path", long_sound_path },
+    { "no_message", no_message },
     { NULL, NULL }
 };
 

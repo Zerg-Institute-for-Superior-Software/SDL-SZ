@@ -891,7 +891,7 @@ static WCHAR *BuildNotificationXml(SDL_PropertiesID props, const WCHAR *icon_pat
     if (!AppendXmlText(dst, title)) {
         goto done;
     }
-    if (!AppendXmlText(dst, message)) {
+    if (message && !AppendXmlText(dst, message)) {
         goto done;
     }
 
