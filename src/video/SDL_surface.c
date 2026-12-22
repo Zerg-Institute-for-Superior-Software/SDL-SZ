@@ -514,7 +514,8 @@ bool SDL_SetSurfacePalette(SDL_Surface *surface, SDL_Palette *palette)
         surface->palette = palette;
 
         if (surface->palette) {
-            ++surface->palette->refcount;
+            // The palette can be shared with surfaces on other threads
+            SDL_AtomicIncRef((SDL_AtomicInt *)&surface->palette->refcount);
         }
     }
 

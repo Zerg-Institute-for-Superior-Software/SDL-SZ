@@ -9683,6 +9683,96 @@ static int SDLCALL surface_testSharedAlternateImage(void *arg)
 }
 
 /**
+ * Helpers for surface_testSharedPaletteReferences
+ */
+typedef struct {
+    SDL_Surface *surfaces[25000];
+    SDL_Palette *palette;
+    SDL_Semaphore *start;
+    bool failed;
+} SharedPaletteThread;
+
+static int SDLCALL SharedPaletteThreadFunc(void *userdata)
+{
+    SharedPaletteThread *data = (SharedPaletteThread *)userdata;
+    int i;
+
+    SDL_WaitSemaphore(data->start);
+    for (i = 0; i < SDL_arraysize(data->surfaces); ++i) {
+        if (!SDL_SetSurfacePalette(data->surfaces[i], data->palette)) {
+            data->failed = true;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Tests setting the same palette for different surfaces on different threads
+ */
+static int SDLCALL surface_testSharedPaletteReferences(void *arg)
+{
+    const int num_data = 4;
+    SharedPaletteThread *data = (SharedPaletteThread *)SDL_calloc(num_data, sizeof(*data));
+    SDL_Thread *threads[4];
+    SDL_Semaphore *start = SDL_CreateSemaphore(0);
+    SDL_Palette *palette = SDL_CreatePalette(256);
+    int i, j, num_threads = 0, num_surfaces = 0;
+
+    SDLTest_AssertCheck(data && palette, "Create the palette and the thread data");
+    if (!data || !palette) {
+        SDL_free(data);
+        SDL_DestroySemaphore(start);
+        SDL_DestroyPalette(palette);
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < num_data; ++i) {
+        data[i].palette = palette;
+        data[i].start = start;
+        for (j = 0; j < SDL_arraysize(data[i].surfaces); ++j) {
+            data[i].surfaces[j] = SDL_CreateSurfaceFrom(0, 0, SDL_PIXELFORMAT_INDEX8, NULL, 0);
+            if (data[i].surfaces[j]) {
+                ++num_surfaces;
+            }
+        }
+        threads[i] = start ? SDL_CreateThread(SharedPaletteThreadFunc, "SharedPalette", &data[i]) : NULL;
+        if (threads[i]) {
+            ++num_threads;
+        }
+    }
+    SDLTest_AssertCheck(num_surfaces == num_data * SDL_arraysize(data[0].surfaces), "Created surfaces: %d", num_surfaces);
+    for (i = 0; i < num_threads; ++i) {
+        SDL_SignalSemaphore(start);
+    }
+    for (i = 0; i < num_data; ++i) {
+        SDL_WaitThread(threads[i], NULL);
+        SDLTest_AssertCheck(!data[i].failed, "SDL_SetSurfacePalette() should not fail on thread %d", i);
+    }
+
+    if (num_surfaces == num_data * SDL_arraysize(data[0].surfaces) && num_threads == num_data) {
+        /* Each surface has a reference in addition to the first one */
+        SDLTest_AssertCheck(palette->refcount == num_surfaces + 1, "Verify the reference count of the palette, expected: %d, got: %d", num_surfaces + 1, palette->refcount);
+        palette->refcount = num_surfaces + 1;
+    }
+
+    for (i = 0; i < num_data; ++i) {
+        for (j = 0; j < SDL_arraysize(data[i].surfaces); ++j) {
+            SDL_DestroySurface(data[i].surfaces[j]);
+        }
+    }
+    SDLTest_AssertCheck(palette->refcount == 1, "Verify the reference count without the surfaces, expected: 1, got: %d", palette->refcount);
+    SDL_DestroyPalette(palette);
+    SDL_DestroySemaphore(start);
+    SDL_free(data);
+
+    if (num_threads < num_data) {
+        SDLTest_Log("Can't create threads: %s", SDL_GetError());
+        return TEST_SKIPPED;
+    }
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blits from and to pixels that are more than 2 GB after the start of the surface
  */
 static int SDLCALL surface_testBlitLargePitch(void *arg)
@@ -12125,6 +12215,10 @@ static const SDLTest_TestCaseReference surfaceTestSharedAlternateImage = {
     surface_testSharedAlternateImage, "surface_testSharedAlternateImage", "Tests copying surfaces with a shared alternate image on different threads.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSharedPaletteReferences = {
+    surface_testSharedPaletteReferences, "surface_testSharedPaletteReferences", "Tests using a palette for surfaces on different threads.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitLargePitch = {
     surface_testBlitLargePitch, "surface_testBlitLargePitch", "Test blitting pixels more than 2 GB after the start of a surface.", TEST_ENABLED
 };
@@ -12350,6 +12444,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFillLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestSharedAlternateImage,
+    &surfaceTestSharedPaletteReferences,
     &surfaceTestBlitLargePitch,
     &surfaceTestSavePNGLargePitch,
     &surfaceTestPalette,
