@@ -373,6 +373,12 @@ bool SDL_AddHintCallback(const char *name, SDL_HintCallback callback, void *user
             hint->callbacks = NULL;
             hint->iterators = NULL;
             result = SDL_SetPointerPropertyWithCleanup(hints, name, hint, CleanupHintProperty, NULL);
+            if (!result) {
+                // The hint was already freed by CleanupHintProperty()
+                SDL_free(entry);
+                SDL_UnlockProperties(hints);
+                return false;
+            }
         }
     }
 
