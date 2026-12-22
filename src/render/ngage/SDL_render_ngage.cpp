@@ -699,8 +699,8 @@ void CRenderer::DrawLines(NGAGE_Vertex *aVerts, const TInt aCount)
     if (gc) {
         gc->SetPenStyle(CGraphicsContext::ESolidPen);
 
-        // Draw lines as pairs of points (start, end)
-        for (TInt i = 0; i < aCount - 1; i += 2) {
+        // Every point is the end of a line and the start of the next one.
+        for (TInt i = 0; i < aCount - 1; i++) {
             TPoint start(aVerts[i].x, aVerts[i].y);
             TPoint end(aVerts[i + 1].x, aVerts[i + 1].y);
 

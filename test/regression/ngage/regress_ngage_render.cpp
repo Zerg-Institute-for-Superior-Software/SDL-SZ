@@ -182,9 +182,39 @@ static void read_pixels(void)
     SDL_Quit();
 }
 
+/* These are closed, so it doesn't matter whether a line includes its last pixel */
+static void connected_lines(void)
+{
+    static const SDL_FPoint rectangle[] = {
+        { 10.0f, 10.0f }, { 40.0f, 10.0f }, { 40.0f, 30.0f }, { 10.0f, 30.0f }, { 10.0f, 10.0f }
+    };
+    static const SDL_FPoint two_rectangles[] = {
+        { 50.0f, 50.0f }, { 50.0f, 20.0f }, { 20.0f, 20.0f }, { 20.0f, 50.0f }, { 80.0f, 50.0f }, { 80.0f, 90.0f }, { 50.0f, 90.0f }, { 50.0f, 50.0f }
+    };
+
+    create_renderer();
+    printf("one rectangle, %d points\n", (int)SDL_arraysize(rectangle));
+    clear();
+    CHECK(SDL_RenderLines(renderer, rectangle, SDL_arraysize(rectangle)));
+    expect_rect(10, 10, 31, 21, WHITE);
+    expect_rect(11, 11, 29, 19, 0);
+    check_pixels();
+
+    printf("two rectangles, %d points\n", (int)SDL_arraysize(two_rectangles));
+    clear();
+    CHECK(SDL_RenderLines(renderer, two_rectangles, SDL_arraysize(two_rectangles)));
+    expect_rect(20, 20, 31, 31, WHITE);
+    expect_rect(21, 21, 29, 29, 0);
+    expect_rect(50, 50, 31, 41, WHITE);
+    expect_rect(51, 51, 29, 39, 0);
+    check_pixels();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "fill_rects_in_viewport", fill_rects_in_viewport },
     { "read_pixels", read_pixels },
+    { "connected_lines", connected_lines },
     { NULL, NULL }
 };
 

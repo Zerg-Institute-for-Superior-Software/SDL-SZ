@@ -40,6 +40,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
         CASES
             fill_rects_in_viewport
             read_pixels
+            connected_lines
     )
     target_compile_options(regress_ngage_render PRIVATE -Wno-unused-private-field)
 endif()
