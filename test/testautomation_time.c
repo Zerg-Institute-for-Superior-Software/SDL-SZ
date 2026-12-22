@@ -298,6 +298,54 @@ static int SDLCALL time_dateTimeLimits(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test that the error for a day that doesn't exist names this day.
+ */
+static int SDLCALL time_dayOutOfRangeErrors(void *arg)
+{
+    static const struct
+    {
+        int day;
+        const char *text;
+    } days[] = {
+        { 29, "29" },
+        { 31, "31" },
+        { 0, " 0" },
+        { -5, "-5" }
+    };
+    SDL_Time ticks;
+    SDL_DateTime dt;
+    int result;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(days); ++i) {
+        SDL_ClearError();
+        result = SDL_GetDayOfYear(2001, 2, days[i].day);
+        SDLTest_AssertPass("Call to SDL_GetDayOfYear(2001, 2, %i)", days[i].day);
+        SDLTest_AssertCheck(result == -1, "Check result value, expected -1, got: %i", result);
+        SDLTest_AssertCheck(SDL_strstr(SDL_GetError(), days[i].text) != NULL, "Check that the error contains '%s', got: '%s'", days[i].text, SDL_GetError());
+
+        SDL_ClearError();
+        result = SDL_GetDayOfWeek(2001, 2, days[i].day);
+        SDLTest_AssertPass("Call to SDL_GetDayOfWeek(2001, 2, %i)", days[i].day);
+        SDLTest_AssertCheck(result == -1, "Check result value, expected -1, got: %i", result);
+        SDLTest_AssertCheck(SDL_strstr(SDL_GetError(), days[i].text) != NULL, "Check that the error contains '%s', got: '%s'", days[i].text, SDL_GetError());
+
+        SDL_zero(dt);
+        dt.year = 2001;
+        dt.month = 2;
+        dt.day = days[i].day;
+        SDL_ClearError();
+        result = SDL_DateTimeToTime(&dt, &ticks);
+        SDLTest_AssertPass("Call to SDL_DateTimeToTime() with 2001-02 and day %i", days[i].day);
+        SDLTest_AssertCheck(result == false, "Check result value, expected false, got: %i", result);
+        SDLTest_AssertCheck(SDL_strstr(SDL_GetError(), days[i].text) != NULL, "Check that the error contains '%s', got: '%s'", days[i].text, SDL_GetError());
+    }
+    SDL_ClearError();
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Time test cases */
@@ -317,9 +365,13 @@ static const SDLTest_TestCaseReference timeTest4 = {
     time_dateTimeLimits, "time_dateTimeLimits", "Call to SDL_TimeToDateTime at the limits of an SDL_Time", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference timeTest5 = {
+    time_dayOutOfRangeErrors, "time_dayOutOfRangeErrors", "Errors for days that don't exist", TEST_ENABLED
+};
+
 /* Sequence of Timer test cases */
 static const SDLTest_TestCaseReference *timeTests[] = {
-    &timeTest1, &timeTest2, &timeTest3, &timeTest4, NULL
+    &timeTest1, &timeTest2, &timeTest3, &timeTest4, &timeTest5, NULL
 };
 
 /* Time test suite (global) */

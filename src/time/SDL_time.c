@@ -104,7 +104,7 @@ int SDL_GetDayOfYear(int year, int month, int day)
         return -1;
     }
     if (day < 1 || day > SDL_GetDaysInMonth(year, month)) {
-        SDL_SetError("Day out of range [1-%i], requested: %i", SDL_GetDaysInMonth(year, month), month);
+        SDL_SetError("Day out of range [1-%i], requested: %i", SDL_GetDaysInMonth(year, month), day);
         return -1;
     }
 
@@ -121,7 +121,7 @@ int SDL_GetDayOfWeek(int year, int month, int day)
         return -1;
     }
     if (day < 1 || day > SDL_GetDaysInMonth(year, month)) {
-        SDL_SetError("Day out of range [1-%i], requested: %i", SDL_GetDaysInMonth(year, month), month);
+        SDL_SetError("Day out of range [1-%i], requested: %i", SDL_GetDaysInMonth(year, month), day);
         return -1;
     }
 
@@ -138,7 +138,7 @@ static bool SDL_DateTimeIsValid(const SDL_DateTime *dt)
 
     const int daysInMonth = SDL_GetDaysInMonth(dt->year, dt->month);
     if (dt->day < 1 || dt->day > daysInMonth) {
-        SDL_SetError("Malformed SDL_DateTime: day of month out of range [1-%i], current: %i", daysInMonth, dt->month);
+        SDL_SetError("Malformed SDL_DateTime: day of month out of range [1-%i], current: %i", daysInMonth, dt->day);
         return false;
     }
     if (dt->hour < 0 || dt->hour > 23) {
