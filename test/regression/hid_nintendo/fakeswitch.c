@@ -63,6 +63,9 @@ static void HandleSubcommand(FakeSwitch *controller, Uint8 subcommand, const Uin
         SDL_memcpy(&reply[15], data, 5);
         SDL_memset(&reply[20], 0xFF, 29);
         break;
+    case FAKESWITCH_SET_PLAYER_LIGHTS:
+        SDL_SetAtomicInt(&controller->player_lights, data[0]);
+        break;
     default:
         break;
     }

@@ -30,6 +30,7 @@ struct FakeHidDevice
     Uint16 vendor_id;
     Uint16 product_id;
     bool bluetooth;
+    void *libusb_handle; /* Optional, for drivers that also use libusb */
 
     /* Called for every packet that SDL writes. This happens in the rumble thread too. */
     void (*HandleWrite)(FakeHidDevice *device, const Uint8 *data, int size);

@@ -302,6 +302,7 @@ typedef struct
     bool m_bSwitch2;
     bool m_bUseButtonLabels;
     bool m_bPlayerLights;
+    SDL_AtomicInt m_PlayerLightsHint;
     int m_nPlayerIndex;
     bool m_bSyncWrite;
     int m_nMaxWriteAttempts;
@@ -819,16 +820,29 @@ static void UpdateSlotLED(SDL_DriverSwitch_Context *ctx)
     }
 }
 
-static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+static void ApplyPlayerLEDHint(SDL_DriverSwitch_Context *ctx)
 {
-    SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
-    bool bPlayerLights = SDL_GetStringBoolean(hint, true);
+    bool bPlayerLights = (SDL_GetAtomicInt(&ctx->m_PlayerLightsHint) != 0);
 
     if (bPlayerLights != ctx->m_bPlayerLights) {
         ctx->m_bPlayerLights = bPlayerLights;
 
         UpdateSlotLED(ctx);
         HIDAPI_UpdateDeviceProperties(ctx->device);
+    }
+}
+
+static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
+
+    SDL_SetAtomicInt(&ctx->m_PlayerLightsHint, SDL_GetStringBoolean(hint, true));
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -2860,6 +2874,8 @@ static bool HIDAPI_DriverSwitch_UpdateDevice(SDL_HIDAPI_Device *device)
     }
 
     if (joystick) {
+        ApplyPlayerLEDHint(ctx);
+
         if (packet_count == 0) {
             if (!ctx->m_bInputOnly && !device->is_bluetooth &&
                 ctx->device->product_id != USB_PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) {

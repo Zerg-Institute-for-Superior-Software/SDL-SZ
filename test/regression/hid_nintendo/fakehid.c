@@ -19,6 +19,7 @@ struct SDL_hid_device
 {
     FakeHidDevice *device;
     int connection;
+    SDL_PropertiesID props;
 };
 
 static FakeHidDevice *devices;
@@ -182,14 +183,18 @@ SDL_hid_device *SDL_hid_open_path(const char *path)
 
 int SDL_hid_close(SDL_hid_device *handle)
 {
+    SDL_DestroyProperties(handle->props);
     SDL_free(handle);
     return 0;
 }
 
 SDL_PropertiesID SDL_hid_get_properties(SDL_hid_device *handle)
 {
-    SDL_Unsupported();
-    return 0;
+    if (!handle->props) {
+        handle->props = SDL_CreateProperties();
+        SDL_SetPointerProperty(handle->props, SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER, handle->device->libusb_handle);
+    }
+    return handle->props;
 }
 
 int SDL_hid_write(SDL_hid_device *handle, const unsigned char *data, size_t length)

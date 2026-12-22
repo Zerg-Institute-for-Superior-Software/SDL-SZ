@@ -18,10 +18,11 @@
 
 #include "fakehid.h"
 
-#define FAKESWITCH_READ_SPI_FLASH   0x10
-#define FAKESWITCH_SET_HOME_LIGHT   0x38
+#define FAKESWITCH_READ_SPI_FLASH       0x10
+#define FAKESWITCH_SET_PLAYER_LIGHTS    0x30
+#define FAKESWITCH_SET_HOME_LIGHT       0x38
 
-#define FAKESWITCH_SUBCOMMAND_DATA  38
+#define FAKESWITCH_SUBCOMMAND_DATA      38
 
 typedef struct FakeSwitch
 {
@@ -31,6 +32,8 @@ typedef struct FakeSwitch
     /* The parameters of the last subcommand that the controller has got, and how often it has got each of them */
     Uint8 subcommand_data[FAKESWITCH_SUBCOMMAND_DATA];
     SDL_AtomicInt num_subcommands[256];
+
+    SDL_AtomicInt player_lights;
 } FakeSwitch;
 
 /* Product IDs */
