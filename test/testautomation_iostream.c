@@ -1386,6 +1386,53 @@ static int SDLCALL iostrm_testSaveFilePartialWriteError(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests memory streams that have no memory at all.
+ *
+ * \sa SDL_IOFromMem
+ * \sa SDL_IOFromConstMem
+ * \sa SDL_IOFromDynamicMem
+ */
+static int SDLCALL iostrm_testMemNull(void *arg)
+{
+    static const char *names[] = { "SDL_IOFromMem(NULL, 0)", "SDL_IOFromConstMem(NULL, 0)", "SDL_IOFromDynamicMem()" };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(names); i++) {
+        SDL_IOStream *stream = (i == 0) ? SDL_IOFromMem(NULL, 0) : (i == 1) ? SDL_IOFromConstMem(NULL, 0) : SDL_IOFromDynamicMem();
+        SDL_IOStatus status;
+        char buffer[4] = { 'a', 'b', 'c', 'd' };
+        size_t size = 12345;
+        size_t bytes;
+        char *data;
+
+        SDLTest_AssertCheck(stream != NULL, "Verify that %s does not return NULL", names[i]);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        bytes = SDL_ReadIO(stream, buffer, sizeof(buffer));
+        status = SDL_GetIOStatus(stream);
+        SDLTest_AssertCheck(bytes == 0, "Verify result from SDL_ReadIO, expected 0, got %d", (int)bytes);
+        SDLTest_AssertCheck(status == SDL_IO_STATUS_EOF, "Verify the status after reading, expected %d, got %d", (int)SDL_IO_STATUS_EOF, (int)status);
+        SDLTest_AssertCheck(SDL_memcmp(buffer, "abcd", sizeof(buffer)) == 0, "Verify that the buffer is unchanged");
+
+        data = (char *)SDL_LoadFile_IO(stream, &size, false);
+        SDLTest_AssertCheck(data && size == 0 && *data == '\0', "Verify that SDL_LoadFile_IO returns an empty string");
+        SDL_free(data);
+
+        if (i == 0) {
+            bytes = SDL_WriteIO(stream, buffer, sizeof(buffer));
+            status = SDL_GetIOStatus(stream);
+            SDLTest_AssertCheck(bytes == 0, "Verify result from SDL_WriteIO, expected 0, got %d", (int)bytes);
+            SDLTest_AssertCheck(status == SDL_IO_STATUS_ERROR, "Verify the status after writing, expected %d, got %d", (int)SDL_IO_STATUS_ERROR, (int)status);
+        }
+        SDL_CloseIO(stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1469,13 +1516,17 @@ static const SDLTest_TestCaseReference iostrmTestSaveFilePartialWriteError = {
     iostrm_testSaveFilePartialWriteError, "iostrm_testSaveFilePartialWriteError", "Tests that saving stops if a write fails halfway", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestMemNull = {
+    iostrm_testMemNull, "iostrm_testMemNull", "Tests memory streams that have no memory at all", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
     &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
-    &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError,
+    &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError, &iostrmTestMemNull,
     NULL
 };
 

@@ -947,8 +947,10 @@ static size_t mem_io(void *userdata, void *dst, const void *src, size_t size)
     if (size > mem_available) {
         size = mem_available;
     }
-    SDL_memcpy(dst, src, size);
-    iodata->here += size;
+    if (size > 0) {  // an empty stream may have no memory at all
+        SDL_memcpy(dst, src, size);
+        iodata->here += size;
+    }
     return size;
 }
 
