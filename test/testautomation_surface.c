@@ -4413,6 +4413,34 @@ static int SDLCALL surface_testConvertMJPGSubsampling(void *arg)
 }
 
 /**
+ * Tests converting MJPG images to planar formats with an odd pitch
+ */
+static int SDLCALL surface_testConvertMJPGOddPitch(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YUY2
+    };
+    static const JPEGLayout layouts[] = {
+        { 32, 32, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+        { 33, 17, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+        { 33, 17, 1, { 1 }, { 1 } },
+        { 1, 1, 3, { 2, 1, 1 }, { 2, 1, 1 } },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(layouts); ++i) {
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            CheckMJPGConversion(&layouts[i], formats[j], 0);
+            if (formats[j] != SDL_PIXELFORMAT_YUY2) {
+                CheckMJPGConversion(&layouts[i], formats[j], 1);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting from a zero sized source rectangle
  */
 static int SDLCALL surface_testBlitZeroSource(void *arg)
@@ -7235,6 +7263,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertMJPGSubsampling = {
     surface_testConvertMJPGSubsampling, "surface_testConvertMJPGSubsampling", "Tests converting MJPG images with all kinds of chroma subsampling.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertMJPGOddPitch = {
+    surface_testConvertMJPGOddPitch, "surface_testConvertMJPGOddPitch", "Tests converting MJPG images to planar formats with an odd pitch.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitZeroSource = {
     surface_testBlitZeroSource, "surface_testBlitZeroSource", "Tests blitting from a zero sized source rectangle", TEST_ENABLED
 };
@@ -7534,6 +7566,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertMJPGToPacked,
     &surfaceTestConvertMJPGWidth,
     &surfaceTestConvertMJPGSubsampling,
+    &surfaceTestConvertMJPGOddPitch,
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,

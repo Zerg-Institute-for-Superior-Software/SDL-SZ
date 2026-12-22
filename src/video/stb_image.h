@@ -4205,6 +4205,7 @@ static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
    unsigned int i;
    const int y_hs = (z->img_h_max / z->img_comp[0].h);
    const int y_vs = (z->img_v_max / z->img_comp[0].v);
+   const int uv_pitch = 2 * ((nv12->pitch + 1) / 2); // a row always has whole UV pairs, see GetYUVPlanes()
 
    // Copy the Y plane, the rows of the decoded planes are padded to w2 samples
    for (i=0; i < z->s->img_y; ++i) {
@@ -4228,14 +4229,14 @@ static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
       for (i=0; i < (z->s->img_y + 1) / 2; ++i) {
          const stbi_uc *src_u = z->img_comp[1].data + (i * nv12_vs / u_vs) * z->img_comp[1].w2;
          const stbi_uc *src_v = z->img_comp[2].data + (i * nv12_vs / v_vs) * z->img_comp[2].w2;
-         stbi_uc *dst = nv12->uv + i * nv12->pitch;
+         stbi_uc *dst = nv12->uv + i * uv_pitch;
          copy_jpeg_samples(dst + 0, 2, src_u, u_hs, nv12_hs, (z->s->img_x + 1) / 2);
          copy_jpeg_samples(dst + 1, 2, src_v, v_hs, nv12_hs, (z->s->img_x + 1) / 2);
       }
    } else {
       // Grayscale
       for (i=0; i < (z->s->img_y + 1) / 2; ++i) {
-         memset(nv12->uv + i * nv12->pitch, 0x80808080, ((z->s->img_x + 1) / 2) * 2);
+         memset(nv12->uv + i * uv_pitch, 0x80808080, ((z->s->img_x + 1) / 2) * 2);
       }
    }
 
