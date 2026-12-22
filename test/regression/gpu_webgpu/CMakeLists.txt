@@ -16,4 +16,8 @@ add_sdl_regression_test(gpu_webgpu
         depth_test_and_write
         depth_bias
         blend_constants
+        render_to_mip_level
+        render_to_3d_mip_level
+        compute_mip_level
+        compute_3d_mip_level
 )

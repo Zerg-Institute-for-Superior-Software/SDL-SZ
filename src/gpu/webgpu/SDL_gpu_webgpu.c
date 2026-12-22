@@ -1290,9 +1290,12 @@ WEBGPU_INTERNAL_UncapturedErrorCallback(WGPUDevice const *device, WGPUErrorType 
     }
 }
 
-static inline Uint32 WEBGPU_INTERNAL_GetTextureViewIndex(Uint32 layer, Uint32 level, Uint32 numMips)
+// A 3D texture has no layers, so all of its slices are in the same view.
+static inline WebGPUTextureView *WEBGPU_INTERNAL_GetTextureView(WebGPUTexture *texture, Uint32 layerOrDepthPlane, Uint32 level)
 {
-    return (layer * numMips) + level;
+    Uint32 layer = texture->type == SDL_GPU_TEXTURETYPE_3D ? 0 : layerOrDepthPlane;
+
+    return texture->textureViews[(layer * wgpuTextureGetMipLevelCount(texture->texture)) + level];
 }
 
 // oh my god these functions were so annoying to write out
@@ -3191,19 +3194,14 @@ static WebGPUTexture *WEBGPU_INTERNAL_CreateTexture(WebGPURenderer *renderer, co
     // -1 signals that we want a texture view for all of the layers
     texture->fullTextureView = WEBGPU_INTERNAL_CreateTextureView(renderer, texture, -1, 0);
 
-    if (createInfo->type == SDL_GPU_TEXTURETYPE_3D) {
-        // manually create view
-        WebGPUTextureView *textureView = WEBGPU_INTERNAL_CreateTextureView(renderer, texture, 0, 0);
-        WEBGPU_INTERNAL_InsertElementIntoArray(texture->textureViews, texture->textureViewCapacity,
-                                               texture->textureViewCount, WebGPUTextureView *, textureView);
-    } else {
-        for (int i = 0; i < desc.size.depthOrArrayLayers; i++) {
-            for (int j = 0; j < desc.mipLevelCount; j++) {
-                WebGPUTextureView *textureView = WEBGPU_INTERNAL_CreateTextureView(renderer, texture, i, j);
+    Uint32 layerCount = createInfo->type == SDL_GPU_TEXTURETYPE_3D ? 1 : desc.size.depthOrArrayLayers;
 
-                WEBGPU_INTERNAL_InsertElementIntoArray(texture->textureViews, texture->textureViewCapacity,
-                                                       texture->textureViewCount, WebGPUTextureView *, textureView);
-            }
+    for (int i = 0; i < layerCount; i++) {
+        for (int j = 0; j < desc.mipLevelCount; j++) {
+            WebGPUTextureView *textureView = WEBGPU_INTERNAL_CreateTextureView(renderer, texture, i, j);
+
+            WEBGPU_INTERNAL_InsertElementIntoArray(texture->textureViews, texture->textureViewCapacity,
+                                                   texture->textureViewCount, WebGPUTextureView *, textureView);
         }
     }
 
@@ -5181,9 +5179,8 @@ static void WEBGPU_INTERNAL_BindStageReadWriteStorageTextures(WebGPUCommandBuffe
         }
 
         WebGPUTextureContainer *texture = (WebGPUTextureContainer *)bindings[i].texture;
-        Uint32 index = WEBGPU_INTERNAL_GetTextureViewIndex(bindings[i].layer, bindings[i].mip_level, texture->header.info.num_levels);
 
-        (*views)[i] = texture->activeTexture->textureViews[index];
+        (*views)[i] = WEBGPU_INTERNAL_GetTextureView(texture->activeTexture, bindings[i].layer, bindings[i].mip_level);
 
         WEBGPU_INTERNAL_TrackTexture(cmdBuf, texture->activeTexture);
     }
@@ -5370,29 +5367,17 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
         cmdBuf->smallestColorTargetW = SDL_min(cmdBuf->smallestColorTargetW, wgpuTextureGetWidth(((WebGPUTextureContainer *)renderPassInfo->color_target_infos[i].texture)->activeTexture->texture));
         cmdBuf->smallestColorTargetH = SDL_min(cmdBuf->smallestColorTargetH, wgpuTextureGetHeight(((WebGPUTextureContainer *)renderPassInfo->color_target_infos[i].texture)->activeTexture->texture));
 
-        switch (((WebGPUTextureContainer *)renderPassInfo->color_target_infos[i].texture)->activeTexture->type) {
-        case SDL_GPU_TEXTURETYPE_3D:
-            colorAttachments[i].view = texture->fullTextureView->view;
-            break;
-        case SDL_GPU_TEXTURETYPE_2D:
-        case SDL_GPU_TEXTURETYPE_2D_ARRAY:
-        case SDL_GPU_TEXTURETYPE_CUBE:
-        case SDL_GPU_TEXTURETYPE_CUBE_ARRAY:
-            colorAttachments[i].view = texture->textureViews[WEBGPU_INTERNAL_GetTextureViewIndex(
-                                                                 renderPassInfo->color_target_infos[i].layer_or_depth_plane,
-                                                                 renderPassInfo->color_target_infos[i].mip_level,
-                                                                 wgpuTextureGetMipLevelCount(texture->texture))]
-                                           ->view;
-            break;
-        }
+        colorAttachments[i].view = WEBGPU_INTERNAL_GetTextureView(texture,
+                                                                  renderPassInfo->color_target_infos[i].layer_or_depth_plane,
+                                                                  renderPassInfo->color_target_infos[i].mip_level)
+                                       ->view;
 
         if (renderPassInfo->color_target_infos[i].store_op == SDL_GPU_STOREOP_RESOLVE || renderPassInfo->color_target_infos[i].store_op == SDL_GPU_STOREOP_RESOLVE_AND_STORE) {
             WebGPUTexture *resolveTexture = ((WebGPUTextureContainer *)renderPassInfo->color_target_infos[i].resolve_texture)->activeTexture;
 
-            colorAttachments[i].resolveTarget = resolveTexture->textureViews[WEBGPU_INTERNAL_GetTextureViewIndex(
-                                                                                 renderPassInfo->color_target_infos[i].resolve_layer,
-                                                                                 renderPassInfo->color_target_infos[i].resolve_mip_level,
-                                                                                 wgpuTextureGetMipLevelCount(resolveTexture->texture))]
+            colorAttachments[i].resolveTarget = WEBGPU_INTERNAL_GetTextureView(resolveTexture,
+                                                                               renderPassInfo->color_target_infos[i].resolve_layer,
+                                                                               renderPassInfo->color_target_infos[i].resolve_mip_level)
                                                     ->view;
         }
     }
@@ -5407,8 +5392,10 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
         depthStencilAttachment->stencilClearValue = IsStencilFormat(textureFormat) ? renderPassInfo->depth_stencil_target_info->clear_stencil : 0;
         depthStencilAttachment->stencilLoadOp = IsStencilFormat(textureFormat) ? SDLToWebGPU_LoadOp[renderPassInfo->depth_stencil_target_info->stencil_load_op] : WGPULoadOp_Undefined;
         depthStencilAttachment->stencilStoreOp = IsStencilFormat(textureFormat) ? SDLToWebGPU_StoreOp[renderPassInfo->depth_stencil_target_info->stencil_store_op] : WGPUStoreOp_Undefined;
-        depthStencilAttachment->view =
-            ((WebGPUTextureContainer *)renderPassInfo->depth_stencil_target_info->texture)->activeTexture->textureViews[WEBGPU_INTERNAL_GetTextureViewIndex(renderPassInfo->depth_stencil_target_info->layer, renderPassInfo->depth_stencil_target_info->mip_level, wgpuTextureGetMipLevelCount(((WebGPUTextureContainer *)renderPassInfo->depth_stencil_target_info->texture)->activeTexture->texture))]->view;
+        depthStencilAttachment->view = WEBGPU_INTERNAL_GetTextureView(((WebGPUTextureContainer *)renderPassInfo->depth_stencil_target_info->texture)->activeTexture,
+                                                                      renderPassInfo->depth_stencil_target_info->layer,
+                                                                      renderPassInfo->depth_stencil_target_info->mip_level)
+                                           ->view;
     }
 
     desc.colorAttachments = colorAttachments;

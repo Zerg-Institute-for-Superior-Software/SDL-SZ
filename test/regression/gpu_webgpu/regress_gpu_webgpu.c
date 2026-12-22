@@ -313,6 +313,134 @@ static void blend_constants(void)
     DestroyDevice(device);
 }
 
+static SDL_GPUTexture *CreateTextureWithMips(SDL_GPUDevice *device, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage)
+{
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+
+    SDL_zero(info);
+    info.type = type;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = usage;
+    info.width = 16;
+    info.height = 16;
+    info.layer_count_or_depth = 12;
+    info.num_levels = 4;
+    texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(texture != NULL);
+    return texture;
+}
+
+/* Checks that all bytes of a part of the texture have this value, and that the rest of the texture is empty */
+static void CheckTextureFill(SDL_GPUTexture *texture, Uint32 mip_level, Uint32 first_layer, Uint32 num_layers, Uint8 value)
+{
+    WGPUTexture wgpu_texture = ((WebGPUTextureContainer *)texture)->activeTexture->texture;
+    int num_wrong = 0;
+    size_t i, layer_size;
+    Uint32 mip, z;
+
+    for (mip = 0; mip < wgpu_texture->desc.mipLevelCount; ++mip) {
+        const WGPUExtent3D size = FakeMipSize(wgpu_texture, mip);
+        layer_size = (size_t)size.width * size.height * 4;
+        for (z = 0; z < size.depthOrArrayLayers; ++z) {
+            const Uint8 expected = (mip == mip_level && z >= first_layer && z - first_layer < num_layers) ? value : 0;
+            for (i = 0; i < layer_size; ++i) {
+                if (wgpu_texture->data[mip][z * layer_size + i] != expected && ++num_wrong == 1) {
+                    printf("mip level %u, layer %u: byte %u is not 0x%02x\n", (unsigned int)mip, (unsigned int)z, (unsigned int)i, expected);
+                }
+            }
+        }
+    }
+    CHECK_INT(num_wrong, 0);
+}
+
+static void TestRenderToMipLevel(SDL_GPUTextureType type)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTextureWithMips(device, type, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUColorTargetInfo info;
+
+    SDL_zero(info);
+    info.texture = texture;
+    info.mip_level = 2;
+    info.layer_or_depth_plane = 1;
+    info.clear_color.r = info.clear_color.g = info.clear_color.b = info.clear_color.a = 1.0f;
+    info.load_op = SDL_GPU_LOADOP_CLEAR;
+    info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &info, 1, NULL));
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTextureFill(texture, 2, 1, 1, 0xFF);
+
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+static void render_to_mip_level(void)
+{
+    TestRenderToMipLevel(SDL_GPU_TEXTURETYPE_2D_ARRAY);
+    TestRenderToMipLevel(SDL_GPU_TEXTURETYPE_CUBE_ARRAY);
+}
+
+static void render_to_3d_mip_level(void)
+{
+    TestRenderToMipLevel(SDL_GPU_TEXTURETYPE_3D);
+}
+
+/* A pipeline that writes to a texture */
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device)
+{
+    static const Uint8 code[] = "fn main() {}";
+    SDL_GPUComputePipelineCreateInfo info;
+    SDL_GPUComputePipeline *pipeline;
+
+    SDL_zero(info);
+    info.code = code;
+    info.code_size = sizeof(code) - 1;
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_WGSL;
+    info.num_readwrite_storage_textures = 1;
+    info.threadcount_x = info.threadcount_y = info.threadcount_z = 1;
+    pipeline = SDL_CreateGPUComputePipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+    return pipeline;
+}
+
+static void TestComputeMipLevel(SDL_GPUTextureType type, Uint32 num_written_layers)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTextureWithMips(device, type, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUStorageTextureReadWriteBinding binding;
+    SDL_GPUComputePass *pass;
+
+    SDL_zero(binding);
+    binding.texture = texture;
+    binding.mip_level = 2;
+    pass = SDL_BeginGPUComputePass(cmd, &binding, 1, NULL, 0);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTextureFill(texture, 2, 0, num_written_layers, FAKE_SHADER_BYTE);
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+static void compute_mip_level(void)
+{
+    TestComputeMipLevel(SDL_GPU_TEXTURETYPE_2D_ARRAY, 1);
+}
+
+static void compute_3d_mip_level(void)
+{
+    TestComputeMipLevel(SDL_GPU_TEXTURETYPE_3D, 3);
+}
+
 static Uint8 *GetBufferData(SDL_GPUBuffer *buffer)
 {
     return ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer->data;
@@ -848,6 +976,10 @@ static const RegressionCase cases[] = {
     { "depth_test_and_write", depth_test_and_write },
     { "depth_bias", depth_bias },
     { "blend_constants", blend_constants },
+    { "render_to_mip_level", render_to_mip_level },
+    { "render_to_3d_mip_level", render_to_3d_mip_level },
+    { "compute_mip_level", compute_mip_level },
+    { "compute_3d_mip_level", compute_3d_mip_level },
     { NULL, NULL }
 };
 
