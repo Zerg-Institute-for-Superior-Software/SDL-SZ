@@ -10269,11 +10269,11 @@ static void VULKAN_CopyTextureToBuffer(
         cycle,
         VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION);
 
-    VULKAN_INTERNAL_TextureTransitionFromDefaultUsage(
+    VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
         renderer,
         vulkanCommandBuffer,
         VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
-        srcSubresource->parent);
+        srcSubresource);
 
     copyDetails.imageOffset.x = source->x;
     copyDetails.imageOffset.y = source->y;
@@ -10302,6 +10302,12 @@ static void VULKAN_CopyTextureToBuffer(
         vulkanCommandBuffer,
         VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
         srcSubresource);
+
+    VULKAN_INTERNAL_BufferTransitionToDefaultUsage(
+        renderer,
+        vulkanCommandBuffer,
+        VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION,
+        dstBuffer);
 
     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, srcSubresource->parent);
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, dstBuffer);

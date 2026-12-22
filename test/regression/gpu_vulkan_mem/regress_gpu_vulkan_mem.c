@@ -117,6 +117,9 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer comm
     }
 }
 
+/* Copies between images and buffers */
+static int num_copies;
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBuffer(VkCommandBuffer command_buffer, VkBuffer source, VkBuffer destination, uint32_t count, const VkBufferCopy *regions)
 {
     TrackBufferUse(source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBuffer");
@@ -131,6 +134,17 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_bu
         TrackImageCopy(source, &regions[i].srcSubresource, source_layout, false, "vkCmdCopyImage");
         TrackImageCopy(destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdCopyImage");
     }
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImageToBuffer(VkCommandBuffer command_buffer, VkImage source, VkImageLayout source_layout, VkBuffer destination, uint32_t count, const VkBufferImageCopy *regions)
+{
+    Uint32 i;
+
+    for (i = 0; i < count; ++i) {
+        TrackImageCopy(source, &regions[i].imageSubresource, source_layout, false, "vkCmdCopyImageToBuffer");
+    }
+    TrackBufferUse(destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyImageToBuffer");
+    ++num_copies;
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdBeginRenderPass(VkCommandBuffer command_buffer, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
@@ -182,6 +196,7 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkCmdBindDescriptorSets),
         TEST_FUNCTION(vkCmdCopyBuffer),
         TEST_FUNCTION(vkCmdCopyImage),
+        TEST_FUNCTION(vkCmdCopyImageToBuffer),
         TEST_FUNCTION(vkCmdDispatch),
         TEST_FUNCTION(vkCmdDraw),
         TEST_FUNCTION(vkCmdPipelineBarrier),
@@ -301,22 +316,27 @@ static SDL_GPUBuffer *CreateBuffer(SDL_GPUDevice *device, SDL_GPUBufferUsageFlag
     return buffer;
 }
 
-static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureUsageFlags usage)
+static SDL_GPUTexture *CreateTextureOfType(SDL_GPUDevice *device, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage, Uint32 size, Uint32 layer_count_or_depth, Uint32 num_levels)
 {
     SDL_GPUTextureCreateInfo info;
     SDL_GPUTexture *texture;
 
     SDL_zero(info);
-    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.type = type;
     info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     info.usage = usage;
-    info.width = 4;
-    info.height = 4;
-    info.layer_count_or_depth = 1;
-    info.num_levels = 1;
+    info.width = size;
+    info.height = size;
+    info.layer_count_or_depth = layer_count_or_depth;
+    info.num_levels = num_levels;
     texture = SDL_CreateGPUTexture(device, &info);
     REQUIRE(texture != NULL);
     return texture;
+}
+
+static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureUsageFlags usage)
+{
+    return CreateTextureOfType(device, SDL_GPU_TEXTURETYPE_2D, usage, 4, 1, 1);
 }
 
 /* Creates a pipeline. Only the numbers of bindings are taken from the description. */
@@ -918,6 +938,95 @@ static void sampled_textures_in_compute_pass(void)
     DestroyDevice(device);
 }
 
+/* Uses all of a texture and a buffer in a compute shader. If a copy hasn't left them ready for that, it is an error. */
+static void ReadTextureAndBuffer(SDL_GPUCommandBuffer *command_buffer, SDL_GPUComputePipeline *pipeline, SDL_GPUTexture *texture, SDL_GPUBuffer *buffer)
+{
+    SDL_GPUComputePass *compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputePipeline(compute_pass, pipeline);
+    SDL_BindGPUComputeStorageTextures(compute_pass, 0, &texture, 1);
+    SDL_BindGPUComputeStorageBuffers(compute_pass, 0, &buffer, 1);
+    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    SDL_EndGPUComputePass(compute_pass);
+}
+
+typedef void (*CopyFunction)(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureRegion *region, const SDL_GPUTextureCopyInfo *data);
+
+/* Copies between a buffer and one mip level of a layer. The others have to be left alone. */
+static void CopyTextures(CopyFunction copy)
+{
+    static const struct
+    {
+        SDL_GPUTextureType type;
+        Uint32 layer_count_or_depth;
+        Uint32 num_levels;
+    } types[] = {
+        { SDL_GPU_TEXTURETYPE_2D, 1, 1 },
+        { SDL_GPU_TEXTURETYPE_2D, 1, 4 },
+        { SDL_GPU_TEXTURETYPE_2D_ARRAY, 3, 1 },
+        { SDL_GPU_TEXTURETYPE_2D_ARRAY, 3, 4 },
+        { SDL_GPU_TEXTURETYPE_3D, 8, 4 }
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipelineCreateInfo bindings;
+    SDL_GPUComputePipeline *pipeline;
+    int i, j;
+
+    SDL_zero(bindings);
+    bindings.num_readonly_storage_textures = 1;
+    bindings.num_readonly_storage_buffers = 1;
+    pipeline = CreateComputePipeline(device, &bindings);
+    num_copies = 0;
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        SDL_GPUTexture *texture = CreateTextureOfType(device, types[i].type, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ, 8, types[i].layer_count_or_depth, types[i].num_levels);
+        SDL_GPUBuffer *buffer = CreateBuffer(device, STORAGE_BUFFER_USAGE, 1024);
+        SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+        const int num_errors = fake.num_errors;
+        SDL_GPUTextureRegion region;
+        SDL_GPUTextureCopyInfo data;
+
+        SDL_zero(region);
+        region.texture = texture;
+        region.mip_level = types[i].num_levels / 2;
+        region.layer = (types[i].type == SDL_GPU_TEXTURETYPE_3D) ? 0 : types[i].layer_count_or_depth / 2;
+        region.w = 2;
+        region.h = 2;
+        region.d = 1;
+        SDL_zero(data);
+        data.buffer = buffer;
+
+        for (j = 0; j < 2; ++j) {
+            SDL_GPUCopyPass *copy_pass = SDL_BeginGPUCopyPass(command_buffer);
+            copy(copy_pass, &region, &data);
+            SDL_EndGPUCopyPass(copy_pass);
+            ReadTextureAndBuffer(command_buffer, pipeline, texture, buffer);
+        }
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        if (fake.num_errors != num_errors) {
+            printf("with type %d, %d layers and %d mip levels\n", (int)types[i].type, (int)types[i].layer_count_or_depth, (int)types[i].num_levels);
+        }
+
+        SDL_ReleaseGPUTexture(device, texture);
+        SDL_ReleaseGPUBuffer(device, buffer);
+    }
+    CHECK_INT(num_copies, 2 * SDL_arraysize(types));
+    CHECK_INT(fake.num_dispatches, 2 * SDL_arraysize(types));
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
+static void CopyTextureToBuffer(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureRegion *region, const SDL_GPUTextureCopyInfo *data)
+{
+    SDL_CopyGPUTextureToBuffer(copy_pass, region, data, false);
+}
+
+static void copy_texture_to_buffer(void)
+{
+    CopyTextures(CopyTextureToBuffer);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -925,6 +1034,7 @@ static const RegressionCase cases[] = {
     { "large_uniform_data", large_uniform_data },
     { "compute_storage_textures_bound_again", compute_storage_textures_bound_again },
     { "sampled_textures_in_compute_pass", sampled_textures_in_compute_pass },
+    { "copy_texture_to_buffer", copy_texture_to_buffer },
     { NULL, NULL }
 };
 
