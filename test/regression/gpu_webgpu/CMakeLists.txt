@@ -46,4 +46,5 @@ add_sdl_regression_test(gpu_webgpu
         failed_submission_fence
         debug_groups
         debug_groups_debug_mode
+        switched_compute_pipelines
 )

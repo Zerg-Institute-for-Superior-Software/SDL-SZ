@@ -2086,6 +2086,93 @@ static void debug_groups_debug_mode(void)
     TestDebugGroups(true);
 }
 
+/* The same as switched_pipelines for compute passes, which have a bind group for what the shader can only read, and one for the rest */
+static void switched_compute_pipelines(void)
+{
+    static const Uint8 code[] = "@compute @workgroup_size(1) fn main() {}";
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *sampled = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
+    SDL_GPUTexture *readonly_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ, 4, 4);
+    SDL_GPUBuffer *readonly_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, 16);
+    SDL_GPUStorageTextureReadWriteBinding readwrite_texture;
+    SDL_GPUStorageBufferReadWriteBinding readwrite_buffer;
+    SDL_GPUComputePipelineCreateInfo info;
+    SDL_GPUComputePipeline *pipelines[2];
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUTextureSamplerBinding binding;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUComputePass *pass;
+    WGPUBindGroup group;
+    int i;
+
+    SDL_zero(sampler_info);
+    binding.texture = sampled;
+    binding.sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(binding.sampler != NULL);
+    SDL_zero(readwrite_texture);
+    readwrite_texture.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_zero(readwrite_buffer);
+    readwrite_buffer.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+
+    /* the first pipeline has everything, the second one only has the buffers */
+    SDL_zero(info);
+    info.code = code;
+    info.code_size = sizeof(code) - 1;
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_WGSL;
+    info.threadcount_x = info.threadcount_y = info.threadcount_z = 1;
+    info.num_readonly_storage_buffers = 1;
+    info.num_readwrite_storage_buffers = 1;
+    pipelines[1] = SDL_CreateGPUComputePipeline(device, &info);
+    info.num_samplers = 1;
+    info.num_readonly_storage_textures = 1;
+    info.num_readwrite_storage_textures = 1;
+    pipelines[0] = SDL_CreateGPUComputePipeline(device, &info);
+    REQUIRE(pipelines[0] != NULL && pipelines[1] != NULL);
+
+    pass = SDL_BeginGPUComputePass(cmd, &readwrite_texture, 1, &readwrite_buffer, 1);
+    SDL_BindGPUComputeSamplers(pass, 0, &binding, 1);
+    SDL_BindGPUComputeStorageTextures(pass, 0, &readonly_texture, 1);
+    SDL_BindGPUComputeStorageBuffers(pass, 0, &readonly_buffer, 1);
+    for (i = 0; i < 3; ++i) {
+        SDL_BindGPUComputePipeline(pass, pipelines[i % 2]);
+        SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    }
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    REQUIRE(fake.num_draws == 3);
+    for (i = 0; i < 3; i += 2) {
+        group = fake.draws[i].groups[0];
+        REQUIRE(group != NULL && group->num_entries == 4);
+        CHECK(group->entries[0].textureView != NULL && group->entries[0].textureView->texture == GetTexture(sampled));
+        CHECK(group->entries[1].sampler != NULL);
+        CHECK(group->entries[2].textureView != NULL && group->entries[2].textureView->texture == GetTexture(readonly_texture));
+        CHECK(group->entries[3].buffer == GetBuffer(readonly_buffer));
+
+        group = fake.draws[i].groups[1];
+        REQUIRE(group != NULL && group->num_entries == 2);
+        CHECK(group->entries[0].textureView != NULL && group->entries[0].textureView->texture == GetTexture(readwrite_texture.texture));
+        CHECK(group->entries[1].buffer == GetBuffer(readwrite_buffer.buffer));
+    }
+    group = fake.draws[1].groups[0];
+    REQUIRE(group != NULL && group->num_entries == 1);
+    CHECK(group->entries[0].buffer == GetBuffer(readonly_buffer));
+    group = fake.draws[1].groups[1];
+    REQUIRE(group != NULL && group->num_entries == 1);
+    CHECK(group->entries[0].buffer == GetBuffer(readwrite_buffer.buffer));
+
+    SDL_ReleaseGPUComputePipeline(device, pipelines[0]);
+    SDL_ReleaseGPUComputePipeline(device, pipelines[1]);
+    SDL_ReleaseGPUSampler(device, binding.sampler);
+    SDL_ReleaseGPUBuffer(device, readonly_buffer);
+    SDL_ReleaseGPUBuffer(device, readwrite_buffer.buffer);
+    SDL_ReleaseGPUTexture(device, readonly_texture);
+    SDL_ReleaseGPUTexture(device, readwrite_texture.texture);
+    SDL_ReleaseGPUTexture(device, sampled);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2132,6 +2219,7 @@ static const RegressionCase cases[] = {
     { "failed_submission_fence", failed_submission_fence },
     { "debug_groups", debug_groups },
     { "debug_groups_debug_mode", debug_groups_debug_mode },
+    { "switched_compute_pipelines", switched_compute_pipelines },
     { NULL, NULL }
 };
 
