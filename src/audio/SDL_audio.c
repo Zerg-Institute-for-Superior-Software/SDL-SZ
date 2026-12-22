@@ -238,6 +238,12 @@ void OnAudioStreamDestroy(SDL_AudioStream *stream)
     }
 }
 
+// SDL_AudioStream can't deal with more channels than this, so a device can't use more, either.
+static bool IsSupportedDeviceChannelCount(const int channels)
+{
+    return ((channels >= 1) && (channels <= SDL_MAX_CHANNELMAP_CHANNELS));
+}
+
 // device should be locked when calling this.
 static bool AudioDeviceCanUseSimpleCopy(SDL_AudioDevice *device)
 {
@@ -757,6 +763,7 @@ SDL_AudioDevice *SDL_AddAudioDevice(bool recording, const char *name, const char
         spec.channels = (inspec->channels != 0) ? inspec->channels : default_channels;
         spec.freq = (inspec->freq != 0) ? inspec->freq : default_freq;
     }
+    spec.channels = SDL_min(spec.channels, SDL_MAX_CHANNELMAP_CHANNELS);
 
     SDL_AudioDevice *device = recording ? CreateAudioRecordingDevice(name, container_id, unique_id, &spec, handle) : CreateAudioPlaybackDevice(name, container_id, unique_id, &spec, handle);
 
@@ -1866,6 +1873,7 @@ static void PrepareAudioFormat(SDL_AudioSpec *spec, const SDL_AudioSpec *devspec
         const int val = hint ? SDL_atoi(hint) : 0;
         spec->channels = (val > 0) ? val : devspec->channels;
     }
+    spec->channels = SDL_min(spec->channels, SDL_MAX_CHANNELMAP_CHANNELS);
 
     if (spec->format == 0) {
         const SDL_AudioFormat val = ParseAudioFormatString(SDL_GetHint(SDL_HINT_AUDIO_FORMAT));
@@ -1975,6 +1983,14 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
         ClosePhysicalAudioDevice(device);  // clean up anything the backend left half-initialized.
         return false;
+    }
+
+    // some backends can only use the channel count of the hardware, no matter what we asked for.
+    const int channels = device->spec.channels;
+    if (!IsSupportedDeviceChannelCount(channels)) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: open of %s device '%s' failed: it has %d channels", devtypestr, device->name, channels);
+        ClosePhysicalAudioDevice(device);
+        return SDL_SetError("Audio device has an unsupported number of channels (%d)", channels);
     }
 
     *need_postopen = true;  // definitely ran OpenDevice, so we'll need PostOpenDevice.
@@ -2706,6 +2722,10 @@ bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SD
     // we don't currently have any place where channel maps change from under you, but we can check that if necessary later.
     if (SDL_AudioSpecsEqual(&device->spec, newspec, NULL, NULL) && (new_sample_frames == device->sample_frames)) {
         return true;  // we're already in that format.
+    }
+
+    if (!IsSupportedDeviceChannelCount(newspec->channels)) {
+        return SDL_SetError("Audio device has an unsupported number of channels (%d)", newspec->channels);
     }
 
     SDL_copyp(&device->spec, newspec);

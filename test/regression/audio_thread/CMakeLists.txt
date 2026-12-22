@@ -4,6 +4,7 @@ add_sdl_regression_test(audio_thread
     CASES
         playback_change_in_callback
         playback_postmix_change_in_callback
+        device_channel_count
         recording_gain
         recording_shared_device
 )

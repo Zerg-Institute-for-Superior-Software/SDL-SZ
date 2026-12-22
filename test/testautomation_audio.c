@@ -1696,6 +1696,67 @@ static int SDLCALL audio_recordingSharedDevice(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a device isn't opened with more channels than audio streams can handle
+ *
+ * \sa SDL_OpenAudioDevice
+ * \sa SDL_HINT_AUDIO_CHANNELS
+ */
+static int SDLCALL audio_openDeviceManyChannels(void *arg)
+{
+    static const SDL_AudioDeviceID devices[] = { SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_DEVICE_DEFAULT_RECORDING };
+    static const int channels[] = { 8, 9, 10, 100 };
+    const SDL_AudioSpec stereo = { SDL_AUDIO_S16, 2, 48000 };
+    int i, j, use_hint;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        const bool recording = (devices[i] == SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
+        for (j = 0; j < SDL_arraysize(channels); ++j) {
+            for (use_hint = 0; use_hint < 2; ++use_hint) {
+                const SDL_AudioSpec request = { SDL_AUDIO_S16, channels[j], 48000 };
+                SDL_AudioStream *stream = NULL;
+                SDL_AudioDeviceID device;
+                SDL_AudioSpec spec;
+                bool result;
+
+                if (use_hint) {
+                    char value[16];
+                    SDL_snprintf(value, sizeof(value), "%d", channels[j]);
+                    SDL_SetHint(SDL_HINT_AUDIO_CHANNELS, value);
+                }
+                device = SDL_OpenAudioDevice(devices[i], use_hint ? NULL : &request);
+                SDL_ResetHint(SDL_HINT_AUDIO_CHANNELS);
+
+                SDLTest_AssertCheck(device != 0, "Open a %s device, asking for %d channels with a %s: %s", recording ? "recording" : "playback",
+                                    channels[j], use_hint ? "hint" : "spec", device ? "ok" : SDL_GetError());
+                SDL_zero(spec);
+                result = SDL_GetAudioDeviceFormat(device, &spec, NULL);
+                SDLTest_AssertCheck(result == true, "SDL_GetAudioDeviceFormat() should succeed");
+                SDLTest_AssertCheck(spec.channels == 8, "The device should have 8 channels, got %d", spec.channels);
+
+                /* don't let the device run with a format that streams can't have */
+                if (spec.channels == 8) {
+                    stream = SDL_CreateAudioStream(&stereo, &stereo);
+                    result = SDL_BindAudioStream(device, stream);
+                    SDLTest_AssertCheck(result == true, "SDL_BindAudioStream() should succeed");
+                    if (recording) {
+                        result = audio_waitForStreamData(stream, 1);
+                        SDLTest_AssertCheck(result == true, "The device should deliver data");
+                    }
+                }
+                SDL_CloseAudioDevice(device);
+                SDL_DestroyAudioStream(stream);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -1789,6 +1850,10 @@ static const SDLTest_TestCaseReference audioTestRecordingSharedDevice = {
     audio_recordingSharedDevice, "audio_recordingSharedDevice", "Record with two logical devices, with and without postmix callbacks.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestOpenDeviceManyChannels = {
+    audio_openDeviceManyChannels, "audio_openDeviceManyChannels", "Open devices with more channels than SDL supports.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -1797,6 +1862,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest12, &audioTest13, &audioTest14, &audioTest15, &audioTest16,
     &audioTest17, &audioTest18,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
+    &audioTestOpenDeviceManyChannels,
     NULL
 };
 

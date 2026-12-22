@@ -31,6 +31,9 @@ struct SDL_PrivateAudioData
 static SDL_AudioDevice *playback_devices[2];
 static SDL_AudioDevice *recording_devices[2];
 
+static int num_open_devices;
+static int hardware_channels;  /* if not zero, the hardware can't do anything else */
+
 /* The hardware records the same buffer every time, with a different value in every channel */
 static int RecordedSample(int frame, int channel)
 {
@@ -41,6 +44,11 @@ static bool FAKE_OpenDevice(SDL_AudioDevice *device)
 {
     device->hidden = (struct SDL_PrivateAudioData *)SDL_calloc(1, sizeof(*device->hidden));
     REQUIRE(device->hidden != NULL);
+    num_open_devices++;
+    if (hardware_channels) {
+        device->spec.channels = hardware_channels;
+        SDL_UpdatedAudioDeviceFormat(device);
+    }
     if (!device->recording) {
         device->hidden->buffer = (Uint8 *)SDL_malloc(device->buffer_size + GUARD_SIZE);
         REQUIRE(device->hidden->buffer != NULL);
@@ -55,6 +63,7 @@ static void FAKE_CloseDevice(SDL_AudioDevice *device)
         SDL_free(device->hidden->buffer);
         SDL_free(device->hidden);
         device->hidden = NULL;
+        num_open_devices--;
     }
 }
 
@@ -363,6 +372,61 @@ static void playback_postmix_change_in_callback(void)
     SDL_Quit();
 }
 
+/* SDL converts between at most 8 channels, but there is hardware with more */
+static void device_channel_count(void)
+{
+    const SDL_AudioSpec stereo = { SDL_AUDIO_S16, 2, 48000 };
+    const SDL_AudioSpec studio = { SDL_AUDIO_S16, 12, 48000 };
+    static int studio_handle;
+    SDL_AudioDevice *device;
+    SDL_AudioDeviceID id;
+    SDL_AudioSpec spec;
+
+    StartAudio();
+
+    /* hardware that insists on its number of channels */
+    hardware_channels = 12;
+    id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &stereo);
+    CHECK_INT(id, 0);
+    SDL_CloseAudioDevice(id);
+    CHECK_INT(num_open_devices, 0);
+
+    /* the failure leaves nothing behind */
+    hardware_channels = 8;
+    id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &stereo);
+    CHECK(id != 0);
+    CHECK_INT(num_open_devices, 1);
+    CHECK(SDL_GetAudioDeviceFormat(id, &spec, NULL));
+    CHECK_INT(spec.channels, 8);
+    SDL_CloseAudioDevice(id);
+    CHECK_INT(num_open_devices, 0);
+    hardware_channels = 0;
+
+    /* hardware that changes while it's open */
+    device = playback_devices[0];
+    id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &stereo);
+    CreateSound(&music);
+    REQUIRE(id && SDL_BindAudioStream(id, music.stream));
+    CHECK(!SDL_AudioDeviceFormatChanged(device, &studio, device->sample_frames));
+    SDL_PlaybackAudioThreadIterate(device);
+    CheckPlayback(device, 1000, 3000);
+    SDL_CloseAudioDevice(id);
+    SDL_DestroyAudioStream(music.stream);
+
+    /* hardware that prefers more channels, but takes what it gets */
+    device = SDL_AddAudioDevice(false, "Studio interface", NULL, NULL, &studio, &studio_handle);
+    REQUIRE(device);
+    CHECK(SDL_GetAudioDeviceFormat(device->instance_id, &spec, NULL));
+    CHECK_INT(spec.channels, 8);
+    id = SDL_OpenAudioDevice(device->instance_id, NULL);
+    CHECK(id != 0);
+    CHECK(SDL_GetAudioDeviceFormat(id, &spec, NULL));
+    CHECK_INT(spec.channels, 8);
+    SDL_CloseAudioDevice(id);
+
+    SDL_Quit();
+}
+
 static void recording_gain(void)
 {
     static const SDL_AudioFormat formats[] = { SDL_AUDIO_S16, SDL_AUDIO_F32 };
@@ -433,6 +497,7 @@ static void recording_shared_device(void)
 static const RegressionCase cases[] = {
     { "playback_change_in_callback", playback_change_in_callback },
     { "playback_postmix_change_in_callback", playback_postmix_change_in_callback },
+    { "device_channel_count", device_channel_count },
     { "recording_gain", recording_gain },
     { "recording_shared_device", recording_shared_device },
     { NULL, NULL }
