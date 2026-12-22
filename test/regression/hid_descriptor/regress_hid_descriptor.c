@@ -11,6 +11,10 @@
 */
 /* Tests of the parser for HID report descriptors, which come from the device */
 
+/* The tests count failed assertions */
+#undef SDL_ASSERT_LEVEL
+#define SDL_ASSERT_LEVEL 2
+
 #include "SDL_internal.h"
 
 #include "joystick/hidapi/SDL_report_descriptor.c"
@@ -185,9 +189,43 @@ static void huge_reports(void)
     SDL_DestroyDescriptor(descriptor);
 }
 
+static int num_assertions;
+
+static SDL_AssertState SDLCALL CountAssertion(const SDL_AssertData *data, void *userdata)
+{
+    ++num_assertions;
+    return SDL_ASSERTION_IGNORE;
+}
+
+static void field_sizes(void)
+{
+    static const Uint8 ones[4] = { 0xff, 0xff, 0xff, 0xff };
+    static const Uint8 sticks[3] = { 0x23, 0xc1, 0xab };
+    Uint32 value;
+    int bits;
+
+    SDL_SetAssertionHandler(CountAssertion, NULL);
+
+    for (bits = 1; bits <= 32; ++bits) {
+        value = 0;
+        CHECK(SDL_ReadReportData(ones, sizeof(ones), 0, bits, &value));
+        CHECK_INT(value, 0xffffffff >> (32 - bits));
+    }
+
+    /* Two axes with 12 bits */
+    CHECK(SDL_ReadReportData(sticks, sizeof(sticks), 0, 12, &value));
+    CHECK_INT(value, 0x123);
+    CHECK(SDL_ReadReportData(sticks, sizeof(sticks), 12, 12, &value));
+    CHECK_INT(value, 0xabc);
+    CHECK_INT(num_assertions, 0);
+
+    SDL_SetAssertionHandler(NULL, NULL);
+}
+
 static const RegressionCase cases[] = {
     { "huge_usage_range", huge_usage_range },
     { "huge_reports", huge_reports },
+    { "field_sizes", field_sizes },
     { NULL, NULL }
 };
 

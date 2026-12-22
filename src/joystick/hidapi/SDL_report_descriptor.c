@@ -581,22 +581,8 @@ bool SDL_ReadReportData(const Uint8 *data, size_t size, int bit_offset, int bit_
         *value >>= shift;
     }
 
-    switch (bit_size) {
-    case 1:
-        *value &= 0x1;
-        break;
-    case 4:
-        *value &= 0xf;
-        break;
-    case 10:
-        *value &= 0x3ff;
-        break;
-    case 15:
-        *value &= 0x7fff;
-        break;
-    default:
-        SDL_assert((bit_size % 8) == 0);
-        break;
+    if (bit_size < 32) {
+        *value &= ((Uint32)1 << bit_size) - 1;
     }
     return true;
 }
