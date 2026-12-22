@@ -1,0 +1,172 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The Vulkan GPU driver on platforms without alloca(), where SDL_stack_alloc() uses the heap */
+#include "SDL_internal.h"
+
+#include "regression.h"
+
+#include "fake_vulkan.h"
+
+/* An allocator that remembers what was allocated and freed */
+static struct
+{
+    void *memory;
+    bool freed;
+} blocks[4096];
+static int num_blocks;
+static int num_double_frees;
+
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+
+static int FindBlock(void *memory)
+{
+    int i;
+    for (i = 0; i < num_blocks; ++i) {
+        if (blocks[i].memory == memory) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void *AddBlock(void *memory)
+{
+    if (memory) {
+        REQUIRE(num_blocks < SDL_arraysize(blocks));
+        blocks[num_blocks].memory = memory;
+        blocks[num_blocks].freed = false;
+        ++num_blocks;
+    }
+    return memory;
+}
+
+static void *SDLCALL TrackingMalloc(size_t size)
+{
+    return AddBlock(original_malloc(size));
+}
+
+static void *SDLCALL TrackingCalloc(size_t count, size_t size)
+{
+    return AddBlock(original_calloc(count, size));
+}
+
+static void *SDLCALL TrackingRealloc(void *memory, size_t size)
+{
+    const int i = memory ? FindBlock(memory) : -1;
+    void *result = original_realloc(memory, size);
+    if (i < 0) {
+        return memory ? result : AddBlock(result);
+    }
+    if (result) {
+        blocks[i].memory = result;
+    }
+    return result;
+}
+
+static void SDLCALL TrackingFree(void *memory)
+{
+    const int i = FindBlock(memory);
+    if (i < 0) {
+        original_free(memory);
+    } else if (blocks[i].freed) {
+        ++num_double_frees;
+    } else {
+        blocks[i].freed = true; /* the memory isn't reused until StopTracking() */
+    }
+}
+
+static void StartTracking(void)
+{
+    num_blocks = 0;
+    num_double_frees = 0;
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(TrackingMalloc, TrackingCalloc, TrackingRealloc, TrackingFree));
+}
+
+/* Returns the number of blocks that weren't freed */
+static int StopTracking(void)
+{
+    int i, num_left = 0;
+
+    REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+    for (i = 0; i < num_blocks; ++i) {
+        if (blocks[i].freed) {
+            original_free(blocks[i].memory);
+        } else {
+            ++num_left;
+        }
+    }
+    CHECK_INT(num_double_frees, 0);
+    return num_left;
+}
+
+static const FakeObject *waited_fence;
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkWaitForFences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 wait_all, uint64_t timeout)
+{
+    REQUIRE(count == 1);
+    waited_fence = FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[0]));
+    return FakeFails("vkWaitForFences") ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
+
+static PFN_vkVoidFunction GetFunction(const char *name)
+{
+    return SDL_strcmp(name, "vkWaitForFences") == 0 ? (PFN_vkVoidFunction)test_vkWaitForFences : NULL;
+}
+
+static void failed_wait_for_fences(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUFence *fence;
+
+    FakeVulkan_Init();
+    fake.get_function = GetFunction;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(command_buffer != NULL);
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(command_buffer);
+    REQUIRE(fence != NULL);
+
+    fake.failing_function = "vkWaitForFences";
+    CHECK(!SDL_WaitForGPUFences(device, true, &fence, 1)); /* the memory for the error message stays */
+    StartTracking();
+    CHECK(!SDL_WaitForGPUFences(device, true, &fence, 1));
+    CHECK_INT(StopTracking(), 0);
+
+    fake.failing_function = NULL;
+    StartTracking();
+    CHECK(SDL_WaitForGPUFences(device, true, &fence, 1));
+    CHECK_INT(StopTracking(), 0);
+    CHECK(waited_fence && waited_fence == FakeLast(VK_OBJECT_TYPE_FENCE));
+
+    SDL_ReleaseGPUFence(device, fence);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "failed_wait_for_fences", failed_wait_for_fences },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

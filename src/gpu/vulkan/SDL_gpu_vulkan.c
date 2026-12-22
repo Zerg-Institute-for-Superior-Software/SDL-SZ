@@ -12193,9 +12193,9 @@ static bool VULKAN_WaitForFences(
         waitAll,
         SDL_MAX_UINT64);
 
-    CHECK_VULKAN_ERROR_AND_RETURN(result, vkWaitForFences, false);
-
     SDL_stack_free(vkFences);
+
+    CHECK_VULKAN_ERROR_AND_RETURN(result, vkWaitForFences, false);
 
     SDL_LockMutex(renderer->submitLock);
 
