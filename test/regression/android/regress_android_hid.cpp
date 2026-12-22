@@ -351,7 +351,74 @@ static void test_get_input_report(void)
     hid_close(usb);
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int num_blocks;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    ++num_blocks;
+    return original_malloc(size);
+}
+
+static void *SDLCALL counting_calloc(size_t nmemb, size_t size)
+{
+    ++num_blocks;
+    return original_calloc(nmemb, size);
+}
+
+static void *SDLCALL counting_realloc(void *mem, size_t size)
+{
+    if (!mem) {
+        ++num_blocks;
+    }
+    return original_realloc(mem, size);
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    if (mem) {
+        --num_blocks;
+    }
+    original_free(mem);
+}
+
+/* An app can replace SDL's allocator, so memory has to be freed by the one that it came from */
+static void test_enumeration_allocator(void)
+{
+    hid_device_info *devices;
+    int blocks_before;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    start_manager();
+    connect_device(1, "/dev/bus/usb/001/002", 0x054C, 0x05C4, 0);
+
+    /* SDL allocates some things the first time it needs them */
+    hid_free_enumeration(hid_enumerate(0, 0));
+
+    blocks_before = num_blocks;
+    devices = hid_enumerate(0x054C, 0x05C4);
+    REQUIRE(devices != NULL);
+    CHECK(SDL_strcmp(devices->path, "/dev/bus/usb/001/002") == 0);
+    CHECK(SDL_wcscmp(devices->product_string, L"Product") == 0);
+    CHECK(devices->next == NULL);
+    hid_free_enumeration(devices);
+    CHECK_INT(num_blocks, blocks_before);
+
+    /* This frees the strings that came from Java */
+    NATIVE(HIDDeviceDisconnected)(&java_env, &manager, 1);
+    CHECK(hid_enumerate(0x054C, 0x05C4) == NULL);
+    CHECK_INT(num_blocks, blocks_before);
+
+    REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+}
+
 static const RegressionCase cases[] = {
+    { "enumeration_allocator", test_enumeration_allocator },
     { "get_input_report", test_get_input_report },
     { "read_buffer_size", test_read_buffer_size },
     { NULL, NULL }
