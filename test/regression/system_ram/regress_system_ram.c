@@ -22,6 +22,8 @@
 #define SDL_PLATFORM_VITA 1
 #elif defined(TEST_PS2)
 #define SDL_PLATFORM_PS2 1
+#elif defined(TEST_HAIKU)
+#define SDL_PLATFORM_HAIKU 1
 #endif
 
 #include "../../../src/cpuinfo/SDL_cpuinfo.c"
@@ -55,6 +57,32 @@ static void mebibytes(void)
         memory_size = sizes[i] * 1024 * 1024;
         CHECK_INT(SDL_GetSystemRAM(), sizes[i]);
     }
+}
+
+#elif defined(TEST_HAIKU)
+
+#define PAGES_PER_MIB (1024 * 1024 / B_PAGE_SIZE)
+
+static system_info fake_info;
+
+status_t get_system_info(system_info *info)
+{
+    *info = fake_info;
+    return B_OK;
+}
+
+/* The memory that the system can't use counts as well */
+static void mebibytes(void)
+{
+    SDL_SystemRAM = 0;
+    fake_info.max_pages = 8192 * PAGES_PER_MIB;
+    fake_info.ignored_pages = 0;
+    CHECK_INT(SDL_GetSystemRAM(), 8192);
+
+    SDL_SystemRAM = 0; /* it is only read once */
+    fake_info.max_pages = 8000 * PAGES_PER_MIB;
+    fake_info.ignored_pages = 192 * PAGES_PER_MIB;
+    CHECK_INT(SDL_GetSystemRAM(), 8192);
 }
 
 #endif

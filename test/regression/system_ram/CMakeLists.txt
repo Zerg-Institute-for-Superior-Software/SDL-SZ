@@ -16,3 +16,4 @@ endfunction()
 
 add_system_ram_regression_test(vita)
 add_system_ram_regression_test(ps2)
+add_system_ram_regression_test(haiku)
