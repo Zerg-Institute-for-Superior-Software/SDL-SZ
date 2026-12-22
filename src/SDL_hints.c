@@ -204,7 +204,7 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
     }
 
 #ifdef SDL_PLATFORM_ANDROID
-    if (SDL_strcmp(name, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
+    if (result && SDL_strcmp(name, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
         // Special handling for this hint, which needs to persist outside the normal application flow
         Android_SetAllowRecreateActivity(SDL_GetStringBoolean(value, false));
     }

@@ -7,3 +7,10 @@ add_sdl_regression_test(hints
         quit_in_callback
         reset_all_quit_in_callback
 )
+
+# This has its own build of SDL_hints.c with the code for Android
+add_sdl_regression_test(hints/android
+    SOURCES regress_hints_android.c
+    CASES
+        rejected_recreate_activity
+)
