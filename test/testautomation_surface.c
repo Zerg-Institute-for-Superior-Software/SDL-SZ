@@ -2220,6 +2220,110 @@ static int SDLCALL surface_testBlitScaledLinearColorkey(void *arg)
 }
 
 /**
+ * Tests that scaled blits of formats with less than 8 bits per pixel use the blend mode
+ */
+static int SDLCALL surface_testBlitScaledBitmapBlendMode(void *arg)
+{
+    static const struct
+    {
+        SDL_PixelFormat format;
+        Uint8 filled; /* A byte with all pixels set to index 1 */
+    } formats[] = {
+        { SDL_PIXELFORMAT_INDEX1LSB, 0xFF },
+        { SDL_PIXELFORMAT_INDEX1MSB, 0xFF },
+        { SDL_PIXELFORMAT_INDEX2LSB, 0x55 },
+        { SDL_PIXELFORMAT_INDEX2MSB, 0x55 },
+        { SDL_PIXELFORMAT_INDEX4LSB, 0x11 },
+        { SDL_PIXELFORMAT_INDEX4MSB, 0x11 },
+    };
+    /* Results for a gray of 64 on a gray of 100, see the formulas in SDL_blendmode.h */
+    static const struct
+    {
+        const char *name;
+        SDL_BlendMode mode;
+        Uint8 alpha;
+        bool colorkey;
+        int expected;
+    } blends[] = {
+        { "NONE", SDL_BLENDMODE_NONE, 128, false, 64 },
+        { "NONE with a colorkey", SDL_BLENDMODE_NONE, 128, true, 64 },
+        { "NONE with a colorkey and opaque colors", SDL_BLENDMODE_NONE, 255, true, 64 },
+        { "BLEND", SDL_BLENDMODE_BLEND, 128, false, 82 },
+        { "BLEND with a colorkey", SDL_BLENDMODE_BLEND, 128, true, 82 },
+        { "BLEND_PREMULTIPLIED", SDL_BLENDMODE_BLEND_PREMULTIPLIED, 128, false, 114 },
+        { "BLEND_PREMULTIPLIED with a colorkey", SDL_BLENDMODE_BLEND_PREMULTIPLIED, 128, true, 114 },
+        { "ADD", SDL_BLENDMODE_ADD, 128, false, 132 },
+        { "ADD with a colorkey", SDL_BLENDMODE_ADD, 128, true, 132 },
+        { "ADD_PREMULTIPLIED with a colorkey", SDL_BLENDMODE_ADD_PREMULTIPLIED, 128, true, 164 },
+        { "MOD", SDL_BLENDMODE_MOD, 255, false, 25 },
+        { "MOD with a colorkey", SDL_BLENDMODE_MOD, 255, true, 25 },
+        { "MUL", SDL_BLENDMODE_MUL, 128, false, 75 },
+        { "MUL with a colorkey", SDL_BLENDMODE_MUL, 128, true, 75 },
+    };
+    static const SDL_ScaleMode modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    const int w = 16, h = 2;
+    int i, j, k, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(blends); ++j) {
+            SDL_Color colors[2] = { { 200, 200, 200, 255 }, { 64, 64, 64, 255 } };
+            SDL_Surface *src = SDL_CreateSurface(w, h, formats[i].format);
+            SDL_Surface *dst = SDL_CreateSurface(2 * w, 2 * h, SDL_PIXELFORMAT_XRGB8888);
+            SDL_Palette *palette = src ? SDL_CreateSurfacePalette(src) : NULL;
+
+            SDLTest_AssertCheck(src && dst && palette, "Create the surfaces");
+            if (!src || !dst || !palette) {
+                SDL_DestroySurface(src);
+                SDL_DestroySurface(dst);
+                return TEST_ABORTED;
+            }
+
+            /* The left half has the index 0, the right half has the index 1 */
+            colors[1].a = blends[j].alpha;
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, 2));
+            for (y = 0; y < h; ++y) {
+                const int size = w * SDL_BITSPERPIXEL(formats[i].format) / 8;
+                Uint8 *row = (Uint8 *)src->pixels + y * src->pitch;
+                SDL_memset(row, 0, size / 2);
+                SDL_memset(row + size / 2, formats[i].filled, size / 2);
+            }
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, blends[j].mode));
+            if (blends[j].colorkey) {
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, 0));
+            }
+
+            for (k = 0; k < SDL_arraysize(modes); ++k) {
+                SDL_BlendMode mode = SDL_BLENDMODE_INVALID;
+                Uint8 r = 0, g = 0, b = 0, a = 0;
+
+                CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, 100, 100, 100)));
+                CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, NULL, modes[k]));
+
+                /* These pixels are far enough from the edge for the linear mode */
+                CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 2 * w - 4, 1, &r, &g, &b, &a));
+                SDLTest_AssertCheck(SDL_abs(r - blends[j].expected) <= 1 && r == g && r == b,
+                                    "%s, %s, scale mode %d, expected: %d, got: %d,%d,%d",
+                                    SDL_GetPixelFormatName(formats[i].format), blends[j].name, (int)modes[k], blends[j].expected, r, g, b);
+                if (blends[j].colorkey) {
+                    CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 4, 1, &r, &g, &b, &a));
+                    SDLTest_AssertCheck(r == 100 && g == 100 && b == 100,
+                                        "%s, %s, scale mode %d, pixel with the colorkey, expected: 100, got: %d,%d,%d",
+                                        SDL_GetPixelFormatName(formats[i].format), blends[j].name, (int)modes[k], r, g, b);
+                }
+
+                CHECK_FUNC(SDL_GetSurfaceBlendMode, (src, &mode));
+                SDLTest_AssertCheck(mode == blends[j].mode, "The blend mode of the source is unchanged");
+            }
+
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -11365,6 +11469,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitScaledLinearColorkey = {
     surface_testBlitScaledLinearColorkey, "surface_testBlitScaledLinearColorkey", "Tests linear scaled blitting with a colorkey.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledBitmapBlendMode = {
+    surface_testBlitScaledBitmapBlendMode, "surface_testBlitScaledBitmapBlendMode", "Tests blend modes of scaled blits from bitmap formats.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitScaledLargeSourceRect = {
     surface_testBlitScaledLargeSourceRect, "surface_testBlitScaledLargeSourceRect", "Tests scaled blitting with a very large source rectangle.", TEST_ENABLED
 };
@@ -11844,6 +11952,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitScaledClippedRLE,
     &surfaceTestBlitScaledClippedSelf,
     &surfaceTestBlitScaledLinearColorkey,
+    &surfaceTestBlitScaledBitmapBlendMode,
     &surfaceTestBlitScaledLargeSourceRect,
     &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,
