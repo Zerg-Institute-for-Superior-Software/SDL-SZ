@@ -1971,10 +1971,10 @@ static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szG
         half_axis_output = *szGameButton++;
     }
 
-    if (SDL_strstr(gamepad->mapping->mapping, ",hint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") != NULL) {
+    if (SDL_strstr(gamepad->mapping->mapping, "hint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") != NULL) {
         axby_mapping = true;
     }
-    if (SDL_strstr(gamepad->mapping->mapping, ",hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") != NULL) {
+    if (SDL_strstr(gamepad->mapping->mapping, "hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") != NULL) {
         baxy_mapping = true;
     }
 

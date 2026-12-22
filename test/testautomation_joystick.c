@@ -1527,6 +1527,52 @@ static int SDLCALL joystick_testButtonFromMissingAxis(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * The position of the hint for button labels in a mapping doesn't matter.
+ *
+ * \sa SDL_SetGamepadMapping
+ */
+static int SDLCALL joystick_testMappingLabelHintPosition(void *arg)
+{
+    static const SDL_GamepadButtonLabel labels[] = {
+        SDL_GAMEPAD_BUTTON_LABEL_A, SDL_GAMEPAD_BUTTON_LABEL_B, SDL_GAMEPAD_BUTTON_LABEL_X, SDL_GAMEPAD_BUTTON_LABEL_Y
+    };
+    /* The buttons of a positional mapping have the labels of the button at the same place */
+    static const SDL_GamepadButtonLabel swapped_labels[] = {
+        SDL_GAMEPAD_BUTTON_LABEL_B, SDL_GAMEPAD_BUTTON_LABEL_A, SDL_GAMEPAD_BUTTON_LABEL_Y, SDL_GAMEPAD_BUTTON_LABEL_X
+    };
+    static const struct
+    {
+        const char *mapping;
+        const SDL_GamepadButtonLabel *labels;
+    } mappings[] = {
+        { "*,Name,hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,a:b0,b:b1,x:b2,y:b3,", labels },
+        { "*,Name,a:b0,b:b1,hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,x:b2,y:b3,", labels },
+        { "*,Name,a:b0,b:b1,x:b2,y:b3,hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,", labels },
+        { "*,Name,hint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,a:b0,b:b1,x:b2,y:b3,", labels },
+        { "*,Name,a:b0,b:b1,x:b2,y:b3,hint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,", labels },
+        { "*,Name,hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,a:b0,b:b1,x:b2,y:b3,", swapped_labels },
+        { "*,Name,a:b0,b:b1,x:b2,y:b3,hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,", swapped_labels }
+    };
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(mappings); ++i) {
+        SDL_JoystickID device_id = 0;
+        SDL_Gamepad *gamepad = OpenVirtualGamepadWithMapping(0x1234, 0x5678, mappings[i].mapping, &device_id);
+
+        SDLTest_AssertCheck(gamepad != NULL, "Open a virtual gamepad with mapping %s", mappings[i].mapping);
+        for (j = 0; gamepad && j < (int)SDL_arraysize(labels); ++j) {
+            SDL_GamepadButtonLabel label = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
+
+            GetLabelForJoystickButton(gamepad, j, &label);
+            SDLTest_AssertCheck(label == mappings[i].labels[j], "Joystick button %d has label %d (expected %d)", j, label, mappings[i].labels[j]);
+        }
+        CloseVirtualGamepad(gamepad, device_id);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1594,6 +1640,9 @@ static const SDLTest_TestCaseReference joystickTestMappingWithoutLastComma = {
 static const SDLTest_TestCaseReference joystickTestButtonFromMissingAxis = {
     joystick_testButtonFromMissingAxis, "joystick_testButtonFromMissingAxis", "Test gamepad buttons that are bound to a missing axis", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestMappingLabelHintPosition = {
+    joystick_testMappingLabelHintPosition, "joystick_testMappingLabelHintPosition", "Test mappings with the hint for button labels at different positions", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1618,6 +1667,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestButtonFromSeveralInputs,
     &joystickTestMappingWithoutLastComma,
     &joystickTestButtonFromMissingAxis,
+    &joystickTestMappingLabelHintPosition,
     NULL
 };
 
