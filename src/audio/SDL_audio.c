@@ -2321,12 +2321,15 @@ bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *stre
                     result = SDL_SetError("Stream #%d is already bound to a device", i);
                 } else if (stream->simplified) {  // You can get here if you closed the device instead of destroying the stream.
                     result = SDL_SetError("Cannot change binding on a stream created with SDL_OpenAudioDeviceStream");
+                } else {
+                    stream->bound_device = logdev;  // set this now, to notice if the same stream is in the array again.
                 }
             }
 
             if (!result) {
                 int j;
                 for (j = 0; j < i; j++) {
+                    streams[j]->bound_device = NULL;
                     SDL_UnlockMutex(streams[j]->lock);
                 }
                 if (stream) {
@@ -2350,7 +2353,6 @@ bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *stre
                     SDL_copyp(&stream->src_spec, &device->spec);
                 }
 
-                stream->bound_device = logdev;
                 stream->device_channels = 0;
                 stream->prev_binding = NULL;
                 stream->next_binding = logdev->bound_streams;

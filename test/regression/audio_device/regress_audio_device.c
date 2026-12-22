@@ -1092,6 +1092,76 @@ static void bind_bound_streams(void)
     SDL_Quit();
 }
 
+static SDL_AudioStream *streams_to_bind[3];
+static int num_streams_to_bind;
+
+static void BindStreams(void)
+{
+    SDL_ClearError();
+    SetResult(SDL_BindAudioStreams(playback_id, streams_to_bind, num_streams_to_bind));
+}
+
+/* SDL_BindAudioStreams() binds all streams or none, also if a stream is there twice. */
+static void bind_stream_twice(void)
+{
+    static const struct
+    {
+        const char *streams;  /* 'x' is bound already */
+        const char *error;  /* NULL if it works */
+    } tests[] = {
+        { "aa", "Stream #1 is already bound to a device" },
+        { "aba", "Stream #2 is already bound to a device" },
+        { "abb", "Stream #2 is already bound to a device" },
+        { "abx", "Stream #2 is already bound to a device" },
+        { "ax", "Stream #1 is already bound to a device" },
+        { "xx", "Stream #0 is already bound to a device" },
+        { "ab-", "Stream #2 is NULL" },
+        { "ab", NULL },
+        { "bca", NULL }
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_AudioStream *streams[4];
+        Helper helper;
+
+        printf("streams: %s\n", tests[i].streams);
+        StartAudio();
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        REQUIRE(playback_id);
+        for (j = 0; j < SDL_arraysize(streams); ++j) {
+            streams[j] = CreateStream();
+        }
+        CHECK(SDL_BindAudioStream(playback_id, streams[3]));
+
+        num_streams_to_bind = (int)SDL_strlen(tests[i].streams);
+        for (j = 0; j < num_streams_to_bind; ++j) {
+            const char c = tests[i].streams[j];
+            streams_to_bind[j] = (c == '-') ? NULL : streams[(c == 'x') ? 3 : (c - 'a')];
+        }
+        StartHelper(&helper, BindStreams);
+        FinishHelper(&helper);
+        CHECK(call_succeeded == !tests[i].error);
+        CHECK(SDL_strcmp(call_error, tests[i].error ? tests[i].error : "") == 0);
+        REQUIRE(IsDeviceFree(speakers));
+
+        for (j = 0; j < 3; ++j) {
+            const bool bound = !tests[i].error && SDL_strchr(tests[i].streams, 'a' + j);
+            CHECK_INT(SDL_GetAudioStreamDevice(streams[j]), bound ? playback_id : 0);
+        }
+        CHECK_INT(SDL_GetAudioStreamDevice(streams[3]), playback_id);
+
+        /* the streams can be used as if nothing had happened */
+        SDL_UnbindAudioStreams(streams, SDL_arraysize(streams));
+        SDL_memcpy(streams_to_bind, streams, sizeof(streams_to_bind));
+        num_streams_to_bind = SDL_arraysize(streams_to_bind);
+        StartHelper(&helper, BindStreams);
+        FinishHelper(&helper);
+        CHECK(call_succeeded);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -1109,6 +1179,7 @@ static const RegressionCase cases[] = {
     { "use_in_callback_during_post_open", use_in_callback_during_post_open },
     { "reopen_post_open_fails", reopen_post_open_fails },
     { "bind_bound_streams", bind_bound_streams },
+    { "bind_stream_twice", bind_stream_twice },
     { NULL, NULL }
 };
 

@@ -18,4 +18,5 @@ add_sdl_regression_test(audio_device
         use_in_callback_during_post_open
         reopen_post_open_fails
         bind_bound_streams
+        bind_stream_twice
 )
