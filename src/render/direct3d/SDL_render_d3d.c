@@ -1063,6 +1063,11 @@ static void UpdateTextureAddressMode(D3D_RenderData *data, SDL_TextureAddressMod
     }
 }
 
+static D3D9_Shader GetPaletteShader(SDL_ScaleMode scale_mode)
+{
+    return (scale_mode == SDL_SCALEMODE_LINEAR) ? SHADER_PALETTE_LINEAR : SHADER_PALETTE_NEAREST;
+}
+
 static bool SetupTextureState(D3D_RenderData *data, SDL_Texture *texture, SDL_ScaleMode scale_mode, D3D9_Shader *shader, const float **shader_params)
 {
     D3D_TextureData *texturedata = (D3D_TextureData *)texture->internal;
@@ -1072,11 +1077,7 @@ static bool SetupTextureState(D3D_RenderData *data, SDL_Texture *texture, SDL_Sc
     }
 
     if (texture->format == SDL_PIXELFORMAT_INDEX8) {
-        if (scale_mode == SDL_SCALEMODE_LINEAR) {
-            *shader = SHADER_PALETTE_LINEAR;
-        } else {
-            *shader = SHADER_PALETTE_NEAREST;
-        }
+        *shader = GetPaletteShader(scale_mode);
     } else if (texturedata->yuv) {
         *shader = SHADER_YUV;
     }
@@ -1107,7 +1108,9 @@ static bool SetDrawState(D3D_RenderData *data, const SDL_RenderCommand *cmd)
     SDL_Texture *texture = cmd->data.draw.texture;
     const SDL_BlendMode blend = cmd->data.draw.blend;
 
-    if (texture != data->drawstate.texture || data->drawstate.texture_state_dirty) {
+    if (texture != data->drawstate.texture || data->drawstate.texture_state_dirty ||
+        (texture && texture->format == SDL_PIXELFORMAT_INDEX8 &&
+         data->drawstate.shader != GetPaletteShader(cmd->data.draw.texture_scale_mode))) {
         D3D_TextureData *oldtexturedata = data->drawstate.texture ? (D3D_TextureData *)data->drawstate.texture->internal : NULL;
         D3D_TextureData *newtexturedata = texture ? (D3D_TextureData *)texture->internal : NULL;
         D3D9_Shader shader = SHADER_NONE;

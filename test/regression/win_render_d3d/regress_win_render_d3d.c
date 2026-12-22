@@ -1036,6 +1036,75 @@ static void d3d12_too_many_textures(void)
     CloseRenderer();
 }
 
+#define SCALED_W 32
+#define SCALED_H 8
+
+static const SDL_ScaleMode scale_modes[] = {
+    SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR, SDL_SCALEMODE_PIXELART, SDL_SCALEMODE_LINEAR, SDL_SCALEMODE_NEAREST
+};
+
+/* Draws the texture with each scale mode, one below the other, and optionally another texture in between */
+static SDL_Surface *DrawScaleModes(SDL_Texture *texture, SDL_Texture *other)
+{
+    int i;
+
+    Clear(0, 0, 0);
+    for (i = 0; i < (int)SDL_arraysize(scale_modes); ++i) {
+        if (other) {
+            DrawTextureAt(other, 0, IMAGE_H - 8, 8, 8);
+        }
+        CHECK(SDL_SetTextureScaleMode(texture, scale_modes[i]));
+        DrawTextureAt(texture, 0, i * SCALED_H, SCALED_W, SCALED_H);
+    }
+    return ReadPixels();
+}
+
+static void d3d9_palette_scale_modes(void)
+{
+    static const SDL_Color colors[] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 } };
+    static const Uint8 pixels[] = { 0, 2 };
+    SDL_Texture *texture, *other;
+    SDL_Palette *palette;
+    SDL_Surface *expected, *surface;
+    int i, x;
+
+    OpenRenderer("direct3d");
+    other = CreateSolidTexture(0xFFFFFF);
+    palette = SDL_CreatePalette(256);
+    REQUIRE(palette != NULL);
+    REQUIRE(SDL_SetPaletteColors(palette, colors, 0, SDL_arraysize(colors)));
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_INDEX8, SDL_TEXTUREACCESS_STATIC, 2, 1);
+    REQUIRE(texture != NULL);
+    REQUIRE(SDL_SetTexturePalette(texture, palette));
+    REQUIRE(SDL_UpdateTexture(texture, NULL, pixels, 2));
+
+    expected = DrawScaleModes(texture, other);
+    surface = DrawScaleModes(texture, NULL);
+    for (i = 0; i < (int)SDL_arraysize(scale_modes); ++i) {
+        const int y = i * SCALED_H + SCALED_H / 2;
+        const Uint32 middle = GetSurfacePixel(expected, SCALED_W / 2, y);
+        int differences = 0;
+
+        printf("scale mode %d: %06x\n", (int)scale_modes[i], (unsigned int)middle);
+        if (scale_modes[i] == SDL_SCALEMODE_LINEAR) {
+            /* Red and blue are mixed, the green between them in the palette isn't used */
+            CHECK((middle & 0xFF0000) != 0 && (middle & 0x00FF00) == 0 && (middle & 0x0000FF) != 0);
+        } else {
+            CHECK_INT(middle, 0x0000FF);
+        }
+        for (x = 0; x < SCALED_W; ++x) {
+            if (GetSurfacePixel(surface, x, y) != GetSurfacePixel(expected, x, y)) {
+                ++differences;
+            }
+        }
+        CHECK_INT(differences, 0);
+    }
+    SDL_DestroySurface(expected);
+    SDL_DestroySurface(surface);
+    SDL_DestroyPalette(palette);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1059,6 +1128,7 @@ int main(int argc, char *argv[])
         { "d3d11_resize_during_render_target", d3d11_resize_during_render_target },
         { "d3d12_textures_after_failed_creation", d3d12_textures_after_failed_creation },
         { "d3d12_too_many_textures", d3d12_too_many_textures },
+        { "d3d9_palette_scale_modes", d3d9_palette_scale_modes },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
