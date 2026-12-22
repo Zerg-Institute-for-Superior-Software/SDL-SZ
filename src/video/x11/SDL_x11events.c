@@ -1134,7 +1134,8 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
     KeyCode keycode = xevent->xkey.keycode;
     KeySym keysym = NoSymbol;
     int text_length = 0;
-    char text[64];
+    char text_buffer[64];
+    char *text = text_buffer;
     Status status = 0;
     bool handled_by_ime = false;
     bool pressed = (xevent->type == KeyPress);
@@ -1176,13 +1177,23 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
         if (!handled_by_ime) {
 #ifdef X_HAVE_UTF8_STRING
             if (windowdata->ic && xevent->type == KeyPress) {
-                text_length = X11_Xutf8LookupString(windowdata->ic, &xevent->xkey, text, sizeof(text) - 1,
+                text_length = X11_Xutf8LookupString(windowdata->ic, &xevent->xkey, text, sizeof(text_buffer) - 1,
                                       &keysym, &status);
+                if (status == XBufferOverflow) {
+                    // An input method can commit whole sentences, text_length is the size that is needed
+                    char *long_text = (char *)SDL_malloc(text_length + 1);
+                    if (long_text) {
+                        text = long_text;
+                        text[0] = '\0';
+                        text_length = X11_Xutf8LookupString(windowdata->ic, &xevent->xkey, text, text_length,
+                                              &keysym, &status);
+                    }
+                }
             } else {
-                text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text) - 1, &keysym, NULL);
+                text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text_buffer) - 1, &keysym, NULL);
             }
 #else
-            text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text) - 1, &keysym, NULL);
+            text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text_buffer) - 1, &keysym, NULL);
 #endif
         }
     }
@@ -1206,6 +1217,10 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
             X11_HandleModifierKeys(videodata, scancode, false);
             SDL_SendKeyboardKeyIgnoreModifiers(timestamp, keyboardID, keycode, scancode, false);
         }
+    }
+
+    if (text != text_buffer) {
+        SDL_free(text);
     }
 
     if (pressed) {

@@ -19,6 +19,7 @@
  */
 #include "SDL_internal.h"
 
+#include "events/SDL_keyboard_c.h"
 #include "video/x11/SDL_x11video.h"
 
 #include "regression.h"
@@ -820,6 +821,73 @@ static void primary_selection_after_late_clipboard(void)
     SDL_Quit();
 }
 
+/* The text that the input method has for the next lookup */
+static const char *committed_text;
+
+static int FakeUtf8LookupString(XIC ic, XKeyPressedEvent *event, char *buffer, int size, KeySym *keysym, Status *status)
+{
+    const int length = committed_text ? (int)SDL_strlen(committed_text) : 0;
+
+    if (length > size) {
+        *status = XBufferOverflow;
+        return length;
+    }
+    *status = length ? XLookupChars : XLookupNone;
+    if (length) {
+        SDL_memcpy(buffer, committed_text, length);
+        committed_text = NULL;
+    }
+    return length;
+}
+
+static void long_text_from_input_method(void)
+{
+    /* The number of characters with three bytes. 21 of them fit into the buffer that SDL tries first. */
+    const int lengths[] = { 1, 21, 22, 1000 };
+    const char *character = "\xE3\x81\x82";
+    char text[3001];
+    XEvent xevent;
+    XIC ic;
+    int i, j;
+
+    StartPeer();
+    CreateWindow();
+    SDL_SetKeyboardFocus(window);
+    REQUIRE(SDL_StartTextInput(window));
+    X11_Xutf8LookupString = FakeUtf8LookupString;
+
+    for (i = 0; i < SDL_arraysize(lengths); ++i) {
+        SDL_Event event;
+        int count = 0;
+
+        text[0] = '\0';
+        for (j = 0; j < lengths[i]; ++j) {
+            SDL_memcpy(&text[j * 3], character, 4);
+        }
+
+        /* An input method commits text with a key press that has no key */
+        SDL_zero(xevent);
+        xevent.xkey.type = KeyPress;
+        xevent.xkey.display = window->internal->videodata->display;
+        xevent.xkey.window = xwindow;
+        committed_text = text;
+        ic = window->internal->ic;
+        window->internal->ic = (XIC)&committed_text;
+        X11_HandleKeyEvent(SDL_GetVideoDevice(), window->internal, SDL_DEFAULT_KEYBOARD_ID, &xevent);
+        window->internal->ic = ic;
+        CHECK(committed_text == NULL);
+
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_TEXT_INPUT) {
+                ++count;
+                CHECK(SDL_strcmp(event.text.text, text) == 0);
+            }
+        }
+        CHECK_INT(count, 1);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -840,6 +908,7 @@ static const RegressionCase cases[] = {
     { "clipboard_set_before_targets_arrive", clipboard_set_before_targets_arrive },
     { "primary_selection_after_late_targets", primary_selection_after_late_targets },
     { "primary_selection_after_late_clipboard", primary_selection_after_late_clipboard },
+    { "long_text_from_input_method", long_text_from_input_method },
     { NULL, NULL }
 };
 
