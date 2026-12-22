@@ -44,6 +44,7 @@ static int foreign_pointers;
 static int overruns;
 static int allocation_limit = -1; /* the allocation after this many jumps to allocation_limit_reached */
 static jmp_buf allocation_limit_reached;
+static int allocations_until_failure = -1; /* the allocation after this many returns NULL */
 
 static void *SDLCALL checked_malloc(size_t size)
 {
@@ -53,6 +54,9 @@ static void *SDLCALL checked_malloc(size_t size)
         longjmp(allocation_limit_reached, 1);
     } else if (allocation_limit > 0) {
         --allocation_limit;
+    }
+    if (allocations_until_failure >= 0 && allocations_until_failure-- == 0) {
+        return NULL;
     }
 
     block = (BlockHeader *)original_malloc(sizeof(*block) + size + sizeof(*block));
@@ -912,6 +916,81 @@ static int count_files(const WCHAR *directory, int *empty_files)
     return count;
 }
 
+static void delete_temporary_files(const WCHAR *directory)
+{
+    WCHAR pattern[MAX_PATH];
+    WCHAR path[MAX_PATH];
+    WIN32_FIND_DATAW data;
+    HANDLE find;
+
+    SDL_swprintf(pattern, SDL_arraysize(pattern), L"%ls\\SDL*.tmp*", directory);
+    find = FindFirstFileW(pattern, &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            SDL_swprintf(path, SDL_arraysize(path), L"%ls\\%ls", directory, data.cFileName);
+            DeleteFileW(path);
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+}
+
+/* Lets the test have the directory for temporary files for itself */
+static void create_temporary_directory(WCHAR directory[MAX_PATH], const WCHAR *name)
+{
+    REQUIRE(GetFullPathNameW(name, MAX_PATH, directory, NULL) < 200);
+    REQUIRE(CreateDirectoryW(directory, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+    SetEnvironmentVariableW(L"TMP", directory);
+    SetEnvironmentVariableW(L"TEMP", directory);
+    delete_temporary_files(directory); /* a test that crashed may have left some */
+    REQUIRE(count_files(directory, NULL) == 0);
+}
+
+static void remove_temporary_directory(const WCHAR *directory)
+{
+    CHECK_INT(count_files(directory, NULL), 0);
+    delete_temporary_files(directory);
+    CHECK(RemoveDirectoryW(directory));
+}
+
+static void image_out_of_memory(void)
+{
+    SDL_Surface *image = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
+    WCHAR directory[MAX_PATH];
+    WCHAR *path = NULL;
+    int empty_files, i;
+
+    REQUIRE(image != NULL);
+    create_temporary_directory(directory, L"regress_temp_oom");
+
+    /* The first error of a thread allocates memory that stays */
+    SDL_SetError("Test");
+
+    /* Let each allocation fail once while there is the image of another notification */
+    for (i = 0; i < 1000 && !path; ++i) {
+        path = SaveToastImage(image);
+        REQUIRE(path != NULL);
+        SDL_free(path);
+
+        allocations_until_failure = i;
+        path = SaveToastImage(image);
+        allocations_until_failure = -1;
+        if (path) {
+            CHECK_INT(count_files(directory, &empty_files) - empty_files, 2);
+        }
+
+        /* All files have to be known, and there must be a timer that removes them */
+        CHECK(KillTimer(NULL, cleanup_timer_id));
+        CleanupIcons();
+        CHECK_INT(count_files(directory, NULL), 0);
+    }
+    CHECK(i > 4);
+    CHECK(path != NULL);
+    SDL_free(path);
+
+    remove_temporary_directory(directory);
+    SDL_DestroySurface(image);
+}
+
 static void temporary_files(void)
 {
     SDL_Surface *image = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
@@ -920,11 +999,7 @@ static void temporary_files(void)
     int i, j, round, empty_files;
 
     REQUIRE(image != NULL);
-    REQUIRE(GetFullPathNameW(L"regress_temp", SDL_arraysize(directory), directory, NULL) < 200);
-    REQUIRE(CreateDirectoryW(directory, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
-    SetEnvironmentVariableW(L"TMP", directory);
-    SetEnvironmentVariableW(L"TEMP", directory);
-    REQUIRE(count_files(directory, NULL) == 0);
+    create_temporary_directory(directory, L"regress_temp");
 
     for (round = 0; round < 2; ++round) {
         /* Several notifications can be visible at the same time, and each needs its own image */
@@ -945,29 +1020,13 @@ static void temporary_files(void)
         CHECK_INT(count_files(directory, NULL), 0);
     }
 
-    /* Don't leave the files behind if they weren't removed above */
-    {
-        WCHAR pattern[MAX_PATH];
-        WCHAR path[MAX_PATH];
-        WIN32_FIND_DATAW data;
-        HANDLE find;
-
-        SDL_swprintf(pattern, SDL_arraysize(pattern), L"%ls\\SDL*.tmp*", directory);
-        find = FindFirstFileW(pattern, &data);
-        if (find != INVALID_HANDLE_VALUE) {
-            do {
-                SDL_swprintf(path, SDL_arraysize(path), L"%ls\\%ls", directory, data.cFileName);
-                DeleteFileW(path);
-            } while (FindNextFileW(find, &data));
-            FindClose(find);
-        }
-        CHECK(RemoveDirectoryW(directory));
-    }
+    remove_temporary_directory(directory);
     SDL_DestroySurface(image);
 }
 
 static const RegressionCase cases[] = {
     { "action_references", action_references },
+    { "image_out_of_memory", image_out_of_memory },
     { "long_action", long_action },
     { "long_action_id", long_action_id },
     { "long_image_path", long_image_path },

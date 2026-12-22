@@ -382,16 +382,14 @@ static WCHAR *SaveToastImage(SDL_Surface *icon)
         WCHAR *temp_path = NULL;
         size_t path_len = 0;
 
-        // Stop any timers so they won't fire in the middle of this.
-        if (cleanup_timer_id) {
-            KillTimer(NULL, cleanup_timer_id);
-        }
-
         path_len = GetTempPathW(0, NULL);
         if (!path_len) {
             return NULL;
         }
         temp_path = SDL_realloc(temp_path, (path_len + 1) * sizeof(WCHAR));
+        if (!temp_path) {
+            return NULL;
+        }
         path_len = GetTempPathW((DWORD)path_len + 1, temp_path);
         if (!path_len) {
             SDL_free(temp_path);
@@ -409,6 +407,16 @@ static WCHAR *SaveToastImage(SDL_Surface *icon)
 
         WCHAR *path_buf = NULL;
         ToastIcon *toast_icon = SDL_calloc(1, sizeof(ToastIcon) + (path_len * sizeof(WCHAR)));
+        if (!toast_icon) {
+            DeleteFileW(file_name);
+            return NULL;
+        }
+
+        // Stop any timers so they won't fire in the middle of this.
+        if (cleanup_timer_id) {
+            KillTimer(NULL, cleanup_timer_id);
+        }
+
         toast_icon->next = toast_icons;
         toast_icons = toast_icon;
         path_buf = toast_icon->icon_file;
@@ -416,14 +424,12 @@ static WCHAR *SaveToastImage(SDL_Surface *icon)
         SDL_wcslcat(path_buf, file_name, path_len);
         SDL_wcslcat(path_buf, L".png", path_len);
 
-        const int len = WideCharToMultiByte(CP_UTF8, 0, path_buf, -1, NULL, 0, NULL, NULL);
-        char *png_path = SDL_malloc(len * sizeof(char));
-        WideCharToMultiByte(CP_UTF8, 0, path_buf, -1, png_path, len, NULL, NULL);
-        SDL_SavePNG(icon, png_path);
+        char *png_path = WIN_StringToUTF8W(path_buf);
+        const bool saved = png_path && SDL_SavePNG(icon, png_path);
         SDL_free(png_path);
 
         // Duplicate the path, since the source object will be destroyed by a timer.
-        path_buf = SDL_wcsdup(path_buf);
+        path_buf = saved ? SDL_wcsdup(path_buf) : NULL;
 
         // Schedule a cleanup of icons 5 seconds from now.
         cleanup_timer_id = SetTimer(NULL, 0, 5000, IconCleanupCallback);

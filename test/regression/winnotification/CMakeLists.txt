@@ -3,6 +3,7 @@ if(WIN32 AND HAVE_WINDOWS_UI_NOTIFICATIONS_H)
         SOURCES regress_winnotification.c
         CASES
             action_references
+            image_out_of_memory
             long_action
             long_action_id
             long_image_path
