@@ -521,6 +521,58 @@ static void failed_window_creation(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void CheckCursorWorks(SDL_Window *window, int display)
+{
+    SDL_Surface *surface = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Cursor *cursor;
+
+    REQUIRE(surface != NULL);
+    CHECK(SDL_FillSurfaceRect(surface, NULL, 0xFF00FF00));
+    cursor = SDL_CreateColorCursor(surface, 0, 0);
+    REQUIRE(cursor != NULL);
+    CHECK(SDL_SetCursor(cursor));
+    REQUIRE(fakekms.screens[display].cursor != NULL);
+    CHECK_INT(FakeKMS_GetCursorPixel(display, 0, 0), 0xFF00FF00);
+
+    SDL_WarpMouseInWindow(window, 100.0f, 50.0f);
+    CHECK_INT(fakekms.screens[display].cursor_x, 100);
+    CHECK_INT(fakekms.screens[display].cursor_y, 50);
+    SDL_WarpMouseInWindow(window, 10.0f, 20.0f);
+    CHECK_INT(fakekms.screens[display].cursor_x, 10);
+    CHECK_INT(fakekms.screens[display].cursor_y, 20);
+
+    SDL_DestroyCursor(cursor);
+    SDL_DestroySurface(surface);
+}
+
+/* The mouse stays in the first window, which keeps its cursor if there are more windows. */
+static void cursor_with_two_windows(void)
+{
+    SDL_Window *window, *second;
+    int i;
+
+    fakekms.num_displays = 2;
+    Init(SWAP_DOUBLE_BUFFERED);
+    window = CreateWindow(SDL_WINDOW_OPENGL);
+    CheckCursorWorks(window, 0);
+
+    for (i = 0; i < fakekms.num_displays; ++i) {
+        second = CreateWindowOnDisplay(SDL_WINDOW_OPENGL | SDL_WINDOW_NOT_FOCUSABLE, i);
+        CheckCursorWorks(window, 0);
+        SDL_DestroyWindow(second);
+        CheckCursorWorks(window, 0);
+    }
+
+    second = CreateWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_NOT_FOCUSABLE);
+    SDL_DestroyWindow(window);
+    CHECK(fakekms.screens[0].cursor == NULL);
+    SDL_DestroyWindow(second);
+    CheckCardIsUnused();
+
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -530,6 +582,7 @@ int main(int argc, char *argv[])
         { "flip_of_destroyed_window", flip_of_destroyed_window },
         { "vt_switch_with_plain_window", vt_switch_with_plain_window },
         { "failed_window_creation", failed_window_creation },
+        { "cursor_with_two_windows", cursor_with_two_windows },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

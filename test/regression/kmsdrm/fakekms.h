@@ -37,7 +37,7 @@ typedef struct FakeKMSScreen
     int picture_h;
     int frame; /* the number of the frame, 0 for the text console and -1 if the screen is black */
 
-    const struct gbm_bo *cursor; /* NULL if the cursor is hidden */
+    struct gbm_bo *cursor; /* NULL if the cursor is hidden */
     int cursor_x;
     int cursor_y;
 } FakeKMSScreen;

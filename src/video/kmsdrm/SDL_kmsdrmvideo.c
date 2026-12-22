@@ -1590,9 +1590,10 @@ static void KMSDRM_GBMDeinit(SDL_VideoDevice *_this)
 {
     SDL_VideoData *viddata = _this->internal;
 
-    // Free display planes
+    // Free display planes and cursor GBM BOs
     for (int i = 0; i < _this->num_displays; i++) {
         free_plane(&_this->displays[i]->internal->display_plane);
+        KMSDRM_DestroyCursorBO(_this, _this->displays[i]);
     }
 
     /* Destroy GBM device. GBM surface is destroyed by DestroySurfaces(),
@@ -2126,9 +2127,6 @@ static void DestroyWindowGPUState(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_VideoData *viddata = windata->viddata;
 
     if (windata->uses_gbm) {
-        // Destroy cursor GBM BO of the display of this window.
-        KMSDRM_DestroyCursorBO(_this, SDL_GetVideoDisplayForWindow(window));
-
         // Destroy GBM surface and buffers.
         KMSDRM_DestroySurfaces(_this, window);
 
@@ -2143,7 +2141,7 @@ static void DestroyWindowGPUState(SDL_VideoDevice *_this, SDL_Window *window)
                 _this->gl_config.driver_loaded = 0;
             }
 
-            // Free display planes, and destroy GBM device.
+            // Free display planes and cursors, and destroy GBM device.
             KMSDRM_GBMDeinit(_this);
         }
 

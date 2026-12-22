@@ -136,6 +136,10 @@ struct gbm_bo
     void *user_data;
     void (*destroy_user_data)(struct gbm_bo *, void *);
 
+    /* For cursors */
+    int num_screens;
+    bool destroyed; /* it lives on while it is on a screen */
+
     /* For the buffers of a surface */
     bool locked;
     int frame;
@@ -647,8 +651,18 @@ void drmModeFreeFB(drmModeFBPtr ptr)
 {
 }
 
+static void FreeCursor(struct gbm_bo *bo)
+{
+    if (bo->destroyed && bo->num_screens == 0) {
+        free(bo->pixels);
+        free(bo);
+    }
+}
+
 static int SetCursor(int fd, uint32_t crtc_id, uint32_t bo_handle)
 {
+    struct gbm_bo **cursor;
+
     if (!IsDevice(fd)) {
         return -errno;
     }
@@ -661,7 +675,16 @@ static int SetCursor(int fd, uint32_t crtc_id, uint32_t bo_handle)
     if (bo_handle && (bo_handle >= SDL_arraysize(buffer_objects) || !buffer_objects[bo_handle])) {
         return -ENOENT;
     }
-    fakekms.screens[crtc_id - CRTC_ID].cursor = bo_handle ? buffer_objects[bo_handle] : NULL;
+    cursor = &fakekms.screens[crtc_id - CRTC_ID].cursor;
+    if (*cursor) {
+        --(*cursor)->num_screens;
+        FreeCursor(*cursor);
+        *cursor = NULL;
+    }
+    if (bo_handle) {
+        *cursor = buffer_objects[bo_handle];
+        ++(*cursor)->num_screens;
+    }
     return 0;
 }
 
@@ -1158,7 +1181,6 @@ static void DestroyBuffer(struct gbm_bo *bo)
         bo->destroy_user_data(bo, bo->user_data);
     }
     buffer_objects[bo->handle] = NULL;
-    free(bo->pixels);
     free(bo);
 }
 
@@ -1177,16 +1199,11 @@ struct gbm_bo *gbm_bo_create(struct gbm_device *gbm, uint32_t width, uint32_t he
 
 void gbm_bo_destroy(struct gbm_bo *bo)
 {
-    int i;
-
-    for (i = 0; i < FAKEKMS_MAX_DISPLAYS; ++i) {
-        if (fakekms.screens[i].cursor == bo) {
-            fakekms.screens[i].cursor = NULL;
-        }
-    }
     --bo->device->num_users;
     --fakekms.num_cursor_bos;
-    DestroyBuffer(bo);
+    buffer_objects[bo->handle] = NULL;
+    bo->destroyed = true;
+    FreeCursor(bo);
 }
 
 int gbm_bo_write(struct gbm_bo *bo, const void *buf, size_t count)

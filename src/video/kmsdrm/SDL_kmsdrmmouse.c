@@ -59,8 +59,8 @@ static SDL_Cursor *KMSDRM_CreateDefaultCursor(void)
 }
 
 /* Given a display's internal, destroy the cursor BO for it.
-   To be called from KMSDRM_DestroyWindow(), as that's where we
-   destroy the internal for the window's display. */
+   To be called before the GBM device is destroyed, because
+   all windows on the display use this BO. */
 void KMSDRM_DestroyCursorBO(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
 {
     SDL_DisplayData *dispdata = display->internal;
@@ -73,7 +73,8 @@ void KMSDRM_DestroyCursorBO(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
     }
 }
 
-/* Given a display's internal, create the cursor BO for it.
+/* Given a display's internal, create the cursor BO for it,
+   unless another window on this display has already done this.
    To be called from KMSDRM_CreateWindow(), as that's where we
    build a window and assign a display to it. */
 bool KMSDRM_CreateCursorBO(SDL_VideoDisplay *display)
@@ -81,6 +82,10 @@ bool KMSDRM_CreateCursorBO(SDL_VideoDisplay *display)
     SDL_VideoDevice *dev = SDL_GetVideoDevice();
     SDL_VideoData *viddata = dev->internal;
     SDL_DisplayData *dispdata = display->internal;
+
+    if (dispdata->cursor_bo) {
+        return true;
+    }
 
     if (!KMSDRM_gbm_device_is_format_supported(viddata->gbm_dev,
                                                GBM_FORMAT_ARGB8888,
