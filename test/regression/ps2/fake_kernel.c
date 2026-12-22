@@ -43,6 +43,7 @@ typedef struct
 } Semaphore;
 
 void *_gp;
+bool fake_ps2_cant_start_threads = false;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -118,7 +119,7 @@ int StartThread(int thread_id, void *args)
 
     pthread_mutex_lock(&lock);
     thread = GetThread(thread_id);
-    if (thread && !thread->started) {
+    if (thread && !thread->started && !fake_ps2_cant_start_threads) {
         thread->args = args;
         thread->state = THS_READY;
         if (pthread_create(&thread->thread, NULL, ThreadMain, thread) == 0) {

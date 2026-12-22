@@ -73,6 +73,9 @@ int ChangeThreadPriority(int thread_id, int priority);
 extern int FakePS2_CountThreads(void);
 extern int FakePS2_CountSemaphores(void);
 
+/* Makes StartThread() fail */
+extern bool fake_ps2_cant_start_threads;
+
 /* Waits until a thread has ended. Doesn't return if that takes too long. */
 extern void FakePS2_WaitUntilDormant(int thread_id);
 

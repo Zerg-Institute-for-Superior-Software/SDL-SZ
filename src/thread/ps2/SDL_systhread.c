@@ -65,6 +65,7 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     ee_thread_status_t status;
     ee_thread_t eethread;
     ee_sema_t sema;
+    int sema_id;
     size_t stack_size;
     int priority = 32;
 
@@ -81,12 +82,16 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     eethread.option = 0;
     eethread.func = &childThread;
     eethread.stack = SDL_malloc(stack_size);
+    if (!eethread.stack) {
+        return false;
+    }
     eethread.stack_size = stack_size;
     eethread.gp_reg = &_gp;
     eethread.initial_priority = priority;
     thread->handle = CreateThread(&eethread);
 
     if (thread->handle < 0) {
+        SDL_free(eethread.stack);
         return SDL_SetError("CreateThread() failed");
     }
 
@@ -94,9 +99,18 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     sema.init_count = 0;
     sema.max_count = 1;
     sema.option = 0;
-    thread->endfunc = (void *)CreateSema(&sema);
+    sema_id = CreateSema(&sema);
+    if (sema_id < 0) {
+        DeleteThread(thread->handle);
+        SDL_free(eethread.stack);
+        return SDL_SetError("CreateSema() failed");
+    }
+    thread->endfunc = (void *)sema_id;
 
     if (StartThread(thread->handle, thread) < 0) {
+        DeleteSema(sema_id);
+        DeleteThread(thread->handle);
+        SDL_free(eethread.stack);
         return SDL_SetError("StartThread() failed");
     }
 

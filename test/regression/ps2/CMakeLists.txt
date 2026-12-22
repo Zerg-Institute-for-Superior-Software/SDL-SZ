@@ -16,6 +16,7 @@ add_ps2_regression_test(thread
         fake_kernel.c
     CASES
         joined_threads
+        failed_threads
 )
 # The PS2 has 32-bit pointers
 target_compile_options(regress_ps2_thread PRIVATE -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast)
