@@ -555,7 +555,7 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
 
     const bool convert = (src_format != dst_format) || (src_channels != dst_channels) || (gain != 1.0f);
 
-    if (convert && !dst) {
+    if ((convert || src_map || dst_map) && !dst) {
         // The user didn't ask for the data to be copied, but we need to convert it, so store it in the scratch buffer
         dst = scratch;
     }

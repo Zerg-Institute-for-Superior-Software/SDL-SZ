@@ -2478,6 +2478,105 @@ static int SDLCALL audio_queryFromCompleteCallback(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that the input channel map is applied to all the data of a stream that resamples
+ *
+ * \sa SDL_SetAudioStreamInputChannelMap
+ */
+static int SDLCALL audio_inputChannelMapResample(void *arg)
+{
+    static const SDL_AudioFormat formats[] = { SDL_AUDIO_F32, SDL_AUDIO_S16 };
+    static const int freqs[] = { 44100, 48000, 96000 };
+    static const int maps[][2] = { { 1, 0 }, { 0, -1 }, { 1, 1 } };
+    const SDL_AudioSpec float_spec = { SDL_AUDIO_F32, 2, 48000 };
+    const int num_frames = 4800;
+    float *input, *mapped;
+    int i, j, k;
+
+    input = (float *)SDL_malloc(num_frames * 2 * sizeof(*input));
+    mapped = (float *)SDL_malloc(num_frames * 2 * sizeof(*mapped));
+    SDLTest_AssertCheck(input != NULL && mapped != NULL, "Allocate the input");
+    if (!input || !mapped) {
+        SDL_free(input);
+        SDL_free(mapped);
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < num_frames; ++i) {
+        input[i * 2] = 0.5f * SDL_sinf((float)i * 0.01f);
+        input[i * 2 + 1] = -0.25f;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(freqs); ++j) {
+            for (k = 0; k < SDL_arraysize(maps); ++k) {
+                const SDL_AudioSpec src_spec = { formats[i], 2, 48000 };
+                const SDL_AudioSpec dst_spec = { SDL_AUDIO_F32, 2, freqs[j] };
+                SDL_AudioStream *stream = SDL_CreateAudioStream(&float_spec, &dst_spec);
+                SDL_AudioStream *reference = SDL_CreateAudioStream(&float_spec, &dst_spec);
+                Uint8 *converted = NULL;
+                int converted_len = 0;
+                int total = 0;
+                int wrong = 0;
+                int frame;
+                bool result;
+
+                SDLTest_AssertCheck(stream != NULL && reference != NULL, "Create %s streams to %d Hz", SDL_GetAudioFormatName(formats[i]), freqs[j]);
+
+                /* do by hand what the documentation says about the map */
+                for (frame = 0; frame < num_frames; ++frame) {
+                    mapped[frame * 2] = (maps[k][0] < 0) ? 0.0f : input[frame * 2 + maps[k][0]];
+                    mapped[frame * 2 + 1] = (maps[k][1] < 0) ? 0.0f : input[frame * 2 + maps[k][1]];
+                }
+                SDL_PutAudioStreamData(reference, mapped, num_frames * 2 * sizeof(*mapped));
+                SDL_FlushAudioStream(reference);
+
+                result = SDL_ConvertAudioSamples(&float_spec, (const Uint8 *)input, num_frames * 2 * sizeof(*input), &src_spec, &converted, &converted_len);
+                SDLTest_AssertCheck(result == true, "SDL_ConvertAudioSamples() should succeed");
+                SDL_SetAudioStreamFormat(stream, &src_spec, NULL);
+                result = SDL_SetAudioStreamInputChannelMap(stream, maps[k], 2);
+                SDLTest_AssertCheck(result == true, "Set the input channel map { %d, %d }", maps[k][0], maps[k][1]);
+                SDL_PutAudioStreamData(stream, converted, converted_len);
+                SDL_FlushAudioStream(stream);
+
+                for (;;) {
+                    float output[441 * 2];
+                    float expected[441 * 2];
+                    const int len = SDL_GetAudioStreamData(stream, output, sizeof(output));
+                    const int expected_len = SDL_GetAudioStreamData(reference, expected, sizeof(expected));
+                    int n;
+
+                    if (len != expected_len) {
+                        SDLTest_AssertCheck(len == expected_len, "Expected %d bytes, got %d", expected_len, len);
+                        break;
+                    } else if (len <= 0) {
+                        break;
+                    }
+                    for (n = 0; n < len / (int)SDL_AUDIO_FRAMESIZE(dst_spec); ++n) {
+                        if (SDL_fabsf(output[n * 2] - expected[n * 2]) > 0.001f || SDL_fabsf(output[n * 2 + 1] - expected[n * 2 + 1]) > 0.001f) {
+                            if (++wrong == 1) {
+                                SDLTest_LogError("Frame %d is { %f, %f }, expected { %f, %f }", total + n, output[n * 2], output[n * 2 + 1], expected[n * 2], expected[n * 2 + 1]);
+                            }
+                        }
+                    }
+                    total += n;
+                }
+                SDLTest_AssertCheck(total == num_frames * (freqs[j] / 100) / (float_spec.freq / 100), "The stream should return %d frames, got %d", num_frames * (freqs[j] / 100) / (float_spec.freq / 100), total);
+                SDLTest_AssertCheck(wrong == 0, "All frames should be mapped, got %d wrong ones", wrong);
+
+                SDL_free(converted);
+                SDL_DestroyAudioStream(stream);
+                SDL_DestroyAudioStream(reference);
+            }
+        }
+    }
+
+    SDL_free(input);
+    SDL_free(mapped);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -2611,6 +2710,10 @@ static const SDLTest_TestCaseReference audioTestQueryFromCompleteCallback = {
     audio_queryFromCompleteCallback, "audio_queryFromCompleteCallback", "Query the stream from the callback of a completed buffer.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestInputChannelMapResample = {
+    audio_inputChannelMapResample, "audio_inputChannelMapResample", "Resample data with an input channel map.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -2626,6 +2729,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestClearFromCompleteCallback,
     &audioTestPutFromCompleteCallback,
     &audioTestQueryFromCompleteCallback,
+    &audioTestInputChannelMapResample,
     NULL
 };
 
