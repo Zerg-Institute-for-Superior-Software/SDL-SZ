@@ -532,6 +532,12 @@ SDL_Palette *SDL_GetSurfacePalette(SDL_Surface *surface)
     return surface->palette;
 }
 
+// Alternate images can be shared by surfaces on different threads, so changes of the reference count are atomic
+static void SDL_AddSurfaceReference(SDL_Surface *surface)
+{
+    SDL_AtomicIncRef((SDL_AtomicInt *)&surface->refcount);
+}
+
 bool SDL_AddSurfaceAlternateImage(SDL_Surface *surface, SDL_Surface *image)
 {
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
@@ -549,7 +555,7 @@ bool SDL_AddSurfaceAlternateImage(SDL_Surface *surface, SDL_Surface *image)
     images[surface->num_images] = image;
     surface->images = images;
     ++surface->num_images;
-    ++image->refcount;
+    SDL_AddSurfaceReference(image);
     return true;
 }
 
@@ -598,7 +604,7 @@ SDL_Surface *SDL_GetSurfaceImage(SDL_Surface *surface, float display_scale)
     }
 
     if (!SDL_SurfaceHasAlternateImages(surface)) {
-        ++surface->refcount;
+        SDL_AddSurfaceReference(surface);
         return surface;
     }
 
@@ -606,7 +612,7 @@ SDL_Surface *SDL_GetSurfaceImage(SDL_Surface *surface, float display_scale)
     SDL_Surface **images = SDL_GetSurfaceImages(surface, NULL);
     if (!images) {
         // Failure, fall back to the existing surface
-        ++surface->refcount;
+        SDL_AddSurfaceReference(surface);
         return surface;
     }
 
@@ -635,7 +641,7 @@ SDL_Surface *SDL_GetSurfaceImage(SDL_Surface *surface, float display_scale)
     SDL_assert(closest != NULL);    // We should always have at least one surface
 
     if (closest->w == desired_w && closest->h == desired_h) {
-        ++closest->refcount;
+        SDL_AddSurfaceReference(closest);
         return closest;
     }
 
@@ -643,7 +649,7 @@ SDL_Surface *SDL_GetSurfaceImage(SDL_Surface *surface, float display_scale)
     SDL_Surface *scaled = SDL_ScaleSurface(closest, desired_w, desired_h, SDL_SCALEMODE_LINEAR);
     if (!scaled) {
         // Failure, fall back to the closest surface
-        ++closest->refcount;
+        SDL_AddSurfaceReference(closest);
         return closest;
     }
     return scaled;
@@ -3772,7 +3778,7 @@ void SDL_DestroySurface(SDL_Surface *surface)
     if (surface->internal_flags & SDL_INTERNAL_SURFACE_DONTFREE) {
         return;
     }
-    if (--surface->refcount > 0) {
+    if (SDL_AddAtomicInt((SDL_AtomicInt *)&surface->refcount, -1) > 1) {
         return;
     }
 

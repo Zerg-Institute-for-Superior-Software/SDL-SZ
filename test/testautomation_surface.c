@@ -9015,6 +9015,86 @@ static int SDLCALL surface_testPixelAccessLargePitch(void *arg)
 }
 
 /**
+ * Helpers for surface_testSharedAlternateImage
+ */
+typedef struct {
+    SDL_Surface *surface;
+    SDL_Semaphore *start;
+    bool failed;
+} SharedImageThread;
+
+static int SDLCALL SharedImageThreadFunc(void *userdata)
+{
+    SharedImageThread *data = (SharedImageThread *)userdata;
+    int i;
+
+    SDL_WaitSemaphore(data->start);
+    for (i = 0; i < 20000; ++i) {
+        SDL_Surface *copy = SDL_DuplicateSurface(data->surface);
+        if (!copy) {
+            data->failed = true;
+        }
+        SDL_DestroySurface(copy);
+    }
+    return 0;
+}
+
+/**
+ * Tests copying surfaces on different threads that share an alternate image
+ */
+static int SDLCALL surface_testSharedAlternateImage(void *arg)
+{
+    /* Additional references, so that the image isn't freed if the count is wrong */
+    const int refcount = 100000000;
+    SharedImageThread data[4];
+    SDL_Thread *threads[SDL_arraysize(data)];
+    SDL_Semaphore *start;
+    SDL_Surface *image;
+    int i, j, num_threads = 0;
+
+    image = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(image != NULL, "SDL_CreateSurface()");
+    if (!image) {
+        return TEST_ABORTED;
+    }
+    image->refcount = refcount;
+    start = SDL_CreateSemaphore(0);
+
+    for (i = 0; i < SDL_arraysize(data); ++i) {
+        data[i].surface = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_ARGB8888);
+        data[i].start = start;
+        data[i].failed = false;
+        /* More than one reference per surface makes it more likely that two threads change the count at the same time */
+        for (j = 0; j < 16; ++j) {
+            CHECK_FUNC(SDL_AddSurfaceAlternateImage, (data[i].surface, image));
+        }
+        threads[i] = start ? SDL_CreateThread(SharedImageThreadFunc, "SharedImage", &data[i]) : NULL;
+        if (threads[i]) {
+            ++num_threads;
+        }
+    }
+    for (i = 0; i < num_threads; ++i) {
+        SDL_SignalSemaphore(start);
+    }
+    for (i = 0; i < SDL_arraysize(data); ++i) {
+        SDL_WaitThread(threads[i], NULL);
+        SDLTest_AssertCheck(!data[i].failed, "SDL_DuplicateSurface() should not fail on thread %d", i);
+        SDL_DestroySurface(data[i].surface);
+    }
+    SDLTest_AssertCheck(image->refcount == refcount, "Verify the reference count of the image, expected: %d, got: %d", refcount, image->refcount);
+
+    image->refcount = 1;
+    SDL_DestroySurface(image);
+    SDL_DestroySemaphore(start);
+
+    if (num_threads < 2) {
+        SDLTest_Log("Can't create threads: %s", SDL_GetError());
+        return TEST_SKIPPED;
+    }
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blits from and to pixels that are more than 2 GB after the start of the surface
  */
 static int SDLCALL surface_testBlitLargePitch(void *arg)
@@ -11425,6 +11505,10 @@ static const SDLTest_TestCaseReference surfaceTestPixelAccessLargePitch = {
     surface_testPixelAccessLargePitch, "surface_testPixelAccessLargePitch", "Test accessing pixels more than 2 GB after the start of a surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestSharedAlternateImage = {
+    surface_testSharedAlternateImage, "surface_testSharedAlternateImage", "Tests copying surfaces with a shared alternate image on different threads.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitLargePitch = {
     surface_testBlitLargePitch, "surface_testBlitLargePitch", "Test blitting pixels more than 2 GB after the start of a surface.", TEST_ENABLED
 };
@@ -11642,6 +11726,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFlipLargePitch,
     &surfaceTestFillLargePitch,
     &surfaceTestPixelAccessLargePitch,
+    &surfaceTestSharedAlternateImage,
     &surfaceTestBlitLargePitch,
     &surfaceTestSavePNGLargePitch,
     &surfaceTestPalette,
