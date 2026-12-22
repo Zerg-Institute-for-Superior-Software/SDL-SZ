@@ -753,6 +753,29 @@ static void unplug_during_quit(void)
     SDL_free(hub_cameras[1].pixels);
 }
 
+static void properties_after_reopen(void)
+{
+    FakeCamera camera = { "Camera", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } };
+    int i;
+
+    StartCameras();
+    PlugCamera(&camera);
+    for (i = 0; i < 2; i++) {
+        SDL_Camera *device = SDL_OpenCamera(camera.device->instance_id, NULL);
+        SDL_PropertiesID props;
+
+        REQUIRE(device != NULL);
+        props = SDL_GetCameraProperties(device);
+        CHECK(props != 0);
+        CHECK(!SDL_HasProperty(props, "test"));
+        CHECK(SDL_SetNumberProperty(props, "test", 1));
+        CHECK_INT(SDL_GetNumberProperty(SDL_GetCameraProperties(device), "test", 0), 1);
+        SDL_CloseCamera(device);
+    }
+    SDL_Quit();
+    SDL_free(camera.pixels);
+}
+
 static const RegressionCase cases[] = {
     { "failed_open_before_backend", failed_open_before_backend },
     { "failed_open_in_backend", failed_open_in_backend },
@@ -767,6 +790,7 @@ static const RegressionCase cases[] = {
     { "lookup_before_removal", lookup_before_removal },
     { "lookup_and_release_before_removal", lookup_and_release_before_removal },
     { "unplug_during_quit", unplug_during_quit },
+    { "properties_after_reopen", properties_after_reopen },
     { NULL, NULL }
 };
 
