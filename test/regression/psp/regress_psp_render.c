@@ -44,9 +44,27 @@
 
 static int damaged_blocks;
 
+/* Blocks that are freed while reuse_memory is true are used for the next allocations of the same size, the last one first */
+static bool reuse_memory;
+static Uint8 *free_blocks[256];
+static int num_free_blocks;
+
 static void *SDLCALL GuardedMalloc(size_t size)
 {
-    Uint8 *block = (Uint8 *)malloc(HEADER_SIZE + size + GUARD_SIZE);
+    Uint8 *block = NULL;
+    int i;
+
+    for (i = num_free_blocks - 1; i >= 0; --i) {
+        if (memcmp(free_blocks[i], &size, sizeof(size)) == 0) {
+            block = free_blocks[i];
+            --num_free_blocks;
+            memmove(&free_blocks[i], &free_blocks[i + 1], (num_free_blocks - i) * sizeof(free_blocks[0]));
+            break;
+        }
+    }
+    if (!block) {
+        block = (Uint8 *)malloc(HEADER_SIZE + size + GUARD_SIZE);
+    }
     if (!block) {
         return NULL;
     }
@@ -83,7 +101,11 @@ static void SDLCALL GuardedFree(void *mem)
             }
         }
         memset(mem, 0xDD, size);
-        free(block);
+        if (reuse_memory && num_free_blocks < (int)SDL_arraysize(free_blocks)) {
+            free_blocks[num_free_blocks++] = block;
+        } else {
+            free(block);
+        }
     }
 }
 
@@ -344,10 +366,103 @@ static void update_drawn_texture(void)
     DestroyRenderer();
 }
 
+/* Destroys a texture and creates one with the same address */
+static SDL_Texture *ReplaceTexture(SDL_Texture *texture, SDL_PixelFormat format, SDL_TextureAccess access, int w, int h)
+{
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Texture *result;
+
+    CHECK(SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format));
+    CHECK(SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, access));
+    CHECK(SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w));
+    CHECK(SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h));
+
+    reuse_memory = true;
+    SDL_DestroyTexture(texture);
+    result = SDL_CreateTextureWithProperties(renderer, props);
+    reuse_memory = false;
+    REQUIRE(result == texture);
+    CHECK(SDL_SetTextureBlendMode(result, SDL_BLENDMODE_NONE));
+    CHECK(SDL_SetTextureScaleMode(result, SDL_SCALEMODE_NEAREST));
+
+    while (num_free_blocks > 0) {
+        free(free_blocks[--num_free_blocks]);
+    }
+    SDL_DestroyProperties(props);
+    return result;
+}
+
+static void CheckColor(const char *name, u32 color, int w, int h)
+{
+    int wrong = 0;
+    int x, y;
+
+    for (y = 0; y < h; ++y) {
+        for (x = 0; x < w; ++x) {
+            const u32 pixel = FakePSP_ReadPixel(x, y) & 0x00FFFFFF;
+            if (pixel != color && wrong++ == 0) {
+                printf("%s: pixel %d,%d is 0x%06x, expected 0x%06x\n", name, x, y, (unsigned int)pixel, (unsigned int)color);
+            }
+        }
+    }
+    CHECK_INT(wrong, 0);
+}
+
+static void replace_drawn_texture(void)
+{
+    static const SDL_TextureAccess accesses[] = { SDL_TEXTUREACCESS_STATIC, SDL_TEXTUREACCESS_STREAMING, SDL_TEXTUREACCESS_TARGET };
+    static const char *names[] = { "static texture", "streaming texture", "render target" };
+    SDL_Texture *texture;
+    int i, j;
+
+    CreateRenderer();
+    for (i = 0; i < (int)SDL_arraysize(accesses); ++i) {
+        for (j = 0; j < (int)SDL_arraysize(formats); ++j) {
+            texture = CreateTexture(SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, 64, 64);
+            UpdateTexture(texture, 0, 0, 64, 64, 1);
+            DrawTexture(texture);
+            CheckTexture("first texture", SDL_PIXELFORMAT_ABGR8888, 64, 64);
+
+            texture = ReplaceTexture(texture, formats[j], accesses[i], 64, 64);
+            UpdateTexture(texture, 0, 0, 64, 64, 2);
+            DrawTexture(texture);
+            CheckTexture(names[i], formats[j], 64, 64);
+
+            texture = ReplaceTexture(texture, formats[j], accesses[i], 20, 30);
+            UpdateTexture(texture, 0, 0, 20, 30, 3);
+            DrawTexture(texture);
+            CheckTexture(names[i], formats[j], 20, 30);
+            SDL_DestroyTexture(texture);
+
+            FillScreen(255, 0, 0);
+            CHECK(SDL_FlushRenderer(renderer));
+            CheckColor("rectangle after destroying the texture", GU_RGBA(255, 0, 0, 0), PSP_SCREEN_WIDTH, PSP_SCREEN_HEIGHT);
+        }
+    }
+
+    texture = CreateTexture(SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 64, 64);
+    CHECK(SDL_SetRenderTarget(renderer, texture));
+    FillScreen(0, 255, 0);
+    CHECK(SDL_FlushRenderer(renderer));
+    CheckColor("first render target", GU_RGBA(0, 255, 0, 0), 64, 64);
+
+    texture = ReplaceTexture(texture, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 100, 100);
+    CHECK(SDL_SetRenderTarget(renderer, texture));
+    FillScreen(0, 0, 255);
+    CHECK(SDL_FlushRenderer(renderer));
+    CheckColor("second render target", GU_RGBA(0, 0, 255, 0), 100, 100);
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+    DrawTexture(texture);
+    CheckColor("second render target on the screen", GU_RGBA(0, 0, 255, 0), 100, 100);
+    SDL_DestroyTexture(texture);
+    DestroyRenderer();
+}
+
 static const RegressionCase cases[] = {
     { "small_textures", small_textures },
     { "small_render_targets", small_render_targets },
     { "update_drawn_texture", update_drawn_texture },
+    { "replace_drawn_texture", replace_drawn_texture },
     { NULL, NULL }
 };
 

@@ -111,6 +111,7 @@ typedef struct
 
     bool vsync;                       /**< whether we do vsync */
     PSP_BlendState blendState;            /**< current blend mode */
+    bool texture_dirty;                   /**< whether the current texture has to be set again */
     PSP_TextureData *most_recent_target;  /**< start of render target LRU double linked list */
     PSP_TextureData *least_recent_target; /**< end of the LRU list */
 
@@ -1099,13 +1100,14 @@ static void PSP_SetBlendState(PSP_RenderData *data, PSP_BlendState *state)
         sceGuShadeModel(state->shadeModel);
     }
 
-    if (state->texture != current->texture) {
+    if (state->texture != current->texture || data->texture_dirty) {
         if (state->texture) {
             TextureActivate(state->texture);
             sceGuEnable(GU_TEXTURE_2D);
         } else {
             sceGuDisable(GU_TEXTURE_2D);
         }
+        data->texture_dirty = false;
     }
 
     if (state->texture) {
@@ -1485,6 +1487,11 @@ static void PSP_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 
     if (!psp_texture) {
         return;
+    }
+
+    if (renderdata->blendState.texture == texture) {
+        // The next texture can have the same address
+        renderdata->texture_dirty = true;
     }
 
     LRUTargetRemove(renderdata, psp_texture);
