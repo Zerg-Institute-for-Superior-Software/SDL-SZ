@@ -628,6 +628,71 @@ static void clear_with_viewport(void)
     quit();
 }
 
+/* The texture has a black and a white pixel */
+static void draw_quad(SDL_Renderer *renderer, SDL_Texture *texture, float x, float max_u)
+{
+    static const int indices[] = { 0, 1, 2, 2, 3, 0 };
+    SDL_Vertex vertices[4];
+    int i;
+
+    SDL_zeroa(vertices);
+    for (i = 0; i < 4; ++i) {
+        const bool right = (i == 1 || i == 2);
+        const bool bottom = (i >= 2);
+
+        vertices[i].position.x = right ? (x + 40.0f) : x;
+        vertices[i].position.y = bottom ? 40.0f : 0.0f;
+        vertices[i].color.r = vertices[i].color.g = vertices[i].color.b = vertices[i].color.a = 1.0f;
+        vertices[i].tex_coord.x = right ? max_u : 0.0f;
+        vertices[i].tex_coord.y = bottom ? 1.0f : 0.0f;
+    }
+    CHECK(SDL_RenderGeometry(renderer, texture, vertices, 4, indices, 6));
+}
+
+static void scale_and_address_modes(void)
+{
+    static const Uint8 pixels[2][4] = { { 0, 0, 0, 255 }, { 255, 255, 255, 255 } };
+    static const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    static const float gray[4] = { 0.525f, 0.525f, 0.525f, 1.0f }; /* 20.5 of 40 pixels are 0.525 texels after the center of the first one */
+    SDL_Renderer *renderer = create_renderer();
+    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 2, 1);
+    int i;
+
+    REQUIRE(texture != NULL);
+    CHECK(SDL_UpdateTexture(texture, NULL, pixels, sizeof(pixels)));
+    CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 255, 255));
+    CHECK(SDL_RenderClear(renderer));
+
+    for (i = 0; i < 4; ++i) {
+        CHECK(SDL_SetTextureScaleMode(texture, (i % 2) ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST));
+        draw_quad(renderer, texture, i * 40.0f, 1.0f);
+    }
+    CHECK(SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST));
+    for (i = 4; i < 8; ++i) {
+        const SDL_TextureAddressMode mode = (i % 2) ? SDL_TEXTURE_ADDRESS_WRAP : SDL_TEXTURE_ADDRESS_CLAMP;
+
+        CHECK(SDL_SetRenderTextureAddressMode(renderer, mode, SDL_TEXTURE_ADDRESS_CLAMP));
+        draw_quad(renderer, texture, i * 40.0f, 2.0f);
+    }
+    CHECK(SDL_FlushRenderer(renderer));
+
+    for (i = 0; i < 4; ++i) {
+        printf("%s\n", (i % 2) ? "linear" : "nearest");
+        check_pixel(i * 40 + 5, 20, black);
+        check_pixel(i * 40 + 20, 20, (i % 2) ? gray : white);
+        check_pixel(i * 40 + 35, 20, white);
+    }
+    for (i = 4; i < 8; ++i) {
+        printf("%s\n", (i % 2) ? "wrap" : "clamp");
+        check_pixel(i * 40 + 5, 20, black);
+        check_pixel(i * 40 + 15, 20, white);
+        check_pixel(i * 40 + 25, 20, (i % 2) ? black : white);
+        check_pixel(i * 40 + 35, 20, white);
+    }
+    quit();
+}
+
 static const RegressionCase cases[] = {
     { "blend_modes", blend_modes },
     { "many_vertices", many_vertices },
@@ -641,6 +706,7 @@ static const RegressionCase cases[] = {
     { "no_clip_rect_in_viewport", no_clip_rect_in_viewport },
     { "clip_rect_in_two_targets", clip_rect_in_two_targets },
     { "clear_with_viewport", clear_with_viewport },
+    { "scale_and_address_modes", scale_and_address_modes },
     { NULL, NULL }
 };
 

@@ -100,6 +100,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             no_clip_rect_in_viewport
             clip_rect_in_two_targets
             clear_with_viewport
+            scale_and_address_modes
     )
     # The renderer casts pointers to unsigned int and back, fakegxm.c gives it memory where that works
     target_compile_options(regress_vita_render PRIVATE -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast)
