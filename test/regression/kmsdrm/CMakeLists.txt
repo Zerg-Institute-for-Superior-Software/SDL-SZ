@@ -36,6 +36,7 @@ add_sdl_regression_test(kmsdrm
         focus_after_destroyed_window
         displays_that_are_off
         vulkan_surface_without_memory
+        vulkan_and_other_windows
         missing_properties
 )
 

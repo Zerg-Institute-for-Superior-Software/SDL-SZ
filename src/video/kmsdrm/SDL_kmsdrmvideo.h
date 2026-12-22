@@ -105,7 +105,6 @@ struct SDL_VideoData
     struct gbm_device *gbm_dev;
 
     bool video_init;             // Has VideoInit succeeded?
-    bool vulkan_mode;            // Are we in Vulkan mode? One VK window is enough to be.
     bool async_pageflip_support; // Does the hardware support async. pageflips?
 
     SDL_Window **windows;

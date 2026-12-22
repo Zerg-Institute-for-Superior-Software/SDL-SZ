@@ -83,6 +83,8 @@ typedef struct FakeKMS
     FakeKMSVulkanPlane vulkan_planes[FAKEKMS_MAX_VULKAN_PLANES];
     int num_vulkan_surfaces;
     int vulkan_surface_plane; /* the plane of the newest surface */
+    int vulkan_surface_w;     /* its size, which can't change */
+    int vulkan_surface_h;
 
     /* The state of the card */
     FakeKMSScreen screens[FAKEKMS_MAX_DISPLAYS];

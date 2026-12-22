@@ -1872,6 +1872,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateDisplayPlaneSurfaceKHR(VkInst
         ReportError("a Vulkan surface with an alpha mode that its plane doesn't support");
     }
     fakekms.vulkan_surface_plane = (int)info->planeIndex;
+    fakekms.vulkan_surface_w = (int)info->imageExtent.width;
+    fakekms.vulkan_surface_h = (int)info->imageExtent.height;
     ++fakekms.num_vulkan_surfaces;
     *surface = (VkSurfaceKHR)(uintptr_t)0x3000;
     return VK_SUCCESS;

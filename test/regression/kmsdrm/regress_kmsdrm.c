@@ -1486,6 +1486,65 @@ static void vulkan_surface_without_memory(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* A window with a Vulkan surface has to keep the size of the surface. */
+static void CheckVulkanWindowSize(SDL_Window *window)
+{
+    static const int sizes[][2] = { { 1280, 720 }, { 640, 480 } };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        int w = 0, h = 0;
+
+        SDL_SetWindowSize(window, sizes[i][0], sizes[i][1]);
+        CHECK(SDL_GetWindowSize(window, &w, &h));
+        CHECK_INT(w, fakekms.vulkan_surface_w);
+        CHECK_INT(h, fakekms.vulkan_surface_h);
+    }
+}
+
+/* What works for a window doesn't depend on the other windows. */
+static void vulkan_and_other_windows(void)
+{
+    SDL_Window *vulkan, *other;
+    SDL_GLContext context;
+
+    Init(SWAP_DOUBLE_BUFFERED);
+    vulkan = CreateWindow(SDL_WINDOW_VULKAN);
+    CHECK(CreateVulkanSurface(vulkan));
+    CheckVulkanWindowSize(vulkan);
+
+    other = CreateWindow(SDL_WINDOW_VULKAN);
+    CheckVulkanWindowSize(vulkan);
+    SDL_DestroyWindow(other);
+    CheckVulkanWindowSize(vulkan);
+    other = CreateWindow(0);
+    CheckVulkanWindowSize(vulkan);
+    SDL_DestroyWindow(other);
+    CheckVulkanWindowSize(vulkan);
+
+    other = CreateWindow(SDL_WINDOW_OPENGL);
+    CheckVulkanWindowSize(vulkan);
+    SDL_DestroyWindow(vulkan);
+    vulkan = CreateWindow(SDL_WINDOW_VULKAN);
+    CheckVulkanWindowSize(vulkan);
+
+    /* The OpenGL window is older than the Vulkan window here. */
+    context = CreateContext(other);
+    CheckFrameOfSize(other, 640, 480);
+    CHECK(SDL_SetWindowSize(other, 1280, 720));
+    CheckFrameOfSize(other, 1280, 720);
+    CHECK(SDL_SetWindowFullscreen(other, true));
+    CheckFrameOfSize(other, FAKEKMS_CONSOLE_W, FAKEKMS_CONSOLE_H);
+    CheckVulkanWindowSize(vulkan);
+    SDL_GL_DestroyContext(context);
+
+    SDL_DestroyWindow(vulkan);
+    SDL_DestroyWindow(other);
+    CheckCardIsUnused();
+    Quit();
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1517,6 +1576,7 @@ int main(int argc, char *argv[])
         { "focus_after_destroyed_window", focus_after_destroyed_window },
         { "displays_that_are_off", displays_that_are_off },
         { "vulkan_surface_without_memory", vulkan_surface_without_memory },
+        { "vulkan_and_other_windows", vulkan_and_other_windows },
         { "missing_properties", missing_properties },
         { NULL, NULL }
     };

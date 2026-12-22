@@ -1895,6 +1895,11 @@ static void KMSDRM_DirtySurfaces(SDL_Window *window)
     SDL_WindowData *windata = window->internal;
     drmModeModeInfo mode;
 
+    // Vulkan sets the mode of these windows, and their surfaces can't be resized.
+    if (window->flags & SDL_WINDOW_VULKAN) {
+        return;
+    }
+
     /* Can't recreate EGL surfaces right now, need to wait until SwapWindow
        so the correct thread-local surface and context state are available */
     windata->egl_surface_dirty = true;
@@ -2212,11 +2217,6 @@ bool KMSDRM_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SD
     drmModeConnector *conn = dispdata->connector.connector;
     int i;
 
-    // Don't do anything if we are in Vulkan mode.
-    if (viddata->vulkan_mode) {
-        return true;
-    }
-
     if (!modedata) {
         return SDL_SetError("Mode doesn't have an associated index");
     }
@@ -2264,12 +2264,6 @@ static void DestroyWindowGPUState(SDL_VideoDevice *_this, SDL_Window *window)
 
             // Free display planes and cursors, and destroy GBM device.
             KMSDRM_GBMDeinit(_this);
-        }
-
-    } else {
-        // If we were in Vulkan mode, get out of it.
-        if (viddata->vulkan_mode) {
-            viddata->vulkan_mode = false;
         }
     }
 }
@@ -2332,7 +2326,6 @@ bool KMSDRM_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Propert
 {
     SDL_WindowData *windata = NULL;
     SDL_VideoData *viddata = _this->internal;
-    const bool is_vulkan = window->flags & SDL_WINDOW_VULKAN; // Is this a VK window?
     bool result = true;
 
     // Allocate window internal data
@@ -2375,9 +2368,6 @@ bool KMSDRM_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Propert
         return false;
     }
 
-    // If we have just created a Vulkan window, establish that we are in Vulkan mode now.
-    viddata->vulkan_mode = is_vulkan;
-
     if ((window->flags & SDL_WINDOW_NOT_FOCUSABLE) == 0) {
         /* Focus on the newly created window.
            SDL_SetMouseFocus() also takes care of calling KMSDRM_ShowCursor() if necessary. */
@@ -2403,8 +2393,7 @@ bool KMSDRM_ReconfigureWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Wi
     SDL_VideoDisplay *display = SDL_GetVideoDisplayForWindow(window);
     SDL_DisplayData *dispdata = display->internal;
 
-    if ( (((flags & SDL_WINDOW_OPENGL) == 0) && viddata->gbm_init) ||
-         (((flags & SDL_WINDOW_VULKAN) == 0) && viddata->vulkan_mode) ) {
+    if (((flags & SDL_WINDOW_OPENGL) == 0) && viddata->gbm_init) {
         DestroyWindowGPUState(_this, window);
     }
 
@@ -2470,8 +2459,6 @@ bool KMSDRM_ReconfigureWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Wi
         if (!KMSDRM_CreateSurfaces(_this, window)) {
             return false;
         }
-    } else if (flags & SDL_WINDOW_VULKAN) {
-        viddata->vulkan_mode = true;
     }
 
     SDL_PropertiesID props = SDL_GetWindowProperties(window);
@@ -2492,14 +2479,10 @@ bool KMSDRM_SetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window)
 }
 void KMSDRM_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
 {
-    SDL_VideoData *viddata = _this->internal;
-    if (!viddata->vulkan_mode) {
-        KMSDRM_DirtySurfaces(window);
-    }
+    KMSDRM_DirtySurfaces(window);
 }
 SDL_FullscreenResult KMSDRM_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window *window, SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
 {
-    SDL_VideoData *viddata = _this->internal;
     SDL_WindowData *windata = window->internal;
 
     // The window flags aren't updated until this returns, so remember the state for KMSDRM_GetModeToSet()
@@ -2509,9 +2492,7 @@ SDL_FullscreenResult KMSDRM_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Wind
         windata->fullscreen = true;
     }
 
-    if (!viddata->vulkan_mode) {
-        KMSDRM_DirtySurfaces(window);
-    }
+    KMSDRM_DirtySurfaces(window);
     return SDL_FULLSCREEN_SUCCEEDED;
 }
 void KMSDRM_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
