@@ -1,0 +1,18 @@
+# Runs the D-Bus code against a message bus that the test starts itself
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT HAVE_DBUS)
+    return()
+endif()
+
+pkg_check_modules(PkgDBus QUIET IMPORTED_TARGET dbus-1)
+if(NOT TARGET PkgConfig::PkgDBus)
+    message(STATUS "libdbus was not found, skipping regression test dbus")
+    return()
+endif()
+
+add_sdl_regression_test(dbus/tray
+    SOURCES regress_dbus_tray.c testbus.c
+    LIBRARIES PkgConfig::PkgDBus
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    CASES
+        remove_first_submenu_entry
+)

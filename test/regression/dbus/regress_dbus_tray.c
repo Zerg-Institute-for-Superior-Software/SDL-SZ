@@ -1,0 +1,377 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Trays of the public API, and a panel in the same process that shows them. The panel is another program for the bus. */
+#include "testbus.h"
+
+#include "regression.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+#define HAVE_ASAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HAVE_ASAN
+#endif
+#endif
+
+#define WATCHER_NAME   "org.kde.StatusNotifierWatcher"
+#define ITEM_PATH      "/StatusNotifierItem"
+#define MENU_PATH      "/StatusNotifierItem/menu"
+#define MENU_INTERFACE "com.canonical.dbusmenu"
+
+/* Memory functions that fill new and freed blocks with a pattern that isn't a valid pointer. Freed blocks are not used
+ * again, so using one fails without AddressSanitizer too. */
+#define UNSET_BYTE 0xCD
+#define FREED_BYTE 0xDD
+
+typedef union BlockHeader
+{
+    size_t size;
+    char align[16];
+} BlockHeader;
+
+static void *SDLCALL test_malloc(size_t size)
+{
+    BlockHeader *block = (BlockHeader *)malloc(sizeof(*block) + size);
+
+    if (!block) {
+        return NULL;
+    }
+    block->size = size;
+    memset(block + 1, UNSET_BYTE, size);
+    return block + 1;
+}
+
+static void *SDLCALL test_calloc(size_t count, size_t size)
+{
+    void *mem = test_malloc(count * size);
+
+    if (mem) {
+        memset(mem, 0, count * size);
+    }
+    return mem;
+}
+
+static void SDLCALL test_free(void *mem)
+{
+    BlockHeader *block;
+
+    if (!mem) {
+        return;
+    }
+    block = (BlockHeader *)mem - 1;
+    memset(mem, FREED_BYTE, block->size);
+#ifdef HAVE_ASAN
+    free(block);
+#endif
+}
+
+static void *SDLCALL test_realloc(void *mem, size_t size)
+{
+    void *new_mem = test_malloc(size);
+
+    if (new_mem && mem) {
+        memcpy(new_mem, mem, SDL_min(((BlockHeader *)mem - 1)->size, size));
+        test_free(mem);
+    }
+    return new_mem;
+}
+
+/* The panel */
+
+static DBusConnection *panel;
+static char item_name[128]; /* the bus name of the tray that was created last */
+
+/* What the panel knows about a menu item. The first one of a layout is the item that the panel asked for. */
+typedef struct LayoutItem
+{
+    dbus_int32_t id;
+    int parent; /* an index, or -1 */
+    char label[32];
+    char type[32];
+    char children_display[32];
+    dbus_bool_t enabled;
+    dbus_int32_t toggle_state;
+} LayoutItem;
+
+typedef struct Layout
+{
+    dbus_uint32_t revision;
+    int count;
+    LayoutItem items[16];
+} Layout;
+
+static void handle_panel_message(DBusMessage *msg)
+{
+    const char *name = NULL;
+
+    if (dbus_message_is_method_call(msg, WATCHER_NAME, "RegisterStatusNotifierItem")) {
+        REQUIRE(dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID));
+        SDL_strlcpy(item_name, name, sizeof(item_name));
+    }
+}
+
+/* Lets the trays and the panel handle their messages. Returns the reply to the call with this serial number, if it has arrived. */
+static DBusMessage *run_panel(dbus_uint32_t serial)
+{
+    DBusMessage *msg;
+
+    SDL_UpdateTrays();
+    dbus_connection_read_write(panel, 1);
+    while ((msg = dbus_connection_pop_message(panel)) != NULL) {
+        if (serial && dbus_message_get_reply_serial(msg) == serial) {
+            return msg;
+        }
+        handle_panel_message(msg);
+        dbus_message_unref(msg);
+    }
+    return NULL;
+}
+
+static DBusMessage *new_call(const char *path, const char *interface_name, const char *method)
+{
+    DBusMessage *call = dbus_message_new_method_call(item_name, path, interface_name, method);
+    REQUIRE(call != NULL);
+    return call;
+}
+
+/* Sends a call to the tray and returns the reply, which can be an error */
+static DBusMessage *send_call(DBusMessage *call)
+{
+    const Uint64 timeout = SDL_GetTicks() + 10000;
+    DBusMessage *reply = NULL;
+    dbus_uint32_t serial = 0;
+
+    REQUIRE(dbus_connection_send(panel, call, &serial));
+    dbus_connection_flush(panel);
+    dbus_message_unref(call);
+    while (!reply && SDL_GetTicks() < timeout) {
+        reply = run_panel(serial);
+    }
+    REQUIRE(reply != NULL);
+    return reply;
+}
+
+static bool is_error(DBusMessage *reply)
+{
+    return dbus_message_get_type(reply) == DBUS_MESSAGE_TYPE_ERROR;
+}
+
+static void read_string(DBusMessageIter *iter, char *buffer, size_t size)
+{
+    const char *value;
+
+    REQUIRE(dbus_message_iter_get_arg_type(iter) == DBUS_TYPE_STRING);
+    dbus_message_iter_get_basic(iter, &value);
+    SDL_strlcpy(buffer, value, size);
+}
+
+static void read_property(DBusMessageIter *entry, LayoutItem *item)
+{
+    DBusMessageIter value;
+    char name[32];
+
+    read_string(entry, name, sizeof(name));
+    dbus_message_iter_next(entry);
+    dbus_message_iter_recurse(entry, &value);
+    if (SDL_strcmp(name, "label") == 0) {
+        read_string(&value, item->label, sizeof(item->label));
+    } else if (SDL_strcmp(name, "type") == 0) {
+        read_string(&value, item->type, sizeof(item->type));
+    } else if (SDL_strcmp(name, "children-display") == 0) {
+        read_string(&value, item->children_display, sizeof(item->children_display));
+    } else if (SDL_strcmp(name, "enabled") == 0) {
+        REQUIRE(dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_BOOLEAN);
+        dbus_message_iter_get_basic(&value, &item->enabled);
+    } else if (SDL_strcmp(name, "toggle-state") == 0) {
+        REQUIRE(dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_INT32);
+        dbus_message_iter_get_basic(&value, &item->toggle_state);
+    }
+}
+
+static void read_layout_item(DBusMessageIter *iter, Layout *layout, int parent)
+{
+    DBusMessageIter fields, entries, children;
+    const int index = layout->count++;
+    LayoutItem *item;
+
+    REQUIRE(index < (int)SDL_arraysize(layout->items));
+    item = &layout->items[index];
+    item->parent = parent;
+
+    REQUIRE(dbus_message_iter_get_arg_type(iter) == DBUS_TYPE_STRUCT);
+    dbus_message_iter_recurse(iter, &fields);
+    dbus_message_iter_get_basic(&fields, &item->id);
+    dbus_message_iter_next(&fields);
+    for (dbus_message_iter_recurse(&fields, &entries); dbus_message_iter_get_arg_type(&entries) == DBUS_TYPE_DICT_ENTRY; dbus_message_iter_next(&entries)) {
+        DBusMessageIter entry;
+        dbus_message_iter_recurse(&entries, &entry);
+        read_property(&entry, item);
+    }
+    dbus_message_iter_next(&fields);
+    for (dbus_message_iter_recurse(&fields, &children); dbus_message_iter_get_arg_type(&children) == DBUS_TYPE_VARIANT; dbus_message_iter_next(&children)) {
+        DBusMessageIter child;
+        dbus_message_iter_recurse(&children, &child);
+        read_layout_item(&child, layout, index);
+    }
+}
+
+/* Asks for a menu item and everything below it. The ID of the menu itself is 0. */
+static bool get_layout(dbus_int32_t id, Layout *layout)
+{
+    DBusMessage *call = new_call(MENU_PATH, MENU_INTERFACE, "GetLayout");
+    DBusMessage *reply;
+    DBusMessageIter iter;
+    const dbus_int32_t depth = -1;
+    const char *names[1] = { NULL };
+    const char **all_properties = names;
+
+    SDL_zerop(layout);
+    REQUIRE(dbus_message_append_args(call, DBUS_TYPE_INT32, &id, DBUS_TYPE_INT32, &depth, DBUS_TYPE_ARRAY, DBUS_TYPE_STRING, &all_properties, 0, DBUS_TYPE_INVALID));
+    reply = send_call(call);
+    if (is_error(reply)) {
+        dbus_message_unref(reply);
+        return false;
+    }
+    REQUIRE(dbus_message_has_signature(reply, "u(ia{sv}av)"));
+    dbus_message_iter_init(reply, &iter);
+    dbus_message_iter_get_basic(&iter, &layout->revision);
+    dbus_message_iter_next(&iter);
+    read_layout_item(&iter, layout, -1);
+    dbus_message_unref(reply);
+    return true;
+}
+
+/* Compares the items below one item, given as a list of labels with a space after each */
+static void check_children(const Layout *layout, int parent, const char *expected)
+{
+    char labels[256] = "";
+    int i;
+
+    for (i = 0; i < layout->count; ++i) {
+        if (layout->items[i].parent == parent) {
+            SDL_strlcat(labels, layout->items[i].label, sizeof(labels));
+            SDL_strlcat(labels, " ", sizeof(labels));
+        }
+    }
+    CHECK(SDL_strcmp(labels, expected) == 0);
+    if (SDL_strcmp(labels, expected) != 0) {
+        printf("expected '%s', the panel shows '%s'\n", expected, labels);
+    }
+}
+
+static int find_item(const Layout *layout, const char *label)
+{
+    int i;
+
+    for (i = 0; i < layout->count; ++i) {
+        if (SDL_strcmp(layout->items[i].label, label) == 0) {
+            return i;
+        }
+    }
+    printf("no item '%s'\n", label);
+    REQUIRE(i < layout->count);
+    return -1;
+}
+
+/* The application */
+
+static SDL_Tray *create_tray(void)
+{
+    const Uint64 timeout = SDL_GetTicks() + 10000;
+    SDL_Tray *tray;
+
+    item_name[0] = '\0';
+    tray = SDL_CreateTray(NULL, "Test");
+    REQUIRE(tray != NULL);
+    REQUIRE(SDL_CreateTrayMenu(tray) != NULL);
+    while (!item_name[0] && SDL_GetTicks() < timeout) {
+        run_panel(0);
+    }
+    REQUIRE(item_name[0] != '\0');
+    return tray;
+}
+
+static void destroy_tray(SDL_Tray *tray)
+{
+    SDL_DestroyTray(tray);
+    SDL_Quit();
+}
+
+static SDL_TrayEntry *add_entry(SDL_TrayMenu *menu, const char *label, SDL_TrayEntryFlags flags)
+{
+    SDL_TrayEntry *entry = SDL_InsertTrayEntryAt(menu, -1, label, flags);
+    REQUIRE(entry != NULL);
+    return entry;
+}
+
+static void remove_first_submenu_entry(void)
+{
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *parent, *first, *second, *third;
+    SDL_TrayMenu *submenu;
+    Layout layout;
+    int index;
+
+    add_entry(menu, "Open", SDL_TRAYENTRY_BUTTON);
+    parent = add_entry(menu, "Recent", SDL_TRAYENTRY_SUBMENU);
+    submenu = SDL_CreateTraySubmenu(parent);
+    REQUIRE(submenu != NULL);
+    first = add_entry(submenu, "First", SDL_TRAYENTRY_BUTTON);
+    second = add_entry(submenu, "Second", SDL_TRAYENTRY_BUTTON);
+    third = add_entry(submenu, "Third", SDL_TRAYENTRY_BUTTON);
+
+    SDL_RemoveTrayEntry(first);
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, 0, "Open Recent ");
+    check_children(&layout, find_item(&layout, "Recent"), "Second Third ");
+
+    SDL_RemoveTrayEntry(third);
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, find_item(&layout, "Recent"), "Second ");
+
+    /* Without entries it isn't a submenu any more */
+    SDL_RemoveTrayEntry(second);
+    REQUIRE(get_layout(0, &layout));
+    check_children(&layout, 0, "Open Recent ");
+    index = find_item(&layout, "Recent");
+    check_children(&layout, index, "");
+    CHECK(SDL_strcmp(layout.items[index].children_display, "") == 0);
+
+    add_entry(submenu, "Fourth", SDL_TRAYENTRY_BUTTON);
+    REQUIRE(get_layout(0, &layout));
+    index = find_item(&layout, "Recent");
+    check_children(&layout, index, "Fourth ");
+    CHECK(SDL_strcmp(layout.items[index].children_display, "submenu") == 0);
+
+    destroy_tray(tray);
+}
+
+static const RegressionCase cases[] = {
+    { "remove_first_submenu_entry", remove_first_submenu_entry },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    REQUIRE(SDL_SetMemoryFunctions(test_malloc, test_calloc, test_realloc, test_free));
+
+    if (!StartTestBus()) {
+        SKIP("dbus-daemon isn't available");
+    }
+    panel = ConnectToTestBus();
+    REQUIRE(panel != NULL);
+    REQUIRE(dbus_bus_request_name(panel, WATCHER_NAME, 0, NULL) == DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER);
+
+    return RunRegressionCases(argc, argv, cases);
+}
