@@ -1591,17 +1591,20 @@ void wgpuCommandEncoderInsertDebugMarker(WGPUCommandEncoder encoder, WGPUStringV
 {
     (void)label;
     FakeUse(encoder, FAKE_COMMAND_ENCODER);
+    FakeCheck(!encoder->in_pass, "the command encoder is in a pass");
 }
 
 void wgpuCommandEncoderPushDebugGroup(WGPUCommandEncoder encoder, WGPUStringView label)
 {
     (void)label;
     FakeUse(encoder, FAKE_COMMAND_ENCODER);
+    FakeCheck(!encoder->in_pass, "the command encoder is in a pass");
 }
 
 void wgpuCommandEncoderPopDebugGroup(WGPUCommandEncoder encoder)
 {
     FakeUse(encoder, FAKE_COMMAND_ENCODER);
+    FakeCheck(!encoder->in_pass, "the command encoder is in a pass");
 }
 
 WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder encoder, const WGPUCommandBufferDescriptor *descriptor)

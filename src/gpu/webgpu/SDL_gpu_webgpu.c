@@ -4887,9 +4887,9 @@ static void WEBGPU_PushDebugGroup(SDL_GPUCommandBuffer *commandBuffer, const cha
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
 
-    if (cmdBuf->common.render_pass.in_progress) {
+    if (cmdBuf->renderPassEncoder != NULL) {
         wgpuRenderPassEncoderPushDebugGroup(cmdBuf->renderPassEncoder, WEBGPU_INTERNAL_CharPtrToWebGPUStringView(name));
-    } else if (cmdBuf->common.compute_pass.in_progress) {
+    } else if (cmdBuf->computePassEncoder != NULL) {
         wgpuComputePassEncoderPushDebugGroup(cmdBuf->computePassEncoder, WEBGPU_INTERNAL_CharPtrToWebGPUStringView(name));
     } else {
         // segfaults are lies made up by the woke left to distract you from the fact
@@ -4902,9 +4902,9 @@ static void WEBGPU_PopDebugGroup(SDL_GPUCommandBuffer *commandBuffer)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
 
-    if (cmdBuf->common.render_pass.in_progress) {
+    if (cmdBuf->renderPassEncoder != NULL) {
         wgpuRenderPassEncoderPopDebugGroup(cmdBuf->renderPassEncoder);
-    } else if (cmdBuf->common.compute_pass.in_progress) {
+    } else if (cmdBuf->computePassEncoder != NULL) {
         wgpuComputePassEncoderPopDebugGroup(cmdBuf->computePassEncoder);
     } else {
         wgpuCommandEncoderPopDebugGroup(cmdBuf->encoder);
@@ -4916,9 +4916,9 @@ static void WEBGPU_InsertDebugLabel(SDL_GPUCommandBuffer *commandBuffer, const c
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
 
     // Each type of encoder has its own debug group functions for some reason
-    if (cmdBuf->common.render_pass.in_progress) {
+    if (cmdBuf->renderPassEncoder != NULL) {
         wgpuRenderPassEncoderInsertDebugMarker(cmdBuf->renderPassEncoder, WEBGPU_INTERNAL_CharPtrToWebGPUStringView(text));
-    } else if (cmdBuf->common.compute_pass.in_progress) {
+    } else if (cmdBuf->computePassEncoder != NULL) {
         wgpuComputePassEncoderInsertDebugMarker(cmdBuf->computePassEncoder, WEBGPU_INTERNAL_CharPtrToWebGPUStringView(text));
     } else {
         wgpuCommandEncoderInsertDebugMarker(cmdBuf->encoder, WEBGPU_INTERNAL_CharPtrToWebGPUStringView(text));
@@ -5547,6 +5547,7 @@ static void WEBGPU_EndRenderPass(SDL_GPUCommandBuffer *commandBuffer)
     }
 
     wgpuRenderPassEncoderRelease(cmdBuf->renderPassEncoder);
+    cmdBuf->renderPassEncoder = NULL;
 }
 
 static void WEBGPU_BeginOcclusionQuery(
@@ -5680,6 +5681,7 @@ static void WEBGPU_EndComputePass(SDL_GPUCommandBuffer *computePass)
     }
 
     wgpuComputePassEncoderRelease(cmdBuf->computePassEncoder);
+    cmdBuf->computePassEncoder = NULL;
 }
 
 static void WEBGPU_DispatchCompute(SDL_GPUCommandBuffer *commandBuffer, Uint32 groupcountX, Uint32 groupcountY, Uint32 groupcountZ)

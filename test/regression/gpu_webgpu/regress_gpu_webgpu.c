@@ -2039,6 +2039,53 @@ static void sample_unfilterable_formats(void)
     TestSampledFormats(formats, SDL_arraysize(formats));
 }
 
+static void AddDebugGroup(SDL_GPUCommandBuffer *cmd)
+{
+    SDL_PushGPUDebugGroup(cmd, "group");
+    SDL_InsertGPUDebugLabel(cmd, "label");
+    SDL_PopGPUDebugGroup(cmd);
+}
+
+static void TestDebugGroups(bool debug_mode)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPURenderPass *render_pass;
+    SDL_GPUComputePass *compute_pass;
+    SDL_GPUCopyPass *copy_pass;
+
+    device->debug_mode = debug_mode;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    AddDebugGroup(cmd);
+    render_pass = BeginRenderPass(cmd, target);
+    AddDebugGroup(cmd);
+    SDL_EndGPURenderPass(render_pass);
+    AddDebugGroup(cmd);
+    compute_pass = SDL_BeginGPUComputePass(cmd, NULL, 0, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    AddDebugGroup(cmd);
+    SDL_EndGPUComputePass(compute_pass);
+    AddDebugGroup(cmd);
+    copy_pass = SDL_BeginGPUCopyPass(cmd);
+    AddDebugGroup(cmd);
+    SDL_EndGPUCopyPass(copy_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
+static void debug_groups(void)
+{
+    TestDebugGroups(false);
+}
+
+static void debug_groups_debug_mode(void)
+{
+    TestDebugGroups(true);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2083,6 +2130,8 @@ static const RegressionCase cases[] = {
     { "sample_formats", sample_formats },
     { "sample_unfilterable_formats", sample_unfilterable_formats },
     { "failed_submission_fence", failed_submission_fence },
+    { "debug_groups", debug_groups },
+    { "debug_groups_debug_mode", debug_groups_debug_mode },
     { NULL, NULL }
 };
 
