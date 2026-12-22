@@ -1,0 +1,18 @@
+# Runs the Wayland backend against a small compositor in the same process
+if(NOT HAVE_WAYLAND)
+    return()
+endif()
+
+pkg_check_modules(PkgWaylandServer QUIET IMPORTED_TARGET wayland-server>=1.18)
+if(NOT TARGET PkgConfig::PkgWaylandServer)
+    message(STATUS "libwayland-server was not found, skipping regression test wayland_events")
+    return()
+endif()
+
+add_sdl_regression_test(wayland_events
+    SOURCES regress_wayland_events.c compositor.c
+    LIBRARIES PkgConfig::PkgWaylandServer PkgConfig::PkgWaylandClient
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    CASES
+        axis_stop_without_focus
+)

@@ -1,0 +1,292 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Input handling of the Wayland backend, driven by a compositor in this process */
+
+#include "SDL_internal.h"
+
+#include <wayland-client.h>
+
+#include "compositor.h"
+#include "regression.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+#define HAVE_ASAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HAVE_ASAN
+#endif
+#endif
+
+#ifndef HAVE_ASAN
+/* Memory functions that never use a block twice and fill freed blocks and the space after a block
+ * with a pattern that isn't a valid pointer, so using such memory fails without AddressSanitizer too. */
+#define POISON     0xDD
+#define GUARD_SIZE 64
+
+typedef union BlockHeader
+{
+    size_t size;
+    char align[16];
+} BlockHeader;
+
+static void *SDLCALL poison_malloc(size_t size)
+{
+    BlockHeader *block = malloc(sizeof(*block) + size + GUARD_SIZE);
+    if (!block) {
+        return NULL;
+    }
+    block->size = size;
+    memset((char *)(block + 1) + size, POISON, GUARD_SIZE);
+    return block + 1;
+}
+
+static void *SDLCALL poison_calloc(size_t count, size_t size)
+{
+    void *mem = poison_malloc(count * size);
+    if (mem) {
+        memset(mem, 0, count * size);
+    }
+    return mem;
+}
+
+static void SDLCALL poison_free(void *mem)
+{
+    if (mem) {
+        memset(mem, POISON, ((BlockHeader *)mem - 1)->size);
+    }
+}
+
+static void *SDLCALL poison_realloc(void *mem, size_t size)
+{
+    void *result = poison_malloc(size);
+    if (result && mem) {
+        const size_t old_size = ((BlockHeader *)mem - 1)->size;
+        memcpy(result, mem, (old_size < size) ? old_size : size);
+        poison_free(mem);
+    }
+    return result;
+}
+#endif /* !HAVE_ASAN */
+
+static struct wl_display *get_display(void)
+{
+    return SDL_GetPointerProperty(SDL_GetGlobalProperties(), SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, NULL);
+}
+
+/* Returns when SDL has handled everything that the compositor has sent, and the compositor has handled all requests. */
+static void settle(void)
+{
+    struct wl_display *display = get_display();
+    struct wl_event_queue *queue = wl_display_create_queue(display);
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        REQUIRE(wl_display_roundtrip_queue(display, queue) >= 0);
+        SDL_PumpEvents();
+    }
+    wl_event_queue_destroy(queue);
+}
+
+/* Call this after the compositor has got its globals. */
+static void start_video(void)
+{
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "wayland", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
+
+    ConnectToCompositor();
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        printf("SDL_Init: %s\n", SDL_GetError());
+        REQUIRE(!"SDL_Init() failed");
+    }
+}
+
+static void stop_video(void)
+{
+    settle();
+    CHECK_INT(wl_display_get_error(get_display()), 0);
+    SDL_Quit();
+    StopCompositor();
+}
+
+static SDL_Window *create_window(int w, int h)
+{
+    SDL_Window *window = SDL_CreateWindow("test", w, h, 0);
+
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_GetWindowSurface(window) != NULL);
+    REQUIRE(SDL_UpdateWindowSurface(window));
+    settle();
+    return window;
+}
+
+static struct wl_resource *get_surface(SDL_Window *window)
+{
+    struct wl_proxy *surface = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+
+    REQUIRE(surface != NULL);
+    return FindObjectByID(wl_proxy_get_id(surface));
+}
+
+static void handle_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version)
+{
+    if (strcmp(interface, wl_compositor_interface.name) == 0) {
+        *(struct wl_compositor **)data = wl_registry_bind(registry, name, &wl_compositor_interface, 1);
+    }
+}
+
+static void handle_global_remove(void *data, struct wl_registry *registry, uint32_t name)
+{
+}
+
+static const struct wl_registry_listener registry_listener = { handle_global, handle_global_remove };
+
+/* Creates a surface on SDL's connection the way another toolkit in the application does. */
+static struct wl_surface *create_foreign_surface(void)
+{
+    struct wl_display *display = get_display();
+    struct wl_event_queue *queue = wl_display_create_queue(display);
+    struct wl_display *wrapper = wl_proxy_create_wrapper(display);
+    struct wl_registry *registry;
+    struct wl_compositor *compositor = NULL;
+    struct wl_surface *surface;
+
+    wl_proxy_set_queue((struct wl_proxy *)wrapper, queue);
+    registry = wl_display_get_registry(wrapper);
+    wl_proxy_wrapper_destroy(wrapper);
+    wl_registry_add_listener(registry, &registry_listener, &compositor);
+    REQUIRE(wl_display_roundtrip_queue(display, queue) >= 0);
+    REQUIRE(compositor != NULL);
+
+    surface = wl_compositor_create_surface(compositor);
+    wl_proxy_set_queue((struct wl_proxy *)surface, NULL);
+    REQUIRE(wl_display_roundtrip_queue(display, queue) >= 0);
+
+    wl_compositor_destroy(compositor);
+    wl_registry_destroy(registry);
+    wl_event_queue_destroy(queue);
+    return surface;
+}
+
+static void pointer_enter(struct wl_resource *pointer, struct wl_resource *surface, double x, double y)
+{
+    SendEvent(pointer, "enter", NextSerial(), surface, x, y);
+    SendEvent(pointer, "frame");
+}
+
+static void pointer_leave(struct wl_resource *pointer, struct wl_resource *surface)
+{
+    SendEvent(pointer, "leave", NextSerial(), surface);
+    SendEvent(pointer, "frame");
+}
+
+/* The last frame of a two-finger scroll: the fingers left the touchpad. */
+static void pointer_axis_stop(struct wl_resource *pointer)
+{
+    SendEvent(pointer, "axis_source", 1u);
+    SendEvent(pointer, "axis_stop", CompositorTime(), 0u);
+    SendEvent(pointer, "frame");
+}
+
+static int take_wheel_events(SDL_Event *events, int count)
+{
+    return SDL_PeepEvents(events, count, SDL_GETEVENT, SDL_EVENT_MOUSE_WHEEL, SDL_EVENT_MOUSE_WHEEL);
+}
+
+static void axis_stop_without_focus(void)
+{
+    SDL_Event events[4];
+    SDL_Window *window;
+    struct wl_surface *foreign;
+    struct wl_resource *pointer, *surface;
+
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240);
+    foreign = create_foreign_surface();
+
+    LockCompositor();
+    pointer = FindObject("wl_pointer", 0);
+    surface = get_surface(window);
+
+    /* A scroll over the window, with the stop event that follows it */
+    pointer_enter(pointer, surface, 10.0, 10.0);
+    SendEvent(pointer, "axis_source", 1u);
+    SendEvent(pointer, "axis", CompositorTime(), 0u, 20.0);
+    SendEvent(pointer, "frame");
+    pointer_axis_stop(pointer);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_wheel_events(events, SDL_arraysize(events)), 2);
+    CHECK_INT(events[0].wheel.windowID, SDL_GetWindowID(window));
+    CHECK(events[0].wheel.y == -2.0f);
+    CHECK(events[1].wheel.x == 0.0f && events[1].wheel.y == 0.0f);
+
+    /* The same over a surface that belongs to somebody else, like the title bar that libdecor draws */
+    LockCompositor();
+    pointer_leave(pointer, surface);
+    pointer_enter(pointer, FindObjectByID(wl_proxy_get_id((struct wl_proxy *)foreign)), 10.0, 10.0);
+    SendEvent(pointer, "axis_source", 1u);
+    SendEvent(pointer, "axis", CompositorTime(), 0u, 20.0);
+    SendEvent(pointer, "frame");
+    pointer_axis_stop(pointer);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_wheel_events(events, SDL_arraysize(events)), 0);
+
+    /* The pointer crosses the window and scrolls, all in one frame */
+    LockCompositor();
+    pointer_leave(pointer, FindObjectByID(wl_proxy_get_id((struct wl_proxy *)foreign)));
+    pointer_enter(pointer, surface, 10.0, 10.0);
+    SendEvent(pointer, "axis_source", 1u);
+    SendEvent(pointer, "axis", CompositorTime(), 0u, 20.0);
+    SendEvent(pointer, "leave", NextSerial(), surface);
+    SendEvent(pointer, "enter", NextSerial(), FindObjectByID(wl_proxy_get_id((struct wl_proxy *)foreign)), 10.0, 10.0);
+    SendEvent(pointer, "frame");
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_wheel_events(events, SDL_arraysize(events)), 0);
+
+    wl_surface_destroy(foreign);
+    stop_video();
+}
+
+static const RegressionCase cases[] = {
+    { "axis_stop_without_focus", axis_stop_without_focus },
+    { NULL, NULL }
+};
+
+/* Keeps the user's session and settings out of the test. This is for libraries too, so it changes the real environment. */
+static void set_environment(void)
+{
+    setenv("WAYLAND_DISPLAY", "regression", 1);
+    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" TEST_DIR "/none", 1);
+    setenv("XCURSOR_PATH", TEST_DIR, 1);
+    setenv("XKB_CONFIG_ROOT", TEST_DIR, 1);
+    setenv("LC_ALL", "C", 1);
+    unsetenv("SDL_IM_MODULE");
+    unsetenv("XCURSOR_SIZE");
+    unsetenv("XCURSOR_THEME");
+    unsetenv("XDG_ACTIVATION_TOKEN");
+    unsetenv("XDG_CURRENT_DESKTOP");
+    unsetenv("XMODIFIERS");
+}
+
+int main(int argc, char *argv[])
+{
+    set_environment();
+#ifndef HAVE_ASAN
+    REQUIRE(SDL_SetMemoryFunctions(poison_malloc, poison_calloc, poison_realloc, poison_free));
+#endif
+    StartCompositor();
+    return RunRegressionCases(argc, argv, cases);
+}

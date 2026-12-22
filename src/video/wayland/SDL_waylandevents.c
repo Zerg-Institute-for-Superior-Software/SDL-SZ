@@ -1258,8 +1258,14 @@ static void pointer_dispatch_relative_motion(Wayland_Seat *seat)
 
 static void pointer_dispatch_axis(Wayland_Seat *seat)
 {
+    SDL_WindowData *window = seat->pointer.focus;
     float x, y;
     SDL_MouseWheelDirection direction = seat->pointer.pending_frame.axis.direction;
+
+    // Stop events can arrive without focus, and focus can be lost in the same frame.
+    if (!window) {
+        return;
+    }
 
     switch (seat->pointer.pending_frame.axis.x_axis_type) {
     case SDL_WAYLAND_AXIS_EVENT_CONTINUOUS:
@@ -1292,11 +1298,11 @@ static void pointer_dispatch_axis(Wayland_Seat *seat)
     }
 
     SDL_SendMouseWheel(seat->pointer.pending_frame.timestamp_ns,
-                       seat->pointer.focus->sdlwindow, seat->pointer.sdl_id, x, y, direction);
+                       window->sdlwindow, seat->pointer.sdl_id, x, y, direction);
 
     // Only send a stop if both axes have stopped.
     if (x == 0.f && y == 0.f && seat->pointer.pending_frame.axis.have_stop) {
-        SDL_SendMouseWheelStop(seat->pointer.pending_frame.timestamp_ns, seat->pointer.focus->sdlwindow, seat->pointer.sdl_id, direction);
+        SDL_SendMouseWheelStop(seat->pointer.pending_frame.timestamp_ns, window->sdlwindow, seat->pointer.sdl_id, direction);
     }
 }
 
