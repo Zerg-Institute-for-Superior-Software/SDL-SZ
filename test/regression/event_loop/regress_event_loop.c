@@ -335,6 +335,42 @@ static void window_destroyed_in_wait_during_wakeup(void)
     QuitSlowWakeup();
 }
 
+static void FreeDeviceAndPushHook(SDL_VideoDevice *device)
+{
+    FreeDeviceHook(device);
+    RunThread(PushUserEvent, NULL);
+}
+
+static void WaitWithoutEvent(int count)
+{
+    SDL_Delay(5);
+}
+
+static void push_event_while_video_quits(void)
+{
+    SDL_Event event;
+
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    InitWaitingVideo(WaitWithoutEvent);
+    original_free_device = video->free;
+    video->free = FreeDeviceAndPushHook;
+
+    /* Nothing is left of an earlier wait */
+    CreateHiddenWindow();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    CHECK(!SDL_WaitEventTimeout(&event, 20));
+    CHECK(num_waits > 0);
+
+    woken_window = NULL;
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    CHECK(device_freed);
+    CHECK(woken_window == NULL);
+    CHECK_INT(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_USER, SDL_EVENT_USER), 1);
+
+    original_free_device(video);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "wait_window_destroyed_by_callback", wait_window_destroyed_by_callback },
@@ -342,6 +378,7 @@ static const RegressionCase cases[] = {
     { "wait_video_quit_in_wait", wait_video_quit_in_wait },
     { "window_destroyed_during_wakeup", window_destroyed_during_wakeup },
     { "window_destroyed_in_wait_during_wakeup", window_destroyed_in_wait_during_wakeup },
+    { "push_event_while_video_quits", push_event_while_video_quits },
     { NULL, NULL }
 };
 

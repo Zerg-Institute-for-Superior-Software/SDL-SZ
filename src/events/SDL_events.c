@@ -166,6 +166,10 @@ SDL_Mutex *SDL_joystick_lock = NULL; // This needs to support recursive locks
 // Held while another thread uses the window that receives wakeup events, never while calling the application
 static SDL_Mutex *SDL_wakeup_lock = NULL;
 
+// The video device that has a wakeup window, only set while the main thread waits for events.
+// Other threads can't use SDL_GetVideoDevice() instead, because the main thread may be freeing the device.
+static SDL_VideoDevice *SDL_wakeup_device = NULL;
+
 void SDL_CreateEventLock(void)
 {
     if (!SDL_event_lock) {
@@ -1204,17 +1208,16 @@ static void SDL_SendWakeupEvent(void)
 #ifdef SDL_PLATFORM_ANDROID
     Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
 #else
-    SDL_VideoDevice *_this = SDL_GetVideoDevice();
-    if (_this == NULL || !_this->SendWakeupEvent) {
-        return;
-    }
-
     SDL_LockMutex(SDL_wakeup_lock);
     {
-        // We only want to do this once while waiting for an event, so set it to NULL here
-        SDL_Window *wakeup_window = (SDL_Window *)SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
-        if (wakeup_window) {
-            _this->SendWakeupEvent(_this, wakeup_window);
+        SDL_VideoDevice *_this = SDL_wakeup_device;
+        if (_this) {
+            // We only want to do this once while waiting for an event, so set it to NULL here
+            SDL_Window *wakeup_window = (SDL_Window *)SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+            SDL_wakeup_device = NULL;
+            if (wakeup_window) {
+                _this->SendWakeupEvent(_this, wakeup_window);
+            }
         }
     }
     SDL_UnlockMutex(SDL_wakeup_lock);
@@ -1224,10 +1227,10 @@ static void SDL_SendWakeupEvent(void)
 // Call this before the window is destroyed. No other thread uses it for a wakeup event after this returns.
 void SDL_ReleaseWakeupWindow(SDL_Window *window)
 {
-    SDL_VideoDevice *_this = SDL_GetVideoDevice();
-
     SDL_LockMutex(SDL_wakeup_lock);
-    SDL_CompareAndSwapAtomicPointer(&_this->wakeup_window, window, NULL);
+    if (SDL_wakeup_device && SDL_CompareAndSwapAtomicPointer(&SDL_wakeup_device->wakeup_window, window, NULL)) {
+        SDL_wakeup_device = NULL;
+    }
     SDL_UnlockMutex(SDL_wakeup_lock);
 }
 
@@ -1713,6 +1716,7 @@ static void SDL_SetWakeupWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_LockMutex(SDL_wakeup_lock);
     SDL_SetAtomicPointer(&_this->wakeup_window, window);
+    SDL_wakeup_device = window ? _this : NULL;
     SDL_UnlockMutex(SDL_wakeup_lock);
 }
 
