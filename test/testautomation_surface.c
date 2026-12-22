@@ -8321,6 +8321,51 @@ static int SDLCALL surface_testRotateNULLPixels(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that rotating a surface adjusts its rotation property
+ */
+static int SDLCALL surface_testRotateProperty(void *arg)
+{
+    /* All of these values have an exact representation */
+    const struct
+    {
+        float rotation, angle, expected;
+    } values[] = {
+        { 90.0f, 30.0f, 60.0f },
+        { 22.5f, 10.0f, 12.5f },
+        { -0.75f, 90.0f, -90.75f },
+        { 0.25f, 0.25f, 0.0f }
+    };
+    SDL_Surface *surface, *rotated;
+    float rotation;
+    int i;
+
+    surface = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(values); ++i) {
+        CHECK_FUNC(SDL_SetFloatProperty, (SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_ROTATION_FLOAT, values[i].rotation));
+        rotated = SDL_RotateSurface(surface, values[i].angle);
+        SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface(%g)", values[i].angle);
+        rotation = SDL_GetFloatProperty(SDL_GetSurfaceProperties(rotated), SDL_PROP_SURFACE_ROTATION_FLOAT, -1.0f);
+        SDLTest_AssertCheck(rotation == values[i].expected, "Rotate %g by %g degrees, expected: %g, got: %g", values[i].rotation, values[i].angle, values[i].expected, rotation);
+        SDL_DestroySurface(rotated);
+    }
+
+    /* The property is only set if the original surface has it */
+    CHECK_FUNC(SDL_ClearProperty, (SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_ROTATION_FLOAT));
+    rotated = SDL_RotateSurface(surface, 90.0f);
+    SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface(90)");
+    SDLTest_AssertCheck(!SDL_HasProperty(SDL_GetSurfaceProperties(rotated), SDL_PROP_SURFACE_ROTATION_FLOAT), "A surface without the property has to stay without it");
+    SDL_DestroySurface(rotated);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -8826,6 +8871,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateNULLPixels = {
     surface_testRotateNULLPixels, "surface_testRotateNULLPixels", "Test rotating surfaces without pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateProperty = {
+    surface_testRotateProperty, "surface_testRotateProperty", "Test the rotation property of rotated surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -8935,6 +8984,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestScaleNULLPixels,
     &surfaceTestScaleHugeSize,
     &surfaceTestRotateNULLPixels,
+    &surfaceTestRotateProperty,
     &surfaceTest16BitTo32Bit,
     NULL
 };

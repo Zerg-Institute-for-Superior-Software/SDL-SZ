@@ -2421,7 +2421,7 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
 
     if (rotated) {
         if (SDL_HasProperty(surface->props, SDL_PROP_SURFACE_ROTATION_FLOAT)) {
-            const float rotation = (SDL_GetNumberProperty(surface->props, SDL_PROP_SURFACE_ROTATION_FLOAT, 0) - angle);
+            const float rotation = (SDL_GetFloatProperty(surface->props, SDL_PROP_SURFACE_ROTATION_FLOAT, 0.0f) - angle);
             SDL_SetFloatProperty(SDL_GetSurfaceProperties(rotated), SDL_PROP_SURFACE_ROTATION_FLOAT, rotation);
         }
     }
