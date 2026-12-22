@@ -780,7 +780,9 @@ static void FlushPendingEvents(SDL_Window *window)
     const bool last_size_pending = window->last_size_pending;
 
     while (window->internal->pending_state_deadline_count) {
-        WAYLAND_wl_display_roundtrip(window->internal->waylandData->display);
+        if (WAYLAND_wl_display_roundtrip(window->internal->waylandData->display) < 0) {
+            break; // The connection was lost.
+        }
     }
 
     window->last_position_pending = last_position_pending;
@@ -2321,7 +2323,11 @@ void Wayland_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
     // Always roundtrip to ensure there are no pending buffer attachments.
     do {
-        WAYLAND_wl_display_roundtrip(c->display);
+        if (WAYLAND_wl_display_roundtrip(c->display) < 0) {
+            if (!Wayland_HandleDisplayDisconnected(_this)) {
+                return;
+            }
+        }
     } while (data->show_hide_sync_required);
 
     data->shell_surface_status = WAYLAND_SHELL_SURFACE_STATUS_WAITING_FOR_CONFIGURE;
@@ -3720,7 +3726,9 @@ bool Wayland_SyncWindow(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_WindowData *wind = window->internal;
 
     do {
-        WAYLAND_wl_display_roundtrip(_this->internal->display);
+        if (WAYLAND_wl_display_roundtrip(_this->internal->display) < 0) {
+            return SDL_SetError("The connection to the Wayland display was lost");
+        }
     } while (wind->pending_state_deadline_count);
 
     return true;

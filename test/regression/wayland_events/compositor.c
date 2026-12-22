@@ -364,6 +364,11 @@ static int HandleRequest(const void *implementation, void *target, uint32_t opco
         SendEvent(created->resource, "logical_position", output->x, output->y);
         SendEvent(created->resource, "logical_size", output->width / output->scale, output->height / output->scale);
         SendEvent((struct wl_resource *)args[1].o, "done");
+    } else if (strcmp(request, "get_image_description") == 0 || strcmp(request, "get_preferred") == 0) {
+        SendEvent(created->resource, "ready", 1u);
+    } else if (strcmp(request, "get_information") == 0) {
+        SendEvent(created->resource, "done");
+        wl_resource_destroy(created->resource);
     } else if (strcmp(request, "lock_pointer") == 0) {
         SendEvent(created->resource, "locked");
     } else if (strcmp(request, "confine_pointer") == 0) {
@@ -525,6 +530,13 @@ void ConnectToCompositor(void)
 
     snprintf(value, sizeof(value), "%d", fds[1]);
     setenv("WAYLAND_SOCKET", value, 1);
+}
+
+void DisconnectClient(void)
+{
+    /* The event loop destroys the client. That isn't possible here, because this can be called for one of its requests. */
+    wl_display_flush_clients(display);
+    shutdown(wl_client_get_fd(client), SHUT_RDWR);
 }
 
 void StopCompositor(void)

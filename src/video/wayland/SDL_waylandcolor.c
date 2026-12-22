@@ -231,7 +231,9 @@ static void PumpColorspaceEvents(Wayland_ColorInfoState *state)
 
     // Run the image description sequence to completion in its own queue.
     while (state->wp_image_description) {
-        WAYLAND_wl_display_dispatch_queue(vid->display, state->queue);
+        if (WAYLAND_wl_display_dispatch_queue(vid->display, state->queue) < 0) {
+            break; // The connection was lost.
+        }
     }
 
     Wayland_FreeColorInfoState(state);

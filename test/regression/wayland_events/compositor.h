@@ -50,6 +50,9 @@ void ConnectToCompositor(void);
 /* Disconnects the client, if it's still there, and ends the thread. */
 void StopCompositor(void);
 
+/* Ends the connection the way a crash does. The client gets the events that were sent before. */
+void DisconnectClient(void);
+
 /* The lock is recursive. Unlocking sends the queued events. */
 void LockCompositor(void);
 void UnlockCompositor(void);

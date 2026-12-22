@@ -111,7 +111,11 @@ bool Wayland_GetActivationTokenForExport(SDL_VideoDevice *_this, char **token, c
         xdg_activation_token_v1_commit(activation_token);
 
         while (!params.done) {
-            WAYLAND_wl_display_dispatch_queue(viddata->display, activation_token_queue);
+            if (WAYLAND_wl_display_dispatch_queue(viddata->display, activation_token_queue) < 0) {
+                // The connection was lost.
+                xdg_activation_token_v1_destroy(activation_token);
+                break;
+            }
         }
         WAYLAND_wl_proxy_wrapper_destroy(activation_manager_wrapper);
         WAYLAND_wl_event_queue_destroy(activation_token_queue);

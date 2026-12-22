@@ -14,12 +14,18 @@
 
 #include "SDL_internal.h"
 
+#include <unistd.h>
 #include <wayland-client.h>
 
 #include "compositor.h"
 #include "regression.h"
 
-/* libwayland doesn't free an object that is destroyed while an event with it is in a queue. */
+/* Optional protocols, compiled into SDL */
+extern const struct wl_interface wp_color_manager_v1_interface;
+extern const struct wl_interface xdg_activation_v1_interface;
+
+/* libwayland doesn't free an object that is destroyed while an event with it is in a queue. Objects that wait
+ * for an answer from the compositor aren't freed either when the connection ends. */
 static bool objects_leak;
 
 /* LeakSanitizer calls this, if the test is built with it. */
@@ -157,9 +163,134 @@ static void enter_removed_output(void)
     move_window_around_removal(false, "enter");
 }
 
+/* Answers requests for an activation token, and ends the connection when the client makes one certain request. */
+static const char *last_request;
+
+static void handle_request(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (last_request && strcmp(request, last_request) == 0) {
+        DisconnectClient();
+    } else if (strcmp(interface, "xdg_activation_token_v1") == 0 && strcmp(request, "commit") == 0) {
+        SendEvent(resource, "done", "token");
+    }
+}
+
+static void disconnect_at_request(const char *request)
+{
+    LockCompositor();
+    last_request = request;
+    UnlockCompositor();
+}
+
+static SDL_Window *start_disconnect_test(void)
+{
+    alarm(10); /* Ends the test if a function doesn't return */
+    objects_leak = true;
+    SetRequestHook(handle_request);
+    start_video();
+    return create_window(320, 240);
+}
+
+/* The application is told to quit, and it must be able to do that. */
+static void quit_after_disconnect(SDL_Window *window)
+{
+    SDL_Event event;
+
+    do {
+        REQUIRE(SDL_WaitEventTimeout(&event, 5000));
+    } while (event.type != SDL_EVENT_QUIT);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    StopCompositor();
+    alarm(0);
+}
+
+static void disconnect_with_pending_fullscreen(void)
+{
+    SDL_Window *window = start_disconnect_test();
+
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(SDL_SyncWindow(window));
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+
+    disconnect_at_request("unset_fullscreen");
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    quit_after_disconnect(window);
+}
+
+static void disconnect_before_sync(void)
+{
+    SDL_Window *window = start_disconnect_test();
+
+    disconnect_at_request("set_fullscreen");
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(!SDL_SyncWindow(window));
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+    quit_after_disconnect(window);
+}
+
+static void disconnect_before_show(void)
+{
+    SDL_Window *window = start_disconnect_test();
+
+    CHECK(SDL_HideWindow(window));
+    CHECK(SDL_ShowWindow(window));
+    CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) == 0);
+
+    CHECK(SDL_HideWindow(window));
+    LockCompositor();
+    DisconnectClient();
+    UnlockCompositor();
+    SDL_ShowWindow(window);
+    quit_after_disconnect(window);
+}
+
+static void disconnect_before_open_url(void)
+{
+    SDL_Window *window;
+
+    setenv("PATH", TEST_DIR, 1); /* Don't find a program that opens it */
+    AddGlobal(&xdg_activation_v1_interface, 1);
+    window = start_disconnect_test();
+    CHECK(!SDL_OpenURL("https://localhost/"));
+    settle();
+
+    LockCompositor();
+    CHECK_INT(CountObjects("xdg_activation_token_v1"), 0);
+    DisconnectClient();
+    UnlockCompositor();
+    CHECK(!SDL_OpenURL("https://localhost/"));
+    quit_after_disconnect(window);
+}
+
+static void disconnect_during_color_request(void)
+{
+    SDL_Window *window;
+
+    AddGlobal(&wp_color_manager_v1_interface, 1);
+    window = start_disconnect_test();
+
+    LockCompositor();
+    SendEvent(FindObject("wp_color_management_output_v1", 0), "image_description_changed");
+    UnlockCompositor();
+    settle();
+
+    disconnect_at_request("get_information");
+    LockCompositor();
+    SendEvent(FindObject("wp_color_management_output_v1", 0), "image_description_changed");
+    UnlockCompositor();
+    quit_after_disconnect(window);
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
+    { "disconnect_with_pending_fullscreen", disconnect_with_pending_fullscreen },
+    { "disconnect_before_sync", disconnect_before_sync },
+    { "disconnect_before_show", disconnect_before_show },
+    { "disconnect_before_open_url", disconnect_before_open_url },
+    { "disconnect_during_color_request", disconnect_during_color_request },
     { NULL, NULL }
 };
 
