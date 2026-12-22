@@ -555,6 +555,86 @@ static void special_characters_in_paths(void)
     SDL_DestroyProperties(props);
 }
 
+/* The number of files in a directory. If empty_files isn't NULL, it receives how many of them have no data. */
+static int count_files(const WCHAR *directory, int *empty_files)
+{
+    WCHAR pattern[MAX_PATH];
+    WIN32_FIND_DATAW data;
+    HANDLE find;
+    int count = 0;
+
+    if (empty_files) {
+        *empty_files = 0;
+    }
+    SDL_swprintf(pattern, SDL_arraysize(pattern), L"%ls\\*", directory);
+    find = FindFirstFileW(pattern, &data);
+    REQUIRE(find != INVALID_HANDLE_VALUE);
+    do {
+        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            ++count;
+            if (empty_files && !data.nFileSizeLow && !data.nFileSizeHigh) {
+                ++*empty_files;
+            }
+        }
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return count;
+}
+
+static void temporary_files(void)
+{
+    SDL_Surface *image = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
+    WCHAR directory[MAX_PATH];
+    WCHAR *paths[3];
+    int i, j, round, empty_files;
+
+    REQUIRE(image != NULL);
+    REQUIRE(GetFullPathNameW(L"regress_temp", SDL_arraysize(directory), directory, NULL) < 200);
+    REQUIRE(CreateDirectoryW(directory, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+    SetEnvironmentVariableW(L"TMP", directory);
+    SetEnvironmentVariableW(L"TEMP", directory);
+    REQUIRE(count_files(directory, NULL) == 0);
+
+    for (round = 0; round < 2; ++round) {
+        /* Several notifications can be visible at the same time, and each needs its own image */
+        for (i = 0; i < 3; ++i) {
+            paths[i] = SaveToastImage(image);
+            CHECK(paths[i] != NULL);
+            for (j = 0; paths[i] && j < i; ++j) {
+                CHECK(SDL_wcscmp(paths[i], paths[j]) != 0);
+            }
+        }
+        CHECK_INT(count_files(directory, &empty_files) - empty_files, 3);
+        for (i = 0; i < 3; ++i) {
+            CHECK(GetFileAttributesW(paths[i]) != INVALID_FILE_ATTRIBUTES);
+            SDL_free(paths[i]);
+        }
+
+        CleanupIcons();
+        CHECK_INT(count_files(directory, NULL), 0);
+    }
+
+    /* Don't leave the files behind if they weren't removed above */
+    {
+        WCHAR pattern[MAX_PATH];
+        WCHAR path[MAX_PATH];
+        WIN32_FIND_DATAW data;
+        HANDLE find;
+
+        SDL_swprintf(pattern, SDL_arraysize(pattern), L"%ls\\SDL*.tmp*", directory);
+        find = FindFirstFileW(pattern, &data);
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                SDL_swprintf(path, SDL_arraysize(path), L"%ls\\%ls", directory, data.cFileName);
+                DeleteFileW(path);
+            } while (FindNextFileW(find, &data));
+            FindClose(find);
+        }
+        CHECK(RemoveDirectoryW(directory));
+    }
+    SDL_DestroySurface(image);
+}
+
 static const RegressionCase cases[] = {
     { "long_action", long_action },
     { "long_image_path", long_image_path },
@@ -562,6 +642,7 @@ static const RegressionCase cases[] = {
     { "no_message", no_message },
     { "special_characters", special_characters },
     { "special_characters_in_paths", special_characters_in_paths },
+    { "temporary_files", temporary_files },
     { NULL, NULL }
 };
 

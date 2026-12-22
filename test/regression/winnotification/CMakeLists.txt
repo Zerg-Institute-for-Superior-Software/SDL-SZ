@@ -8,5 +8,6 @@ if(WIN32 AND HAVE_WINDOWS_UI_NOTIFICATIONS_H)
             no_message
             special_characters
             special_characters_in_paths
+            temporary_files
     )
 endif()

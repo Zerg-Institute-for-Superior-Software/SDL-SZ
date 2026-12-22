@@ -315,6 +315,11 @@ static void CleanupIcons()
 
     for (ToastIcon *i = toast_icons; i; i = toast_icons) {
         DeleteFileW(i->icon_file);
+
+        // GetTempFileNameW() reserved the name with an empty file that doesn't have the .png extension.
+        i->icon_file[SDL_wcslen(i->icon_file) - 4] = L'\0';
+        DeleteFileW(i->icon_file);
+
         toast_icons = i->next;
         SDL_free(i);
     }
