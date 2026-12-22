@@ -22,6 +22,7 @@ if(SDL_DUMMYAUDIO)
             close_without_interrupts
             missing_dma_channel
             invalid_blaster_values
+            frequency
     )
 endif()
 

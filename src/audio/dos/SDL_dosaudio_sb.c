@@ -206,14 +206,16 @@ static bool DOSSOUNDBLASTER_OpenDevice(SDL_AudioDevice *device)
         device->spec.channels = 1;
     }
 
-    // Accept whatever frequency SDL3's audio layer passes in. For SB16 (DSP >= 4)
-    // the hardware supports 5000–44100 Hz via DSP command 0x41. For pre-SB16,
-    // clamp to hardware limits:
+    // Clamp the frequency to hardware limits. For SB16 (DSP >= 4) the hardware
+    // supports 5000–44100 Hz via DSP command 0x41. For pre-SB16:
     //   SB 1.x: max ~23 kHz mono
     //   SB 2.0 (DSP 2.x): max 44100 Hz mono (high-speed), ~23 kHz normal
     //   SB Pro (DSP 3.x): max 22050 Hz stereo, max 44100 Hz mono
-    if (!is_sb16 && device->spec.freq > 22050) {
-        device->spec.freq = 22050; // clamp to safe max for pre-SB16
+    // and the time constant can't express less than ~3.9 kHz.
+    if (is_sb16) {
+        device->spec.freq = SDL_clamp(device->spec.freq, 5000, 44100);
+    } else {
+        device->spec.freq = SDL_clamp(device->spec.freq, 4000, 22050); // safe range for pre-SB16
     }
     device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
 

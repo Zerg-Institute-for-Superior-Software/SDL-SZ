@@ -338,10 +338,64 @@ static void invalid_blaster_values(void)
     }
 }
 
+static void frequency(void)
+{
+    static const struct
+    {
+        int version;
+        int requested;
+        int expected;
+    } tests[] = {
+        /* The Sound Blaster 16 supports 5000 to 44100 Hz */
+        { 4, 1000, 5000 },
+        { 4, 5000, 5000 },
+        { 4, 11025, 11025 },
+        { 4, 44100, 44100 },
+        { 4, 48000, 44100 },
+        { 4, 96000, 44100 },
+        { 4, 192000, 44100 },
+        /* Sound Blaster Pro and 2.0, SDL uses at most 22050 Hz for them */
+        { 3, 1000, 4000 },
+        { 3, 4000, 4000 },
+        { 3, 11025, 11025 },
+        { 3, 96000, 22050 },
+        { 2, 1000, 4000 },
+        { 2, 4000, 4000 },
+        { 2, 22050, 22050 },
+        { 2, 44100, 22050 },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 0 };
+        SDL_AudioDeviceID device;
+        int programmed;
+
+        printf("DSP %d, %d Hz\n", tests[i].version, tests[i].requested);
+        init_audio(tests[i].version, 5, "A220 I5 D1 H5");
+        REQUIRE(SDL_Init(SDL_INIT_AUDIO));
+        spec.freq = tests[i].requested;
+        device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+        REQUIRE(device != 0);
+        REQUIRE(SDL_GetAudioDeviceFormat(device, &spec, NULL));
+        CHECK_INT(spec.freq, tests[i].expected);
+        if (tests[i].version >= 4) {
+            CHECK_INT(card.sample_rate, tests[i].expected);
+        } else {
+            /* The time constant is the length of a sample in microseconds, so this isn't exact */
+            programmed = 1000000 / (256 - card.time_constant) / spec.channels;
+            CHECK(SDL_abs(programmed - tests[i].expected) <= tests[i].expected / 25);
+        }
+        SDL_CloseAudioDevice(device);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "close_without_interrupts", close_without_interrupts },
     { "missing_dma_channel", missing_dma_channel },
     { "invalid_blaster_values", invalid_blaster_values },
+    { "frequency", frequency },
     { NULL, NULL }
 };
 
