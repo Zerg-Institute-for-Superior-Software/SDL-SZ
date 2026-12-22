@@ -362,6 +362,7 @@ static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const
     if (data->flags & SDL_GLOB_CASEINSENSITIVE) {
         folded = CaseFoldUtf8String(subpath);
         if (!folded) {
+            SDL_free(fullpath);
             return SDL_ENUM_FAILURE;
         }
     }

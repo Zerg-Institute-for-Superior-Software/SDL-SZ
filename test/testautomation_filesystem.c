@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 #if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
 #define HAVE_LINKS
@@ -204,6 +205,91 @@ static int SDLCALL filesystem_testGlobCaseInsensitivePath(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Counts the allocations of the current thread that haven't been freed */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int count;
+} counted_memory;
+
+static void *CountAllocation(void *mem)
+{
+    if (mem && SDL_GetCurrentThreadID() == counted_memory.thread) {
+        ++counted_memory.count;
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    return CountAllocation(counted_memory.malloc_func(size));
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    return CountAllocation(counted_memory.calloc_func(nmemb, size));
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    void *result = counted_memory.realloc_func(mem, size);
+    return mem ? result : CountAllocation(result);
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem && SDL_GetCurrentThreadID() == counted_memory.thread) {
+        --counted_memory.count;
+    }
+    counted_memory.free_func(mem);
+}
+
+/**
+ * Globbing fails without leaking anything if it runs out of memory
+ */
+static int SDLCALL filesystem_testGlobOutOfMemory(void *arg)
+{
+    const char *file = FILESYSTEM_TEST_ROOT "/File.txt";
+    int index = 0;
+    bool failed;
+
+    SDLTest_AssertCheck(SDL_SaveFile(file, "1", 1), "Verify \"%s\" was created", file);
+    CheckGlob(FILESYSTEM_TEST_ROOT, "file.txt", SDL_GLOB_CASEINSENSITIVE, "File.txt");
+
+    SDL_OutOfMemory();  /* the first error of a thread allocates memory */
+    SDL_GetMemoryFunctions(&counted_memory.malloc_func, &counted_memory.calloc_func, &counted_memory.realloc_func, &counted_memory.free_func);
+    counted_memory.thread = SDL_GetCurrentThreadID();
+
+    do {
+        char **files;
+        int count = -1;
+
+        counted_memory.count = 0;
+        SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+        FailAllocation(index);
+        files = SDL_GlobDirectory(FILESYSTEM_TEST_ROOT, "file.txt", SDL_GLOB_CASEINSENSITIVE, &count);
+        failed = RestoreAllocations();
+        SDL_SetMemoryFunctions(counted_memory.malloc_func, counted_memory.calloc_func, counted_memory.realloc_func, counted_memory.free_func);
+
+        if (files) {
+            SDLTest_AssertCheck(count == 1, "Verify count if allocation %d fails, expected 1, got %d", index, count);
+            SDLTest_AssertCheck(counted_memory.count == 1, "Verify allocations if allocation %d fails, expected 1, got %d", index, counted_memory.count);
+            SDL_free(files);
+        } else {
+            SDLTest_AssertCheck(failed, "Verify SDL_GlobDirectory() failed because of allocation %d: %s", index, SDL_GetError());
+            SDLTest_AssertCheck(counted_memory.count == 0, "Verify allocations if allocation %d fails, expected 0, got %d", index, counted_memory.count);
+        }
+        ++index;
+    } while (failed && index < 100);
+    SDLTest_AssertCheck(!failed, "Verify all allocations were tested");
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 static const SDLTest_TestCaseReference filesystemTestCopyFileToItself = {
@@ -214,9 +300,14 @@ static const SDLTest_TestCaseReference filesystemTestGlobCaseInsensitivePath = {
     filesystem_testGlobCaseInsensitivePath, "filesystem_testGlobCaseInsensitivePath", "Test case-insensitive patterns in directories with special names", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestGlobOutOfMemory = {
+    filesystem_testGlobOutOfMemory, "filesystem_testGlobOutOfMemory", "Test running out of memory while globbing", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
     &filesystemTestGlobCaseInsensitivePath,
+    &filesystemTestGlobOutOfMemory,
     NULL
 };
 
