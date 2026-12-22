@@ -132,8 +132,64 @@ static void end_of_text(void)
     CHECK_CHARS(word, "");
 }
 
+static void mismatch_ends_scan(void)
+{
+    /* None of the first conversions accepts a 'w' */
+    static const char *formats[] = {
+        "%d%31s", "%i%31s", "%u%31s", "%x%31s", "%X%31s", "%o%31s",
+        "%hd%31s", "%hx%31s", "%ld%31s", "%lu%31s", "%lld%31s", "%llu%31s", "%I64d%31s", "%zd%31s", "%zu%31s",
+        "%p%31s", "%f%31s", "%[0-9]%31s", "%[^a-z]%31s"
+    };
+    union
+    {
+        int number;
+        void *pointer;
+        char bytes[32];
+    } first;
+    char second[32];
+    int a = -1, b = -1;
+    size_t i;
+
+    memset(&first, '~', sizeof(first));
+    memset(second, '~', sizeof(second));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int failures = regression_failures;
+
+        CHECK_INT(scan("word", formats[i], &first, second), 0);
+        CHECK_CHARS(first.bytes, "");
+        CHECK_CHARS(second, "");
+        if (regression_failures != failures) {
+            printf("... with \"%s\"\n", formats[i]);
+        }
+    }
+
+    CHECK_INT(scan("word", "%*d%31s", second), 0);
+    CHECK_CHARS(second, "");
+    CHECK_INT(scan("word", "%*[0-9]%31s", second), 0);
+    CHECK_CHARS(second, "");
+
+    CHECK_INT(scan("x640", "%dx%d", &a, &b), 0);
+    CHECK_INT(a, -1);
+    CHECK_INT(b, -1);
+    CHECK_INT(scan("640x480", "%dx%d", &a, &b), 2);
+    CHECK_INT(a, 640);
+    CHECK_INT(b, 480);
+    CHECK_INT(scan("1,x,3", "%d,%d,%d", &a, &b, &b), 1);
+    CHECK_INT(a, 1);
+    CHECK_INT(b, 480);
+
+    /* The text can also end where a number is expected */
+    CHECK_INT(scan("2,", "%d,%d", &a, &b), 1);
+    CHECK_INT(a, 2);
+    CHECK_INT(b, 480);
+    CHECK_INT(scan("  ", "%d", &b), -1);
+    CHECK_INT(b, 480);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
+    { "mismatch_ends_scan", mismatch_ends_scan },
     { NULL, NULL }
 };
 

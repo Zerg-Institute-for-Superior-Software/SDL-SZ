@@ -1586,7 +1586,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 DO_LONGLONG,
                 DO_SIZE_T
             } inttype = DO_INT;
-            size_t advance;
+            size_t advance = 1; // 0 if the text doesn't match the conversion
             bool suppress = false;
 
             ++fmt;
@@ -1874,7 +1874,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     }
                     if (*fmt) {
                         size_t set_len = (fmt - set);
-                        if (!*text) {
+                        if (!*text || !CharacterMatchesSet(*text, set, set_len)) {
                             return GetEarlyScanResult(text, result);
                         }
                         if (suppress) {
@@ -1887,10 +1887,8 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                                 }
                             }
                         } else {
-                            bool had_match = false;
                             char *valuep = va_arg(ap, char *);
                             while (*text && CharacterMatchesSet(*text, set, set_len)) {
-                                had_match = true;
                                 *valuep++ = *text++;
                                 if (count) {
                                     if (--count == 0) {
@@ -1899,9 +1897,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                                 }
                             }
                             *valuep = '\0';
-                            if (had_match) {
-                                ++result;
-                            }
+                            ++result;
                         }
                     }
                 }
@@ -1912,6 +1908,9 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     break;
                 }
                 ++fmt;
+            }
+            if (!advance) {
+                return GetEarlyScanResult(text, result);
             }
             continue;
         }

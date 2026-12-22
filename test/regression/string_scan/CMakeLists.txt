@@ -2,4 +2,5 @@ add_sdl_regression_test(string_scan
     SOURCES regress_string_scan.c
     CASES
         end_of_text
+        mismatch_ends_scan
 )
