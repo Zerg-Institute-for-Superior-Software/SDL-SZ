@@ -389,6 +389,9 @@ XrInstancePfns *SDL_OPENXR_LoadInstanceSymbols(XrInstance instance)
     XrResult result;
 
     XrInstancePfns *pfns = SDL_calloc(1, sizeof(XrInstancePfns));
+    if (!pfns) {
+        return NULL;
+    }
 
 #define SDL_OPENXR_INSTANCE_SYM(name)                                                   \
     result = xrGetInstanceProcAddr(instance, #name, (PFN_xrVoidFunction *)&pfns->name); \

@@ -6,4 +6,5 @@ add_sdl_regression_test(gpu_openxr
     CASES
         library_without_functions
         validation_layer
+        instance_functions_without_memory
 )

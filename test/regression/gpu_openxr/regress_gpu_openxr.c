@@ -18,6 +18,8 @@
 #include "fake_openxr.h"
 #include "fake_vulkan.h"
 
+#include "../../testautomation_memory.h"
+
 #ifdef HAVE_GPU_OPENXR
 
 static XrInstance xr_instance;
@@ -126,6 +128,27 @@ static void validation_layer(void)
     SDL_Quit();
 }
 
+static void instance_functions_without_memory(void)
+{
+    const XrInstance instance = (XrInstance)(uintptr_t)&fake_xr;
+    XrInstancePfns *functions;
+
+    CHECK(SDL_OpenXR_LoadLibrary());
+
+    FailAllocation(0);
+    functions = SDL_OPENXR_LoadInstanceSymbols(instance);
+    CHECK(RestoreAllocations());
+    CHECK(functions == NULL);
+
+    functions = SDL_OPENXR_LoadInstanceSymbols(instance);
+    REQUIRE(functions != NULL);
+    CHECK(functions->xrDestroyInstance == fake_xrDestroyInstance);
+    SDL_free(functions);
+
+    SDL_OpenXR_UnloadLibrary();
+    CHECK_INT(fake_xr.libraries_loaded, 0);
+}
+
 #else
 
 static void library_without_functions(void)
@@ -138,11 +161,17 @@ static void validation_layer(void)
     SKIP("SDL was built without OpenXR");
 }
 
+static void instance_functions_without_memory(void)
+{
+    SKIP("SDL was built without OpenXR");
+}
+
 #endif /* HAVE_GPU_OPENXR */
 
 static const RegressionCase cases[] = {
     { "library_without_functions", library_without_functions },
     { "validation_layer", validation_layer },
+    { "instance_functions_without_memory", instance_functions_without_memory },
     { NULL, NULL }
 };
 
