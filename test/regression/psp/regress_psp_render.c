@@ -493,12 +493,51 @@ static void move_drawn_render_target(void)
     DestroyRenderer();
 }
 
+/* A new render target can also take the place of the current one */
+static void move_current_render_target(void)
+{
+    SDL_Texture *texture;
+    SDL_Texture *big[2];
+    int i;
+
+    CreateRenderer();
+    for (i = 0; i < 2; ++i) {
+        FillScreen(0, 0, 0);
+        texture = CreateTexture(SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 64, 64);
+        CHECK(SDL_SetRenderTarget(renderer, texture));
+        FillScreen(255, 0, 0);
+        CHECK(SDL_FlushRenderer(renderer));
+        CheckColor("render target", GU_RGBA(255, 0, 0, 0), 64, 64);
+
+        SpillTargets(big);
+        CHECK(!IsInVram(texture));
+        if (i == 0) {
+            FillScreen(0, 255, 0);
+            CHECK(SDL_FlushRenderer(renderer));
+            CheckColor("render target after it was moved", GU_RGBA(0, 255, 0, 0), 64, 64);
+            CHECK(SDL_SetRenderTarget(renderer, NULL));
+            DrawTexture(texture);
+            CheckColor("render target on the screen", GU_RGBA(0, 255, 0, 0), 64, 64);
+        } else {
+            CHECK(SDL_SetRenderTarget(renderer, NULL));
+            DrawTexture(texture);
+            CheckColor("render target on the screen", GU_RGBA(255, 0, 0, 0), 64, 64);
+        }
+
+        SDL_DestroyTexture(big[0]);
+        SDL_DestroyTexture(big[1]);
+        SDL_DestroyTexture(texture);
+    }
+    DestroyRenderer();
+}
+
 static const RegressionCase cases[] = {
     { "small_textures", small_textures },
     { "small_render_targets", small_render_targets },
     { "update_drawn_texture", update_drawn_texture },
     { "replace_drawn_texture", replace_drawn_texture },
     { "move_drawn_render_target", move_drawn_render_target },
+    { "move_current_render_target", move_current_render_target },
     { NULL, NULL }
 };
 

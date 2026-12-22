@@ -104,6 +104,7 @@ typedef struct
     void *frontbuffer;         /**< main screen buffer */
     void *backbuffer;          /**< buffer presented to display */
     SDL_Texture *boundTarget;  /**< currently bound rendertarget */
+    bool target_dirty;         /**< whether the current rendertarget has to be bound again */
     bool initialized;      /**< is driver initialized */
     bool displayListAvail; /**< is the display list already initialized for this frame */
     unsigned int psm;          /**< format of the display buffers */
@@ -413,6 +414,7 @@ static bool TextureSpillToSram(PSP_RenderData *data, PSP_TextureData *psp_textur
 {
     // Assumes the texture is in VRAM
     data->texture_dirty = true; // it could be the current texture
+    data->target_dirty = true;  // or the current target
     if (psp_texture->swizzled || !TextureCanSwizzle(psp_texture)) {
         // Texture was swizzled in vram or is too small for it, just copy to system memory
         void *sdata = SDL_malloc(psp_texture->size);
@@ -1035,7 +1037,7 @@ static void StartDrawing(SDL_Renderer *renderer)
     }
 
     // Check if we need a draw buffer change
-    if (renderer->target != data->boundTarget) {
+    if (renderer->target != data->boundTarget || data->target_dirty) {
         SDL_Texture *texture = renderer->target;
         if (texture) {
             PSP_TextureData *psp_texture = (PSP_TextureData *)texture->internal;
@@ -1046,6 +1048,7 @@ static void StartDrawing(SDL_Renderer *renderer)
             sceGuDrawBufferList(data->psm, vrelptr(data->frontbuffer), PSP_FRAME_BUFFER_WIDTH);
         }
         data->boundTarget = texture;
+        data->target_dirty = false;
     }
 }
 
