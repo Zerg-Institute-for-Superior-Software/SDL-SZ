@@ -1503,10 +1503,11 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
 
         if (available_frames == 0) {
             if (flushed) {
-                SDL_PopAudioQueueHead(stream->queue);
+                // Do this first, because the completion callbacks of the track might read what comes next.
                 SDL_zero(stream->input_spec);
                 stream->resample_offset = 0;
                 stream->input_chmap = NULL;
+                SDL_PopAudioQueueHead(stream->queue);
                 continue;
             }
             // There are no frames available, but the track hasn't been flushed, so more might be added later.
@@ -1617,10 +1618,11 @@ bool SDL_ClearAudioStream(SDL_AudioStream *stream)
 
     SDL_LockMutex(stream->lock);
 
-    SDL_ClearAudioQueue(stream->queue);
+    // Do this first, because the completion callbacks of the data might use the stream.
     SDL_zero(stream->input_spec);
     stream->input_chmap = NULL;
     stream->resample_offset = 0;
+    SDL_ClearAudioQueue(stream->queue);
 
     SDL_UnlockMutex(stream->lock);
     return true;

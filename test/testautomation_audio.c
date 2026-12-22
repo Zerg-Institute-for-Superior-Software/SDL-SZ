@@ -2601,6 +2601,146 @@ static int SDLCALL audio_useStreamInCompleteCallback(void *arg)
 }
 
 /**
+ * Check reading from a stream in the callback for the last data before a flush
+ *
+ * \sa SDL_PutAudioStreamDataNoCopy
+ * \sa SDL_FlushAudioStream
+ */
+static int SDLCALL audio_readInCompleteCallbackAfterFlush(void *arg)
+{
+    enum { FIRST_FRAMES = 400, SECOND_FRAMES = 1600 };
+    static const int freqs[] = { 24000, 48000 };
+    const SDL_AudioSpec output_spec = { SDL_AUDIO_S16, 2, 48000 };
+    static Sint16 first[FIRST_FRAMES * 2];
+    static Sint16 second[SECOND_FRAMES * 2];
+    static Sint16 output[4096 * 2];
+    int i;
+
+    for (i = 0; i < FIRST_FRAMES; ++i) {
+        first[i * 2] = 1000;
+        first[i * 2 + 1] = 2000;
+    }
+    for (i = 0; i < SECOND_FRAMES; ++i) {
+        second[i * 2] = 11000;
+        second[i * 2 + 1] = 12000;
+    }
+
+    for (i = 0; i < SDL_arraysize(freqs); ++i) {
+        const SDL_AudioSpec input_spec = { SDL_AUDIO_S16, 2, freqs[i] };
+        const int scale = output_spec.freq / input_spec.freq;
+        const int change = FIRST_FRAMES * scale;
+        const int num_frames = change + 701;
+        const int len = num_frames * SDL_AUDIO_FRAMESIZE(output_spec);
+        const int all = (FIRST_FRAMES + SECOND_FRAMES) * scale * SDL_AUDIO_FRAMESIZE(output_spec);
+        audio_CompletionTest test;
+        int total, result_len;
+        bool result;
+
+        SDLTest_Log("Resample %d Hz to %d Hz", input_spec.freq, output_spec.freq);
+        SDL_zero(test);
+        test.read = true;
+        test.stream = SDL_CreateAudioStream(&input_spec, &output_spec);
+        SDLTest_AssertCheck(test.stream != NULL, "SDL_CreateAudioStream() should succeed");
+        result = SDL_PutAudioStreamDataNoCopy(test.stream, first, sizeof(first), audio_useStreamOnComplete, &test);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed");
+        result = SDL_FlushAudioStream(test.stream);
+        SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+        result = SDL_PutAudioStreamDataNoCopy(test.stream, second, sizeof(second), NULL, NULL);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed");
+        result = SDL_FlushAudioStream(test.stream);
+        SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+
+        /* the order of the data is: first buffer, read in the callback, second buffer */
+        total = result_len = SDL_GetAudioStreamData(test.stream, output, len);
+        SDLTest_AssertCheck(result_len == len, "SDL_GetAudioStreamData() should return %d bytes, got %d", len, result_len);
+        SDLTest_AssertCheck(test.num_completed == 1, "The callback should be called once, got %d", test.num_completed);
+        audio_checkStereoFrames("First buffer", output, 16, change - 16, 1000, 2000);
+        audio_checkStereoFrames("Second buffer", output, change + 16, num_frames, 11000, 12000);
+        SDLTest_AssertCheck(test.nested_len == sizeof(test.nested), "Reading in the callback should return %d bytes, got %d", (int)sizeof(test.nested), test.nested_len);
+        audio_checkStereoFrames("Callback", test.nested, 16, SDL_arraysize(test.nested) / 2, 11000, 12000);
+        total += test.nested_len;
+
+        result_len = SDL_GetAudioStreamData(test.stream, output, sizeof(output));
+        total += result_len;
+        SDLTest_AssertCheck(total == all, "The stream should deliver %d bytes, got %d", all, total);
+        audio_checkStereoFrames("Rest", output, 0, 100, 11000, 12000);
+
+        SDL_DestroyAudioStream(test.stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
+static void SDLCALL audio_putAndReadOnComplete(void *userdata, const void *buf, int len)
+{
+    audio_CompletionTest *test = (audio_CompletionTest *)userdata;
+
+    if (++test->num_completed == 1) {
+        const bool result = SDL_PutAudioStreamDataNoCopy(test->stream, buf, len, audio_putAndReadOnComplete, test);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed in the callback");
+        test->nested_len = SDL_GetAudioStreamData(test->stream, test->nested, sizeof(test->nested));
+    }
+}
+
+/**
+ * Check a completion callback that starts a sound again and reads from it when the stream is cleared
+ *
+ * \sa SDL_PutAudioStreamDataNoCopy
+ * \sa SDL_ClearAudioStream
+ */
+static int SDLCALL audio_readInCompleteCallbackOfClear(void *arg)
+{
+    enum { NUM_FRAMES = 800 };
+    static const int freqs[] = { 24000, 48000 };
+    const SDL_AudioSpec output_spec = { SDL_AUDIO_S16, 2, 48000 };
+    static Sint16 samples[NUM_FRAMES * 2];
+    static Sint16 output[2048 * 2];
+    int i;
+
+    for (i = 0; i < NUM_FRAMES; ++i) {
+        samples[i * 2] = 11000;
+        samples[i * 2 + 1] = 12000;
+    }
+
+    for (i = 0; i < SDL_arraysize(freqs); ++i) {
+        const SDL_AudioSpec input_spec = { SDL_AUDIO_S16, 2, freqs[i] };
+        const int all = NUM_FRAMES * (output_spec.freq / input_spec.freq) * SDL_AUDIO_FRAMESIZE(output_spec);
+        const int first_len = 201 * SDL_AUDIO_FRAMESIZE(output_spec);
+        audio_CompletionTest test;
+        int result_len;
+        bool result;
+
+        SDLTest_Log("Resample %d Hz to %d Hz", input_spec.freq, output_spec.freq);
+        SDL_zero(test);
+        test.stream = SDL_CreateAudioStream(&input_spec, &output_spec);
+        SDLTest_AssertCheck(test.stream != NULL, "SDL_CreateAudioStream() should succeed");
+        result = SDL_PutAudioStreamDataNoCopy(test.stream, samples, sizeof(samples), audio_putAndReadOnComplete, &test);
+        SDLTest_AssertCheck(result == true, "SDL_PutAudioStreamDataNoCopy() should succeed");
+        result_len = SDL_GetAudioStreamData(test.stream, output, first_len);
+        SDLTest_AssertCheck(result_len == first_len, "SDL_GetAudioStreamData() should return %d bytes, got %d", first_len, result_len);
+        SDLTest_AssertCheck(test.num_completed == 0, "The callback shouldn't be called yet, got %d calls", test.num_completed);
+
+        result = SDL_ClearAudioStream(test.stream);
+        SDLTest_AssertCheck(result == true, "SDL_ClearAudioStream() should succeed");
+        SDLTest_AssertCheck(test.num_completed == 1, "The callback should be called once, got %d", test.num_completed);
+        SDLTest_AssertCheck(test.nested_len == sizeof(test.nested), "Reading in the callback should return %d bytes, got %d", (int)sizeof(test.nested), test.nested_len);
+        audio_checkStereoFrames("Callback", test.nested, 16, SDL_arraysize(test.nested) / 2, 11000, 12000);
+
+        /* this goes on where the callback stopped */
+        result = SDL_FlushAudioStream(test.stream);
+        SDLTest_AssertCheck(result == true, "SDL_FlushAudioStream() should succeed");
+        result_len = SDL_GetAudioStreamData(test.stream, output, sizeof(output));
+        SDLTest_AssertCheck(test.nested_len + result_len == all, "The stream should deliver %d bytes, got %d", all, test.nested_len + result_len);
+        audio_checkStereoFrames("Rest", output, 0, 100, 11000, 12000);
+
+        SDL_DestroyAudioStream(test.stream);
+        SDLTest_AssertCheck(test.num_completed == 2, "The callback should be called for both buffers, got %d calls", test.num_completed);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * The tests below need a device that takes and delivers data on every machine.
  */
 static bool audio_haveDummyDevices(void)
@@ -4959,6 +5099,14 @@ static const SDLTest_TestCaseReference audioTestUseStreamInCompleteCallback = {
     audio_useStreamInCompleteCallback, "audio_useStreamInCompleteCallback", "Use a stream in the callback of data that is complete.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestReadInCompleteCallbackAfterFlush = {
+    audio_readInCompleteCallbackAfterFlush, "audio_readInCompleteCallbackAfterFlush", "Read in the callback of data before a flush.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference audioTestReadInCompleteCallbackOfClear = {
+    audio_readInCompleteCallbackOfClear, "audio_readInCompleteCallbackOfClear", "Put and read data in the callback of data that is cleared.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -5091,6 +5239,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestPutWhileDestroying,
     &audioTestReadToUnalignedBuffer,
     &audioTestUseStreamInCompleteCallback,
+    &audioTestReadInCompleteCallbackAfterFlush, &audioTestReadInCompleteCallbackOfClear,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
