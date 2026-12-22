@@ -1965,6 +1965,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     SDL_Color copy_color;
     SDL_Rect bounds;
     bool result;
+    bool has_colorkey;
     bool palette_ck_transform = false;
     Uint8 palette_ck_value = 0;
     Uint8 *palette_saved_alpha = NULL;
@@ -2069,6 +2070,12 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     surface->map.info.flags = (copy_flags & (SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY));
     SDL_InvalidateMap(&surface->map);
 
+    has_colorkey = (copy_flags & SDL_COPY_COLORKEY) != 0;
+    if (surface->palette && surface->map.info.colorkey >= (Uint32)surface->palette->ncolors) {
+        // The palette was replaced with a smaller one after the colorkey was set
+        has_colorkey = false;
+    }
+
     /* Source surface has a palette with no real alpha (0 or OPAQUE).
      * Destination format has alpha.
      * -> set alpha channel to be opaque */
@@ -2099,7 +2106,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     }
 
     // Transform colorkey to alpha. for cases where source palette has duplicate values, and colorkey is one of them
-    if (copy_flags & SDL_COPY_COLORKEY) {
+    if (has_colorkey) {
         if (surface->palette && !palette) {
             palette_ck_transform = true;
             palette_ck_value = surface->palette->colors[surface->map.info.colorkey].a;
@@ -2148,7 +2155,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
         goto error;
     }
 
-    if (copy_flags & SDL_COPY_COLORKEY) {
+    if (has_colorkey) {
         bool set_colorkey_by_color = false;
         bool convert_colorkey = true;
 

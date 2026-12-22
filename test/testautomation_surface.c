@@ -1316,6 +1316,75 @@ static int SDLCALL surface_testBlitTiled(void *arg)
 }
 
 /**
+ *  Tests converting a surface with a colorkey that isn't in its palette anymore.
+ */
+static int SDLCALL surface_testConvertColorkeyOutsidePalette(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_INDEX8
+    };
+    const SDL_Color colors[4] = {
+        { 0x00, 0x00, 0x00, 0xff }, { 0xff, 0x00, 0x00, 0xff }, { 0x00, 0xff, 0x00, 0xff }, { 0x00, 0x00, 0xff, 0xff }
+    };
+    const int key_in_palette = 1;
+    SDL_Surface *src, *dst;
+    SDL_Palette *palette;
+    Uint8 r, g, b, a;
+    int i, x;
+
+    src = SDL_CreateSurface(SDL_arraysize(colors), 1, SDL_PIXELFORMAT_INDEX8);
+    SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface()");
+    palette = SDL_CreatePalette(SDL_arraysize(colors));
+    SDLTest_AssertCheck(palette != NULL, "SDL_CreatePalette()");
+    if (!src || !palette) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)));
+    for (x = 0; x < src->w; ++x) {
+        ((Uint8 *)src->pixels)[x] = (Uint8)x;
+    }
+
+    /* The colorkey is valid for the first palette, but not for the second one */
+    SDLTest_AssertCheck(SDL_CreateSurfacePalette(src) != NULL, "SDL_CreateSurfacePalette()");
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, 200));
+    CHECK_FUNC(SDL_SetSurfacePalette, (src, palette));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        dst = SDL_ConvertSurfaceAndColorspace(src, formats[i], SDL_ISPIXELFORMAT_INDEXED(formats[i]) ? palette : NULL, SDL_COLORSPACE_SRGB, 0);
+        SDLTest_AssertCheck(dst != NULL, "Convert to %s", SDL_GetPixelFormatName(formats[i]));
+        if (!dst) {
+            continue;
+        }
+        SDLTest_AssertCheck(!SDL_SurfaceHasColorKey(dst), "The converted surface should not have a colorkey");
+        for (x = 0; x < dst->w; ++x) {
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, 0, &r, &g, &b, &a));
+            SDLTest_AssertCheck(r == colors[x].r && g == colors[x].g && b == colors[x].b && a == 0xff,
+                                "Pixel %d, expected: 0x%.2x,0x%.2x,0x%.2x,0xff, got: 0x%.2x,0x%.2x,0x%.2x,0x%.2x",
+                                x, colors[x].r, colors[x].g, colors[x].b, r, g, b, a);
+        }
+        SDL_DestroySurface(dst);
+    }
+
+    /* A colorkey in the palette still works */
+    CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, key_in_palette));
+    dst = SDL_ConvertSurface(src, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurface()");
+    if (dst) {
+        for (x = 0; x < dst->w; ++x) {
+            const Uint8 expected = (x == key_in_palette) ? 0x00 : 0xff;
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, x, 0, NULL, NULL, NULL, &a));
+            SDLTest_AssertCheck(a == expected, "Alpha of pixel %d, expected: %d, got: %d", x, expected, a);
+        }
+        SDL_DestroySurface(dst);
+    }
+
+    SDL_DestroySurface(src);
+    SDL_DestroyPalette(palette);
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -4398,6 +4467,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitTiled = {
     surface_testBlitTiled, "surface_testBlitTiled", "Tests tiled blitting.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertColorkeyOutsidePalette = {
+    surface_testConvertColorkeyOutsidePalette, "surface_testConvertColorkeyOutsidePalette", "Tests converting a surface with a colorkey outside of its palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitTiledEmptySource = {
     surface_testBlitTiledEmptySource, "surface_testBlitTiledEmptySource", "Tests tiled blitting from an empty surface.", TEST_ENABLED
 };
@@ -4572,6 +4645,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSurfaceConversion,
     &surfaceTestCompleteSurfaceConversion,
     &surfaceTestConvertColorkeyWideFormat,
+    &surfaceTestConvertColorkeyOutsidePalette,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
