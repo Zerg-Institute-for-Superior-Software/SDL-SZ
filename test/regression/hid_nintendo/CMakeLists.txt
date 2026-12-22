@@ -9,5 +9,7 @@ add_sdl_regression_test(hid_nintendo
         switch_effect_size
         switch_player_led_hint
         switch_enable_sensors_while_idle
+        switch_enhanced_reports_hint
+        switch_home_led_hint
         switch2_player_led_hint
 )

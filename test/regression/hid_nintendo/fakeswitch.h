@@ -34,6 +34,7 @@ typedef struct FakeSwitch
     SDL_AtomicInt num_subcommands[256];
 
     SDL_AtomicInt player_lights;
+    SDL_AtomicInt home_light; /* 0 - 15 */
 } FakeSwitch;
 
 /* Product IDs */

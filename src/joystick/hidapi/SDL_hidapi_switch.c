@@ -312,6 +312,8 @@ typedef struct
     Uint8 m_rgucMACAddress[6];
     Uint8 m_nCommandNumber;
     HIDAPI_Switch_EnhancedReportHint m_eEnhancedReportHint;
+    SDL_AtomicInt m_PendingEnhancedReportHint; // -1 if there is no new value
+    SDL_AtomicInt m_PendingHomeLEDHint;        // -1 if there is no new value
     bool m_bEnhancedMode;
     bool m_bEnhancedModeAvailable;
     SwitchCommonOutputPacket_t m_RumblePacket;
@@ -789,6 +791,15 @@ static bool SetHomeLED(SDL_DriverSwitch_Context *ctx, Uint8 brightness)
     return WriteSubcommandAsync(ctx, k_eSwitchSubcommandIDs_SetHomeLight, rgucBuffer, sizeof(rgucBuffer));
 }
 
+static void ApplyHomeLEDHint(SDL_DriverSwitch_Context *ctx)
+{
+    int value = SDL_SetAtomicInt(&ctx->m_PendingHomeLEDHint, -1);
+
+    if (value >= 0) {
+        SetHomeLED(ctx, (Uint8)value);
+    }
+}
+
 static void SDLCALL SDL_HomeLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
@@ -806,7 +817,15 @@ static void SDLCALL SDL_HomeLEDHintChanged(void *userdata, const char *name, con
         } else {
             value = 0;
         }
-        SetHomeLED(ctx, (Uint8)value);
+
+        SDL_SetAtomicInt(&ctx->m_PendingHomeLEDHint, (Uint8)value);
+
+        // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+        // The next update applies the new value then.
+        if (SDL_TryLockJoysticks()) {
+            ApplyHomeLEDHint(ctx);
+            SDL_UnlockJoysticks();
+        }
     }
 }
 
@@ -988,16 +1007,35 @@ static void UpdateEnhancedModeOnApplicationUsage(SDL_DriverSwitch_Context *ctx)
     }
 }
 
+static void ApplyEnhancedReportHint(SDL_DriverSwitch_Context *ctx)
+{
+    int value = SDL_SetAtomicInt(&ctx->m_PendingEnhancedReportHint, -1);
+
+    if (value >= 0) {
+        SetEnhancedReportHint(ctx, (HIDAPI_Switch_EnhancedReportHint)value);
+    }
+}
+
 static void SDLCALL SDL_EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
+    HIDAPI_Switch_EnhancedReportHint eEnhancedReportHint;
 
     if (hint && SDL_strcasecmp(hint, "auto") == 0) {
-        SetEnhancedReportHint(ctx, SWITCH_ENHANCED_REPORT_HINT_AUTO);
+        eEnhancedReportHint = SWITCH_ENHANCED_REPORT_HINT_AUTO;
     } else if (SDL_GetStringBoolean(hint, true)) {
-        SetEnhancedReportHint(ctx, SWITCH_ENHANCED_REPORT_HINT_ON);
+        eEnhancedReportHint = SWITCH_ENHANCED_REPORT_HINT_ON;
     } else {
-        SetEnhancedReportHint(ctx, SWITCH_ENHANCED_REPORT_HINT_OFF);
+        eEnhancedReportHint = SWITCH_ENHANCED_REPORT_HINT_OFF;
+    }
+
+    SDL_SetAtomicInt(&ctx->m_PendingEnhancedReportHint, eEnhancedReportHint);
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyEnhancedReportHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -1662,6 +1700,9 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
     SDL_AssertJoysticksLocked();
 
     ctx->joystick = joystick;
+
+    SDL_SetAtomicInt(&ctx->m_PendingEnhancedReportHint, -1);
+    SDL_SetAtomicInt(&ctx->m_PendingHomeLEDHint, -1);
 
     ctx->m_bSyncWrite = true;
 
@@ -2877,6 +2918,8 @@ static bool HIDAPI_DriverSwitch_UpdateDevice(SDL_HIDAPI_Device *device)
     }
 
     if (joystick) {
+        ApplyEnhancedReportHint(ctx);
+        ApplyHomeLEDHint(ctx);
         ApplyPlayerLEDHint(ctx);
 
         if (packet_count == 0) {

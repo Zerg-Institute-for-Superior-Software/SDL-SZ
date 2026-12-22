@@ -230,6 +230,70 @@ static void switch_enable_sensors_while_idle(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static void switch_enhanced_reports_hint(void)
+{
+    static FakeSwitch pro;
+    SDL_Gamepad *gamepad;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(!SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO));
+
+    /* No other thread may change the joystick while this one has locked it */
+    SDL_LockJoysticks();
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+    CHECK(!SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO));
+    SDL_UnlockJoysticks();
+
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO));
+    CHECK(SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL));
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, false));
+
+    /* The sensors stay in the list, but they can't be used anymore */
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+
+    /* Without another thread in the way, this doesn't need an update */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+
+    SDL_CloseGamepad(gamepad);
+}
+
+static void switch_home_led_hint(void)
+{
+    static const Uint8 read_calibration[] = { FAKESWITCH_READ_SPI_FLASH, 0x3D, 0x60, 0x00, 0x00, 18 };
+    static FakeSwitch pro;
+    SDL_Gamepad *gamepad;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH_HOME_LED, "1");
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(WaitForValue(&pro.home_light, 15));
+
+    /* Only the thread that has locked the joystick may write to it */
+    SDL_LockJoysticks();
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_HIDAPI_SWITCH_HOME_LED, "0");
+    /* This waits for the reply, so all earlier packets are written too */
+    CHECK(SDL_SendGamepadEffect(gamepad, read_calibration, sizeof(read_calibration)));
+    CHECK_INT(SDL_GetAtomicInt(&pro.home_light), 15);
+    SDL_UnlockJoysticks();
+
+    SDL_UpdateJoysticks();
+    CHECK(WaitForValue(&pro.home_light, 0));
+
+    /* Without another thread in the way, this doesn't need an update */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH_HOME_LED, "1");
+    SDL_CloseGamepad(gamepad);
+    CHECK(WaitForValue(&pro.home_light, 15));
+}
+
 /* ---------------------------------------------------------------------------
  * Nintendo Switch 2
  * ------------------------------------------------------------------------- */
@@ -279,6 +343,8 @@ static const RegressionCase cases[] = {
     { "switch_effect_size", switch_effect_size },
     { "switch_player_led_hint", switch_player_led_hint },
     { "switch_enable_sensors_while_idle", switch_enable_sensors_while_idle },
+    { "switch_enhanced_reports_hint", switch_enhanced_reports_hint },
+    { "switch_home_led_hint", switch_home_led_hint },
     SWITCH2_CASE(switch2_player_led_hint),
     { NULL, NULL }
 };

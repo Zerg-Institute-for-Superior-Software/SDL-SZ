@@ -66,6 +66,9 @@ static void HandleSubcommand(FakeSwitch *controller, Uint8 subcommand, const Uin
     case FAKESWITCH_SET_PLAYER_LIGHTS:
         SDL_SetAtomicInt(&controller->player_lights, data[0]);
         break;
+    case FAKESWITCH_SET_HOME_LIGHT:
+        SDL_SetAtomicInt(&controller->home_light, data[1] >> 4);
+        break;
     default:
         break;
     }
