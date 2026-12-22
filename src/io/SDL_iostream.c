@@ -803,7 +803,7 @@ static size_t SDLCALL stdio_write(void *userdata, const void *ptr, size_t size, 
 {
     IOStreamStdioData *iodata = (IOStreamStdioData *) userdata;
     const size_t bytes = fwrite(ptr, 1, size, iodata->fp);
-    if (bytes == 0 && ferror(iodata->fp)) {
+    if (bytes < size && ferror(iodata->fp)) {
         if (errno == EAGAIN) {
             *status = SDL_IO_STATUS_NOT_READY;
             clearerr(iodata->fp);

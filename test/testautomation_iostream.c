@@ -1285,6 +1285,52 @@ static int SDLCALL iostrm_testFlushDevice(void *arg)
 #endif
 }
 
+/**
+ * Tests that a write that fails halfway is reported as an error.
+ *
+ * \sa SDL_WriteIO
+ * \sa SDL_GetIOStatus
+ */
+static int SDLCALL iostrm_testWriteDiskFull(void *arg)
+{
+    /* The first write fits into the buffer of the C library. The second one fills the rest of the buffer and then fails. */
+    static const size_t sizes[] = { 100, 100000, 100 };
+    static const Uint8 data[100000];
+    SDL_IOStream *stream;
+    int num_incomplete = 0;
+    int i;
+
+    if (!IsDevice("/dev/full")) {
+        SDLTest_Log("There is no /dev/full on this system");
+        return TEST_SKIPPED;
+    }
+
+    stream = SDL_IOFromFile("/dev/full", "wb");
+    SDLTest_AssertCheck(stream != NULL, "Verify that opening /dev/full does not return NULL");
+    if (!stream) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(sizes); i++) {
+        const size_t written = SDL_WriteIO(stream, data, sizes[i]);
+        const SDL_IOStatus status = SDL_GetIOStatus(stream);
+
+        SDLTest_Log("Wrote %d of %d bytes", (int)written, (int)sizes[i]);
+        if (written < sizes[i]) {
+            ++num_incomplete;
+            SDLTest_AssertCheck(status == SDL_IO_STATUS_ERROR, "Verify the status after an incomplete write, expected %d, got %d", (int)SDL_IO_STATUS_ERROR, (int)status);
+            SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set after an incomplete write, got '%s'", SDL_GetError());
+        } else {
+            SDLTest_AssertCheck(written == sizes[i], "Verify result from SDL_WriteIO, expected %d, got %d", (int)sizes[i], (int)written);
+            SDLTest_AssertCheck(status == SDL_IO_STATUS_READY, "Verify the status after a complete write, expected %d, got %d", (int)SDL_IO_STATUS_READY, (int)status);
+        }
+    }
+    SDLTest_AssertCheck(num_incomplete > 0, "Verify that a write to a full device is incomplete");
+    SDL_CloseIO(stream);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -1360,12 +1406,17 @@ static const SDLTest_TestCaseReference iostrmTestFlushDevice = {
     iostrm_testFlushDevice, "iostrm_testFlushDevice", "Tests flushing a device that can't be synced", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestWriteDiskFull = {
+    iostrm_testWriteDiskFull, "iostrm_testWriteDiskFull", "Tests that a write that fails halfway is reported as an error", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
     &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
+    &iostrmTestWriteDiskFull,
     NULL
 };
 
