@@ -2864,6 +2864,18 @@ static int SDLCALL surface_testConvertYUVClamp(void *arg)
 }
 
 /**
+ * Tests converting YUV colors to RGB that have to be clamped, with images that are wide enough for the SIMD code
+ */
+static int SDLCALL surface_testConvertYUVClampWide(void *arg)
+{
+    checkYUVToRGB(SDL_PIXELFORMAT_IYUV, 32);
+    checkYUVToRGB(SDL_PIXELFORMAT_NV12, 32);
+    checkYUVToRGB(SDL_PIXELFORMAT_YUY2, 32);
+    checkYUVToRGB(SDL_PIXELFORMAT_I444, 32);
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests sprite loading. A failure case.
  */
 static int SDLCALL surface_testLoadFailure(void *arg)
@@ -6580,6 +6592,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertYUVClamp = {
     surface_testConvertYUVClamp, "surface_testConvertYUVClamp", "Tests converting YUV pixels with colors outside of the RGB range.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertYUVClampWide = {
+    surface_testConvertYUVClampWide, "surface_testConvertYUVClampWide", "Tests converting wide YUV images with colors outside of the RGB range.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorMod = {
     surface_testBlitColorMod, "surface_testBlitColorMod", "Tests some blitting routines with color mod.", TEST_ENABLED
 };
@@ -6790,6 +6806,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertColorProperties,
     &surfaceTestCreateYUVHuge,
     &surfaceTestConvertYUVClamp,
+    &surfaceTestConvertYUVClampWide,
     &surfaceTestBlitColorMod,
     &surfaceTestBlitAlphaMod,
     &surfaceTestBlitBlendBlend,
