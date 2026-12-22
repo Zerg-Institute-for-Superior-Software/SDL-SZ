@@ -836,6 +836,13 @@ static bool MEDIAFOUNDATION_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
     presentdesc = NULL;
     #endif
 
+    // the media type that the reader uses knows more about the format than ours, for example if RGB images are top-down.
+    IMFMediaType_Release(mediatype);
+    mediatype = NULL;
+
+    ret = IMFSourceReader_GetCurrentMediaType(srcreader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &mediatype);
+    CHECK_HRESULT("IMFSourceReader_GetCurrentMediaType", ret);
+
     ret = GetDefaultStride(mediatype, &lstride);
     CHECK_HRESULT("GetDefaultStride", ret);
 

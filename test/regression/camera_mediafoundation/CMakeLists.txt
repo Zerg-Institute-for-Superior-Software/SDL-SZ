@@ -9,4 +9,5 @@ add_sdl_regression_test(camera_mediafoundation
         bottom_up_buffer
         bottom_up_2d_buffer
         bottom_up_2d_buffer_with_size
+        top_down_buffer
 )

@@ -751,10 +751,18 @@ static void bottom_up_2d_buffer_with_size(void)
     CheckRGBCamera(&SDL_MFVideoFormat_RGB32, BUFFER_2D_WITH_SIZE, 40, false);
 }
 
+/* The camera has another row order than Windows assumes if it only knows the format */
+static void top_down_buffer(void)
+{
+    CheckRGBCamera(&SDL_MFVideoFormat_RGB32, BUFFER_1D, 0, false);
+    CheckRGBCamera(&SDL_MFVideoFormat_RGB565, BUFFER_1D, 0, false);
+}
+
 static const RegressionCase cases[] = {
     { "bottom_up_buffer", bottom_up_buffer },
     { "bottom_up_2d_buffer", bottom_up_2d_buffer },
     { "bottom_up_2d_buffer_with_size", bottom_up_2d_buffer_with_size },
+    { "top_down_buffer", top_down_buffer },
     { NULL, NULL }
 };
 
