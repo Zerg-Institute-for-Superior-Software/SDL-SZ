@@ -8984,6 +8984,68 @@ static int SDLCALL surface_testRLEPixelAccess(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests converting surfaces that have a colorkey but no pixels
+ */
+static int SDLCALL surface_testConvertColorkeyNULLPixels(void *arg)
+{
+    const SDL_PixelFormat src_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8
+    };
+    const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR4444, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565
+    };
+    SDL_Surface *surface, *dst;
+    SDL_Palette *palette;
+    Uint32 key, expected_key;
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(src_formats); ++i) {
+        surface = SDL_CreateSurfaceFrom(4, 3, src_formats[i], NULL, 0);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom(%s) without pixels", SDL_GetPixelFormatName(src_formats[i]));
+        if (!surface) {
+            continue;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(src_formats[i])) {
+            const SDL_Color color = { 0xff, 0x00, 0xff, 0xff };
+            palette = SDL_CreateSurfacePalette(surface);
+            DitherPalette(palette);
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, &color, 7, 1));
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 7));
+        } else {
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, SDL_MapSurfaceRGB(surface, 0xff, 0x00, 0xff)));
+        }
+
+        for (j = 0; j < SDL_arraysize(dst_formats); ++j) {
+            const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(dst_formats[j]);
+
+            dst = SDL_ConvertSurface(surface, dst_formats[j]);
+            SDLTest_AssertCheck(dst != NULL, "SDL_ConvertSurface(%s, %s)", SDL_GetPixelFormatName(src_formats[i]), SDL_GetPixelFormatName(dst_formats[j]));
+            if (!dst) {
+                continue;
+            }
+            SDLTest_AssertCheck(dst->w == 4 && dst->h == 3 && dst->format == dst_formats[j] && !dst->pixels, "Expected: 4x3 %s without pixels, got: %dx%d %s %s pixels",
+                                SDL_GetPixelFormatName(dst_formats[j]), dst->w, dst->h, SDL_GetPixelFormatName(dst->format), dst->pixels ? "with" : "without");
+
+            /* The same as for a surface with pixels, the colorkey is only needed if there's no alpha */
+            key = 0;
+            SDLTest_AssertCheck(SDL_SurfaceHasColorKey(dst) == !has_alpha, "Colorkey, expected: %d, got: %d", !has_alpha, SDL_SurfaceHasColorKey(dst));
+            if (!has_alpha) {
+                /* The unused bits of the colorkey don't matter */
+                const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(dst_formats[j]);
+                expected_key = SDL_MapSurfaceRGB(dst, 0xff, 0x00, 0xff);
+                CHECK_FUNC(SDL_GetSurfaceColorKey, (dst, &key));
+                key &= (details->Rmask | details->Gmask | details->Bmask);
+                SDLTest_AssertCheck(key == expected_key, "Colorkey, expected: 0x%.8" SDL_PRIx32 ", got: 0x%.8" SDL_PRIx32, expected_key, key);
+            }
+            SDL_DestroySurface(dst);
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9517,6 +9579,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEPixelAccess = {
     surface_testRLEPixelAccess, "surface_testRLEPixelAccess", "Test pixel access functions with RLE encoded surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertColorkeyNULLPixels = {
+    surface_testConvertColorkeyNULLPixels, "surface_testConvertColorkeyNULLPixels", "Test converting surfaces with a colorkey but without pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9633,6 +9699,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestDuplicateIdentical,
     &surfaceTestPixelColorspace,
     &surfaceTestRLEPixelAccess,
+    &surfaceTestConvertColorkeyNULLPixels,
     &surfaceTest16BitTo32Bit,
     NULL
 };

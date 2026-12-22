@@ -771,7 +771,9 @@ static void SDL_ConvertColorkeyToAlpha(SDL_Surface *surface, bool ignore_alpha)
 
     SDL_LockSurface(surface);
 
-    if (bpp == 2) {
+    if (!surface->pixels) {
+        // There's nothing to change, but the new surface doesn't have a colorkey either
+    } else if (bpp == 2) {
         Uint16 *row, *spot;
         Uint16 ckey = (Uint16)surface->map.info.colorkey;
         Uint16 mask = (Uint16)(~surface->fmt->Amask);
