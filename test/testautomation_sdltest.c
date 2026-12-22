@@ -1260,6 +1260,96 @@ static int SDLCALL sdltest_randomAsciiStringOfSize(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Counts the blocks that the current thread has allocated and not freed yet */
+
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int blocks;
+} counted_memory;
+
+static void CountBlocks(int change)
+{
+    if (SDL_GetCurrentThreadID() == counted_memory.thread) {
+        counted_memory.blocks += change;
+    }
+}
+
+static void *SDLCALL CountedMalloc(size_t size)
+{
+    CountBlocks(1);
+    return counted_memory.malloc_func(size);
+}
+
+static void *SDLCALL CountedCalloc(size_t nmemb, size_t size)
+{
+    CountBlocks(1);
+    return counted_memory.calloc_func(nmemb, size);
+}
+
+static void *SDLCALL CountedRealloc(void *mem, size_t size)
+{
+    CountBlocks(mem ? 0 : 1);
+    return counted_memory.realloc_func(mem, size);
+}
+
+static void SDLCALL CountedFree(void *mem)
+{
+    CountBlocks(-1);
+    counted_memory.free_func(mem);
+}
+
+/**
+ * Checks that handling Alt+arrow in SDLTest_CommonEvent() doesn't leak memory
+ */
+static int SDLCALL sdltest_commonEventAltArrow(void *arg)
+{
+    const int warmup = 2;
+    const int presses = 20;
+    SDLTest_CommonState state;
+    SDL_Window *window;
+    SDL_Event event;
+    int done = 0;
+    int i;
+
+    window = SDL_CreateWindow("sdltest_commonEventAltArrow", 100, 100, SDL_WINDOW_HIDDEN);
+    if (!window) {
+        SDLTest_Log("Skipping test, can't create a window: %s", SDL_GetError());
+        return TEST_SKIPPED;
+    }
+
+    SDL_zero(state);
+    SDL_zero(event);
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.windowID = SDL_GetWindowID(window);
+    event.key.mod = SDL_KMOD_LALT;
+
+    SDL_GetMemoryFunctions(&counted_memory.malloc_func, &counted_memory.calloc_func, &counted_memory.realloc_func, &counted_memory.free_func);
+    counted_memory.thread = SDL_GetCurrentThreadID();
+    SDL_SetMemoryFunctions(CountedMalloc, CountedCalloc, CountedRealloc, CountedFree);
+    for (i = 0; i < warmup + presses; ++i) {
+        if (i == warmup) {
+            counted_memory.blocks = 0;
+        }
+        event.key.key = (i & 1) ? SDLK_LEFT : SDLK_RIGHT;
+        SDLTest_CommonEvent(&state, &event, &done);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    }
+    SDL_SetMemoryFunctions(counted_memory.malloc_func, counted_memory.calloc_func, counted_memory.realloc_func, counted_memory.free_func);
+
+    SDLTest_AssertPass("SDLTest_CommonEvent()");
+    SDLTest_AssertCheck(done == 0, "Verify that the program goes on; expected: 0, got: %d", done);
+    SDLTest_AssertCheck(counted_memory.blocks < presses, "Verify number of new memory blocks after %d key presses; expected: less, got: %d", presses, counted_memory.blocks);
+
+    SDL_DestroyWindow(window);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* SDL_test test cases */
@@ -1327,11 +1417,15 @@ static const SDLTest_TestCaseReference sdltestTest16 = {
     sdltest_assert, "sdltest_assert", "Calls to SDLTest_Assert", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference sdltestTest17 = {
+    sdltest_commonEventAltArrow, "sdltest_commonEventAltArrow", "Checks for a memory leak when Alt+arrow moves a window", TEST_ENABLED
+};
+
 /* Sequence of SDL_test test cases */
 static const SDLTest_TestCaseReference *sdltestTests[] = {
     &sdltestTest1, &sdltestTest2, &sdltestTest3, &sdltestTest4, &sdltestTest5, &sdltestTest6,
     &sdltestTest7, &sdltestTest8, &sdltestTest9, &sdltestTest10, &sdltestTest11, &sdltestTest12,
-    &sdltestTest13, &sdltestTest14, &sdltestTest15, &sdltestTest16, NULL
+    &sdltestTest13, &sdltestTest14, &sdltestTest15, &sdltestTest16, &sdltestTest17, NULL
 };
 
 /* SDL_test test suite (global) */
