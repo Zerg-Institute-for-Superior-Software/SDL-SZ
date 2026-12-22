@@ -443,18 +443,19 @@ static Sint32 lg4ff_calculate_constant(struct lg4ff_effect_state *state)
     SDL_HapticConstant *constant = (SDL_HapticConstant *)&state->effect;
     Sint32 level_sign;
     Sint32 level = constant->level;
-    Sint32 d, t;
+    Sint32 d;
+    Sint64 t;
 
     if (state->time_playing < constant->attack_length) {
         level_sign = level < 0 ? -1 : 1;
         d = level - level_sign * constant->attack_level;
         level = (Sint32) (level_sign * constant->attack_level + d * (Sint64)state->time_playing / constant->attack_length);
-    } else if (constant->length && constant->fade_length) {
-        t = (Sint32) (state->time_playing - constant->length + constant->fade_length);
+    } else if (get_effect_replay_length(&state->effect) && constant->fade_length) {
+        t = (Sint64)state->time_playing - constant->length + constant->fade_length;
         if (t > 0) {
             level_sign = level < 0 ? -1 : 1;
             d = level - level_sign * constant->fade_level;
-            level = level - d * t / constant->fade_length;
+            level = (Sint32) (level - d * t / constant->fade_length);
         }
     }
 
@@ -506,16 +507,17 @@ static Sint32 lg4ff_calculate_periodic(struct lg4ff_effect_state *state)
     Sint32 magnitude = periodic->magnitude;
     Sint32 magnitude_sign = magnitude < 0 ? -1 : 1;
     Sint32 level = periodic->offset;
-    Sint32 d, t;
+    Sint32 d;
+    Sint64 t;
 
     if (state->time_playing < periodic->attack_length) {
         d = magnitude - magnitude_sign * periodic->attack_level;
         magnitude = (Sint32) (magnitude_sign * periodic->attack_level + d * (Sint64)state->time_playing / periodic->attack_length);
-    } else if (periodic->length && periodic->fade_length) {
-        t = (Sint32) (state->time_playing - get_effect_replay_length(&state->effect) + periodic->fade_length);
+    } else if (get_effect_replay_length(&state->effect) && periodic->fade_length) {
+        t = (Sint64)state->time_playing - periodic->length + periodic->fade_length;
         if (t > 0) {
             d = magnitude - magnitude_sign * periodic->fade_level;
-            magnitude = magnitude - d * t / periodic->fade_length;
+            magnitude = (Sint32) (magnitude - d * t / periodic->fade_length);
         }
     }
 

@@ -12,5 +12,6 @@ if(SDL_HIDAPI_JOYSTICK)
             use_with_locked_joysticks
             direction_without_steering
             attack_envelope
+            fade_envelope
     )
 endif()

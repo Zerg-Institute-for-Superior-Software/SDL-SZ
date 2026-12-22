@@ -381,11 +381,60 @@ static void attack_envelope(void)
     CloseWheel();
 }
 
+static void fade_envelope(void)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int i;
+
+    OpenWheel();
+    for (i = 0; i < 2; ++i) {
+        /* The structures begin with the same members, so constant.length is the length of both */
+        if (i == 0) {
+            InitConstant(&effect, 0x4000, 0);
+            effect.constant.fade_length = 1000;
+            effect.constant.fade_level = 0x1000;
+        } else {
+            InitPeriodic(&effect, SDL_HAPTIC_SQUARE, 0x4000, 32000);
+            effect.periodic.fade_length = 1000;
+            effect.periodic.fade_level = 0x1000;
+        }
+
+        /* The last second is the fade */
+        effect.constant.length = 3000;
+        id = StartEffect(&effect, 1);
+        CHECK_FORCE_AT(1, 0x4000);
+        CHECK_FORCE_AT(1999, 0x4000);
+        CHECK_FORCE_AT(2500, 0x2800);
+        CHECK_FORCE_AT(2999, 0x1000);
+        StopEffect(id);
+
+        /* An effect that never ends doesn't fade */
+        effect.constant.length = SDL_HAPTIC_INFINITY;
+        id = StartEffect(&effect, 1);
+        CHECK_FORCE_AT(1, 0x4000);
+        CHECK_FORCE_AT(500, 0x4000);
+        CHECK_FORCE_AT(1000, 0x4000);
+        CHECK_FORCE_AT(5000, 0x4000);
+        CHECK_FORCE_AT(320000, 0x4000);
+        StopEffect(id);
+
+        /* This one takes a month */
+        effect.constant.length = 2592000000u;
+        id = StartEffect(&effect, 1);
+        CHECK_FORCE_AT(1, 0x4000);
+        CHECK_FORCE_AT(5000, 0x4000);
+        StopEffect(id);
+    }
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
     { "direction_without_steering", direction_without_steering },
     { "attack_envelope", attack_envelope },
+    { "fade_envelope", fade_envelope },
     { NULL, NULL }
 };
 
