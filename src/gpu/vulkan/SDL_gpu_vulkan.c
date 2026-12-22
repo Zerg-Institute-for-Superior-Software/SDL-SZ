@@ -4937,6 +4937,11 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
 
     windowData->frameCounter = 0;
 
+    if (windowData->surface == VK_NULL_HANDLE) {
+        // The surface was lost. The next acquire tries to create it again, and then the swapchain.
+        return VULKAN_INTERNAL_TRY_AGAIN;
+    }
+
     if (!VULKAN_INTERNAL_QuerySwapchainSupport(
             renderer,
             renderer->physicalDevice,
@@ -11469,6 +11474,7 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
                 renderer->instance,
                 windowData->surface,
                 NULL);
+        windowData->surface = VK_NULL_HANDLE;
         if (!videoDevice->Vulkan_CreateSurface(
                 videoDevice,
                 windowData->window,

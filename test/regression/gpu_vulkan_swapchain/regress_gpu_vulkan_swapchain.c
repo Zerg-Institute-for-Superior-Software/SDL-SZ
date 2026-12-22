@@ -503,6 +503,48 @@ static void lost_surface(void)
     SDL_Quit();
 }
 
+/* While an application is in the background, its window can't get a new surface */
+static void window_without_surface(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        fake_queue.acquire_result = VK_ERROR_SURFACE_LOST_KHR;
+        CHECK_INT(PresentFrame(device, window), FRAME_SKIPPED);
+        fake.failing_function = "Vulkan_CreateSurface";
+        CHECK_INT(PresentFrame(device, window), FRAME_FAILED);
+        CHECK_INT(PresentFrame(device, window), FRAME_FAILED);
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 0);
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 0);
+
+        CHECK(!SDL_WindowSupportsGPUPresentMode(device, window, SDL_GPU_PRESENTMODE_VSYNC));
+        CHECK(!SDL_WindowSupportsGPUSwapchainComposition(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR));
+        CHECK(!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC));
+        /* This is for the device, and the window uses it later */
+        CHECK(SDL_SetGPUAllowedFramesInFlight(device, 1 + i));
+        CHECK_INT(PresentFrame(device, window), FRAME_FAILED);
+        CHECK_INT(fake.num_errors, 0);
+
+        fake.failing_function = NULL;
+        if (i == 0) {
+            CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 1);
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 1);
+        }
+    }
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CheckNoWindowObjects();
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -511,6 +553,7 @@ static const RegressionCase cases[] = {
     { "incomplete_swapchain", incomplete_swapchain },
     { "out_of_memory_swapchain", out_of_memory_swapchain },
     { "lost_surface", lost_surface },
+    { "window_without_surface", window_without_surface },
     { NULL, NULL }
 };
 
