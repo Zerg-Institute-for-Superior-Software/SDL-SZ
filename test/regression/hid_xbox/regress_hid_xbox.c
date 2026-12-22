@@ -897,6 +897,43 @@ static void gip_overlong_length(void)
     CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
 }
 
+static void gip_retries_per_message(void)
+{
+    Uint8 message[16] = {
+        GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK,
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'a'
+    };
+    char serial[15] = "0123456789ABCa";
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+    const unsigned int flags = SYSTEM | GIP_FLAG_FRAGMENT;
+    int i, attempt;
+
+    for (i = 0; i < 12; ++i) {
+        message[15] = (Uint8)('a' + i);
+        serial[13] = (char)('a' + i);
+        SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, 16, message, 8);
+        for (attempt = 0; attempt < 2; ++attempt) {
+            /* This claims 8 bytes and has 2, so the controller has to send it again */
+            SendGIPPacket(GIP_CMD_EXTENDED, flags, 8, 8, &message[8], 2);
+        }
+        SendGIPPacket(GIP_CMD_EXTENDED, flags, 8, 8, &message[8], 8);
+        SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, 16, NULL, 0);
+        SDL_UpdateJoysticks();
+        CHECK(SDL_GetJoystickSerial(joystick) && SDL_strcmp(SDL_GetJoystickSerial(joystick), serial) == 0);
+    }
+
+    /* SDL gives up on a message that fails all the time */
+    message[15] = 'z';
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, 16, message, 8);
+    for (attempt = 0; attempt < 9; ++attempt) {
+        SendGIPPacket(GIP_CMD_EXTENDED, flags, 8, 8, &message[8], 2);
+    }
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 8, 8, &message[8], 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, 16, NULL, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickSerial(joystick) && SDL_strcmp(SDL_GetJoystickSerial(joystick), serial) == 0);
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -1137,6 +1174,7 @@ static const RegressionCase cases[] = {
     { "xbox360_without_interfaces", xbox360_without_interfaces },
     { "gip_chatpad_rollover", gip_chatpad_rollover },
     { "gip_overlong_length", gip_overlong_length },
+    { "gip_retries_per_message", gip_retries_per_message },
     { NULL, NULL }
 };
 

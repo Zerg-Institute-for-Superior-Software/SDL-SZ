@@ -2620,6 +2620,7 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
             SDL_free(attachment->fragment_data);
             attachment->fragment_data = NULL;
             attachment->fragment_message = 0;
+            attachment->fragment_retries = 0;
             offset += GIP_DecodeLength(&total_length, &bytes[offset], num_bytes - offset);
             if (total_length > MAX_MESSAGE_LENGTH) {
                 return;
