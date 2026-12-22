@@ -2470,18 +2470,26 @@ static const struct wl_keyboard_listener keyboard_listener = {
     keyboard_handle_repeat_info, // Version 4
 };
 
-static void ReleasePointer(Wayland_Seat *seat)
+static void EndPointerGesture(Wayland_Seat *seat)
 {
-    Wayland_DestroyCursorState(&seat->pointer.cursor_state);
-
-    // End any active gestures.
     if (seat->pointer.gesture_focus) {
         if (seat->pointer.gesture_type == WAYLAND_GESTURE_TYPE_PINCH) {
             SDL_SendPinch(SDL_EVENT_PINCH_END, 0, seat->pointer.gesture_focus->sdlwindow, 0.0f, -1.0f, -1.0f, -1.0f, -1.0f);
         } else if (seat->pointer.gesture_type == WAYLAND_GESTURE_TYPE_HOLD) {
             SDL_SendHold(SDL_EVENT_HOLD_END, 0, seat->pointer.gesture_focus->sdlwindow, 0);
         }
+
+        seat->pointer.gesture_type = WAYLAND_GESTURE_TYPE_NONE;
+        seat->pointer.gesture_focus = NULL;
     }
+}
+
+static void ReleasePointer(Wayland_Seat *seat)
+{
+    Wayland_DestroyCursorState(&seat->pointer.cursor_state);
+
+    // End any active gestures.
+    EndPointerGesture(seat);
 
     // Make sure focus is removed from a surface before the pointer is destroyed.
     if (seat->pointer.focus) {
@@ -3228,6 +3236,10 @@ void Wayland_RemoveWindowReferencesFromSeats(SDL_VideoData *display, SDL_WindowD
             seat->pointer.pending_frame.leave_surface = seat->pointer.focus->surface;
             pointer_dispatch_leave(seat, true);
             seat->pointer.pending_frame.leave_surface = NULL;
+        }
+
+        if (seat->pointer.gesture_focus == window) {
+            EndPointerGesture(seat);
         }
 
         // Need the safe loop variant here as cancelling a touch point removes it from the list.

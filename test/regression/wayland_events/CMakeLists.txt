@@ -15,4 +15,5 @@ add_sdl_regression_test(wayland_events
     DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     CASES
         axis_stop_without_focus
+        destroy_window_during_gesture
 )

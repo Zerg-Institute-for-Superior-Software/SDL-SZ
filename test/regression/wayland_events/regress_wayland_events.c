@@ -19,6 +19,9 @@
 #include "compositor.h"
 #include "regression.h"
 
+/* Optional protocols, compiled into SDL */
+extern const struct wl_interface zwp_pointer_gestures_v1_interface;
+
 #if defined(__SANITIZE_ADDRESS__)
 #define HAVE_ASAN
 #elif defined(__has_feature)
@@ -260,8 +263,51 @@ static void axis_stop_without_focus(void)
     stop_video();
 }
 
+static int take_events(Uint32 type)
+{
+    SDL_Event events[8];
+    return SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, type, type);
+}
+
+static void destroy_window_during(const char *gesture, Uint32 begin, Uint32 end)
+{
+    SDL_Window *window = create_window(320, 240);
+    struct wl_resource *surface;
+
+    LockCompositor();
+    surface = get_surface(window);
+    pointer_enter(FindObject("wl_pointer", 0), surface, 10.0, 10.0);
+    SendEvent(FindObject(gesture, 0), "begin", NextSerial(), CompositorTime(), surface, 2u);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(begin), 1);
+    CHECK_INT(take_events(end), 0);
+
+    SDL_DestroyWindow(window);
+    settle();
+    CHECK_INT(take_events(end), 1);
+
+    /* The compositor ends the gesture when the fingers are lifted */
+    LockCompositor();
+    SendEvent(FindObject(gesture, 0), "end", NextSerial(), CompositorTime(), 1);
+    UnlockCompositor();
+    settle();
+    CHECK_INT(take_events(end), 0);
+}
+
+static void destroy_window_during_gesture(void)
+{
+    AddGlobal(&zwp_pointer_gestures_v1_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    destroy_window_during("zwp_pointer_gesture_pinch_v1", SDL_EVENT_PINCH_BEGIN, SDL_EVENT_PINCH_END);
+    destroy_window_during("zwp_pointer_gesture_hold_v1", SDL_EVENT_HOLD_BEGIN, SDL_EVENT_HOLD_END);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
+    { "destroy_window_during_gesture", destroy_window_during_gesture },
     { NULL, NULL }
 };
 
