@@ -335,16 +335,20 @@ bool SDL_CopyProperties(SDL_PropertiesID src, SDL_PropertiesID dst)
         return SDL_InvalidParamError("dst");
     }
 
+    // Always lock in the same order, another thread might be copying in the other direction.
+    SDL_Mutex *first_lock = (src < dst) ? src_properties->lock : dst_properties->lock;
+    SDL_Mutex *second_lock = (src < dst) ? dst_properties->lock : src_properties->lock;
+
     bool result = true;
-    SDL_LockMutex(src_properties->lock);
-    SDL_LockMutex(dst_properties->lock);
+    SDL_LockMutex(first_lock);
+    SDL_LockMutex(second_lock);
     {
         CopyOnePropertyData data = { dst_properties, true };
         SDL_IterateHashTable(src_properties->props, CopyOneProperty, &data);
         result = data.result;
     }
-    SDL_UnlockMutex(dst_properties->lock);
-    SDL_UnlockMutex(src_properties->lock);
+    SDL_UnlockMutex(second_lock);
+    SDL_UnlockMutex(first_lock);
 
     return result;
 }

@@ -776,6 +776,96 @@ static int SDLCALL properties_testCleanupOutOfMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test copying two groups to each other on two threads
+ */
+struct properties_copy_data
+{
+    SDL_PropertiesID src;
+    SDL_PropertiesID dst;
+    SDL_Semaphore *started;
+    SDL_Semaphore *finished;
+};
+static int SDLCALL properties_copy_thread(void *arg)
+{
+    const struct properties_copy_data *data = (const struct properties_copy_data *)arg;
+
+    SDL_SignalSemaphore(data->started);
+    SDL_CopyProperties(data->src, data->dst);
+    SDL_SignalSemaphore(data->finished);
+    return 0;
+}
+static int SDLCALL properties_testCopyBothWays(void *arg)
+{
+    /* The threads still use this if they are stuck */
+    static struct properties_copy_data data[2];
+    SDL_PropertiesID props[2];
+    SDL_Semaphore *started, *finished;
+    SDL_Thread *threads[2];
+    int round, i;
+
+    props[0] = SDL_CreateProperties();
+    props[1] = SDL_CreateProperties();
+    SDL_SetNumberProperty(props[0], "first", 1);
+    SDL_SetNumberProperty(props[1], "second", 2);
+    started = SDL_CreateSemaphore(0);
+    finished = SDL_CreateSemaphore(0);
+
+    for (round = 0; round < 6; ++round) {
+        const SDL_PropertiesID a = props[round & 1];
+        const SDL_PropertiesID b = props[(round & 1) ^ 1];
+
+        data[0].src = b;
+        data[0].dst = a;
+        data[1].src = a;
+        data[1].dst = b;
+
+        /* Let the copy from b and then the copy to b wait for the same lock, so that the first one continues
+           while the second one might already hold the lock for a */
+        SDL_LockProperties(b);
+        for (i = 0; i < 2; ++i) {
+            data[i].started = started;
+            data[i].finished = finished;
+            threads[i] = SDL_CreateThread(properties_copy_thread, "properties_copy", &data[i]);
+            if (threads[i]) {
+                SDL_WaitSemaphore(started);
+                SDL_Delay(20);
+            }
+        }
+        SDL_UnlockProperties(b);
+
+        for (i = 0; i < 2; ++i) {
+            if (threads[i] && !SDL_WaitSemaphoreTimeout(finished, 10000)) {
+                SDLTest_AssertCheck(false, "Verify that both calls to SDL_CopyProperties() return");
+                return TEST_ABORTED;
+            }
+        }
+        SDL_WaitThread(threads[0], NULL);
+        SDL_WaitThread(threads[1], NULL);
+        if (!threads[0] || !threads[1]) {
+            break;
+        }
+    }
+    SDL_DestroySemaphore(started);
+    SDL_DestroySemaphore(finished);
+
+    if (round == 6) {
+        SDLTest_AssertPass("Both calls to SDL_CopyProperties() returned");
+        for (i = 0; i < 2; ++i) {
+            SDLTest_AssertCheck(SDL_GetNumberProperty(props[i], "first", 0) == 1 && SDL_GetNumberProperty(props[i], "second", 0) == 2,
+                "Verify that group %d has the properties of both groups", i);
+        }
+    }
+    SDL_DestroyProperties(props[0]);
+    SDL_DestroyProperties(props[1]);
+
+    if (round < 6) {
+        SDLTest_Log("Couldn't create the threads: %s", SDL_GetError());
+        return TEST_SKIPPED;
+    }
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Properties test cases */
@@ -823,6 +913,10 @@ static const SDLTest_TestCaseReference propertiesTestCleanupOutOfMemory = {
     properties_testCleanupOutOfMemory, "properties_testCleanupOutOfMemory", "Test the cleanup callback when setting the property fails", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference propertiesTestCopyBothWays = {
+    properties_testCopyBothWays, "properties_testCopyBothWays", "Test copying two groups to each other at the same time", TEST_ENABLED
+};
+
 /* Sequence of Properties test cases */
 static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestBasic,
@@ -836,6 +930,7 @@ static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestEnumerateAndChange,
     &propertiesTestChangedNumberAsString,
     &propertiesTestCleanupOutOfMemory,
+    &propertiesTestCopyBothWays,
     NULL
 };
 
