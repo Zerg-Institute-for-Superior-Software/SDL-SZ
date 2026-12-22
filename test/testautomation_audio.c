@@ -1757,6 +1757,90 @@ static int SDLCALL audio_openDeviceManyChannels(void *arg)
     return TEST_COMPLETED;
 }
 
+static float audio_getTestSample(int channel)
+{
+    return (channel + 1) * 0.0625f;
+}
+
+static void SDLCALL audio_fillPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    const int num_samples = buflen / (int)sizeof(*buffer);
+    int i;
+
+    for (i = 0; i < num_samples; ++i) {
+        buffer[i] = audio_getTestSample(i % spec->channels);
+    }
+}
+
+/**
+ * Records with an input channel map and checks what the stream delivers. The dummy driver records
+ * silence, a postmix callback can replace it with a different value for each channel.
+ */
+static void audio_checkRecordingChannelMap(SDL_AudioFormat format, bool with_postmix, const int *map, int channels)
+{
+    const SDL_AudioSpec device_spec = { format, channels, 48000 };
+    const SDL_AudioSpec stream_spec = { SDL_AUDIO_F32, channels, 48000 };
+    SDL_AudioDeviceID device;
+    SDL_AudioStream *stream;
+    float frame[8];
+    bool result;
+    int len;
+    int i;
+
+    SDLTest_Log("Recording as %s, %d channels, %s postmix callback", SDL_GetAudioFormatName(format), channels, with_postmix ? "with" : "without");
+
+    device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &device_spec);
+    SDLTest_AssertCheck(device != 0, "SDL_OpenAudioDevice() should succeed: %s", device ? "ok" : SDL_GetError());
+    SDL_PauseAudioDevice(device);
+    if (with_postmix) {
+        result = SDL_SetAudioPostmixCallback(device, audio_fillPostmix, NULL);
+        SDLTest_AssertCheck(result == true, "SDL_SetAudioPostmixCallback() should succeed");
+    }
+
+    stream = SDL_CreateAudioStream(&stream_spec, &stream_spec);
+    result = SDL_BindAudioStream(device, stream);
+    SDLTest_AssertCheck(result == true, "SDL_BindAudioStream() should succeed");
+    result = SDL_SetAudioStreamInputChannelMap(stream, map, channels);
+    SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamInputChannelMap() should succeed");
+
+    SDL_ResumeAudioDevice(device);
+    len = channels * (int)sizeof(*frame);
+    result = audio_waitForStreamData(stream, len);
+    SDLTest_AssertCheck(result == true, "The device should deliver data");
+    SDL_zeroa(frame);
+    i = SDL_GetAudioStreamData(stream, frame, len);
+    SDLTest_AssertCheck(i == len, "SDL_GetAudioStreamData() should return %d, got %d", len, i);
+    for (i = 0; i < channels; ++i) {
+        const float expected = with_postmix ? audio_getTestSample(map[i]) : 0.0f;
+        SDLTest_AssertCheck(frame[i] == expected, "Channel %d comes from channel %d, expected %g, got %g", i, map[i], expected, frame[i]);
+    }
+
+    SDL_CloseAudioDevice(device);
+    SDL_DestroyAudioStream(stream);
+}
+
+/**
+ * Check that a stream that is bound to a float recording device can have a channel map
+ *
+ * \sa SDL_SetAudioStreamInputChannelMap
+ */
+static int SDLCALL audio_recordingChannelMapFloat(void *arg)
+{
+    static const int left_only[] = { 0, 0 };
+    static const int right_only[] = { 1, 1 };
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    audio_checkRecordingChannelMap(SDL_AUDIO_F32, false, left_only, 2);
+    audio_checkRecordingChannelMap(SDL_AUDIO_F32, true, left_only, 2);
+    audio_checkRecordingChannelMap(SDL_AUDIO_F32, true, right_only, 2);
+    audio_checkRecordingChannelMap(SDL_AUDIO_S16, false, right_only, 2);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -1854,6 +1938,10 @@ static const SDLTest_TestCaseReference audioTestOpenDeviceManyChannels = {
     audio_openDeviceManyChannels, "audio_openDeviceManyChannels", "Open devices with more channels than SDL supports.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestRecordingChannelMapFloat = {
+    audio_recordingChannelMapFloat, "audio_recordingChannelMapFloat", "Record in float format with an input channel map.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -1862,7 +1950,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest12, &audioTest13, &audioTest14, &audioTest15, &audioTest16,
     &audioTest17, &audioTest18,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
-    &audioTestOpenDeviceManyChannels,
+    &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     NULL
 };
 

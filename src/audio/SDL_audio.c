@@ -1893,6 +1893,12 @@ static void UpdateAudioWorkBufferSize(SDL_AudioDevice *device)
     device->work_buffer_size = SDL_max(device->buffer_size, device->work_buffer_size);  // just in case we end up with a 64-bit audio format at some point.
 }
 
+static bool AudioDeviceNeedsMixBuffer(const SDL_AudioDevice *device)
+{
+    // playback can mix right into the device's buffer if it's float. Recording uses this as scratch space for channel maps, in any format.
+    return device->recording || (device->spec.format != SDL_AUDIO_F32);
+}
+
 char *SDL_GetAudioThreadName(SDL_AudioDevice *device, char *buf, size_t buflen)
 {
     (void)SDL_snprintf(buf, buflen, "SDLAudio%c%d", (device->recording) ? 'C' : 'P', (int) device->instance_id);
@@ -2006,7 +2012,7 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         return false;
     }
 
-    if (device->spec.format != SDL_AUDIO_F32) {
+    if (AudioDeviceNeedsMixBuffer(device)) {
         device->mix_buffer = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
         if (!device->mix_buffer) {
             SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
@@ -2756,8 +2762,7 @@ bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SD
         }
     }
 
-    bool needs_mix_buffer = (device->spec.format != SDL_AUDIO_F32);
-    if (!needs_mix_buffer) {
+    if (!AudioDeviceNeedsMixBuffer(device)) {
         SDL_aligned_free(device->mix_buffer);
         device->mix_buffer = NULL;
     } else if (device->work_buffer && (reallocate_work_buffer || !device->mix_buffer)) {  // without a work_buffer, the device is still opening and will allocate this later.
