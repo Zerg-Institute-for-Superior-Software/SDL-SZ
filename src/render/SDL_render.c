@@ -2477,7 +2477,11 @@ static bool SDL_UpdateTextureNative(SDL_Texture *texture, const SDL_Rect *rect, 
     } else {
         // Use a temporary buffer for updating
         const int temp_pitch = (((rect->w * SDL_BYTESPERPIXEL(native->format)) + 3) & ~3);
-        const size_t alloclen = (size_t)rect->h * temp_pitch;
+        size_t alloclen = (size_t)rect->h * temp_pitch;
+        if (native->format == SDL_PIXELFORMAT_NV12) {
+            // MJPG is decoded to NV12, which has a UV plane with half of the rows
+            alloclen += (size_t)((rect->h + 1) / 2) * temp_pitch;
+        }
         if (alloclen > 0) {
             void *temp_pixels = SDL_malloc(alloclen);
             if (!temp_pixels) {
