@@ -417,10 +417,43 @@ static void test_enumeration_allocator(void)
     REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
 }
 
+static void check_string(int (*get_string)(hid_device *device, wchar_t *string, size_t maxlen), hid_device *device, const wchar_t *expected)
+{
+    wchar_t buffer[32];
+    const size_t length = SDL_wcslen(expected);
+
+    for (size_t maxlen = 1; maxlen < SDL_arraysize(buffer); ++maxlen) {
+        const size_t copied = SDL_min(length, maxlen - 1);
+
+        SDL_memset(buffer, 0xEE, sizeof(buffer));
+        CHECK_INT(get_string(device, buffer, maxlen), 0);
+        CHECK(SDL_wcsncmp(buffer, expected, copied) == 0);
+        CHECK_INT(buffer[copied], 0);
+        CHECK(SDL_memcmp(&buffer[maxlen], "\xEE\xEE\xEE\xEE", 4) == 0);
+    }
+}
+
+static void test_short_string_buffer(void)
+{
+    hid_device *usb;
+
+    start_manager();
+    connect_device(1, "/dev/bus/usb/001/002", 0x054C, 0x05C4, 0);
+    usb = hid_open_path("/dev/bus/usb/001/002");
+    REQUIRE(usb != NULL);
+
+    check_string(hid_get_manufacturer_string, usb, L"Manufacturer");
+    check_string(hid_get_product_string, usb, L"Product");
+    check_string(hid_get_serial_number_string, usb, L"Serial");
+
+    hid_close(usb);
+}
+
 static const RegressionCase cases[] = {
     { "enumeration_allocator", test_enumeration_allocator },
     { "get_input_report", test_get_input_report },
     { "read_buffer_size", test_read_buffer_size },
+    { "short_string_buffer", test_short_string_buffer },
     { NULL, NULL }
 };
 

@@ -17,6 +17,7 @@ if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
             enumeration_allocator
             get_input_report
             read_buffer_size
+            short_string_buffer
     )
 endif()
 
