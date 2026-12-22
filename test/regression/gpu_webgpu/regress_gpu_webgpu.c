@@ -446,6 +446,107 @@ static Uint8 *GetBufferData(SDL_GPUBuffer *buffer)
     return ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer->data;
 }
 
+/* A buffer for query results that is full of 0xEE */
+static SDL_GPUBuffer *CreateQueryBuffer(SDL_GPUDevice *device, Uint32 size)
+{
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, size);
+
+    memset(GetBufferData(buffer), 0xEE, size);
+    return buffer;
+}
+
+static Uint64 GetQueryResult(SDL_GPUBuffer *buffer, Uint32 offset)
+{
+    Uint64 result;
+
+    memcpy(&result, GetBufferData(buffer) + offset, sizeof(result));
+    return result;
+}
+
+static void ClearTargetWithTimestamps(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, SDL_GPUBuffer *buffer, Uint32 start_offset, Uint32 end_offset)
+{
+    SDL_GPUTimestampInfo timestamp_info;
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPURenderPassInfo info;
+    SDL_GPURenderPass *pass;
+
+    SDL_zero(timestamp_info);
+    timestamp_info.timestamp_buffer = buffer;
+    timestamp_info.pass_start_timestamp_offset = start_offset;
+    timestamp_info.pass_end_timestamp_offset = end_offset;
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.clear_color.r = target_info.clear_color.g = target_info.clear_color.b = target_info.clear_color.a = 1.0f;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_zero(info);
+    info.color_target_infos = &target_info;
+    info.num_color_targets = 1;
+    info.timestamp_info = &timestamp_info;
+    pass = SDL_BeginGPURenderPass2(cmd, &info);
+    REQUIRE(pass != NULL);
+    SDL_EndGPURenderPass(pass);
+}
+
+static void ComputeWithTimestamps(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *texture, SDL_GPUComputePipeline *pipeline, SDL_GPUBuffer *buffer, Uint32 start_offset, Uint32 end_offset)
+{
+    SDL_GPUTimestampInfo timestamp_info;
+    SDL_GPUStorageTextureReadWriteBinding binding;
+    SDL_GPUComputePassInfo info;
+    SDL_GPUComputePass *pass;
+
+    SDL_zero(timestamp_info);
+    timestamp_info.timestamp_buffer = buffer;
+    timestamp_info.pass_start_timestamp_offset = start_offset;
+    timestamp_info.pass_end_timestamp_offset = end_offset;
+    SDL_zero(binding);
+    binding.texture = texture;
+    SDL_zero(info);
+    info.readwrite_storage_texture_bindings = &binding;
+    info.num_readwrite_storage_texture_bindings = 1;
+    info.timestamp_info = &timestamp_info;
+    pass = SDL_BeginGPUComputePass2(cmd, &info);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+}
+
+/* Without timestamps, the passes still work, and the results are 0 */
+static void missing_timestamps(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *target, *texture;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUCommandBuffer *cmd;
+
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_TimestampQuery);
+    device = CreateDevice();
+    target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    buffer = CreateQueryBuffer(device, 40);
+    pipeline = CreateComputePipeline(device);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    ClearTargetWithTimestamps(cmd, target, buffer, 0, 8);
+    ComputeWithTimestamps(cmd, texture, pipeline, buffer, 24, 32);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTextureFill(target, 0, 0, 1, 0xFF);
+    CheckTextureFill(texture, 0, 0, 1, FAKE_SHADER_BYTE);
+    CHECK_INT(GetQueryResult(buffer, 0), 0);
+    CHECK_INT(GetQueryResult(buffer, 8), 0);
+    CHECK_INT(GetBufferData(buffer)[16], 0xEE);
+    CHECK_INT(GetQueryResult(buffer, 24), 0);
+    CHECK_INT(GetQueryResult(buffer, 32), 0);
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 /* Fills the transfer buffer with consecutive numbers */
 static void FillTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *buffer, Uint32 size, Uint8 first, bool cycle)
 {
@@ -980,6 +1081,7 @@ static const RegressionCase cases[] = {
     { "render_to_3d_mip_level", render_to_3d_mip_level },
     { "compute_mip_level", compute_mip_level },
     { "compute_3d_mip_level", compute_3d_mip_level },
+    { "missing_timestamps", missing_timestamps },
     { NULL, NULL }
 };
 

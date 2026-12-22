@@ -485,6 +485,11 @@ static void FakeWebGPU_Quit(void)
     memset(&fake, 0, sizeof(fake));
 }
 
+static void FakeWebGPU_RemoveFeature(WGPUFeatureName feature)
+{
+    fake.missing_features[fake.num_missing_features++] = feature;
+}
+
 /* Formats */
 
 typedef struct FakeFormat

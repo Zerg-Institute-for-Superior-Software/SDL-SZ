@@ -5402,7 +5402,7 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
     desc.colorAttachmentCount = renderPassInfo->num_color_targets;
     desc.depthStencilAttachment = renderPassInfo->depth_stencil_target_info != NULL ? depthStencilAttachment : NULL;
     desc.occlusionQuerySet = renderPassInfo->occlusion_buffer != NULL ? cmdBuf->renderer->occlusionQuerySet : NULL;
-    desc.timestampWrites = renderPassInfo->timestamp_info != NULL ? &timestampStuff : NULL;
+    desc.timestampWrites = timestampStuff.querySet != NULL ? &timestampStuff : NULL;
     desc.label = (WGPUStringView){ NULL, 0 };
 
     cmdBuf->renderPassEncoder = wgpuCommandEncoderBeginRenderPass(cmdBuf->encoder, &desc);
@@ -5530,7 +5530,7 @@ static void WEBGPU_BeginComputePass(SDL_GPUCommandBuffer *commandBuffer, const S
 
     passDesc.label = (WGPUStringView){ NULL, 0 };
     passDesc.nextInChain = NULL;
-    passDesc.timestampWrites = computePassInfo->timestamp_info != NULL ? &timestampStuff : NULL;
+    passDesc.timestampWrites = timestampStuff.querySet != NULL ? &timestampStuff : NULL;
 
     cmdBuf->computePassEncoder = wgpuCommandEncoderBeginComputePass(cmdBuf->encoder, &passDesc);
     if (cmdBuf->computePassEncoder == NULL) {

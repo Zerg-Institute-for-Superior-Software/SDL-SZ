@@ -20,4 +20,5 @@ add_sdl_regression_test(gpu_webgpu
         render_to_3d_mip_level
         compute_mip_level
         compute_3d_mip_level
+        missing_timestamps
 )
