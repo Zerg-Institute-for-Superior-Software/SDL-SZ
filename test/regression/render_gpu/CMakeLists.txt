@@ -4,4 +4,5 @@ add_sdl_regression_test(render_gpu
         out_of_memory_vertices
         custom_shader_address_reused
         planar_texture_properties
+        clip_rect_in_viewport
 )

@@ -884,7 +884,10 @@ static void SetViewportAndScissor(GPU_RenderData *data)
     SDL_SetGPUViewport(data->state.render_pass, &data->state.viewport);
 
     if (data->state.scissor_enabled) {
-        SetScissor(data, &data->state.scissor);
+        SDL_Rect r = data->state.scissor;
+        r.x += (int)data->state.viewport.x;
+        r.y += (int)data->state.viewport.y;
+        SetScissor(data, &r);
         data->state.scissor_was_enabled = true;
     } else if (data->state.scissor_was_enabled) {
         SDL_Rect r;
@@ -1396,11 +1399,8 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 
         case SDL_RENDERCMD_SETCLIPRECT:
         {
-            const SDL_Rect *rect = &cmd->data.cliprect.rect;
-            data->state.scissor.x = (int)data->state.viewport.x + rect->x;
-            data->state.scissor.y = (int)data->state.viewport.y + rect->y;
-            data->state.scissor.w = rect->w;
-            data->state.scissor.h = rect->h;
+            // This is relative to the viewport, which can still change
+            data->state.scissor = cmd->data.cliprect.rect;
             data->state.scissor_enabled = cmd->data.cliprect.enabled;
             break;
         }

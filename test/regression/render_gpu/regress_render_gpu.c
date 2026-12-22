@@ -252,10 +252,100 @@ static void planar_texture_properties(void)
     DestroyRenderer(renderer);
 }
 
+static void SetViewport(SDL_Renderer *renderer, int x, int y, int w, int h)
+{
+    const SDL_Rect rect = { x, y, w, h };
+    CHECK(SDL_SetRenderViewport(renderer, &rect));
+}
+
+static void SetClipRect(SDL_Renderer *renderer, int x, int y, int w, int h)
+{
+    const SDL_Rect rect = { x, y, w, h };
+    CHECK(SDL_SetRenderClipRect(renderer, &rect));
+}
+
+/* The clip rectangle is relative to the viewport, whichever is set first */
+static void clip_rect_in_viewport(void)
+{
+    static const SDL_Rect expected[] = {
+        { 4, 5, 10, 11 },   /* a clip rectangle, */
+        { 36, 5, 10, 11 },  /* then a viewport, */
+        { 4, 37, 10, 11 },  /* then another one */
+        { 5, 38, 7, 8 },    /* a clip rectangle in this viewport, */
+        { 5, 6, 7, 8 },     /* and without one */
+        { 38, 40, 9, 9 },   /* both at once */
+        { 32, 32, 32, 32 }, /* no clip rectangle, so at least the viewport, */
+        { 34, 40, 9, 9 }    /* and with one again */
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int flush, i;
+
+    /* It must not matter how much is drawn at once */
+    for (flush = 0; flush < 2; ++flush) {
+        fake_render.num_draws = 0;
+        for (i = 0; i < SDL_arraysize(expected); ++i) {
+            switch (i) {
+            case 0:
+                SetClipRect(renderer, 4, 5, 10, 11);
+                break;
+            case 1:
+                SetViewport(renderer, 32, 0, 32, 64);
+                break;
+            case 2:
+                SetViewport(renderer, 0, 32, 64, 32);
+                break;
+            case 3:
+                SetClipRect(renderer, 5, 6, 7, 8);
+                break;
+            case 4:
+                CHECK(SDL_SetRenderViewport(renderer, NULL));
+                break;
+            case 5:
+                SetClipRect(renderer, 6, 8, 9, 9);
+                SetViewport(renderer, 32, 32, 32, 32);
+                break;
+            case 6:
+                CHECK(SDL_SetRenderClipRect(renderer, NULL));
+                break;
+            default:
+                SetViewport(renderer, 28, 32, 30, 32);
+                SetClipRect(renderer, 6, 8, 9, 9);
+                break;
+            }
+            DrawRect(renderer, NULL, 1.0f, 2.0f);
+            if (flush) {
+                CHECK(SDL_FlushRenderer(renderer));
+            }
+        }
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+        CHECK(SDL_RenderPresent(renderer));
+
+        CHECK_INT(fake_render.num_draws, SDL_arraysize(expected));
+        for (i = 0; i < SDL_arraysize(expected); ++i) {
+            const VkRect2D *scissor = &fake_render.draws[i].scissor;
+            const SDL_Rect rect = { scissor->offset.x, scissor->offset.y, (int)scissor->extent.width, (int)scissor->extent.height };
+            if (i == 6) {
+                SDL_Rect visible;
+                CHECK(SDL_GetRectIntersection(&rect, &expected[i], &visible));
+                CHECK(SDL_RectsEqual(&visible, &expected[i]));
+            } else {
+                CHECK_INT(rect.x, expected[i].x);
+                CHECK_INT(rect.y, expected[i].y);
+                CHECK_INT(rect.w, expected[i].w);
+                CHECK_INT(rect.h, expected[i].h);
+            }
+        }
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
     { "planar_texture_properties", planar_texture_properties },
+    { "clip_rect_in_viewport", clip_rect_in_viewport },
     { NULL, NULL }
 };
 
