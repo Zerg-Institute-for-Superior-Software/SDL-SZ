@@ -18,13 +18,51 @@
 /* The most that WriteFile() accepts in one call. A volume that is almost full can do this. */
 static DWORD write_limit = 0xFFFFFFFF;
 
+/* A file that is too large for a test. Nothing accesses the memory, so an address range without memory is enough. */
+static struct
+{
+    HANDLE handle;
+    const Uint8 *memory;
+    Uint64 position;
+    Uint64 size;
+    DWORD error; /* what happens at the end, or 0 */
+    bool wrong_address;
+} huge_file;
+
+static BOOL AccessHugeFile(const void *buffer, DWORD size, LPDWORD amount)
+{
+    if (buffer != huge_file.memory + huge_file.position) {
+        huge_file.wrong_address = true;
+    }
+    *amount = (DWORD)SDL_min(size, huge_file.size - huge_file.position);
+    huge_file.position += *amount;
+    if (size > 0 && *amount == 0 && huge_file.error) {
+        SetLastError(huge_file.error);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static BOOL WINAPI WriteFileWithLimit(HANDLE file, LPCVOID buffer, DWORD size, LPDWORD written, LPOVERLAPPED overlapped)
 {
+    if (huge_file.handle && file == huge_file.handle) {
+        return AccessHugeFile(buffer, size, written);
+    }
     return WriteFile(file, buffer, SDL_min(size, write_limit), written, overlapped);
 }
 
+static BOOL WINAPI ReadFileOrHugeFile(HANDLE file, LPVOID buffer, DWORD size, LPDWORD amount, LPOVERLAPPED overlapped)
+{
+    if (huge_file.handle && file == huge_file.handle) {
+        return AccessHugeFile(buffer, size, amount);
+    }
+    return ReadFile(file, buffer, size, amount, overlapped);
+}
+
+#define ReadFile  ReadFileOrHugeFile
 #define WriteFile WriteFileWithLimit
 #include "io/SDL_iostream.c"
+#undef ReadFile
 #undef WriteFile
 
 #include "regression.h"
@@ -316,6 +354,65 @@ static void write_after_read_far(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static void CheckHugeTransfer(SDL_IOStream *io, bool writing, Uint64 request, Uint64 file_size, DWORD error, SDL_IOStatus expected_status)
+{
+    size_t result;
+
+    huge_file.position = 0;
+    huge_file.size = file_size;
+    huge_file.error = error;
+    huge_file.wrong_address = false;
+    printf("%s 0x%llx bytes, 0x%llx possible\n", writing ? "writing" : "reading", (unsigned long long)request, (unsigned long long)file_size);
+    if (writing) {
+        result = SDL_WriteIO(io, huge_file.memory, (size_t)request);
+    } else {
+        result = SDL_ReadIO(io, (void *)huge_file.memory, (size_t)request);
+    }
+    CHECK_INT(result, SDL_min(request, file_size));
+    CHECK_INT(huge_file.position, result);
+    CHECK_INT(SDL_GetIOStatus(io), expected_status);
+    CHECK(!huge_file.wrong_address);
+}
+
+static void huge_transfers(void)
+{
+    static const Uint64 sizes[] = {
+        SDL_UINT64_C(0x10000),
+        SDL_UINT64_C(0xFFFFFFFF),
+        SDL_UINT64_C(0x100000000),
+        SDL_UINT64_C(0x100001388),
+        SDL_UINT64_C(0x200000000)
+    };
+    SDL_IOStream *io;
+    void *memory;
+    int i;
+
+    if (sizeof(size_t) < 8) {
+        SKIP("needs a 64-bit address space");
+    }
+
+    memory = VirtualAlloc(NULL, (size_t)sizes[SDL_arraysize(sizes) - 1], MEM_RESERVE, PAGE_NOACCESS);
+    io = SDL_IOFromFile(TEST_FILE, "w+b");
+    REQUIRE(memory && io);
+    huge_file.memory = (const Uint8 *)memory;
+    huge_file.handle = (HANDLE)SDL_GetPointerProperty(SDL_GetIOProperties(io), SDL_PROP_IOSTREAM_WINDOWS_HANDLE_POINTER, NULL);
+    REQUIRE(huge_file.handle != NULL);
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        CheckHugeTransfer(io, true, sizes[i], sizes[i], 0, SDL_IO_STATUS_READY);
+        CheckHugeTransfer(io, true, sizes[i], sizes[i] - 5000, 0, SDL_IO_STATUS_NOT_READY);
+        CheckHugeTransfer(io, false, sizes[i], sizes[i], 0, SDL_IO_STATUS_READY);
+        CheckHugeTransfer(io, false, sizes[i], sizes[i] - 5000, 0, SDL_IO_STATUS_EOF);
+    }
+    CheckHugeTransfer(io, true, SDL_UINT64_C(0x100001388), SDL_UINT64_C(0x80000000), ERROR_DISK_FULL, SDL_IO_STATUS_ERROR);
+    CheckHugeTransfer(io, false, SDL_UINT64_C(0x100001388), SDL_UINT64_C(0x80000000), ERROR_CRC, SDL_IO_STATUS_ERROR);
+
+    huge_file.handle = NULL;
+    CHECK(SDL_CloseIO(io));
+    VirtualFree(memory, 0, MEM_RELEASE);
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static int num_assertions;
 
 static SDL_AssertState SDLCALL CountAssertion(const SDL_AssertData *data, void *userdata)
@@ -369,6 +466,7 @@ static const RegressionCase cases[] = {
     { "disk_short_writes", disk_short_writes },
     { "async_read_at_end", async_read_at_end },
     { "write_after_read_far", write_after_read_far },
+    { "huge_transfers", huge_transfers },
     { NULL, NULL }
 };
 

@@ -98,6 +98,7 @@ typedef struct IOStreamWindowsData
 
 #define READAHEAD_BUFFER_SIZE   1024
 #define WRITEBEHIND_BUFFER_SIZE 1024
+#define MAX_TRANSFER_SIZE       0x40000000  // for one ReadFile() or WriteFile(), which take a 32-bit size.
 
 static HANDLE SDLCALL windows_file_open(const char *filename, const char *mode)
 {
@@ -316,25 +317,34 @@ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, 
         iodata->left = bytes - read_ahead;
         total_read += read_ahead;
     } else {
-        if (!ReadFile(iodata->h, ptr, (DWORD)total_need, &bytes, NULL)) {
-            DWORD error = GetLastError();
-            switch (error) {
-            case ERROR_BROKEN_PIPE:
-                *status = SDL_IO_STATUS_EOF;
-                break;
-            case ERROR_NO_DATA:
-                *status = SDL_IO_STATUS_NOT_READY;
-                break;
-            default:
-                *status = SDL_IO_STATUS_ERROR;
-                WIN_SetError("Error reading from datastream");
+        while (total_need > 0) {
+            const DWORD amount = (DWORD)SDL_min(total_need, MAX_TRANSFER_SIZE);
+            if (!ReadFile(iodata->h, ptr, amount, &bytes, NULL)) {
+                DWORD error = GetLastError();
+                switch (error) {
+                case ERROR_BROKEN_PIPE:
+                    *status = SDL_IO_STATUS_EOF;
+                    break;
+                case ERROR_NO_DATA:
+                    *status = SDL_IO_STATUS_NOT_READY;
+                    break;
+                default:
+                    *status = SDL_IO_STATUS_ERROR;
+                    WIN_SetError("Error reading from datastream");
+                    break;
+                }
+                return total_read;  // there may be data from before this error. The next read will fail then.
+            }
+            total_read += bytes;
+            if (bytes < amount) {
+                if (bytes == 0 || iodata->is_disk) {
+                    *status = SDL_IO_STATUS_EOF;  // a file has no more data now, but a pipe may get some later.
+                }
                 break;
             }
-            return total_read;  // there may be data from the read-ahead buffer. The next read will fail then.
-        } else if (bytes == 0 || (bytes < total_need && iodata->is_disk)) {
-            *status = SDL_IO_STATUS_EOF;  // a file has no more data now, but a pipe may get some later.
+            ptr = (char *)ptr + bytes;
+            total_need -= bytes;
         }
-        total_read += bytes;
     }
     return total_read;
 }
@@ -382,15 +392,23 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
             }
         }
 
-        DWORD bytes;
-        if (!WriteFile(iodata->h, ptr, (DWORD)size, &bytes, NULL)) {
-            *status = SDL_IO_STATUS_ERROR;
-            WIN_SetError("Error writing to datastream");
-            return 0;
-        } else if (bytes < size) {
-            *status = SDL_IO_STATUS_NOT_READY;
+        while (remaining > 0) {
+            const DWORD amount = (DWORD)SDL_min(remaining, MAX_TRANSFER_SIZE);
+            DWORD bytes;
+            if (!WriteFile(iodata->h, src, amount, &bytes, NULL)) {
+                *status = SDL_IO_STATUS_ERROR;
+                WIN_SetError("Error writing to datastream");
+                return total_written;
+            }
+            total_written += bytes;
+            if (bytes < amount) {
+                *status = SDL_IO_STATUS_NOT_READY;
+                break;
+            }
+            src += bytes;
+            remaining -= bytes;
         }
-        return bytes;
+        return total_written;
     }
 
     // Buffer small writes

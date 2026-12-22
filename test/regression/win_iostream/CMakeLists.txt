@@ -8,5 +8,6 @@ if(WIN32)
             disk_short_writes
             async_read_at_end
             write_after_read_far
+            huge_transfers
     )
 endif()
