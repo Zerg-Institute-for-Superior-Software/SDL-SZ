@@ -1659,6 +1659,54 @@ static int SDLCALL stdlib_itoaSmallestNumber(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_utf8strlcpy with every buffer size
+ */
+static int SDLCALL stdlib_utf8strlcpy(void *arg)
+{
+    /* U+0061, U+00E9, U+20AC and U+1F600 have one to four bytes */
+    const char *inputs[] = {
+        "\x61",
+        "\xC3\xA9",
+        "\xE2\x82\xAC",
+        "\xF0\x9F\x98\x80",
+        "\xF0\x9F\x98\x80\xE2\x82\xAC\xC3\xA9\x61",
+        "\x61\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80"
+    };
+    char text[32];
+    size_t result;
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *input = inputs[i];
+        const size_t length = SDL_strlen(input);
+        size_t size;
+
+        for (size = 1; size <= length + 2; size++) {
+            /* The text can end before every byte that is the first one of a character */
+            size_t expected = SDL_min(length, size - 1);
+            while (((unsigned char)input[expected] & 0xC0) == 0x80) {
+                --expected;
+            }
+
+            SDL_memset(text, '~', sizeof(text));
+            result = SDL_utf8strlcpy(text, input, size);
+            SDLTest_AssertPass("Call to SDL_utf8strlcpy(input %d) with buffer size %d", (int)i, (int)size);
+            SDLTest_AssertCheck(result == expected, "Check result value, expected: %d, got: %d", (int)expected, (int)result);
+            SDLTest_AssertCheck(SDL_memcmp(text, input, expected) == 0 && text[expected] == '\0', "Check text, expected the first %d bytes", (int)expected);
+            SDLTest_AssertCheck(text[size] == '~', "Check that nothing was written after the buffer");
+        }
+    }
+
+    /* A byte that doesn't belong to a character isn't a truncated character */
+    result = SDL_utf8strlcpy(text, "\xC3\xA9\x80", sizeof(text));
+    SDLTest_AssertCheck(result == 3, "Check result value, expected: 3, got: %d", (int)result);
+    result = SDL_utf8strlcpy(text, "\x61\xC3\xA9\x80", sizeof(text));
+    SDLTest_AssertCheck(result == 4, "Check result value, expected: 4, got: %d", (int)result);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -1734,6 +1782,10 @@ static const SDLTest_TestCaseReference stdlibTest_itoaSmallestNumber = {
     stdlib_itoaSmallestNumber, "stdlib_itoaSmallestNumber", "Calls to SDL_itoa, SDL_ltoa and SDL_lltoa with the smallest numbers", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_utf8strlcpy = {
+    stdlib_utf8strlcpy, "stdlib_utf8strlcpy", "Call to SDL_utf8strlcpy with every buffer size", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -1754,6 +1806,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strtox,
     &stdlibTest_strtod,
     &stdlibTest_itoaSmallestNumber,
+    &stdlibTest_utf8strlcpy,
     NULL
 };
 

@@ -1086,11 +1086,11 @@ size_t SDL_utf8strlcpy(SDL_OUT_Z_CAP(dst_bytes) char *dst, const char *src, size
 			if (UTF8_IsLeadByte(c)) {
 				--bytes;
 			} else if (UTF8_IsTrailingByte(c)) {
-				for (i = bytes - 1; i != 0; --i) {
+				for (i = bytes; i-- > 0; ) {
 					c = (unsigned char)src[i];
 					trailing_bytes = UTF8_GetTrailingBytes(c);
 					if (trailing_bytes) {
-						if ((bytes - i) != (trailing_bytes + 1)) {
+						if ((bytes - i) < (trailing_bytes + 1)) {
 							bytes = i;
 						}
 
