@@ -203,6 +203,109 @@ static int SDLCALL events_addDelEventWatchWithUserdata(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Codes of the user events for the tests that change event watches while an event is dispatched */
+#define WATCH_TEST_EVENT 1
+#define WATCH_TEST_NESTED_EVENT 2
+
+typedef struct WatchCounter
+{
+    int events;
+    int nested_events;
+} WatchCounter;
+
+static bool SDLCALL events_countingWatch(void *userdata, SDL_Event *event)
+{
+    WatchCounter *counter = (WatchCounter *)userdata;
+
+    if (event->type == SDL_EVENT_USER) {
+        if (event->user.code == WATCH_TEST_EVENT) {
+            ++counter->events;
+        } else if (event->user.code == WATCH_TEST_NESTED_EVENT) {
+            ++counter->nested_events;
+        }
+    }
+    return true;
+}
+
+static void events_pushWatchTestEvent(Sint32 code)
+{
+    SDL_Event event;
+
+    SDL_zero(event);
+    event.type = SDL_EVENT_USER;
+    event.user.code = code;
+    SDL_PushEvent(&event);
+}
+
+/* Pushes another event, and then removes the other event watches */
+static bool SDLCALL events_pushAndRemoveOthers(void *userdata, SDL_Event *event)
+{
+    WatchCounter *counters = (WatchCounter *)userdata;
+    int i;
+
+    if (event->type == SDL_EVENT_USER && event->user.code == WATCH_TEST_EVENT) {
+        events_pushWatchTestEvent(WATCH_TEST_NESTED_EVENT);
+        for (i = 0; i < 3; ++i) {
+            SDL_RemoveEventWatch(events_countingWatch, &counters[i]);
+        }
+    }
+    return true;
+}
+
+/* Removes itself, and then pushes another event */
+static bool SDLCALL events_removeSelfAndPush(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_USER && event->user.code == WATCH_TEST_EVENT) {
+        SDL_RemoveEventWatch(events_removeSelfAndPush, userdata);
+        events_pushWatchTestEvent(WATCH_TEST_NESTED_EVENT);
+    }
+    return true;
+}
+
+/**
+ * Removes event watches in an event watch that also pushes an event
+ *
+ * \sa SDL_AddEventWatch
+ * \sa SDL_RemoveEventWatch
+ *
+ */
+static int SDLCALL events_removeEventWatchNested(void *arg)
+{
+    WatchCounter counters[3];
+    int i;
+
+    /* The other watches are removed after the nested event was dispatched */
+    SDL_zeroa(counters);
+    SDL_AddEventWatch(events_pushAndRemoveOthers, counters);
+    for (i = 0; i < 3; ++i) {
+        SDL_AddEventWatch(events_countingWatch, &counters[i]);
+    }
+    events_pushWatchTestEvent(WATCH_TEST_EVENT);
+    SDL_RemoveEventWatch(events_pushAndRemoveOthers, counters);
+    events_pushWatchTestEvent(WATCH_TEST_EVENT);
+    for (i = 0; i < 3; ++i) {
+        SDLTest_AssertCheck(counters[i].nested_events == 1, "Check calls of watch %d before it was removed, expected: 1, got: %d", i, counters[i].nested_events);
+        SDLTest_AssertCheck(counters[i].events == 0, "Check calls of watch %d after it was removed, expected: 0, got: %d", i, counters[i].events);
+    }
+
+    /* A watch is removed before the nested event is dispatched, the others have to see both events */
+    SDL_zeroa(counters);
+    SDL_AddEventWatch(events_removeSelfAndPush, NULL);
+    for (i = 0; i < 3; ++i) {
+        SDL_AddEventWatch(events_countingWatch, &counters[i]);
+    }
+    events_pushWatchTestEvent(WATCH_TEST_EVENT);
+    for (i = 0; i < 3; ++i) {
+        SDL_RemoveEventWatch(events_countingWatch, &counters[i]);
+        SDLTest_AssertCheck(counters[i].events == 1, "Check calls of watch %d for the event, expected: 1, got: %d", i, counters[i].events);
+        SDLTest_AssertCheck(counters[i].nested_events == 1, "Check calls of watch %d for the nested event, expected: 1, got: %d", i, counters[i].nested_events);
+    }
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Runs callbacks on the main thread.
  *
@@ -323,6 +426,10 @@ static const SDLTest_TestCaseReference eventsTest_addDelEventWatchWithUserdata =
     events_addDelEventWatchWithUserdata, "events_addDelEventWatchWithUserdata", "Adds and deletes an event watch function with userdata", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference eventsTest_removeEventWatchNested = {
+    events_removeEventWatchNested, "events_removeEventWatchNested", "Removes event watches in an event watch that also pushes an event", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference eventsTest_mainThreadCallbacks = {
     events_mainThreadCallbacks, "events_mainThreadCallbacks", "Run callbacks on the main thread", TEST_ENABLED
 };
@@ -332,6 +439,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_pushPumpAndPollUserevent,
     &eventsTest_addDelEventWatch,
     &eventsTest_addDelEventWatchWithUserdata,
+    &eventsTest_removeEventWatchNested,
     &eventsTest_mainThreadCallbacks,
     NULL
 };

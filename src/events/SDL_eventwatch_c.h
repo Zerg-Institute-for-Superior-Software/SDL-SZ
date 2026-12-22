@@ -32,7 +32,7 @@ typedef struct SDL_EventWatchList
     SDL_EventWatcher filter;
     SDL_EventWatcher *watchers;
     int count;
-    bool dispatching;
+    int dispatching; // how many dispatches are running, a watch can send another event
     bool removed;
 } SDL_EventWatchList;
 
