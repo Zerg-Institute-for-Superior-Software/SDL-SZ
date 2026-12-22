@@ -1186,6 +1186,38 @@ static void xboxone_serial_with_zeros(void)
     }
 }
 
+static void xboxone_short_bluetooth_reports(void)
+{
+    static const Uint8 guide_down[2] = { 0x02, 0x01 };
+    static const Uint8 guide_up[2] = { 0x02, 0x00 };
+    static const Uint8 battery[2] = { 0x04, 0x85 }; /* A battery with a medium charge */
+    SDL_PowerState state;
+    SDL_Joystick *joystick;
+    int percent = -1;
+
+    FakeHid_SetBusType(SDL_HID_API_BUS_BLUETOOTH);
+    joystick = OpenXboxOneController(0x02fd);
+    state = SDL_GetJoystickPowerInfo(joystick, NULL);
+
+    /* What is in the buffer after the first byte doesn't belong to the report */
+    FakeHid_SetFiller(0x85);
+    FakeHid_QueuePacket(guide_down, 1);
+    FakeHid_QueuePacket(battery, 1);
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
+    CHECK_INT(SDL_GetJoystickPowerInfo(joystick, NULL), state);
+
+    FakeHid_QueuePacket(guide_down, 2);
+    FakeHid_QueuePacket(battery, 2);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
+    CHECK_INT(SDL_GetJoystickPowerInfo(joystick, &percent), SDL_POWERSTATE_ON_BATTERY);
+    CHECK_INT(percent, 40);
+    FakeHid_QueuePacket(guide_up, 2);
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
+}
+
 /* Opens the first of the four buzzers of an Xbox 360 Big Button receiver */
 static SDL_Joystick *OpenBigButtonController(void)
 {
@@ -1340,6 +1372,7 @@ static const RegressionCase cases[] = {
     { "gip_long_type_name", gip_long_type_name },
     { "xboxone_early_chunk_end", xboxone_early_chunk_end },
     { "xboxone_serial_with_zeros", xboxone_serial_with_zeros },
+    { "xboxone_short_bluetooth_reports", xboxone_short_bluetooth_reports },
     { NULL, NULL }
 };
 

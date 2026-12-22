@@ -47,7 +47,14 @@ void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int 
     fake.info.interface_class = interface_class;
     fake.info.interface_subclass = interface_subclass;
     fake.info.interface_protocol = interface_protocol;
-    fake.info.bus_type = SDL_HID_API_BUS_USB;
+    if (!fake.info.bus_type) {
+        fake.info.bus_type = SDL_HID_API_BUS_USB;
+    }
+}
+
+void FakeHid_SetBusType(SDL_hid_bus_type bus_type)
+{
+    fake.info.bus_type = bus_type;
 }
 
 void FakeHid_QueuePacket(const void *data, int size)

@@ -29,6 +29,9 @@ typedef struct FakeHidWrite
 /* Adds the device. Call this before initializing the joystick subsystem. */
 extern void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int interface_subclass, int interface_protocol);
 
+/* Changes the bus of the device, which is USB at the start */
+extern void FakeHid_SetBusType(SDL_hid_bus_type bus_type);
+
 /* Adds a packet that the next read returns */
 extern void FakeHid_QueuePacket(const void *data, int size);
 

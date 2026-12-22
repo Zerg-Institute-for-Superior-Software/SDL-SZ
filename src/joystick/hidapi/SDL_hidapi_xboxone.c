@@ -1547,12 +1547,20 @@ static void HIDAPI_DriverXboxOneBluetooth_HandleGuidePacket(SDL_Joystick *joysti
 {
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 2) {
+        return;
+    }
+
     ctx->has_guide_packet = true;
     SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[1] & 0x01) != 0));
 }
 
 static void HIDAPI_DriverXboxOneBluetooth_HandleBatteryPacket(SDL_Joystick *joystick, SDL_DriverXboxOne_Context *ctx, const Uint8 *data, int size)
 {
+    if (size < 2) {
+        return;
+    }
+
     HIDAPI_DriverXboxOne_HandleBatteryState(joystick, data[1]);
 }
 
