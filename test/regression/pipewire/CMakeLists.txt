@@ -12,6 +12,7 @@ add_sdl_regression_test(pipewire
         daemon_quits_during_preferred_init
         malformed_default_device
         removed_device_is_freed_quickly
+        record_large_buffers
 )
 
 # Don't show warnings about the headers of PipeWire.

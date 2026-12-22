@@ -46,6 +46,10 @@ extern FakePipeWireServer fakepipewire;
    holds its lock and is about to handle the change. */
 extern void FakePipeWire_SetDefaultSink(const char *value, SDL_Semaphore *started);
 
+/* Passes one buffer of up to 64 KB with recorded data to the recording stream of the client and lets it handle
+   that. Returns false if the client hasn't given the buffer back. */
+extern bool FakePipeWire_Record(const void *data, size_t size);
+
 /* Tells the client that a sink or source is gone. */
 extern void FakePipeWire_RemoveNode(uint32_t id);
 

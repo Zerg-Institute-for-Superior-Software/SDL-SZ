@@ -33,6 +33,7 @@ struct Job
     int seq;
     const char *key;
     const char *value;
+    void *data;
     SDL_Semaphore *started;
     Job *next;
 };
@@ -85,6 +86,8 @@ struct pw_stream
     struct spa_data spa_data;
     struct spa_chunk chunk;
     Uint8 mem[65536];
+    bool buffer_is_queued; /* it's waiting to be filled by the daemon, if this is a recording stream */
+    bool buffer_is_filled; /* it's waiting to be read by the client, if this is a recording stream */
 };
 
 FakePipeWireServer fakepipewire;
@@ -92,6 +95,7 @@ FakePipeWireServer fakepipewire;
 static struct pw_core core;
 static struct pw_proxy *registry;
 static struct pw_proxy *metadata;
+static struct pw_stream *recording_stream;
 
 /* Loops */
 
@@ -490,6 +494,32 @@ static void SetStreamState(struct pw_stream *stream, enum pw_stream_state state,
     stream->events->state_changed(stream->data, old, state, error);
 }
 
+/* The data that the daemon has recorded */
+typedef struct Recording
+{
+    const void *data;
+    size_t size;
+    bool result;
+    SDL_Semaphore *done;
+} Recording;
+
+static void RecordData(const Job *job)
+{
+    struct pw_stream *stream = (struct pw_stream *)job->object;
+    Recording *recording = (Recording *)job->data;
+
+    if (stream->state == PW_STREAM_STATE_STREAMING && stream->buffer_is_queued) {
+        stream->chunk.offset = 64; /* the data doesn't have to be at the start */
+        SDL_memcpy(stream->mem + stream->chunk.offset, recording->data, recording->size);
+        stream->chunk.size = (uint32_t)recording->size;
+        stream->buffer_is_queued = false;
+        stream->buffer_is_filled = true;
+        stream->events->process(stream->data);
+        recording->result = stream->buffer_is_queued;
+    }
+    SDL_SignalSemaphore(recording->done);
+}
+
 static void StartStream(const Job *job)
 {
     struct pw_stream *stream = (struct pw_stream *)job->object;
@@ -513,6 +543,7 @@ struct pw_stream *pw_stream_new_simple(struct pw_loop *loop, const char *name, s
     stream->spa_data.maxsize = sizeof(stream->mem);
     stream->spa_data.data = stream->mem;
     stream->spa_data.chunk = &stream->chunk;
+    stream->buffer_is_queued = true;
     pw_properties_free(props);
     return stream;
 }
@@ -524,6 +555,9 @@ void pw_stream_destroy(struct pw_stream *stream)
     }
     DropJobs(stream->loop, stream);
     stream->loop->stream = NULL;
+    if (stream == recording_stream) {
+        recording_stream = NULL;
+    }
     free(stream);
 }
 
@@ -532,6 +566,9 @@ int pw_stream_connect(struct pw_stream *stream, enum pw_direction direction, uin
     const Job job = { StartStream, stream };
 
     stream->direction = direction;
+    if (direction == PW_DIRECTION_INPUT) {
+        recording_stream = stream;
+    }
     SetStreamState(stream, PW_STREAM_STATE_CONNECTING, NULL);
     PostJob(stream->loop, &job);
     return 0;
@@ -547,11 +584,18 @@ enum pw_stream_state pw_stream_get_state(struct pw_stream *stream, const char **
 
 struct pw_buffer *pw_stream_dequeue_buffer(struct pw_stream *stream)
 {
+    if (stream->direction == PW_DIRECTION_INPUT) {
+        if (!stream->buffer_is_filled) {
+            return NULL;
+        }
+        stream->buffer_is_filled = false;
+    }
     return &stream->buffer;
 }
 
 int pw_stream_queue_buffer(struct pw_stream *stream, struct pw_buffer *buffer)
 {
+    stream->buffer_is_queued = true;
     return 0;
 }
 
@@ -622,6 +666,19 @@ void pw_main_loop_destroy(struct pw_main_loop *loop)
 }
 
 /* The interface for the tests */
+
+bool FakePipeWire_Record(const void *data, size_t size)
+{
+    Recording recording = { data, size, false, NULL };
+    Job job = { RecordData, recording_stream };
+
+    recording.done = SDL_CreateSemaphore(0);
+    job.data = &recording;
+    PostJob(recording_stream->loop, &job);
+    SDL_WaitSemaphore(recording.done);
+    SDL_DestroySemaphore(recording.done);
+    return recording.result;
+}
 
 void FakePipeWire_RemoveNode(uint32_t id)
 {

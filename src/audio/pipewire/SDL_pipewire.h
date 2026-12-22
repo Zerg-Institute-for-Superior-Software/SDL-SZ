@@ -38,8 +38,10 @@ struct SDL_PrivateAudioData
     Sint32 stride; // Bytes-per-frame
     int stream_init_status;
 
-    // Set in GetDeviceBuf, filled in AudioThreadIterate, queued in PlayDevice
+    // Set in GetDeviceBuf, filled in AudioThreadIterate, queued in PlayDevice.
+    // For recording, this is set and queued in RecordDevice, and it's only kept if there is more data in it than SDL's buffer can hold.
     struct pw_buffer *pw_buf;
+    Uint32 pw_buf_consumed; // How many bytes of pw_buf were already recorded
 };
 
 #endif // SDL_pipewire_h_

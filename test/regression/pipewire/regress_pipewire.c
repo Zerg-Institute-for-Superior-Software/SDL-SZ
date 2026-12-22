@@ -342,12 +342,69 @@ static void removed_device_is_freed_quickly(void)
     CHECK_INT(CountChangedFreedBlocks(), 0);
 }
 
+/* Records a buffer with this many frames and checks that all of it arrives. */
+static void CheckRecording(SDL_AudioStream *stream, int num_frames)
+{
+    static Sint16 next_sample;
+    const int size = num_frames * (int)sizeof(Sint16);
+    Sint16 *recorded = (Sint16 *)SDL_malloc(size);
+    Sint16 *received = (Sint16 *)SDL_calloc(1, size);
+    int i;
+
+    REQUIRE(recorded && received);
+    for (i = 0; i < num_frames; i++) {
+        recorded[i] = next_sample++;
+    }
+    CHECK(FakePipeWire_Record(recorded, size));
+    CHECK_INT(SDL_GetAudioStreamAvailable(stream), size);
+    CHECK_INT(SDL_GetAudioStreamData(stream, received, size), size);
+    CHECK(SDL_memcmp(received, recorded, size) == 0);
+    SDL_ClearAudioStream(stream);
+    SDL_free(recorded);
+    SDL_free(received);
+}
+
+static void record_large_buffers(void)
+{
+    static const SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, 48000 };
+    SDL_AudioDeviceID devid;
+    SDL_AudioStream *stream;
+    SDL_AudioSpec device_spec;
+    int num_frames;
+
+    SetupServer();
+    InitAudio();
+    devid = SDL_OpenAudioDevice(FindDevice(true, "Microphone"), &spec);
+    REQUIRE(devid != 0);
+    stream = SDL_CreateAudioStream(&spec, &spec);
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_BindAudioStream(devid, stream));
+    REQUIRE(SDL_GetAudioDeviceFormat(devid, &device_spec, &num_frames));
+
+    /* The size of the buffers depends on the settings of the daemon. */
+    CheckRecording(stream, num_frames);
+    CheckRecording(stream, num_frames / 2);
+    CheckRecording(stream, num_frames * 4);
+    CheckRecording(stream, num_frames * 2 + 1);
+    CheckRecording(stream, num_frames);
+
+    /* Nothing reads the data after the device was unplugged. */
+    SDL_SetAtomicInt(&num_finished_callbacks, 0);
+    FakePipeWire_RemoveNode(MICROPHONE_ID);
+    WAIT_FOR(SDL_GetAtomicInt(&num_finished_callbacks) > 0);
+    FakePipeWire_Record(&device_spec, sizeof(device_spec));
+
+    SDL_DestroyAudioStream(stream);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
     { "daemon_quits_during_init", daemon_quits_during_init },
     { "daemon_quits_during_preferred_init", daemon_quits_during_preferred_init },
     { "malformed_default_device", malformed_default_device },
     { "removed_device_is_freed_quickly", removed_device_is_freed_quickly },
+    { "record_large_buffers", record_large_buffers },
     { NULL, NULL }
 };
 

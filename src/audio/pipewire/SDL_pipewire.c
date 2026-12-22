@@ -1097,35 +1097,43 @@ static void output_callback(void *data)
 static void PIPEWIRE_FlushRecording(SDL_AudioDevice *device)
 {
     struct pw_stream *stream = device->hidden->stream;
-    struct pw_buffer *pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
+    struct pw_buffer *pw_buf = device->hidden->pw_buf ? device->hidden->pw_buf : PIPEWIRE_pw_stream_dequeue_buffer(stream);
     if (pw_buf) {  // just requeue it without any further thought.
         PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+        device->hidden->pw_buf = NULL;
     }
 }
 
 static int PIPEWIRE_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
 {
-    struct pw_stream *stream = device->hidden->stream;
-    struct pw_buffer *pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
-    if (!pw_buf) {
-        return 0;
+    struct SDL_PrivateAudioData *priv = device->hidden;
+    struct pw_stream *stream = priv->stream;
+    if (!priv->pw_buf) {
+        priv->pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
+        priv->pw_buf_consumed = 0;
+        if (!priv->pw_buf) {
+            return 0;
+        }
     }
 
-    struct spa_buffer *spa_buf = pw_buf->buffer;
+    struct spa_buffer *spa_buf = priv->pw_buf->buffer;
     if (!spa_buf) {
-        PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+        PIPEWIRE_pw_stream_queue_buffer(stream, priv->pw_buf);
+        priv->pw_buf = NULL;
         return 0;
     }
 
     const Uint8 *src = (const Uint8 *)spa_buf->datas[0].data;
     const Uint32 offset = SPA_MIN(spa_buf->datas[0].chunk->offset, spa_buf->datas[0].maxsize);
     const Uint32 size = SPA_MIN(spa_buf->datas[0].chunk->size, spa_buf->datas[0].maxsize - offset);
-    const int cpy = SDL_min(buflen, (int) size);
+    const int cpy = SDL_min(buflen, (int) (size - priv->pw_buf_consumed));
 
-    SDL_assert(size <= buflen);  // We'll have to reengineer some stuff if this turns out to not be true.
-
-    SDL_memcpy(buffer, src + offset, cpy);
-    PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+    SDL_memcpy(buffer, src + offset + priv->pw_buf_consumed, cpy);
+    priv->pw_buf_consumed += cpy;
+    if (priv->pw_buf_consumed == size) {
+        PIPEWIRE_pw_stream_queue_buffer(stream, priv->pw_buf);
+        priv->pw_buf = NULL;
+    }
 
     return cpy;
 }
@@ -1141,7 +1149,13 @@ static void input_callback(void *data)
         return;
     }
 
-    SDL_RecordingAudioThreadIterate(device);
+    // The graph can run with a larger quantum than we asked for. There is only one callback per buffer, so read all of it now.
+    // Stop if nothing was read, this happens when the device was disconnected.
+    struct SDL_PrivateAudioData *priv = device->hidden;
+    Uint32 consumed;
+    do {
+        consumed = priv->pw_buf ? priv->pw_buf_consumed : 0;
+    } while (SDL_RecordingAudioThreadIterate(device) && priv->pw_buf && (priv->pw_buf_consumed != consumed));
 }
 
 static void stream_add_buffer_callback(void *data, struct pw_buffer *buffer)
