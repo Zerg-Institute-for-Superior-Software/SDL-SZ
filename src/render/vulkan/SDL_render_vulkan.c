@@ -3941,7 +3941,9 @@ static bool VULKAN_UpdateVertexBuffer(SDL_Renderer *renderer,
     if (dataSizeInBytes > rendererData->vertexBuffers[vbidx].size) {
         VULKAN_IssueBatch(rendererData);
         VULKAN_WaitForGPU(rendererData);
-        VULKAN_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes);
+        if (VULKAN_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes) != VK_SUCCESS) {
+            return false;
+        }
     }
 
     vertexBuffer = &rendererData->vertexBuffers[vbidx];

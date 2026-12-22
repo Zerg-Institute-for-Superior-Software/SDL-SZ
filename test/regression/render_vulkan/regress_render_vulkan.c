@@ -86,6 +86,20 @@ static void DrawRect(SDL_Renderer *renderer, SDL_Texture *texture, float x, floa
     }
 }
 
+/* Draws triangles that don't fit into the vertex buffers the renderer starts with */
+static void DrawLargeGeometry(SDL_Renderer *renderer, float x, float y)
+{
+    static SDL_Vertex vertices[3000];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(vertices); ++i) {
+        vertices[i].position.x = x;
+        vertices[i].position.y = y;
+        vertices[i].color.a = 1.0f;
+    }
+    CHECK(SDL_RenderGeometry(renderer, NULL, vertices, SDL_arraysize(vertices), NULL, 0));
+}
+
 /* Draws in the same frame must keep their vertices if a texture update flushes the first one */
 static void draws_around_texture_update(void)
 {
@@ -114,8 +128,46 @@ static void draws_around_texture_update(void)
     DestroyRenderer(renderer);
 }
 
+/* If there is no memory for the vertices, the draws fail, and later ones work again */
+static void out_of_memory_vertices(void)
+{
+    static const char *const functions[] = { "vkCreateBuffer", "vkAllocateMemory", "vkBindBufferMemory", "vkMapMemory" };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+
+        DrawLargeGeometry(renderer, 3.0f, 4.0f);
+        fake.failing_function = functions[i];
+        SDL_ClearError();
+        CHECK(!SDL_FlushRenderer(renderer));
+        CHECK(SDL_strstr(SDL_GetError(), functions[i]) != NULL);
+        fake.failing_function = NULL;
+
+        fake_render.num_draws = 0;
+        DrawRect(renderer, NULL, 5.0f, 6.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        DrawLargeGeometry(renderer, 7.0f, 8.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(fake_render.num_draws, 2);
+        CHECK_INT(fake_render.draws[0].position[0], 5);
+        CHECK_INT(fake_render.draws[1].position[0], 7);
+        CHECK(SDL_RenderPresent(renderer));
+
+        /* Start again with small vertex buffers */
+        SDL_DestroyRenderer(renderer);
+        renderer = SDL_CreateRenderer(window, "vulkan");
+        REQUIRE(renderer != NULL);
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
+    { "out_of_memory_vertices", out_of_memory_vertices },
     { NULL, NULL }
 };
 
