@@ -15,5 +15,6 @@ add_sdl_regression_test(snprintf
         short_and_char_integers
         pointer_width
         arguments_in_order
+        char_width
         swprintf_out_of_memory
 )

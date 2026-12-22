@@ -387,6 +387,31 @@ static void arguments_in_order(void)
     }
 }
 
+static void char_width(void)
+{
+    char text[8];
+
+    CHECK_FORMAT("[    x]", "[%5c]", 'x');
+    CHECK_FORMAT("[x    ]", "[%-5c]", 'x');
+    CHECK_FORMAT("[x  ]", "[%*c]", -3, 'x');
+    CHECK_FORMAT("[ x]", "[%2c]", 'x');
+    CHECK_FORMAT("[x]", "[%1c]", 'x');
+    CHECK_FORMAT("[x]", "[%c]", 'x');
+    CHECK_FORMAT("    x", "%5c", 'x');
+    CHECK_FORMAT("x    ", "%-5c", 'x');
+
+    /* C doesn't define the '0' flag here. The result is the same as with glibc. */
+    CHECK_FORMAT("[    x]", "[%05c]", 'x');
+
+    /* A null character is a character like any other */
+    memset(text, '~', sizeof(text));
+    CHECK_INT(SDL_snprintf(text, sizeof(text), "%3c|", '\0'), 4);
+    CHECK(memcmp(text, "  \0|\0~~~", 8) == 0);
+    memset(text, '~', sizeof(text));
+    CHECK_INT(SDL_snprintf(text, sizeof(text), "%-3c|", '\0'), 4);
+    CHECK(memcmp(text, "\0  |\0~~~", 8) == 0);
+}
+
 static SDL_malloc_func original_malloc;
 static int mallocs_before_failure;
 
@@ -446,6 +471,7 @@ static const RegressionCase cases[] = {
     { "short_and_char_integers", short_and_char_integers },
     { "pointer_width", pointer_width },
     { "arguments_in_order", arguments_in_order },
+    { "char_width", char_width },
     { "swprintf_out_of_memory", swprintf_out_of_memory },
     { NULL, NULL }
 };

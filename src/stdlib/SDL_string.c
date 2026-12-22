@@ -2473,10 +2473,19 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                 {
                     // char is promoted to int when passed through (...)
                     const char c = (char)va_arg(ap, int);
+                    // The padding is an empty string, because the character can be a null terminator.
+                    info.pad_zeroes = false;
+                    --info.width;
+                    if (!info.left_justify) {
+                        length += SDL_PrintString(TEXT_AND_LEN_ARGS, &info, "");
+                    }
                     if (length < maxlen) {
                         text[length] = c;
                     }
                     ++length;
+                    if (info.left_justify) {
+                        length += SDL_PrintString(TEXT_AND_LEN_ARGS, &info, "");
+                    }
                     done = true;
                     break;
                 }
