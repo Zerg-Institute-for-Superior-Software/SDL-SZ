@@ -201,8 +201,45 @@ static void desktop_change_after_switching_display(void)
     SDL_Quit();
 }
 
+/* The user moves a window in exclusive fullscreen to the other monitor, most window managers have a shortcut for that. */
+static void move_exclusive_fullscreen_window(void)
+{
+    int match;
+
+    StartVideo();
+    for (match = 1; match >= 0; --match) {
+        SDL_Window *window = CreateTestWindow();
+
+        SDL_SetHint(SDL_HINT_VIDEO_MATCH_EXCLUSIVE_MODE_ON_MOVE, match ? "1" : "0");
+        REQUIRE(SetFullscreenMode(window, 0, 640, 480));
+        REQUIRE(SDL_SetWindowFullscreen(window, true));
+        REQUIRE(IsFullscreen(window));
+        CHECK_INT(monitors[0].w, 640);
+        CHECK_INT(monitors[1].w, DESKTOP_W);
+
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MOVED, monitors[1].x, 0);
+        CHECK(IsFullscreen(window));
+        CHECK_INT(SDL_GetDisplayForWindow(window), monitors[1].id);
+        CHECK_INT(monitors[0].w, DESKTOP_W);
+        CHECK_INT(monitors[1].w, match ? 640 : DESKTOP_W);
+
+        /* The first monitor shows the desktop, so a new mode is the user's choice */
+        ReportDesktopSize(0, 800, 600);
+        CHECK_INT(GetDesktopWidth(0), 800);
+        ReportDesktopSize(0, DESKTOP_W, DESKTOP_H);
+
+        CHECK(SDL_SetWindowFullscreen(window, false));
+        CHECK(!IsFullscreen(window));
+        SDL_DestroyWindow(window);
+        CHECK_INT(monitors[0].w, DESKTOP_W);
+        CHECK_INT(monitors[1].w, DESKTOP_W);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
+    { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
     { NULL, NULL }
 };
 

@@ -1884,7 +1884,13 @@ static void SDL_CheckWindowDisplayChanged(SDL_Window *window)
                             SDL_MinimizeWindow(new_display->fullscreen_window);
                         }
                         new_display->fullscreen_window = window;
-                        display->fullscreen_window = NULL;
+
+                        /* SDL_UpdateFullscreenMode() finds the displays that it has to restore by their
+                         * window, and will be called for exclusive fullscreen when the event is sent.
+                         */
+                        if (!display->fullscreen_active) {
+                            display->fullscreen_window = NULL;
+                        }
                     }
                 }
                 break;
