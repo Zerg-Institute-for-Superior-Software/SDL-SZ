@@ -3891,6 +3891,7 @@ static SDL_GPUTexture *D3D12_CreateTexture(
         container->textureCapacity, sizeof(D3D12Texture *));
 
     if (!container->textures) {
+        SDL_DestroyProperties(container->header.info.props);
         SDL_free(container);
         return NULL;
     }
@@ -3909,6 +3910,8 @@ static SDL_GPUTexture *D3D12_CreateTexture(
         container->debugName);
 
     if (!texture) {
+        SDL_DestroyProperties(container->header.info.props);
+        SDL_free(container->debugName);
         SDL_free(container->textures);
         SDL_free(container);
         return NULL;

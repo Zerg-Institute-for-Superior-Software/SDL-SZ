@@ -30,6 +30,21 @@ static HRESULT ResetCommandAllocator(ID3D12CommandAllocator *allocator)
 #undef ID3D12CommandAllocator_Reset
 #define ID3D12CommandAllocator_Reset(allocator) ResetCommandAllocator(allocator)
 
+/* Returned instead of creating textures and buffers if this is a failure */
+static HRESULT resource_creation_error = S_OK;
+
+static HRESULT CreateCommittedResource(ID3D12Device *device, const D3D12_HEAP_PROPERTIES *properties, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC *desc, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear_value, REFIID riid, void **resource)
+{
+    if (FAILED(resource_creation_error)) {
+        return resource_creation_error;
+    }
+    return ID3D12Device_CreateCommittedResource(device, properties, flags, desc, state, clear_value, riid, resource);
+}
+
+#undef ID3D12Device_CreateCommittedResource
+#define ID3D12Device_CreateCommittedResource(device, properties, flags, desc, state, clear_value, riid, resource) \
+    CreateCommittedResource(device, properties, flags, desc, state, clear_value, riid, resource)
+
 /* Follows which descriptor heaps the shaders can see. D3D12 trusts the driver to use them correctly and doesn't report errors. */
 typedef struct DescriptorHeapRange
 {
@@ -969,6 +984,7 @@ static struct
     SDL_ThreadID thread;
     void *blocks[256];
     int num_blocks;
+    int num_live_blocks;
 } guarded_memory;
 
 static bool IsGuarded(const void *mem)
@@ -994,6 +1010,7 @@ static void *SDLCALL GuardedCalloc(size_t nmemb, size_t size)
     mem = VirtualAlloc(NULL, nmemb * size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     REQUIRE(mem != NULL);
     guarded_memory.blocks[guarded_memory.num_blocks++] = mem;
+    ++guarded_memory.num_live_blocks;
     return mem;
 }
 
@@ -1007,6 +1024,7 @@ static void SDLCALL GuardedFree(void *mem)
     if (IsGuarded(mem)) {
         /* This keeps the addresses, so that nothing else can get them. */
         VirtualFree(mem, 0, MEM_DECOMMIT);
+        --guarded_memory.num_live_blocks;
     } else {
         guarded_memory.free_func(mem);
     }
@@ -1719,6 +1737,44 @@ static void destroy_device_with_window_claimed_twice(void)
     DestroyDevice(other_device);
 }
 
+/* All memory is freed if a texture can't be created, for example because there is not enough video memory. */
+static void failed_texture_creation(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+    int i;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    info.props = SDL_CreateProperties();
+    REQUIRE(info.props != 0);
+    REQUIRE(SDL_SetStringProperty(info.props, SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING, "name"));
+
+    /* The first call also allocates memory for the error message, which is used again later. */
+    resource_creation_error = E_OUTOFMEMORY;
+    for (i = 0; i < 4; ++i) {
+        GuardAllocations(i > 0);
+        texture = SDL_CreateGPUTexture(device, &info);
+        GuardAllocations(false);
+        CHECK(texture == NULL);
+        CHECK_INT(guarded_memory.num_live_blocks, 0);
+    }
+    resource_creation_error = S_OK;
+
+    texture = SDL_CreateGPUTexture(device, &info);
+    CHECK(texture != NULL);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_DestroyProperties(info.props);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -1734,6 +1790,7 @@ static const RegressionCase cases[] = {
     { "new_descriptor_heap_in_compute_pass", new_descriptor_heap_in_compute_pass },
     { "vertex_buffer_descriptions_in_any_order", vertex_buffer_descriptions_in_any_order },
     { "destroy_device_with_window_claimed_twice", destroy_device_with_window_claimed_twice },
+    { "failed_texture_creation", failed_texture_creation },
     { NULL, NULL }
 };
 
