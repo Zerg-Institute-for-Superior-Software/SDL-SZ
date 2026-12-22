@@ -15,4 +15,5 @@ add_sdl_regression_test(gpu_vulkan_mem
         blit_during_defragmentation
         failed_memory_allocation
         failed_memory_mapping
+        failed_fence_reset
 )

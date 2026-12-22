@@ -220,6 +220,14 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdBindDescriptorSets(VkCommandBuffer c
     fake_vkCmdBindDescriptorSets(command_buffer, bind_point, layout, first, count, sets, num_offsets, offsets);
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkResetFences(VkDevice device, uint32_t count, const VkFence *fences)
+{
+    if (FakeFails("vkResetFences")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    return fake_vkResetFences(device, count, fences);
+}
+
 static PFN_vkVoidFunction GetFunction(const char *name)
 {
     static const struct
@@ -243,6 +251,7 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkCreateBuffer),
         TEST_FUNCTION(vkCreateImage),
         TEST_FUNCTION(vkCreateImageView),
+        TEST_FUNCTION(vkResetFences),
 #undef TEST_FUNCTION
     };
     size_t i;
@@ -1319,6 +1328,28 @@ static void failed_memory_mapping(void)
     FailToAllocate("vkMapMemory");
 }
 
+/* A fence that can't be used again now is still destroyed with the device */
+static void failed_fence_reset(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    int i, num_fences;
+
+    SubmitEmptyCommandBuffer(device);
+    CHECK(SDL_WaitForGPUIdle(device));
+    num_fences = CountObjects(VK_OBJECT_TYPE_FENCE);
+    CHECK(num_fences > 0);
+
+    fake.failing_function = "vkResetFences";
+    for (i = 0; i < 5; ++i) {
+        CHECK(!SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+    }
+    fake.failing_function = NULL;
+
+    SubmitEmptyCommandBuffer(device);
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_FENCE), num_fences);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1333,6 +1364,7 @@ static const RegressionCase cases[] = {
     { "blit_during_defragmentation", blit_during_defragmentation },
     { "failed_memory_allocation", failed_memory_allocation },
     { "failed_memory_mapping", failed_memory_mapping },
+    { "failed_fence_reset", failed_fence_reset },
     { NULL, NULL }
 };
 

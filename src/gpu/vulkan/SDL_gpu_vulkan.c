@@ -11947,12 +11947,15 @@ static VulkanFenceHandle *VULKAN_INTERNAL_AcquireFenceFromPool(
     SDL_LockMutex(renderer->fencePool.lock);
 
     handle = renderer->fencePool.availableFences[renderer->fencePool.availableFenceCount - 1];
-    renderer->fencePool.availableFenceCount -= 1;
 
     vulkanResult = renderer->vkResetFences(
         renderer->logicalDevice,
         1,
         &handle->fence);
+
+    if (vulkanResult == VK_SUCCESS) {
+        renderer->fencePool.availableFenceCount -= 1;
+    }
 
     SDL_UnlockMutex(renderer->fencePool.lock);
 
