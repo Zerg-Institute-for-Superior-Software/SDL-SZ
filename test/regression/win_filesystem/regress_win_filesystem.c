@@ -288,6 +288,68 @@ static void create_directory_junction(void)
     CHECK(SDL_RemovePath("regress_dir_junction"));
 }
 
+static int CountGlob(const char *path)
+{
+    int count = -1;
+    char **files = SDL_GlobDirectory(path, NULL, 0, &count);
+
+    CHECK(files != NULL);
+    SDL_free(files);
+    return count;
+}
+
+static void glob_junction_cycle(void)
+{
+    int count;
+
+    if (!CreateJunction("regress_link", "regress_tree")) {
+        SKIP("can't create a junction here");
+    }
+    CHECK(SDL_RemovePath("regress_link"));
+    REQUIRE(SDL_SaveFile("regress_tree/file.txt", "1", 1));
+    REQUIRE(CreateJunction("regress_tree\\sub", "regress_other"));
+    REQUIRE(SDL_SaveFile("regress_other/other.txt", "1", 1));
+
+    /* A junction to another directory is followed */
+    CHECK_INT(CountGlob("regress_tree"), 3);
+
+    /* One to a parent isn't. If it was, two of them would take forever. */
+    REQUIRE(CreateJunction("regress_tree\\loop", "regress_tree"));
+    count = CountGlob("regress_tree");
+    CHECK_INT(count, 4);
+    if (count == 4) {
+        REQUIRE(CreateJunction("regress_other\\up", "regress_tree"));
+        REQUIRE(CreateJunction("regress_tree\\again", "regress_other"));
+        /* file.txt, loop, sub, sub/other.txt, sub/up, again, again/other.txt, again/up */
+        CHECK_INT(CountGlob("regress_tree"), 8);
+        CHECK(SDL_RemovePath("regress_tree/again"));
+        CHECK(SDL_RemovePath("regress_other/up"));
+    }
+
+    CHECK(SDL_RemovePath("regress_tree/loop"));
+    CHECK(SDL_RemovePath("regress_tree/sub"));
+    CHECK(SDL_RemovePath("regress_tree/file.txt"));
+    CHECK(SDL_RemovePath("regress_other/other.txt"));
+    CHECK(SDL_RemovePath("regress_tree"));
+    CHECK(SDL_RemovePath("regress_other"));
+
+#ifdef HAVE_DIRECTORY_ID
+    /* A glob uses "C:" for the root directory, so it isn't the current directory of that drive */
+    {
+        const char *cwd = GetWorkingDirectory();
+        const char name[] = { cwd[0], ':', '\0' };
+        const char root[] = { cwd[0], ':', '\\', '\0' };
+        Uint64 device[3], inode[3];
+
+        CHECK(SDL_SYS_GetDirectoryID(name, &device[0], &inode[0]));
+        CHECK(SDL_SYS_GetDirectoryID(root, &device[1], &inode[1]));
+        CHECK(SDL_SYS_GetDirectoryID(cwd, &device[2], &inode[2]));
+        CHECK(device[0] == device[1] && inode[0] == inode[1]);
+        CHECK(device[0] != device[2] || inode[0] != inode[2]);
+    }
+#endif
+}
+
 /* Counts the blocks of COM task memory that are in use */
 static LONG num_task_blocks;
 
@@ -409,6 +471,7 @@ static const RegressionCase cases[] = {
     { "path_info_symlink", path_info_symlink },
     { "path_info_junction", path_info_junction },
     { "create_directory_junction", create_directory_junction },
+    { "glob_junction_cycle", glob_junction_cycle },
     { "user_folder_leak", user_folder_leak },
     { NULL, NULL }
 };

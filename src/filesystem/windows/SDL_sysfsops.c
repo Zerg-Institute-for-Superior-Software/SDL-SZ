@@ -225,6 +225,46 @@ static BOOL FollowLink(const WCHAR *wpath, WIN32_FILE_ATTRIBUTE_DATA *winstat)
     return rc;
 }
 
+bool SDL_SYS_GetDirectoryID(const char *path, Uint64 *device, Uint64 *inode)
+{
+    // Without the separator, "C:" would be the current directory of that drive, but SDL_SYS_EnumerateDirectory() uses its root.
+    const size_t slen = SDL_strlen(path);
+    const bool need_sep = (slen > 0) && (path[slen - 1] != '\\') && (path[slen - 1] != '/');
+    char *dirpath = NULL;
+    if (SDL_asprintf(&dirpath, "%s%s", path, need_sep ? "\\" : "") < 0) {
+        return false;
+    }
+
+    WCHAR *wpath = WIN_UTF8ToStringW(dirpath);
+    SDL_free(dirpath);
+    if (!wpath) {
+        return false;
+    }
+
+    HANDLE dir = CreateFileW(wpath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    SDL_free(wpath);
+    if (dir == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileinfo;
+    const BOOL rc = GetFileInformationByHandle(dir, &fileinfo);
+    CloseHandle(dir);
+    if (!rc) {
+        return false;
+    }
+
+    // These values mean that the filesystem has no ID for the directory, or one that doesn't fit into 64 bits.
+    const Uint64 index = (((Uint64) fileinfo.nFileIndexHigh) << 32) | fileinfo.nFileIndexLow;
+    if ((index == 0) || (index == SDL_MAX_UINT64)) {
+        return false;
+    }
+
+    *device = fileinfo.dwVolumeSerialNumber;
+    *inode = index;
+    return true;
+}
+
 bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
 {
     WCHAR *wpath = WIN_UTF8ToStringW(path);

@@ -37,7 +37,8 @@ extern bool SDL_SYS_CopyFile(const char *oldpath, const char *newpath);
 extern bool SDL_SYS_CreateDirectory(const char *path);
 extern bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info);
 
-#ifdef SDL_FSOPS_POSIX
+#if defined(SDL_FSOPS_POSIX) || defined(SDL_FSOPS_WINDOWS)
+#define HAVE_DIRECTORY_ID
 // Every path that leads to the same directory has the same ID. Fails if the filesystem doesn't have such a thing.
 extern bool SDL_SYS_GetDirectoryID(const char *path, Uint64 *device, Uint64 *inode);
 #endif

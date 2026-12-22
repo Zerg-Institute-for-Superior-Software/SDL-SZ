@@ -9,6 +9,9 @@
 #if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
 #define HAVE_LINKS
 #include <unistd.h>
+#elif defined(SDL_PLATFORM_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #endif
 
 #define FILESYSTEM_TEST_ROOT "testautomation_filesystem"
@@ -45,11 +48,42 @@ static void SDLCALL FilesystemSetUp(void **arg)
     SDLTest_AssertCheck(result, "Verify SDL_CreateDirectory(\"%s\") succeeded: %s", FILESYSTEM_TEST_ROOT, result ? "" : SDL_GetError());
 }
 
+#ifdef SDL_PLATFORM_WIN32
+/* Windows only allows this to administrators and in developer mode, and it needs to know if the target is a directory */
+static bool CreateWindowsSymbolicLink(const char *target, const char *path)
+{
+    typedef BOOLEAN (WINAPI *pfnCreateSymbolicLinkA)(LPCSTR, LPCSTR, DWORD);
+    pfnCreateSymbolicLinkA pCreateSymbolicLinkA = (pfnCreateSymbolicLinkA)GetProcAddress(GetModuleHandleA("kernel32.dll"), "CreateSymbolicLinkA");
+    const char *name = SDL_strrchr(path, '/') + 1;
+    DWORD flags = 0x2; /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */
+    SDL_PathInfo info;
+    char buffer[256];
+    char *c;
+
+    SDL_snprintf(buffer, sizeof(buffer), "%.*s%s", (int)(name - path), path, target);
+    if (SDL_GetPathInfo(buffer, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
+        flags |= 0x1; /* SYMBOLIC_LINK_FLAG_DIRECTORY */
+    }
+
+    SDL_strlcpy(buffer, target, sizeof(buffer));
+    for (c = buffer; *c; ++c) {
+        if (*c == '/') {
+            *c = '\\';
+        }
+    }
+    return pCreateSymbolicLinkA && pCreateSymbolicLinkA(path, buffer, flags);
+}
+#endif
+
 /* Creates another name for a file or directory, or returns false if that isn't possible here */
 static bool CreateLink(const char *target, const char *path, bool symbolic)
 {
 #ifdef HAVE_LINKS
     if ((symbolic ? symlink(target, path) : link(target, path)) == 0) {
+        return true;
+    }
+#elif defined(SDL_PLATFORM_WIN32)
+    if (symbolic ? CreateWindowsSymbolicLink(target, path) : CreateHardLinkA(path, target, NULL)) {
         return true;
     }
 #endif

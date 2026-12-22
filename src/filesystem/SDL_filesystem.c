@@ -519,7 +519,7 @@ static bool GlobDirectoryGetPathInfo(const char *path, SDL_PathInfo *info, void 
     return SDL_GetPathInfo(path, info);
 }
 
-#ifdef SDL_FSOPS_POSIX
+#ifdef HAVE_DIRECTORY_ID
 // The directories that we are currently inside of, starting with the innermost one.
 typedef struct GlobParentDirectory
 {
@@ -531,7 +531,7 @@ typedef struct GlobParentDirectory
 
 static bool GlobDirectoryEnumerator(const char *path, SDL_EnumerateDirectoryCallback cb, void *cbuserdata, void *userdata)
 {
-    #ifdef SDL_FSOPS_POSIX
+    #ifdef HAVE_DIRECTORY_ID
     const GlobParentDirectory **parents = (const GlobParentDirectory **) userdata;
     GlobParentDirectory current;
     if (parents && SDL_SYS_GetDirectoryID(path, &current.device, &current.inode)) {
@@ -556,7 +556,7 @@ char **SDL_GlobDirectory(const char *path, const char *pattern, SDL_GlobFlags fl
 {
     void *userdata = NULL;
 
-    #ifdef SDL_FSOPS_POSIX
+    #ifdef HAVE_DIRECTORY_ID
     const GlobParentDirectory *parents = NULL;
     if (!pattern) {  // a pattern can't match anything deeper than the number of its path separators.
         userdata = (void *) &parents;
