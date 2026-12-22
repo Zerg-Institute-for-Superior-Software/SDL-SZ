@@ -39,6 +39,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
         DEFINITIONS SDL_VIDEO_RENDER_NGAGE=1
         CASES
             fill_rects_in_viewport
+            read_pixels
     )
     target_compile_options(regress_ngage_render PRIVATE -Wno-unused-private-field)
 endif()

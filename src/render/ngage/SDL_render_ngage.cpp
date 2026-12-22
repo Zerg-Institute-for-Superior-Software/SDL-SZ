@@ -168,7 +168,7 @@ void *NGAGE_GetBackbufferAddress(void)
 
 int NGAGE_GetBackbufferPitch(void)
 {
-    return CFbsBitmap::ScanLineLength(NGAGE_SCREEN_WIDTH, EColor4K) / 2;
+    return CFbsBitmap::ScanLineLength(gRenderer->GetCurrentBitmap()->SizeInPixels().iWidth, EColor4K);
 }
 
 #ifdef __cplusplus

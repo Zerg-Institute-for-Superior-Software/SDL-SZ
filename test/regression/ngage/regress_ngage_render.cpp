@@ -112,8 +112,79 @@ static void fill_rects_in_viewport(void)
     SDL_Quit();
 }
 
+/* Draws a different color for each pixel nearby */
+static void draw_pattern(int w, int h)
+{
+    int x, y;
+
+    clear();
+    for (y = 0; y < h; ++y) {
+        for (x = 0; x < w; ++x) {
+            const int r = x & 15;
+            const int g = y & 15;
+            const int b = ((x >> 4) + (y >> 4)) & 15;
+
+            CHECK(SDL_SetRenderDrawColor(renderer, r * 17, g * 17, b * 17, SDL_ALPHA_OPAQUE));
+            CHECK(SDL_RenderPoint(renderer, (float)x, (float)y));
+            expected[y][x] = (r << 8) | (g << 4) | b;
+        }
+    }
+    check_pixels();
+}
+
+static void check_read_pixels(int x, int y, int w, int h)
+{
+    const SDL_Rect rect = { x, y, w, h };
+    SDL_Surface *surface = SDL_RenderReadPixels(renderer, &rect);
+    int wrong = 0;
+    int i, j;
+
+    REQUIRE(surface != NULL);
+    CHECK_INT(surface->format, SDL_PIXELFORMAT_XRGB4444);
+    CHECK_INT(surface->w, w);
+    CHECK_INT(surface->h, h);
+    for (j = 0; j < h; ++j) {
+        const Uint16 *row = (const Uint16 *)((const Uint8 *)surface->pixels + j * surface->pitch);
+        for (i = 0; i < w; ++i) {
+            if ((row[i] & 0x0FFF) != expected[y + j][x + i] && wrong++ == 0) {
+                printf("read pixel %d,%d is 0x%04x, expected 0x%04x\n", x + i, y + j, row[i], expected[y + j][x + i]);
+            }
+        }
+    }
+    CHECK_INT(wrong, 0);
+    SDL_DestroySurface(surface);
+}
+
+static void read_pixels(void)
+{
+    static const SDL_Point sizes[] = { { 64, 32 }, { 33, 50 }, { 176, 20 } };
+    int i;
+
+    create_renderer();
+    printf("screen\n");
+    draw_pattern(NGAGE_SCREEN_WIDTH, NGAGE_SCREEN_HEIGHT);
+    check_read_pixels(0, 0, NGAGE_SCREEN_WIDTH, NGAGE_SCREEN_HEIGHT);
+    check_read_pixels(21, 34, 40, 50);
+
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        const int w = sizes[i].x;
+        const int h = sizes[i].y;
+        SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB4444, SDL_TEXTUREACCESS_TARGET, w, h);
+
+        printf("render target, %dx%d\n", w, h);
+        REQUIRE(texture != NULL);
+        REQUIRE(SDL_SetRenderTarget(renderer, texture));
+        draw_pattern(w, h);
+        check_read_pixels(0, 0, w, h);
+        check_read_pixels(5, 7, 20, 10);
+        CHECK(SDL_SetRenderTarget(renderer, NULL));
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "fill_rects_in_viewport", fill_rects_in_viewport },
+    { "read_pixels", read_pixels },
     { NULL, NULL }
 };
 
