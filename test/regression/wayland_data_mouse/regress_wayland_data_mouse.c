@@ -23,11 +23,18 @@
 #include "compositor.h"
 #include "regression.h"
 
+#ifdef HAVE_TEST_BUS
+#include "testbus.h"
+#endif
+
 /* Optional protocols, compiled into SDL */
 extern const struct wl_interface wl_data_device_manager_interface;
 extern const struct wl_interface wl_data_offer_interface;
 extern const struct wl_interface wp_fractional_scale_manager_v1_interface;
 extern const struct wl_interface wp_viewporter_interface;
+extern const struct wl_interface zwp_tablet_manager_v2_interface;
+extern const struct wl_interface zwp_tablet_tool_v2_interface;
+extern const struct wl_interface zwp_tablet_v2_interface;
 extern const struct wl_interface zwp_primary_selection_device_manager_v1_interface;
 extern const struct wl_interface zwp_primary_selection_offer_v1_interface;
 
@@ -566,8 +573,8 @@ static void check_cursor(Uint32 id, int width, int logical_width)
     UnlockCompositor();
 }
 
-/* Waits until all of these images have been shown, and no others. */
-static void check_animation(Uint32 expected)
+/* Waits until all of these images have been shown, and returns everything that was shown. */
+static Uint32 wait_for_images(Uint32 expected)
 {
     const Uint64 end = SDL_GetTicks() + 5000;
     Uint32 shown;
@@ -578,7 +585,13 @@ static void check_animation(Uint32 expected)
         shown = cursor.shown_ids;
         UnlockCompositor();
     } while ((shown & expected) != expected && SDL_GetTicks() < end);
-    CHECK_INT(shown, expected);
+    return shown;
+}
+
+/* Waits until all of these images have been shown, and no others. */
+static void check_animation(Uint32 expected)
+{
+    CHECK_INT(wait_for_images(expected), expected);
 }
 
 /* The pointer enters the window. If it's there already, it leaves the window before. */
@@ -772,6 +785,204 @@ static void cursor_with_long_frames(void)
     stop_video();
 }
 
+#ifdef HAVE_TEST_BUS
+
+/* The cursor theme in the settings of the desktop */
+static const char *cursor_theme;
+
+static void append_setting(DBusMessageIter *iter)
+{
+    DBusMessageIter variant;
+
+    dbus_message_iter_open_container(iter, DBUS_TYPE_VARIANT, DBUS_TYPE_STRING_AS_STRING, &variant);
+    dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &cursor_theme);
+    dbus_message_iter_close_container(iter, &variant);
+}
+
+static bool handle_settings_call(DBusConnection *service, DBusMessage *call)
+{
+    const char *group, *key;
+    DBusMessage *reply;
+    DBusMessageIter iter, variant;
+
+    if (!dbus_message_is_method_call(call, "org.freedesktop.portal.Settings", "Read") ||
+        !dbus_message_get_args(call, NULL, DBUS_TYPE_STRING, &group, DBUS_TYPE_STRING, &key, DBUS_TYPE_INVALID) ||
+        strcmp(group, "org.gnome.desktop.interface") != 0 || strcmp(key, "cursor-theme") != 0) {
+        return false;
+    }
+    reply = dbus_message_new_method_return(call);
+    dbus_message_iter_init_append(reply, &iter);
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, DBUS_TYPE_VARIANT_AS_STRING, &variant);
+    append_setting(&variant);
+    dbus_message_iter_close_container(&iter, &variant);
+    dbus_connection_send(service, reply, NULL);
+    dbus_message_unref(reply);
+    return true;
+}
+
+static void change_theme_setting(const char *theme)
+{
+    const char *group = "org.gnome.desktop.interface";
+    const char *key = "cursor-theme";
+    DBusMessage *signal = dbus_message_new_signal("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged");
+    DBusMessageIter iter;
+
+    cursor_theme = theme;
+    dbus_message_iter_init_append(signal, &iter);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &group);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &key);
+    append_setting(&iter);
+    SendTestServiceSignal(signal);
+}
+
+static void start_settings_portal(const char *theme)
+{
+    if (!StartTestBus()) {
+        SKIP("dbus-daemon isn't available");
+    }
+    cursor_theme = theme;
+    REQUIRE(StartTestService("org.freedesktop.portal.Desktop", handle_settings_call));
+}
+
+/* Waits until this image is the cursor. */
+static void wait_for_cursor(Uint32 id)
+{
+    const Uint64 end = SDL_GetTicks() + 5000;
+    bool shown;
+
+    do {
+        settle();
+        LockCompositor();
+        shown = (cursor.shown.id == id);
+        UnlockCompositor();
+    } while (!shown && SDL_GetTicks() < end);
+    check_cursor(id, 24, 24);
+}
+
+static SDL_HitTestResult SDLCALL hit_left_border(SDL_Window *window, const SDL_Point *area, void *data)
+{
+    return SDL_HITTEST_RESIZE_LEFT;
+}
+
+static void add_pen(void)
+{
+    struct wl_resource *seat = FindObject("zwp_tablet_seat_v2", 0);
+    struct wl_resource *tablet = CreateServerObject(&zwp_tablet_v2_interface, 1);
+    struct wl_resource *tool = CreateServerObject(&zwp_tablet_tool_v2_interface, 1);
+
+    SendEvent(seat, "tablet_added", tablet);
+    SendEvent(tablet, "done");
+    SendEvent(seat, "tool_added", tool);
+    SendEvent(tool, "type", 0x140u);
+    SendEvent(tool, "done");
+}
+
+static void pen_enter(SDL_Window *window)
+{
+    struct wl_resource *tool = FindObject("zwp_tablet_tool_v2", 0);
+
+    SendEvent(tool, "proximity_in", NextSerial(), FindObject("zwp_tablet_v2", 0), get_surface(window));
+    SendEvent(tool, "motion", 10.0, 10.0);
+    SendEvent(tool, "frame", CompositorTime());
+}
+
+/* The user picks another cursor theme in the settings while the application is running. */
+static void change_cursor_theme(void)
+{
+    static const ThemeImage images[] = { { 24, 0, 1 }, { 24, 0, 2 } };
+    static const char *const themes[] = { "first", "second" };
+    SDL_Window *window;
+    SDL_Cursor *text;
+    struct wl_resource *pointer;
+
+    create_theme(themes[0], &images[0], 1);
+    create_theme(themes[1], &images[1], 1);
+    start_settings_portal(themes[0]);
+    AddGlobal(&zwp_tablet_manager_v2_interface, 1);
+    window = start_cursor_test(NULL);
+    text = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
+    enter_window(window);
+    check_cursor(1, 24, 24);
+
+    /* The cursor changes right away, and it's still there when the pointer returns */
+    change_theme_setting(themes[1]);
+    wait_for_cursor(2);
+    enter_window(window);
+    check_cursor(2, 24, 24);
+
+    /* The default cursor isn't in use now, but it was before */
+    CHECK(SDL_SetCursor(text));
+    settle();
+    check_cursor(2, 24, 24);
+    change_theme_setting(themes[0]);
+    wait_for_cursor(1);
+    CHECK(SDL_SetCursor(SDL_GetDefaultCursor()));
+    settle();
+    check_cursor(1, 24, 24);
+
+    /* The cursor for a border of the window */
+    CHECK(SDL_SetWindowHitTest(window, hit_left_border, NULL));
+    enter_window(window);
+    check_cursor(1, 24, 24);
+    change_theme_setting(themes[1]);
+    wait_for_cursor(2);
+    CHECK(SDL_SetWindowHitTest(window, NULL, NULL));
+    enter_window(window);
+    check_cursor(2, 24, 24);
+
+    /* The cursor of a pen */
+    LockCompositor();
+    pointer = FindObject("wl_pointer", 0);
+    SendEvent(pointer, "leave", NextSerial(), get_surface(window));
+    SendEvent(pointer, "frame");
+    add_pen();
+    UnlockCompositor();
+    settle();
+    LockCompositor();
+    pen_enter(window);
+    UnlockCompositor();
+    settle();
+    check_cursor(2, 24, 24);
+    change_theme_setting(themes[0]);
+    wait_for_cursor(1);
+
+    StopTestService();
+    stop_video();
+}
+
+static void change_animated_cursor_theme(void)
+{
+    static const ThemeImage images[] = {
+        { 24, 10, 1 }, { 24, 10, 2 }, { 24, 10, 3 }, { 24, 10, 4 }, { 24, 10, 5 }, { 24, 10, 6 }, { 24, 10, 7 }, { 24, 10, 8 }
+    };
+    SDL_Window *window;
+    int i;
+
+    create_theme("two-frames", images, 2);
+    create_theme("six-frames", images + 2, 6);
+    start_settings_portal("two-frames");
+    window = start_cursor_test(NULL);
+    enter_window(window);
+    check_animation(0x006);
+
+    for (i = 0; i < 2; ++i) {
+        change_theme_setting("six-frames");
+        CHECK_INT(wait_for_images(0x1F8) & 0x1F8, 0x1F8);
+        enter_window(window);
+        check_animation(0x1F8);
+
+        change_theme_setting("two-frames");
+        CHECK_INT(wait_for_images(0x006) & 0x006, 0x006);
+        enter_window(window);
+        check_animation(0x006);
+    }
+
+    StopTestService();
+    stop_video();
+}
+
+#endif /* HAVE_TEST_BUS */
+
 static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
@@ -782,6 +993,10 @@ static const RegressionCase cases[] = {
     { "animated_cursor_after_scale_change", animated_cursor_after_scale_change },
     { "theme_without_delays", theme_without_delays },
     { "cursor_with_long_frames", cursor_with_long_frames },
+#ifdef HAVE_TEST_BUS
+    { "change_cursor_theme", change_cursor_theme },
+    { "change_animated_cursor_theme", change_animated_cursor_theme },
+#endif
     { NULL, NULL }
 };
 

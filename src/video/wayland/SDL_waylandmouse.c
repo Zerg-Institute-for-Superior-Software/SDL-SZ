@@ -119,6 +119,8 @@ static void FreeCursorThemes(SDL_VideoData *vdata)
 
 #include "../../core/linux/SDL_dbus.h"
 
+static void ReloadCursorThemes(SDL_VideoData *vdata);
+
 #define CURSOR_NODE        "org.freedesktop.portal.Desktop"
 #define CURSOR_PATH        "/org/freedesktop/portal/desktop"
 #define CURSOR_INTERFACE   "org.freedesktop.portal.Settings"
@@ -238,9 +240,7 @@ static DBusHandlerResult DBusCursorMessageFilter(DBusConnection *conn, DBusMessa
                     dbus_cursor_theme = NULL;
                 }
 
-                // Purge the current cached themes and force a cursor refresh.
-                FreeCursorThemes(vdata);
-                SDL_RedrawCursor();
+                ReloadCursorThemes(vdata);
             }
         } else {
             goto not_our_signal;
@@ -727,6 +727,15 @@ static SDL_Cursor *CreateDefaultCursor(void)
     return Wayland_CreateSystemCursor(id);
 }
 
+static void FreeSystemCursorCache(SDL_CursorData *d)
+{
+    Wayland_CachedSystemCursor *c, *temp;
+    wl_list_for_each_safe(c, temp, &d->cursor_data.system.cursor_buffer_cache, node) {
+        SDL_free(c);
+    }
+    WAYLAND_wl_list_init(&d->cursor_data.system.cursor_buffer_cache);
+}
+
 static void FreeCursorData(SDL_CursorData *d)
 {
     SDL_VideoDevice *video_device = SDL_GetVideoDevice();
@@ -763,10 +772,7 @@ static void FreeCursorData(SDL_CursorData *d)
     }
 
     if (d->is_system_cursor) {
-        Wayland_CachedSystemCursor *c, *temp;
-        wl_list_for_each_safe(c, temp, &d->cursor_data.system.cursor_buffer_cache, node) {
-            SDL_free(c);
-        }
+        FreeSystemCursorCache(d);
     } else {
         for (int i = 0; i < d->animation.num_frames * d->cursor_data.custom.images_per_frame; ++i) {
             if (d->cursor_data.custom.images[i].buffer) {
@@ -1361,6 +1367,46 @@ void Wayland_RecreateCursors(void)
     }
 }
 #endif // 0
+
+#ifdef SDL_USE_LIBDBUS
+static void ReloadCursorThemes(SDL_VideoData *vdata)
+{
+    SDL_Mouse *mouse = SDL_GetMouse();
+    Wayland_Seat *seat;
+    Wayland_PenTool *tool;
+
+    // Stop the animations, as they use the buffers of the themes, and ensure that the cursors are set again.
+    wl_list_for_each (seat, &vdata->seat_list, link) {
+        ResetCursorState(&seat->pointer.cursor_state);
+        wl_list_for_each (tool, &seat->tablet.tool_list, link) {
+            ResetCursorState(&tool->cursor_state);
+        }
+    }
+
+    // The buffers of the system cursors are destroyed together with the themes.
+    for (SDL_Cursor *cursor = mouse->cursors; cursor; cursor = cursor->next) {
+        if (cursor->internal && cursor->internal->is_system_cursor) {
+            FreeSystemCursorCache(cursor->internal);
+        }
+    }
+    if (mouse->def_cursor && mouse->def_cursor->internal && mouse->def_cursor->internal->is_system_cursor) {
+        FreeSystemCursorCache(mouse->def_cursor->internal);
+    }
+    for (int i = 0; i < SDL_arraysize(sys_cursors); ++i) {
+        if (sys_cursors[i]) {
+            FreeSystemCursorCache(sys_cursors[i]->internal);
+        }
+    }
+    FreeCursorThemes(vdata);
+
+    wl_list_for_each (seat, &vdata->seat_list, link) {
+        Wayland_UpdatePointerCursor(seat);
+        wl_list_for_each (tool, &seat->tablet.tool_list, link) {
+            Wayland_UpdateTabletToolCursor(tool);
+        }
+    }
+}
+#endif
 
 void Wayland_InitMouse(SDL_VideoData *data)
 {
