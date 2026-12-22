@@ -368,6 +368,51 @@ static bool QNX_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *wind
     return true;
 }
 
+/**
+ * Sets the size of the native window, and creates its buffers with this size.
+ */
+static bool QNX_CreateWindowBuffers(SDL_Window *window, const int *size)
+{
+    SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
+
+    if (screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SIZE, size) < 0) {
+        return false;
+    }
+
+    if (screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SOURCE_SIZE, size) < 0) {
+        return false;
+    }
+
+    return screen_create_window_buffers(impl->window, (window->flags & SDL_WINDOW_OPENGL) ? 2 : 1) >= 0;
+}
+
+/**
+ * Changes the size of the native window, which needs new buffers for it.
+ */
+static bool QNX_ResizeNativeWindow(SDL_Window *window, const int *size)
+{
+    SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
+    const int       old_size[2] = { window->w, window->h };
+
+    // The window surface uses the buffers, and stays valid if the size is the same.
+    if (size[0] == old_size[0] && size[1] == old_size[1]) {
+        return true;
+    }
+
+    if (screen_destroy_window_buffers(impl->window) < 0) {
+        return false;
+    }
+    impl->resize = true;
+    window->surface_valid = false;
+
+    if (!QNX_CreateWindowBuffers(window, size)) {
+        // Nothing can be drawn without buffers, so go back to the old size.
+        QNX_CreateWindowBuffers(window, old_size);
+        return false;
+    }
+    return true;
+}
+
 static SDL_FullscreenResult QNX_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window *window, SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
 {
     SDL_WindowData *window_data = window->internal;
@@ -501,22 +546,13 @@ static void QNX_PumpEvents(SDL_VideoDevice *_this)
  */
 static void QNX_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
 {
-    SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
     int             size[2];
 
     size[0] = window->pending.w;
     size[1] = window->pending.h;
 
-    if (!(window->flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
-        if (screen_destroy_window_buffers(impl->window) < 0) {
-            return;
-        }
-        impl->resize = true;
-
-        screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SIZE, size);
-        screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SOURCE_SIZE, size);
-
-        screen_create_window_buffers(impl->window, (window->flags & SDL_WINDOW_OPENGL) ? 2 : 1);
+    if (!(window->flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) && QNX_ResizeNativeWindow(window, size)) {
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, size[0], size[1]);
     } else {
         window->last_size_pending = false;
     }
