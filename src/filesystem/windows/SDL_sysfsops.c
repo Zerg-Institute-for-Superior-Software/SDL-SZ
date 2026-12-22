@@ -60,7 +60,10 @@ bool SDL_SYS_EnumerateDirectory(const char *path, SDL_EnumerateDirectoryCallback
         while ((patternlen > 0) && ((pattern[patternlen] == '\\') || (pattern[patternlen] == '/'))) {
             pattern[patternlen--] ='\0';
         }
-        pattern[++patternlen] = '\\';
+        if ((pattern[patternlen] != '\\') && (pattern[patternlen] != '/')) {
+            patternlen++;  // the path isn't just the root directory, so the separator goes after it.
+        }
+        pattern[patternlen] = '\\';
         pattern[++patternlen] = '*';
         pattern[++patternlen] = '\0';
 

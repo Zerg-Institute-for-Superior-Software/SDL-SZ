@@ -116,8 +116,77 @@ static void create_missing_parents(void)
     fake_folders = false;
 }
 
+typedef struct FindName
+{
+    const char *name;
+    int count;
+    bool found;
+    bool good_folder;
+} FindName;
+
+static SDL_EnumerationResult SDLCALL FindNameCallback(void *userdata, const char *dirname, const char *fname)
+{
+    FindName *data = (FindName *)userdata;
+
+    ++data->count;
+    if (SDL_strcasecmp(fname, data->name) == 0) {
+        char path[1024];
+
+        SDL_snprintf(path, sizeof(path), "%s%s", dirname, fname);
+        data->found = true;
+        data->good_folder = SDL_GetPathInfo(path, NULL);
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+static void enumerate_root(void)
+{
+    static const char * const paths[] = { NULL, "/", "\\" };
+    const char *cwd = GetWorkingDirectory();
+    char drive[] = "C:/";
+    char name[1024];
+    FindName any = { "", 0, false, false };
+    int i;
+
+    /* A single character that isn't a separator */
+    CHECK(SDL_EnumerateDirectory(".", FindNameCallback, &any));
+    CHECK(any.count > 0);
+
+    /* The first folder in the path of the current directory has to be in the root of the current drive */
+    drive[0] = cwd[0];
+    SDL_strlcpy(name, cwd + 3, sizeof(name));
+    if (SDL_strchr(name, '\\')) {
+        *SDL_strchr(name, '\\') = '\0';
+    }
+
+    for (i = 0; i < SDL_arraysize(paths); ++i) {
+        const char *path = paths[i] ? paths[i] : drive;
+        FindName data = { name, 0, false, false };
+        char **files;
+        int count = 0;
+        int j;
+
+        printf("enumerating %s\n", path);
+        CHECK(SDL_EnumerateDirectory(path, FindNameCallback, &data));
+        CHECK(data.count > 0);
+        CHECK(data.found);
+        CHECK(data.good_folder);
+
+        files = SDL_GlobDirectory(path, "*", SDL_GLOB_CASEINSENSITIVE, &count);
+        CHECK(files != NULL);
+        for (j = 0; j < count; ++j) {
+            if (SDL_strcasecmp(files[j], name) == 0) {
+                break;
+            }
+        }
+        CHECK(j < count);
+        SDL_free(files);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "create_missing_parents", create_missing_parents },
+    { "enumerate_root", enumerate_root },
     { NULL, NULL }
 };
 
