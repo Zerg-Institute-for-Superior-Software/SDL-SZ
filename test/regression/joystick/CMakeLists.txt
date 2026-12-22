@@ -6,4 +6,15 @@ add_sdl_regression_test(joystick
     SOURCES regress_joystick.c
     CASES
         virtual_256_controls
+        ignore_hints_while_locked
 )
+
+# The fake devices also build elsewhere, but there other drivers would look for controllers of the machine.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL_JOYSTICK_LINUX AND SDL_HIDAPI_JOYSTICK)
+    add_sdl_regression_test(joystick/devices
+        SOURCES regress_joystick_devices.c "${SDL_REGRESSION_DIR}/hid_xbox/fakehid.c"
+        INCLUDES "${SDL_REGRESSION_DIR}/hid_xbox"
+        CASES
+            change_ignored_devices
+    )
+endif()

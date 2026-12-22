@@ -132,6 +132,7 @@ static Uint64 SDL_joystick_device_change_time SDL_GUARDED_BY(SDL_joystick_lock);
 static int SDL_joystick_device_update_step SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_AtomicInt SDL_joystick_devices_changed;
 static SDL_AtomicInt SDL_joystick_devices_update;
+static SDL_AtomicInt SDL_joystick_ignore_hints_changed;
 static bool SDL_joystick_allows_background_events;
 
 typedef struct SDL_JoystickUpdateThread
@@ -1327,6 +1328,21 @@ void SDL_RemoveJoystickDevice(SDL_JoystickID instance_id)
     }
 }
 
+static void SDL_UpdateIgnoredJoystickDevices(void)
+{
+    SDL_AssertJoysticksLocked();
+
+    for (SDL_JoystickDevice *device = SDL_joystick_devices; device; device = device->next) {
+        if (device->prepared) {
+            device->ignored = SDL_ShouldIgnoreDevice(device);
+        }
+    }
+#ifdef SDL_JOYSTICK_HIDAPI
+    // HIDAPI doesn't open ignored devices, so it needs to re-check them
+    HIDAPI_IgnoredDevicesChanged();
+#endif
+}
+
 static void SDL_UpdateJoystickDevices(void)
 {
     bool update = false;
@@ -1359,6 +1375,11 @@ static void SDL_UpdateJoystickDevices(void)
         SDL_joystick_device_update_step = 0;
     }
     if (SDL_CompareAndSwapAtomicInt(&SDL_joystick_devices_update, 1, 0)) {
+        update = true;
+    }
+    if (SDL_CompareAndSwapAtomicInt(&SDL_joystick_ignore_hints_changed, 1, 0)) {
+        // Re-enumerate devices as how they show up may have changed
+        SDL_UpdateIgnoredJoystickDevices();
         update = true;
     }
 
@@ -5208,20 +5229,9 @@ void SDL_SendJoystickCapSense(Uint64 timestamp, SDL_Joystick *joystick, SDL_Game
 
 static void SDL_IgnoreJoystickHintUpdated(void)
 {
-    SDL_LockJoysticks();
-    for (SDL_JoystickDevice *device = SDL_joystick_devices; device; device = device->next) {
-        if (device->prepared) {
-            device->ignored = SDL_ShouldIgnoreDevice(device);
-        }
-    }
-#ifdef SDL_JOYSTICK_HIDAPI
-    // HIDAPI doesn't open ignored devices, so it needs to re-check them
-    HIDAPI_IgnoredDevicesChanged();
-#endif
-    SDL_UnlockJoysticks();
-
-    // Make sure we re-enumerate devices as how they show up may have changed
-    SDL_RequestJoystickDeviceUpdate(true);
+    // The hints are locked here, and other threads read hints while they have the joysticks locked,
+    // so locking the joysticks could deadlock. The next device update checks the devices.
+    SDL_SetAtomicInt(&SDL_joystick_ignore_hints_changed, 1);
 }
 
 static void SDL_LoadVIDPIDListFromHint(const char *hint, int *num_entries, int *max_entries, Uint32 **entries)

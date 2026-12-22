@@ -14,23 +14,7 @@
 
 #include "SDL_internal.h"
 
-#include "regression.h"
-
-#define TIMEOUT_MS 5000
-
-/* Runs a function in another thread, and ends the test if it doesn't return */
-static void RunWithTimeout(SDL_ThreadFunction function, void *userdata)
-{
-    SDL_Thread *thread = SDL_CreateThread(function, "regress_joystick", userdata);
-    const Uint64 timeout = SDL_GetTicks() + TIMEOUT_MS;
-
-    REQUIRE(thread != NULL);
-    while (SDL_GetThreadState(thread) != SDL_THREAD_COMPLETE) {
-        REQUIRE(SDL_GetTicks() < timeout);
-        SDL_Delay(1);
-    }
-    SDL_WaitThread(thread, NULL);
-}
+#include "run_with_timeout.h"
 
 static SDL_Joystick *OpenVirtualJoystick(const SDL_VirtualJoystickDesc *desc)
 {
@@ -113,8 +97,41 @@ static void virtual_256_controls(void)
     SDL_Quit();
 }
 
+static int SDLCALL ChangeIgnoreHints(void *userdata)
+{
+    static const char *hints[] = {
+        SDL_HINT_JOYSTICK_BLACKLIST_DEVICES,
+        SDL_HINT_JOYSTICK_BLACKLIST_DEVICES_EXCLUDED,
+        SDL_HINT_ROG_GAMEPAD_MICE,
+        SDL_HINT_ROG_GAMEPAD_MICE_EXCLUDED,
+        SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES,
+        SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(hints); ++i) {
+        CHECK(SDL_SetHint(hints[i], "0x1234/0x5678"));
+        CHECK(SDL_ResetHint(hints[i]));
+    }
+    return 0;
+}
+
+static void ignore_hints_while_locked(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
+
+    /* A thread that has the joysticks locked may be about to read a hint, so the hints can't wait for it */
+    SDL_LockJoysticks();
+    RunWithTimeout(ChangeIgnoreHints, NULL);
+    SDL_UnlockJoysticks();
+    SDL_UpdateJoysticks();
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "virtual_256_controls", virtual_256_controls },
+    { "ignore_hints_while_locked", ignore_hints_while_locked },
     { NULL, NULL }
 };
 
