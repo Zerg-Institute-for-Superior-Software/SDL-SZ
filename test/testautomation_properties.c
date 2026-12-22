@@ -686,6 +686,48 @@ static int SDLCALL properties_testEnumerateAndChange(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test that SDL_GetStringProperty() follows the changes of a number or float property
+ */
+static void check_string_property(SDL_PropertiesID props, const char *name, const char *expected)
+{
+    const char *string = SDL_GetStringProperty(props, name, NULL);
+    SDLTest_AssertCheck(string && SDL_strcmp(string, expected) == 0,
+        "Checking %s property as a string, got \"%s\", expected \"%s\"", name, string, expected);
+}
+static int SDLCALL properties_testChangedNumberAsString(void *arg)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+
+    SDL_SetNumberProperty(props, "number", 1);
+    check_string_property(props, "number", "1");
+    SDL_SetNumberProperty(props, "number", -20);
+    SDLTest_AssertPass("Call to SDL_SetNumberProperty() with another value");
+    check_string_property(props, "number", "-20");
+    SDL_SetNumberProperty(props, "number", -20);
+    SDLTest_AssertPass("Call to SDL_SetNumberProperty() with the same value");
+    check_string_property(props, "number", "-20");
+
+    SDL_SetFloatProperty(props, "float", 1.75f);
+    check_string_property(props, "float", "1.750000");
+    SDL_SetFloatProperty(props, "float", 2.5f);
+    SDLTest_AssertPass("Call to SDL_SetFloatProperty() with another value");
+    check_string_property(props, "float", "2.500000");
+    SDL_SetFloatProperty(props, "float", 2.5f);
+    SDLTest_AssertPass("Call to SDL_SetFloatProperty() with the same value");
+    check_string_property(props, "float", "2.500000");
+
+    SDL_SetBooleanProperty(props, "boolean", true);
+    check_string_property(props, "boolean", "true");
+    SDL_SetBooleanProperty(props, "boolean", false);
+    SDLTest_AssertPass("Call to SDL_SetBooleanProperty() with another value");
+    check_string_property(props, "boolean", "false");
+
+    SDL_DestroyProperties(props);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Properties test cases */
@@ -725,6 +767,10 @@ static const SDLTest_TestCaseReference propertiesTestEnumerateAndChange = {
     properties_testEnumerateAndChange, "properties_testEnumerateAndChange", "Test changing properties while they are enumerated", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference propertiesTestChangedNumberAsString = {
+    properties_testChangedNumberAsString, "properties_testChangedNumberAsString", "Test reading a number as a string after it changed", TEST_ENABLED
+};
+
 /* Sequence of Properties test cases */
 static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestBasic,
@@ -736,6 +782,7 @@ static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestCleanupWhileReplacing,
     &propertiesTestLocking,
     &propertiesTestEnumerateAndChange,
+    &propertiesTestChangedNumberAsString,
     NULL
 };
 

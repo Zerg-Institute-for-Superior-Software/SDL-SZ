@@ -544,8 +544,9 @@ bool SDL_SetNumberProperty(SDL_PropertiesID props, const char *name, Sint64 valu
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type == SDL_PROPERTY_TYPE_NUMBER) {
-                existing->value.number_value = value;
+            if (existing->type == SDL_PROPERTY_TYPE_NUMBER &&
+                existing->value.number_value == value) {
+                // The value is already set
             } else {
                 SDL_Property old = *existing;
                 SDL_zerop(existing);
@@ -581,8 +582,9 @@ bool SDL_SetFloatProperty(SDL_PropertiesID props, const char *name, float value)
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type == SDL_PROPERTY_TYPE_FLOAT) {
-                existing->value.float_value = value;
+            if (existing->type == SDL_PROPERTY_TYPE_FLOAT &&
+                SDL_memcmp(&existing->value.float_value, &value, sizeof(value)) == 0) {
+                // The value is already set. This compares the bits because 0.0f == -0.0f.
             } else {
                 SDL_Property old = *existing;
                 SDL_zerop(existing);
