@@ -450,12 +450,25 @@ static void submit_failure(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static void missing_file(void)
+{
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    SDL_RemovePath(TEST_FILE);
+    SDL_ClearError();
+    CHECK(SDL_AsyncIOFromFile(TEST_FILE, "r") == NULL);
+    CHECK(*SDL_GetError() != '\0');
+}
+
 static const RegressionCase cases[] = {
     { "restart", restart },
     { "restart_without_ioring", restart_without_ioring },
     { "many_reads", many_reads },
     { "many_files", many_files },
     { "submit_failure", submit_failure },
+    { "missing_file", missing_file },
     { "wait_in_several_threads", wait_in_several_threads },
     { "wait_after_result_is_taken", wait_after_result_is_taken },
     { "wait_after_submit_failure", wait_after_submit_failure },

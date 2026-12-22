@@ -557,7 +557,7 @@ static bool SDL_SYS_AsyncIOFromFile_ioring(const char *file, const char *mode, S
 
     HANDLE handle = CreateFileW(wstr, access_mode, FILE_SHARE_READ, NULL, create_mode, FILE_ATTRIBUTE_NORMAL, NULL);
     SDL_free(wstr);
-    if (!handle) {
+    if (handle == INVALID_HANDLE_VALUE) {
         return WIN_SetError("CreateFileW");
     }
 
