@@ -2838,7 +2838,9 @@ SDL_GPUComputePass *SDL_BeginGPUComputePass2(
                 return NULL;
             }
 
-            if (compute_pass_info->readwrite_storage_texture_bindings[i].layer >= header->info.layer_count_or_depth) {
+            // 3D textures are bound with all of their depth planes, as a single layer
+            Uint32 layer_count = (header->info.type == SDL_GPU_TEXTURETYPE_3D) ? 1 : header->info.layer_count_or_depth;
+            if (compute_pass_info->readwrite_storage_texture_bindings[i].layer >= layer_count) {
                 SDL_assert_release(!"Storage texture layer index must be less than the texture's layer count!");
                 return NULL;
             }

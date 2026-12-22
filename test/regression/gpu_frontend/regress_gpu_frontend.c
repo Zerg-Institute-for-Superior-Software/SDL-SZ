@@ -114,6 +114,14 @@ static void Fake_EndRenderPass(SDL_GPUCommandBuffer *command_buffer)
 {
 }
 
+static void Fake_BeginComputePass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUComputePassInfo *info)
+{
+}
+
+static void Fake_EndComputePass(SDL_GPUCommandBuffer *command_buffer)
+{
+}
+
 static void Fake_SetViewport(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUViewport *viewport)
 {
 }
@@ -184,6 +192,7 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     REQUIRE(driver.blit_pipelines != NULL);
 
     ASSIGN_DRIVER_FUNC(AcquireCommandBuffer, Fake)
+    ASSIGN_DRIVER_FUNC(BeginComputePass, Fake)
     ASSIGN_DRIVER_FUNC(BeginRenderPass, Fake)
     ASSIGN_DRIVER_FUNC(BindFragmentSamplers, Fake)
     ASSIGN_DRIVER_FUNC(BindGraphicsPipeline, Fake)
@@ -193,6 +202,7 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     ASSIGN_DRIVER_FUNC(CreateTexture, Fake)
     ASSIGN_DRIVER_FUNC(DestroyDevice, Fake)
     ASSIGN_DRIVER_FUNC(DrawPrimitives, Fake)
+    ASSIGN_DRIVER_FUNC(EndComputePass, Fake)
     ASSIGN_DRIVER_FUNC(EndRenderPass, Fake)
     ASSIGN_DRIVER_FUNC(PushFragmentUniformData, Fake)
     ASSIGN_DRIVER_FUNC(ReleaseTexture, Fake)
@@ -632,12 +642,84 @@ static void render_to_layers_and_slices(void)
     SDL_Quit();
 }
 
+/* Starts a compute pass that writes to a layer of a texture, returns false if debug mode reports an error */
+static bool CanComputeTo(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture, Uint32 mip_level, Uint32 layer)
+{
+    SDL_GPUStorageTextureReadWriteBinding binding;
+    SDL_GPUComputePass *compute_pass;
+
+    SDL_zero(binding);
+    binding.texture = texture;
+    binding.mip_level = mip_level;
+    binding.layer = layer;
+    compute_pass = SDL_BeginGPUComputePass(command_buffer, &binding, 1, NULL, 0);
+    if (!compute_pass) {
+        return false;
+    }
+    SDL_EndGPUComputePass(compute_pass);
+    return true;
+}
+
+/* A 3D texture is bound with all of its slices, it only has one layer */
+static void compute_pass_with_3d_texture(void)
+{
+    static const struct
+    {
+        SDL_GPUTextureType type;
+        Uint32 num_layers;
+    } textures[] = {
+        { SDL_GPU_TEXTURETYPE_2D_ARRAY, 8 },
+        { SDL_GPU_TEXTURETYPE_CUBE, 6 },
+        { SDL_GPU_TEXTURETYPE_3D, 1 }
+    };
+    const Uint32 num_levels = 2;
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    int i;
+
+    REQUIRE(command_buffer != NULL);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        SDL_GPUTextureCreateInfo info;
+        SDL_GPUTexture *texture;
+        Uint32 level, layer;
+
+        SDL_zero(info);
+        info.type = textures[i].type;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
+        info.width = 16;
+        info.height = 16;
+        info.layer_count_or_depth = (info.type == SDL_GPU_TEXTURETYPE_CUBE) ? 6 : 8;
+        info.num_levels = num_levels;
+        texture = SDL_CreateGPUTexture(device, &info);
+        REQUIRE(texture != NULL);
+
+        for (level = 0; level < num_levels; ++level) {
+            for (layer = 0; layer < info.layer_count_or_depth + 1; ++layer) {
+                const bool exists = (layer < textures[i].num_layers);
+                if (CanComputeTo(command_buffer, texture, level, layer) != exists) {
+                    printf("wrong result for texture %d, level %u, layer %u\n", i, (unsigned int)level, (unsigned int)layer);
+                    CHECK(!"only the layers that exist can be used");
+                }
+            }
+        }
+        CHECK(!CanComputeTo(command_buffer, texture, num_levels, 0));
+        SDL_ReleaseGPUTexture(device, texture);
+    }
+
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_from_layers_and_slices", blit_from_layers_and_slices },
     { "shader_without_createinfo", shader_without_createinfo },
     { "sampled_integer_formats", sampled_integer_formats },
     { "render_to_layers_and_slices", render_to_layers_and_slices },
+    { "compute_pass_with_3d_texture", compute_pass_with_3d_texture },
     { NULL, NULL }
 };
 

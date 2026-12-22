@@ -10,4 +10,5 @@ add_sdl_regression_test(gpu_frontend
         shader_without_createinfo
         sampled_integer_formats
         render_to_layers_and_slices
+        compute_pass_with_3d_texture
 )
