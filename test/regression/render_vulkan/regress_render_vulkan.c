@@ -454,6 +454,88 @@ static void semaphores_after_device_lost(void)
     DestroyRenderer(renderer);
 }
 
+/* Memory functions that count the blocks that aren't freed */
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static SDL_AtomicInt num_allocations;
+
+static void *CountAllocation(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    return CountAllocation(original_malloc(size));
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    return CountAllocation(original_calloc(nmemb, size));
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    return mem ? original_realloc(mem, size) : CountAllocation(original_realloc(NULL, size));
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    original_free(mem);
+}
+
+/* A renderer must free all of its memory */
+static void renderer_memory(void)
+{
+    SDL_Renderer *renderer;
+    int i, j, num_kept_allocations = 0;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+    renderer = CreateRenderer();
+    SDL_DestroyRenderer(renderer);
+    for (i = 0; i < 5; ++i) {
+        for (j = 0; j < 3; ++j) {
+            if (j == 1) {
+                fake.failing_function = "vkCreateDevice";
+            }
+            renderer = SDL_CreateRenderer(window, "vulkan");
+            fake.failing_function = NULL;
+            CHECK((renderer != NULL) == (j != 1));
+            if (j == 2) {
+                /* The device is lost, and there is no new one */
+                DrawRect(renderer, NULL, 1.0f, 2.0f);
+                fake_render.lose_device = true;
+                fake.failing_function = "vkCreateDevice";
+                SDL_RenderPresent(renderer);
+                fake.failing_function = NULL;
+                CHECK_INT(GetNumEvents(SDL_EVENT_RENDER_DEVICE_LOST), 1);
+            }
+            SDL_DestroyRenderer(renderer);
+            CHECK(fake.objects == NULL);
+        }
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+        /* Other parts of SDL can keep memory that they need only once */
+        if (i == 1) {
+            num_kept_allocations = SDL_GetAtomicInt(&num_allocations);
+        }
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), num_kept_allocations);
+
+    renderer = SDL_CreateRenderer(window, "vulkan");
+    REQUIRE(renderer != NULL);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
@@ -463,6 +545,7 @@ static const RegressionCase cases[] = {
     { "update_planar_texture", update_planar_texture },
     { "render_target_without_swapchain", render_target_without_swapchain },
     { "semaphores_after_device_lost", semaphores_after_device_lost },
+    { "renderer_memory", renderer_memory },
     { NULL, NULL }
 };
 

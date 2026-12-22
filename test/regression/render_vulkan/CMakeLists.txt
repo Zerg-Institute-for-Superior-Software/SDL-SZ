@@ -9,4 +9,5 @@ add_sdl_regression_test(render_vulkan
         update_planar_texture
         render_target_without_swapchain
         semaphores_after_device_lost
+        renderer_memory
 )

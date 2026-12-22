@@ -1423,6 +1423,7 @@ static void VULKAN_DestroyRenderer(SDL_Renderer *renderer)
             vkDeviceWaitIdle(rendererData->device);
             VULKAN_DestroyAll(renderer);
         }
+        SDL_DestroyProperties(rendererData->create_props);
         SDL_free(rendererData);
     }
 }
@@ -5472,6 +5473,7 @@ static bool VULKAN_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SD
     // Save the create props in case we need to recreate on device lost
     rendererData->create_props = SDL_CreateProperties();
     if (!SDL_CopyProperties(create_props, rendererData->create_props)) {
+        SDL_DestroyProperties(rendererData->create_props);
         SDL_free(rendererData);
         return false;
     }
