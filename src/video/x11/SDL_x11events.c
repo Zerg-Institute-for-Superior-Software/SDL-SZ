@@ -107,8 +107,15 @@ static void X11_ReadProperty(SDL_x11Prop *p, Display *disp, Window w, Atom prop)
     do {
         if (ret) {
             X11_XFree(ret);
+            ret = NULL;
         }
-        X11_XGetWindowProperty(disp, w, prop, 0, bytes_fetch, False, AnyPropertyType, &type, &fmt, &count, &bytes_left, &ret);
+        if (X11_XGetWindowProperty(disp, w, prop, 0, bytes_fetch, False, AnyPropertyType, &type, &fmt, &count, &bytes_left, &ret) != Success) {
+            // The window is gone
+            type = None;
+            fmt = 0;
+            count = 0;
+            break;
+        }
         bytes_fetch += bytes_left;
     } while (bytes_left != 0);
 
@@ -808,6 +815,20 @@ static int BadWindowErrorHandler(Display *d, XErrorEvent *e)
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "X failed request: %hhu (%s), major opcode: %hhu", e->error_code, err_msg, e->request_code);
     }
     return 0;
+}
+
+/* Sends a message to the source of a drag, which can quit at any time.
+   Returns false if its window is gone. */
+static bool X11_SendToDragSource(Display *display, Window source, XClientMessageEvent *message)
+{
+    x11_last_error = 0;
+    XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
+
+    X11_XSendEvent(display, source, False, NoEventMask, (XEvent *)message);
+    X11_XSync(display, False);
+
+    X11_XSetErrorHandler(prev_handler);
+    return x11_last_error != BadWindow;
 }
 
 static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xevent)
@@ -1803,7 +1824,9 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             if (use_list) {
                 // fetch conversion targets
                 SDL_x11Prop p;
+                XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
                 X11_ReadProperty(&p, display, data->xdnd_source, videodata->atoms.XdndTypeList);
+                X11_XSetErrorHandler(prev_handler);
                 // pick one
                 data->xdnd_req = X11_PickTarget(display, (Atom *)p.data, p.count);
                 X11_XFree(p.data);
@@ -1855,8 +1878,12 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             m.data.l[3] = 0;
             m.data.l[4] = videodata->atoms.XdndActionCopy; // we only accept copying anyway
 
-            X11_XSendEvent(display, xevent->xclient.data.l[0], False, NoEventMask, (XEvent *)&m);
-            X11_XFlush(display);
+            if (!X11_SendToDragSource(display, xevent->xclient.data.l[0], &m)) {
+                // There will be no XdndLeave or XdndDrop
+                SDL_SendDropComplete(data->window);
+                data->xdnd_req = None;
+                data->dnd_seq_active = false;
+            }
         } else if (xevent->xclient.message_type == videodata->atoms.XdndDrop) {
             data->dnd_seq_active = false;
             if (data->xdnd_req == None) {
@@ -1870,7 +1897,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                 m.data.l[0] = data->xwindow;
                 m.data.l[1] = 0;
                 m.data.l[2] = None; // fail!
-                X11_XSendEvent(display, xevent->xclient.data.l[0], False, NoEventMask, (XEvent *)&m);
+                X11_SendToDragSource(display, xevent->xclient.data.l[0], &m);
             } else {
                 // convert
                 if (xdnd_version >= 1) {
@@ -2302,9 +2329,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             m.data.l[0] = data->xwindow;
             m.data.l[1] = 1;
             m.data.l[2] = videodata->atoms.XdndActionCopy;
-            X11_XSendEvent(display, data->xdnd_source, False, NoEventMask, (XEvent *)&m);
-
-            X11_XSync(display, False);
+            X11_SendToDragSource(display, data->xdnd_source, &m);
         }
     } break;
 

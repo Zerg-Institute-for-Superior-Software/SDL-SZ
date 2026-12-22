@@ -1,0 +1,370 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* How the X11 driver gets along with the other clients of the X server.
+ *
+ * The test is the other client too: the peer has its own connection to a real X server. It reacts whenever SDL looks
+ * for events, after everything that SDL has sent has arrived, so the order of events is always the same.
+ *
+ * An X error that SDL doesn't handle ends the process, like it does in an application.
+ */
+#include "SDL_internal.h"
+
+#include "video/x11/SDL_x11video.h"
+
+#include "regression.h"
+
+static Display *peer;
+static Window peer_window;
+
+static SDL_DYNX11FN_XCheckIfEvent real_XCheckIfEvent;
+
+static Atom PeerAtom(const char *name)
+{
+    return X11_XInternAtom(peer, name, False);
+}
+
+/* The source of a drag. It owns the selection that the data is transferred with. */
+static const char *drag_text;           /* what it delivers */
+static bool drag_source_quits;          /* it is gone as soon as the data has been delivered */
+static int drag_status_count;           /* XdndStatus messages */
+static bool drag_status_accepted;
+static int drag_finished_count;         /* XdndFinished messages */
+static bool drag_finished_accepted;
+
+static void DestroyPeerWindow(void)
+{
+    X11_XDestroyWindow(peer, peer_window);
+    peer_window = None;
+    X11_XSync(peer, False);
+}
+
+static void AnswerRequest(const XSelectionRequestEvent *request)
+{
+    XEvent reply;
+
+    SDL_zero(reply);
+    reply.xselection.type = SelectionNotify;
+    reply.xselection.requestor = request->requestor;
+    reply.xselection.selection = request->selection;
+    reply.xselection.target = request->target;
+    reply.xselection.property = None;
+    reply.xselection.time = request->time;
+
+    if (request->selection == PeerAtom("XdndSelection") && drag_text) {
+        X11_XChangeProperty(peer, request->requestor, request->property, request->target, 8, PropModeReplace,
+                            (const unsigned char *)drag_text, (int)SDL_strlen(drag_text));
+        reply.xselection.property = request->property;
+    }
+    X11_XSendEvent(peer, request->requestor, False, NoEventMask, &reply);
+
+    if (drag_source_quits) {
+        DestroyPeerWindow();
+    }
+}
+
+static void HandlePeerEvent(const XEvent *event)
+{
+    if (event->type == SelectionRequest) {
+        AnswerRequest(&event->xselectionrequest);
+    } else if (event->type == ClientMessage) {
+        if (event->xclient.message_type == PeerAtom("XdndStatus")) {
+            ++drag_status_count;
+            drag_status_accepted = (event->xclient.data.l[1] & 1) != 0;
+        } else if (event->xclient.message_type == PeerAtom("XdndFinished")) {
+            ++drag_finished_count;
+            drag_finished_accepted = (event->xclient.data.l[1] & 1) != 0;
+        }
+    }
+}
+
+static Bool IsAnyEvent(Display *display, XEvent *event, XPointer arg)
+{
+    return True;
+}
+
+static void RunPeer(void)
+{
+    XEvent event;
+
+    X11_XSync(peer, False);
+    while (real_XCheckIfEvent(peer, &event, IsAnyEvent, NULL)) {
+        HandlePeerEvent(&event);
+    }
+    X11_XSync(peer, False);
+}
+
+/* What SDL calls to look for events */
+static Bool PeerCheckIfEvent(Display *display, XEvent *event, Bool (*predicate)(Display *, XEvent *, XPointer), XPointer arg)
+{
+    if (display != peer) {
+        X11_XSync(display, False);
+        RunPeer();
+        X11_XSync(display, False);
+    }
+    return real_XCheckIfEvent(display, event, predicate, arg);
+}
+
+/* Must run first in every test that needs an X server */
+static void StartPeer(void)
+{
+    Atom type;
+    int format;
+    unsigned long count, bytes_left;
+    unsigned char *data;
+
+    /* Nothing from the environment may change how SDL behaves */
+    SDL_setenv_unsafe("SDL_IM_MODULE", "xim", 1);
+    SDL_unsetenv_unsafe("XMODIFIERS");
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11", SDL_HINT_OVERRIDE);
+
+    if (!SDL_X11_LoadSymbols()) {
+        SKIP("the X11 libraries are missing");
+    }
+    peer = X11_XOpenDisplay(NULL);
+    if (!peer) {
+        SKIP("there is no X server");
+    }
+
+    /* The tests take the clipboard and send events that would confuse a user or a window manager */
+    if (X11_XGetWindowProperty(peer, DefaultRootWindow(peer), PeerAtom("_NET_SUPPORTING_WM_CHECK"), 0, 1, False, XA_WINDOW,
+                               &type, &format, &count, &bytes_left, &data) == Success) {
+        X11_XFree(data);
+        if (format == 32) {
+            SKIP("the X server is in use by a desktop, run the test on one of its own");
+        }
+    }
+
+    peer_window = X11_XCreateWindow(peer, DefaultRootWindow(peer), 0, 0, 1, 1, 0, CopyFromParent, InputOnly, CopyFromParent, 0, NULL);
+    X11_XSync(peer, False);
+
+    real_XCheckIfEvent = X11_XCheckIfEvent;
+    X11_XCheckIfEvent = PeerCheckIfEvent;
+}
+
+static SDL_Window *window;
+static Window xwindow;
+
+/* Shows a window and handles the events that come with it */
+static void CreateWindow(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    window = SDL_CreateWindow("x11events", 320, 240, 0);
+    REQUIRE(window != NULL);
+    xwindow = window->internal->xwindow;
+    SDL_SyncWindow(window);
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+static void SendDragMessage(const char *type, long l1, long l2, long l3, long l4)
+{
+    XEvent event;
+
+    SDL_zero(event);
+    event.xclient.type = ClientMessage;
+    event.xclient.window = xwindow;
+    event.xclient.message_type = PeerAtom(type);
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = (long)peer_window;
+    event.xclient.data.l[1] = l1;
+    event.xclient.data.l[2] = l2;
+    event.xclient.data.l[3] = l3;
+    event.xclient.data.l[4] = l4;
+    X11_XSendEvent(peer, xwindow, False, NoEventMask, &event);
+    X11_XSync(peer, False);
+}
+
+#define XDND_VERSION (5L << 24)
+
+/* The pointer enters the window with something that has up to three types */
+static void DragEnter(const char *mime_type)
+{
+    X11_XSetSelectionOwner(peer, PeerAtom("XdndSelection"), peer_window, CurrentTime);
+    SendDragMessage("XdndEnter", XDND_VERSION, (long)PeerAtom(mime_type), None, None);
+}
+
+/* The same if the types are in a property because there are more than three */
+static void DragEnterWithList(void)
+{
+    X11_XSetSelectionOwner(peer, PeerAtom("XdndSelection"), peer_window, CurrentTime);
+    SendDragMessage("XdndEnter", XDND_VERSION | 1, None, None, None);
+}
+
+static void DragMove(void)
+{
+    SendDragMessage("XdndPosition", 0, (20L << 16) | 20, CurrentTime, (long)PeerAtom("XdndActionCopy"));
+}
+
+static void DragDrop(void)
+{
+    SendDragMessage("XdndDrop", 0, CurrentTime, 0, 0);
+}
+
+/* The events that the application gets about a drag */
+static struct
+{
+    int begin;
+    int position;
+    int data;
+    int complete;
+    char text[64];
+} drop;
+
+static void GetDropEvents(void)
+{
+    SDL_Event event;
+
+    SDL_zero(drop);
+    while (SDL_PollEvent(&event)) {
+        switch (event.type) {
+        case SDL_EVENT_DROP_BEGIN:
+            ++drop.begin;
+            break;
+        case SDL_EVENT_DROP_POSITION:
+            ++drop.position;
+            break;
+        case SDL_EVENT_DROP_TEXT:
+        case SDL_EVENT_DROP_FILE:
+            ++drop.data;
+            SDL_strlcpy(drop.text, event.drop.data, sizeof(drop.text));
+            break;
+        case SDL_EVENT_DROP_COMPLETE:
+            ++drop.complete;
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/* A drag from a new source works, so nothing is left of the one before */
+static void CheckNextDrag(void)
+{
+    if (peer_window == None) {
+        peer_window = X11_XCreateWindow(peer, DefaultRootWindow(peer), 0, 0, 1, 1, 0, CopyFromParent, InputOnly, CopyFromParent, 0, NULL);
+    }
+    drag_text = "next";
+    drag_source_quits = false;
+    drag_status_count = 0;
+    drag_finished_count = 0;
+
+    DragEnter("text/plain;charset=utf-8");
+    DragMove();
+    GetDropEvents();
+    CHECK_INT(drop.begin, 1);
+    CHECK_INT(drop.position, 1);
+    CHECK_INT(drop.complete, 0);
+    CHECK_INT(drag_status_count, 1);
+    CHECK(drag_status_accepted);
+
+    DragDrop();
+    GetDropEvents();
+    CHECK_INT(drop.begin, 0);
+    CHECK_INT(drop.data, 1);
+    CHECK(SDL_strcmp(drop.text, "next") == 0);
+    CHECK_INT(drop.complete, 1);
+    CHECK_INT(drag_finished_count, 1);
+    CHECK(drag_finished_accepted);
+}
+
+static void drag_source_gone_on_enter(void)
+{
+    const char *names[] = { "application/x-test", "text/uri-list", "text/plain", "UTF8_STRING" };
+    Atom types[SDL_arraysize(names)];
+    int i;
+
+    StartPeer();
+    CreateWindow();
+
+    for (i = 0; i < SDL_arraysize(names); ++i) {
+        types[i] = PeerAtom(names[i]);
+    }
+    X11_XChangeProperty(peer, peer_window, PeerAtom("XdndTypeList"), XA_ATOM, 32, PropModeReplace, (unsigned char *)types, SDL_arraysize(types));
+    DragEnterWithList();
+    DestroyPeerWindow();
+    GetDropEvents();
+    CHECK_INT(drop.begin, 0);
+
+    CheckNextDrag();
+    SDL_Quit();
+}
+
+static void drag_source_gone_on_position(void)
+{
+    StartPeer();
+    CreateWindow();
+
+    DragEnter("text/plain;charset=utf-8");
+    DragMove();
+    DragDrop();
+    DestroyPeerWindow();
+    GetDropEvents();
+    CHECK_INT(drop.begin, 1);
+    CHECK_INT(drop.data, 0);
+    CHECK_INT(drop.complete, 1);
+
+    CheckNextDrag();
+    SDL_Quit();
+}
+
+static void drag_source_gone_on_refusal(void)
+{
+    StartPeer();
+    CreateWindow();
+
+    DragEnter("application/x-test");
+    DragMove();
+    GetDropEvents();
+    CHECK_INT(drag_status_count, 1);
+    CHECK(!drag_status_accepted);
+
+    DragDrop();
+    DestroyPeerWindow();
+    GetDropEvents();
+    CHECK_INT(drop.data, 0);
+    SDL_Quit();
+}
+
+static void drag_source_gone_after_drop(void)
+{
+    StartPeer();
+    CreateWindow();
+
+    drag_text = "dropped text";
+    drag_source_quits = true;
+    DragEnter("text/plain;charset=utf-8");
+    DragMove();
+    DragDrop();
+    GetDropEvents();
+    CHECK(peer_window == None);
+    CHECK_INT(drop.begin, 1);
+    CHECK_INT(drop.data, 1);
+    CHECK(SDL_strcmp(drop.text, "dropped text") == 0);
+    CHECK_INT(drop.complete, 1);
+
+    CheckNextDrag();
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "drag_source_gone_on_enter", drag_source_gone_on_enter },
+    { "drag_source_gone_on_position", drag_source_gone_on_position },
+    { "drag_source_gone_on_refusal", drag_source_gone_on_refusal },
+    { "drag_source_gone_after_drop", drag_source_gone_after_drop },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

@@ -1,0 +1,16 @@
+if(NOT SDL_X11 OR NOT HAVE_X11)
+    return()
+endif()
+
+add_sdl_regression_test(x11events
+    SOURCES regress_x11events.c
+    CASES
+        drag_source_gone_on_enter
+        drag_source_gone_on_position
+        drag_source_gone_on_refusal
+        drag_source_gone_after_drop
+)
+
+# The cases change the clipboard, the keyboard layout and the settings of the X server, so they can't run at the same time
+get_property(x11events_tests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${x11events_tests} PROPERTIES RESOURCE_LOCK x11_server)
