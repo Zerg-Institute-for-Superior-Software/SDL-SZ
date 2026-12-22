@@ -1565,7 +1565,7 @@ static bool HIDAPI_DriverPS5_IsPacketValid(SDL_DriverPS5_Context *ctx, Uint8 *da
         return true;
 
     case k_EPS5ReportIdBluetoothState:
-        if (VerifyCRC(data, size)) {
+        if (size >= 78 && VerifyCRC(data, size)) {
             return true;
         }
         break;
