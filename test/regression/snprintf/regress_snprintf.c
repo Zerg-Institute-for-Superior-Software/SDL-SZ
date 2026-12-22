@@ -498,6 +498,49 @@ static void swprintf_out_of_memory(void)
     CHECK(i > 1);
 }
 
+static SDL_free_func original_free;
+static int used_blocks;
+static char changing_name[400];
+
+/* The memory for the text is allocated between the two times that it is printed */
+static void *SDLCALL malloc_that_changes_name(size_t size)
+{
+    const size_t length = strlen(changing_name);
+    if (size == length + 1) {
+        memset(changing_name + length, 'y', 50);
+    }
+    ++used_blocks;
+    return original_malloc(size);
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    --used_blocks;
+    original_free(mem);
+}
+
+static void swprintf_changed_argument(void)
+{
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    wchar_t text[500];
+    int result;
+
+    memset(changing_name, 'x', 300);
+    CHECK_INT(SDL_swprintf(text, SDL_arraysize(text), L"%s", changing_name), 300);
+
+    SDL_SetError("Allocates what is needed to store an error that is not longer than this one");
+    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &original_free);
+    SDL_SetMemoryFunctions(malloc_that_changes_name, calloc_func, realloc_func, counting_free);
+    result = SDL_swprintf(text, SDL_arraysize(text), L"%s", changing_name);
+    SDL_SetMemoryFunctions(original_malloc, calloc_func, realloc_func, original_free);
+
+    REQUIRE(strlen(changing_name) == 350);
+    CHECK_INT(result, -1);
+    CHECK_INT(SDL_wcslen(text), 0);
+    CHECK_INT(used_blocks, 0);
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -517,6 +560,7 @@ static const RegressionCase cases[] = {
     { "wide_precision_whole_characters", wide_precision_whole_characters },
     { "incomplete_conversion", incomplete_conversion },
     { "swprintf_out_of_memory", swprintf_out_of_memory },
+    { "swprintf_changed_argument", swprintf_changed_argument },
     { NULL, NULL }
 };
 

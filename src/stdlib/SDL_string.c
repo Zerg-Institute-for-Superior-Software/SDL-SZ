@@ -3001,8 +3001,10 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
             return -1;
         }
         if (utf8len2 > utf8len) {
+            SDL_small_free(smallbuf, isstack);
             SDL_free(fmt_utf8);
-            return SDL_SetError("Formatted output changed between two runs");  // race condition on the parameters, and we no longer have room...yikes.
+            SDL_SetError("Formatted output changed between two runs");  // race condition on the parameters, and we no longer have room...yikes.
+            return -1;
         }
     }
 
