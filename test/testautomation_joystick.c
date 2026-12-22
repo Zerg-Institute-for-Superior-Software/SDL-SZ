@@ -6,6 +6,7 @@
 #include <SDL3/SDL_test.h>
 #include "../src/joystick/usb_ids.h"
 #include "../src/joystick/hidapi/SDL_hidapi_sinput.h"
+#include "testautomation_memory.h"
 #include "testautomation_suites.h"
 
 /* ================= Test Case Implementation ================== */
@@ -845,6 +846,88 @@ static int SDLCALL joystick_testMappingLongElement(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Adding a mapping fails without a crash if there is no memory for it.
+ */
+static int SDLCALL joystick_testMappingAllocationFailure(void *arg)
+{
+    SDL_JoystickID device_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_FLIGHT_STICK);
+    const SDL_GUID guid = SDL_GetJoystickGUIDForID(device_id);
+    SDL_Gamepad *gamepad;
+    bool failed = true;
+    int i, num_failures = 0;
+
+    AddMappingForGUID(guid, "Old Name,a:b0,b:b1,");
+    gamepad = SDL_OpenGamepad(device_id);
+    SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad()");
+
+    for (i = 0; failed && i < 1000; ++i) {
+        char mapping[128];
+        int added, updated;
+        bool add_failed, update_failed;
+
+        /* This is a new GUID every time */
+        SDL_snprintf(mapping, sizeof(mapping), "0300000034120000%04x000011010000,New Name,a:b0,b:b1,", 0x1000 + i);
+        FailAllocation(i);
+        added = SDL_AddGamepadMapping(mapping);
+        add_failed = RestoreAllocations();
+        SDLTest_AssertCheck(added == 1 || (add_failed && added == -1), "Add a mapping, allocation %d %s -> %d", i, add_failed ? "fails" : "is not needed", added);
+
+        SDL_snprintf(mapping, sizeof(mapping), "*,Name %d,a:b0,b:b1,", i);
+        FailAllocation(i);
+        updated = SDL_SetGamepadMapping(device_id, mapping);
+        update_failed = RestoreAllocations();
+        SDLTest_AssertCheck(updated || update_failed, "Change a mapping, allocation %d %s -> %d", i, update_failed ? "fails" : "is not needed", updated);
+        SDLTest_AssertCheck(SDL_GetGamepadName(gamepad) != NULL, "The gamepad should have a name");
+
+        failed = add_failed || update_failed;
+        num_failures += (added == -1) + !updated;
+    }
+    SDLTest_AssertCheck(num_failures > 0, "Failing allocations are reported by some calls, got %d", num_failures);
+    CloseVirtualGamepad(gamepad, device_id);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * A gamepad can be connected without a crash if there is no memory for its automatic mapping.
+ */
+static int SDLCALL joystick_testAutomaticMappingAllocationFailure(void *arg)
+{
+    bool failed = true;
+    int i;
+
+    for (i = 0; failed && i < 1000; ++i) {
+        SDL_VirtualJoystickDesc desc;
+        SDL_JoystickID device_id;
+        SDL_Gamepad *gamepad;
+
+        /* Every device needs a new mapping */
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        desc.vendor_id = 0x1234;
+        desc.product_id = (Uint16)(0x1000 + i);
+        desc.name = "Test Gamepad";
+        FailAllocation(i);
+        device_id = SDL_AttachVirtualJoystick(&desc);
+        failed = RestoreAllocations();
+        SDLTest_AssertCheck(device_id != 0 || failed, "Attach a gamepad, allocation %d %s -> %" SDL_PRIu32, i, failed ? "fails" : "is not needed", device_id);
+
+        gamepad = SDL_OpenGamepad(device_id);
+        if (gamepad) {
+            const char *name = SDL_GetGamepadName(gamepad);
+            SDLTest_AssertCheck(!name || SDL_strcmp(name, desc.name) == 0, "Name of the gamepad -> \"%s\" (expected \"%s\")", name, desc.name);
+        }
+        SDLTest_AssertCheck(gamepad || failed, "SDL_OpenGamepad()");
+        CloseVirtualGamepad(gamepad, device_id);
+    }
+    SDLTest_AssertCheck(i > 1 && !failed, "Tried %d allocations", i);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -879,6 +962,12 @@ static const SDLTest_TestCaseReference joystickTestReloadMappingsWithDefaultMapp
 static const SDLTest_TestCaseReference joystickTestMappingLongElement = {
     joystick_testMappingLongElement, "joystick_testMappingLongElement", "Test mappings with elements that are too long", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestMappingAllocationFailure = {
+    joystick_testMappingAllocationFailure, "joystick_testMappingAllocationFailure", "Test adding and changing mappings without enough memory", TEST_ENABLED
+};
+static const SDLTest_TestCaseReference joystickTestAutomaticMappingAllocationFailure = {
+    joystick_testAutomaticMappingAllocationFailure, "joystick_testAutomaticMappingAllocationFailure", "Test connecting gamepads without enough memory", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -892,6 +981,8 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestChangeMappingOfUnpluggedGamepad,
     &joystickTestReloadMappingsWithDefaultMapping,
     &joystickTestMappingLongElement,
+    &joystickTestMappingAllocationFailure,
+    &joystickTestAutomaticMappingAllocationFailure,
     NULL
 };
 

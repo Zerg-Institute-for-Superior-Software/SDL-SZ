@@ -123,7 +123,7 @@ typedef struct
 
 static GamepadMapping_t *s_pSupportedGamepads SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
 static GamepadMapping_t *s_pDefaultMapping SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
-static MappingChangeTracker *s_mappingChangeTracker SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
+static MappingChangeTracker *s_mappingChangeTracker SDL_GUARDED_BY(SDL_joystick_lock) = NULL; // NULL while tracking if out of memory
 static SDL_HashTable *s_gamepadInstanceIDs SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
 #ifdef SDL_JOYSTICK_XINPUT
 static GamepadMapping_t *s_pXInputMapping SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
@@ -600,6 +600,9 @@ static void PushMappingChangeTracking(void)
         return;
     }
     s_mappingChangeTracker = (MappingChangeTracker *)SDL_calloc(1, sizeof(*tracker));
+    if (!s_mappingChangeTracker) {
+        return;
+    }
     s_mappingChangeTracker->refcount = 1;
 
     // Save the list of joysticks and associated mappings
@@ -628,8 +631,10 @@ static void AddMappingChangeTracking(GamepadMapping_t *mapping)
 
     SDL_AssertJoysticksLocked();
 
-    SDL_assert(s_mappingChangeTracker != NULL);
     tracker = s_mappingChangeTracker;
+    if (!tracker) {
+        return;
+    }
     num_mappings = tracker->num_changed_mappings;
     new_mappings = (GamepadMapping_t **)SDL_realloc(tracker->changed_mappings, (num_mappings + 1) * sizeof(*new_mappings));
     if (new_mappings) {
@@ -660,8 +665,10 @@ static void PopMappingChangeTracking(void)
 
     SDL_AssertJoysticksLocked();
 
-    SDL_assert(s_mappingChangeTracker != NULL);
     tracker = s_mappingChangeTracker;
+    if (!tracker) {
+        return;
+    }
     --tracker->refcount;
     if (tracker->refcount > 0) {
         return;
@@ -2383,6 +2390,9 @@ static char *SDL_PrivateGetGamepadMappingFromMappingString(const char *pMapping)
     }
 
     result = SDL_strdup(pSecondComma + 1); // mapping is everything after the 3rd comma
+    if (!result) {
+        return NULL;
+    }
 
     // Trim whitespace
     length = SDL_strlen(result);
@@ -2585,7 +2595,8 @@ static GamepadMapping_t *SDL_PrivateGenerateAutomaticGamepadMapping(const char *
     SDL_SetJoystickGUIDCRC(&guid, 0);
 
     // Remove any commas in the name
-    SDL_strlcpy(name_string, name, sizeof(name_string));
+    // If there was no memory for the name, use the name of the joystick when it's needed
+    SDL_strlcpy(name_string, name ? name : "*", sizeof(name_string));
     {
         char *spot;
         for (spot = name_string; *spot; ++spot) {
