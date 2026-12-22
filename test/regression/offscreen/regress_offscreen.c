@@ -22,18 +22,75 @@
 #include "regression.h"
 #include "../../testautomation_memory.h"
 
+#ifdef SDL_VIDEO_VULKAN
+
+static struct
+{
+    bool installed;
+    bool loaded;
+    bool missing_surface_extension;
+    int calls_after_unload;
+} fakevulkan;
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *count, VkExtensionProperties *properties)
+{
+    if (!fakevulkan.loaded) {
+        ++fakevulkan.calls_after_unload;
+    }
+    if (properties) {
+        SDL_memset(properties, 0, *count * sizeof(*properties));
+        SDL_strlcpy(properties[0].extensionName, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, sizeof(properties[0].extensionName));
+        if (!fakevulkan.missing_surface_extension) {
+            SDL_strlcpy(properties[1].extensionName, VK_KHR_SURFACE_EXTENSION_NAME, sizeof(properties[1].extensionName));
+        }
+    } else {
+        *count = fakevulkan.missing_surface_extension ? 1 : 2;
+    }
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_vkGetInstanceProcAddr(VkInstance instance, const char *name)
+{
+    if (SDL_strcmp(name, "vkEnumerateInstanceExtensionProperties") == 0) {
+        return (PFN_vkVoidFunction)fake_vkEnumerateInstanceExtensionProperties;
+    }
+    return NULL;
+}
+
+#endif /* SDL_VIDEO_VULKAN */
+
 static SDL_SharedObject *FakeLoadObject(const char *name)
 {
+#ifdef SDL_VIDEO_VULKAN
+    if (SDL_strstr(name, "vulkan")) {
+        if (!fakevulkan.installed) {
+            SDL_SetError("%s is not installed", name);
+            return NULL;
+        }
+        fakevulkan.loaded = true;
+        return (SDL_SharedObject *)&fakevulkan;
+    }
+#endif
     return (SDL_SharedObject *)&fakeegl;
 }
 
 static SDL_FunctionPointer FakeLoadFunction(SDL_SharedObject *handle, const char *name)
 {
+#ifdef SDL_VIDEO_VULKAN
+    if (handle == (SDL_SharedObject *)&fakevulkan) {
+        return (SDL_strcmp(name, "vkGetInstanceProcAddr") == 0) ? (SDL_FunctionPointer)fake_vkGetInstanceProcAddr : NULL;
+    }
+#endif
     return (SDL_FunctionPointer)fake_eglGetProcAddress(name);
 }
 
 static void FakeUnloadObject(SDL_SharedObject *handle)
 {
+#ifdef SDL_VIDEO_VULKAN
+    if (handle == (SDL_SharedObject *)&fakevulkan) {
+        fakevulkan.loaded = false;
+    }
+#endif
 }
 
 #undef SDL_LoadObject
@@ -441,6 +498,44 @@ static void window_surface_without_memory(void)
     SDL_Quit();
 }
 
+/* ---- Vulkan ---- */
+
+static void vulkan_extensions_after_unload(void)
+{
+#ifdef SDL_VIDEO_VULKAN
+    Uint32 count = 0;
+
+    fakevulkan.installed = true;
+    Init();
+    CHECK(SDL_Vulkan_LoadLibrary(NULL));
+    CHECK(SDL_Vulkan_GetInstanceExtensions(&count) != NULL);
+    CHECK_INT(count, 2);
+    SDL_Vulkan_UnloadLibrary();
+    CHECK(!fakevulkan.loaded);
+
+    /* The functions of the library can't be called anymore */
+    SDL_Vulkan_GetInstanceExtensions(&count);
+    CHECK_INT(fakevulkan.calls_after_unload, 0);
+
+    printf("after a failed load\n");
+    fakevulkan.missing_surface_extension = true;
+    CHECK(!SDL_Vulkan_LoadLibrary(NULL));
+    CHECK(!fakevulkan.loaded);
+    SDL_Vulkan_GetInstanceExtensions(&count);
+    CHECK_INT(fakevulkan.calls_after_unload, 0);
+
+    printf("after another load\n");
+    fakevulkan.missing_surface_extension = false;
+    CHECK(SDL_Vulkan_LoadLibrary(NULL));
+    CHECK(SDL_Vulkan_GetInstanceExtensions(&count) != NULL);
+    CHECK_INT(count, 2);
+    SDL_Vulkan_UnloadLibrary();
+    SDL_Quit();
+#else
+    SKIP("SDL was built without Vulkan");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "failed_attribute_callbacks", failed_attribute_callbacks },
     { "resized_window", resized_window },
@@ -450,6 +545,7 @@ static const RegressionCase cases[] = {
     { "failed_resize", failed_resize },
     { "context_without_window", context_without_window },
     { "window_surface_without_memory", window_surface_without_memory },
+    { "vulkan_extensions_after_unload", vulkan_extensions_after_unload },
     { NULL, NULL }
 };
 

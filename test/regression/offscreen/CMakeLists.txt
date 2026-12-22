@@ -1,4 +1,4 @@
-# The EGL library is replaced by the fake one in this directory, so this needs neither a GPU nor OpenGL.
+# The EGL and Vulkan libraries are replaced by the fake ones in this directory, so this doesn't need a GPU.
 if(NOT SDL_OFFSCREEN OR NOT HAVE_OPENGL_EGL)
     return()
 endif()
@@ -14,6 +14,7 @@ add_sdl_regression_test(offscreen
         failed_resize
         context_without_window
         window_surface_without_memory
+        vulkan_extensions_after_unload
 )
 
 # Don't show warnings about the headers of the libraries.
