@@ -378,6 +378,36 @@ static void failed_resize(void)
     SDL_Quit();
 }
 
+/* ---- Contexts without a window ---- */
+
+static void context_without_window(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+
+    Init();
+    window = CreateOpenGLWindow(64, 48, 0);
+    context = CreateContext(window);
+
+    CHECK(SDL_GL_MakeCurrent(NULL, context));
+    CHECK(SDL_GL_GetCurrentContext() == context);
+    CHECK(SDL_GL_GetCurrentWindow() == NULL);
+    CHECK(FakeEGL_GetThread()->context == (FakeEGLContext *)context);
+    CHECK(FakeEGL_GetThread()->surface == NULL);
+
+    CHECK(SDL_GL_MakeCurrent(window, context));
+    CHECK(FakeEGL_GetThread()->context == (FakeEGLContext *)context);
+    CHECK_SURFACE(64, 48);
+
+    CHECK(SDL_GL_MakeCurrent(NULL, NULL));
+    CHECK(FakeEGL_GetThread()->context == NULL);
+    CHECK(FakeEGL_GetThread()->surface == NULL);
+
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_attribute_callbacks", failed_attribute_callbacks },
     { "resized_window", resized_window },
@@ -385,6 +415,7 @@ static const RegressionCase cases[] = {
     { "window_resized_on_other_thread", window_resized_on_other_thread },
     { "resize_after_attributes_changed", resize_after_attributes_changed },
     { "failed_resize", failed_resize },
+    { "context_without_window", context_without_window },
     { NULL, NULL }
 };
 

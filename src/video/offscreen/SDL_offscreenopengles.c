@@ -108,7 +108,7 @@ bool OFFSCREEN_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_
         EGLSurface egl_surface = window->internal->egl_surface;
         return SDL_EGL_MakeCurrent(_this, egl_surface, context);
     } else {
-        return SDL_EGL_MakeCurrent(_this, NULL, NULL);
+        return SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, context);
     }
 }
 
