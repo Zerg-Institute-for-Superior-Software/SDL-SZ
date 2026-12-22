@@ -1,0 +1,99 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The DirectInput drivers for joysticks and haptic devices with fake devices, see fakedinput.h */
+#include "SDL_internal.h"
+#include "joystick/usb_ids.h"
+
+#include "fakedinput.h"
+#include "fakehid.h"
+#include "regression.h"
+
+#define PRODUCT_LOGITECH_G29 0xc24f
+
+static void InitJoysticks(SDL_InitFlags flags)
+{
+    /* Only DirectInput and HIDAPI, which are fakes */
+    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    REQUIRE(SDL_InitSubSystem(flags));
+}
+
+static SDL_Joystick *OpenJoystick(Uint16 vendor, Uint16 product)
+{
+    SDL_Joystick *joystick = NULL;
+    SDL_JoystickID *joysticks;
+    int i, count = 0;
+
+    joysticks = SDL_GetJoysticks(&count);
+    for (i = 0; i < count; ++i) {
+        if (SDL_GetJoystickVendorForID(joysticks[i]) == vendor &&
+            SDL_GetJoystickProductForID(joysticks[i]) == product) {
+            joystick = SDL_OpenJoystick(joysticks[i]);
+        }
+    }
+    SDL_free(joysticks);
+    REQUIRE(joystick != NULL);
+    return joystick;
+}
+
+static SDL_Joystick *OpenWheel(void)
+{
+    return OpenJoystick(FAKE_VENDOR, fake_wheel.product);
+}
+
+static void open_haptic_next_to_hidapi(void)
+{
+    int i;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LG4FF, "1");
+    FakeHid_Plug(USB_VENDOR_LOGITECH, PRODUCT_LOGITECH_G29, 3, 0, 0);
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+
+    /* The second device is compared with the open one, whose haptic belongs to the other driver */
+    for (i = 0; i < 2; ++i) {
+        SDL_Joystick *joysticks[2];
+        SDL_Haptic *haptics[2];
+
+        joysticks[i] = OpenJoystick(USB_VENDOR_LOGITECH, PRODUCT_LOGITECH_G29);
+        joysticks[1 - i] = OpenWheel();
+        haptics[0] = SDL_OpenHapticFromJoystick(joysticks[0]);
+        REQUIRE(haptics[0] != NULL);
+        haptics[1] = SDL_OpenHapticFromJoystick(joysticks[1]);
+        REQUIRE(haptics[1] != NULL);
+        CHECK(haptics[0] != haptics[1]);
+
+        /* Each one is still found again */
+        CHECK(SDL_OpenHapticFromJoystick(joysticks[0]) == haptics[0]);
+        CHECK(SDL_OpenHapticFromJoystick(joysticks[1]) == haptics[1]);
+        SDL_CloseHaptic(haptics[0]);
+        SDL_CloseHaptic(haptics[1]);
+
+        SDL_CloseHaptic(haptics[0]);
+        SDL_CloseHaptic(haptics[1]);
+        SDL_CloseJoystick(joysticks[0]);
+        SDL_CloseJoystick(joysticks[1]);
+    }
+    SDL_Quit();
+}
+
+static const RegressionCase cases[] = {
+    { "open_haptic_next_to_hidapi", open_haptic_next_to_hidapi },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

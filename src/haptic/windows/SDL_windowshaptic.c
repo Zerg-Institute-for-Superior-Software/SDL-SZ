@@ -26,6 +26,7 @@
 #include "../../joystick/SDL_sysjoystick.h"               // For the real SDL_Joystick
 #include "../../joystick/windows/SDL_dinputjoystick_c.h" // For joystick hwdata
 #include "../../joystick/windows/SDL_xinputjoystick_c.h"  // For xinput rumble
+#include "../hidapi/SDL_hidapihaptic.h"
 
 #include "SDL_windowshaptic_c.h"
 #include "SDL_dinputhaptic_c.h"
@@ -203,6 +204,12 @@ bool SDL_SYS_JoystickSameHaptic(SDL_Haptic *haptic, SDL_Joystick *joystick)
     if (joystick->driver != &SDL_DINPUT_JoystickDriver) {
         return false;
     }
+#ifdef SDL_JOYSTICK_HIDAPI
+    // The list of open haptics also has the ones of the HIDAPI drivers, which have another hwdata
+    if (SDL_HIDAPI_HapticIsHidapi(haptic)) {
+        return false;
+    }
+#endif
     return SDL_DINPUT_JoystickSameHaptic(haptic, joystick);
 }
 
