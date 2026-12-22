@@ -77,6 +77,8 @@ static struct _jmethodID java_methods[8];
 static struct JNINativeInterface java_functions;
 static JNIEnv java_env;
 static JavaObject manager;
+static const JavaObject *report_response;
+static int report_response_feature = -1;
 
 static jobject JavaNewGlobalRef(JNIEnv *env, jobject object)
 {
@@ -159,6 +161,18 @@ static void JavaReleaseByteArrayElements(JNIEnv *env, jbyteArray array, jbyte *e
 static jboolean JavaCallBooleanMethod(JNIEnv *env, jobject object, jmethodID method, va_list args)
 {
     CHECK(object == &manager);
+
+    if (SDL_strcmp(method->name, "readReport") == 0) {
+        const int id = va_arg(args, jint);
+
+        va_arg(args, jbyteArray);
+        report_response_feature = va_arg(args, int);
+        if (!report_response) {
+            return JNI_FALSE;
+        }
+        NATIVE(HIDDeviceReportResponse)(env, object, id, (jbyteArray)report_response);
+        return JNI_TRUE;
+    }
     return (SDL_strcmp(method->name, "openDevice") == 0);
 }
 
@@ -282,7 +296,63 @@ static void test_read_buffer_size(void)
     hid_close(usb);
 }
 
+/* The Java code answers with the report ID in the first byte, as the device sends it or as 0 if there are no IDs */
+static void check_get_report(hid_device *device, bool feature, int report_id, const char *response, int response_size, const char *expected, int expected_size, int buffer_size)
+{
+    JavaObject array;
+    unsigned char buffer[64];
+    int result;
+
+    SDL_zero(array);
+    array.length = response_size;
+    SDL_memcpy(array.bytes, response, response_size);
+    report_response = &array;
+    report_response_feature = -1;
+
+    SDL_memset(buffer, 0xEE, sizeof(buffer));
+    buffer[0] = (unsigned char)report_id;
+    if (feature) {
+        result = hid_get_feature_report(device, buffer, buffer_size);
+    } else {
+        result = hid_get_input_report(device, buffer, buffer_size);
+    }
+    CHECK_INT(report_response_feature, feature);
+    CHECK_INT(result, expected_size);
+    CHECK(SDL_memcmp(buffer, expected, expected_size) == 0);
+    CHECK_INT(buffer[SDL_max(expected_size, 1)], 0xEE);
+    report_response = NULL;
+}
+
+static void test_get_input_report(void)
+{
+    unsigned char buffer[8] = { 0 };
+    hid_device *usb;
+
+    start_manager();
+    connect_device(1, "/dev/bus/usb/001/002", 0x054C, 0x05C4, 0);
+    usb = hid_open_path("/dev/bus/usb/001/002");
+    REQUIRE(usb != NULL);
+
+    check_get_report(usb, false, 0x01, "\x01\x02\x03\x04\x05\x06\x07\x08", 8, "\x01\x02\x03\x04\x05\x06\x07\x08", 8, 64);
+    check_get_report(usb, false, 0x00, "\x00\x02\x03\x04", 4, "\x00\x02\x03\x04", 4, 64);
+    check_get_report(usb, false, 0x01, "\x01\x02\x03\x04\x05\x06\x07\x08", 8, "\x01\x02\x03\x04", 4, 4);
+
+    /* The device can answer with another report, the caller sees that by its ID */
+    check_get_report(usb, false, 0x01, "\x31\x02\x03\x04", 4, "\x31\x02\x03\x04", 4, 4);
+
+    check_get_report(usb, true, 0x01, "\x01\x02\x03\x04\x05\x06\x07\x08", 8, "\x01\x02\x03\x04\x05\x06\x07\x08", 8, 64);
+    check_get_report(usb, true, 0x01, "\x01\x02\x03\x04\x05\x06\x07\x08", 8, "\x01\x02\x03\x04", 4, 4);
+
+    /* Feature reports over BLE come without their ID */
+    check_get_report(usb, true, 0x01, "\x02\x03\x04", 3, "\x01\x02\x03\x04", 4, 64);
+
+    CHECK_INT(hid_get_input_report(usb, buffer, sizeof(buffer)), -1);
+
+    hid_close(usb);
+}
+
 static const RegressionCase cases[] = {
+    { "get_input_report", test_get_input_report },
     { "read_buffer_size", test_read_buffer_size },
     { NULL, NULL }
 };

@@ -14,6 +14,7 @@ if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
     add_android_regression_test(hid
         SOURCES regress_android_hid.cpp
         CASES
+            get_input_report
             read_buffer_size
     )
 endif()
