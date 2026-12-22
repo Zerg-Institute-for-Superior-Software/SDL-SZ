@@ -1515,6 +1515,68 @@ static void vulkan_errors_during_draw(void)
     SDL_Quit();
 }
 
+/* Puts three buffers into a block of memory and releases the one in the middle first. If there is no
+   memory at that time, its space can't be used again, and the free space around it stays separate. */
+static void UseMemoryBlock(bool no_memory)
+{
+    SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUBuffer *buffers[3];
+    SDL_GPUBuffer *buffer;
+    const FakeObject *block = NULL;
+    int i;
+
+    REQUIRE(device != NULL);
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    info.size = 4 * 1024 * 1024; /* too large for the block that has the uniform buffers */
+    for (i = 0; i < SDL_arraysize(buffers); ++i) {
+        buffers[i] = SDL_CreateGPUBuffer(device, &info);
+        REQUIRE(buffers[i] != NULL);
+        if (i == 0) {
+            block = FakeLast(VK_OBJECT_TYPE_DEVICE_MEMORY);
+        }
+        CHECK(FakeLast(VK_OBJECT_TYPE_DEVICE_MEMORY) == block);
+    }
+
+    allocations_recover = false;
+    allocations_left = no_memory ? 0 : -1;
+    SDL_ReleaseGPUBuffer(device, buffers[1]);
+    CHECK(SDL_WaitForGPUIdle(device));
+    allocations_left = -1;
+    SDL_ReleaseGPUBuffer(device, buffers[0]);
+    SDL_ReleaseGPUBuffer(device, buffers[2]);
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    /* The block is empty now and this frees it */
+    CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    CHECK(FakeLast(VK_OBJECT_TYPE_DEVICE_MEMORY) != block);
+
+    buffer = SDL_CreateGPUBuffer(device, &info);
+    CHECK(buffer != NULL);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+}
+
+static void memory_block_with_gap(void)
+{
+    int allocations;
+
+    InstallFailingAllocator();
+    FakeVulkan_Init();
+    UseMemoryBlock(false); /* this also allocates what SDL keeps, like the error message */
+    UseMemoryBlock(true);
+    allocations = SDL_GetNumAllocations();
+    UseMemoryBlock(false);
+    CHECK_INT(SDL_GetNumAllocations(), allocations);
+    UseMemoryBlock(true);
+    CHECK_INT(SDL_GetNumAllocations(), allocations);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1538,6 +1600,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_pipelines", out_of_memory_pipelines },
     { "out_of_memory_draw", out_of_memory_draw },
     { "vulkan_errors_during_draw", vulkan_errors_during_draw },
+    { "memory_block_with_gap", memory_block_with_gap },
     { NULL, NULL }
 };
 

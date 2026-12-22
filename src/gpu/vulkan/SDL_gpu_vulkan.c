@@ -1863,10 +1863,10 @@ static void VULKAN_INTERNAL_DeallocateMemory(
         }
     }
 
-    for (i = 0; i < allocation->freeRegionCount; i += 1) {
+    while (allocation->freeRegionCount > 0) {
         VULKAN_INTERNAL_RemoveMemoryFreeRegion(
             renderer,
-            allocation->freeRegions[i]);
+            allocation->freeRegions[allocation->freeRegionCount - 1]);
     }
     SDL_free(allocation->freeRegions);
 

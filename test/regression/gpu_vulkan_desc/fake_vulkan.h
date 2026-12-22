@@ -355,11 +355,13 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetImageMemoryRequirements(VkDevice dev
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize offset)
 {
+    FakeFind(VK_OBJECT_TYPE_DEVICE_MEMORY, FAKE_HANDLE(memory));
     return FakeFails("vkBindBufferMemory") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory, VkDeviceSize offset)
 {
+    FakeFind(VK_OBJECT_TYPE_DEVICE_MEMORY, FAKE_HANDLE(memory));
     return FakeFails("vkBindImageMemory") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
 }
 
