@@ -50,7 +50,7 @@ bool SDL_GetPowerInfo_Emscripten(SDL_PowerState *state, int *seconds, int *perce
     }
 
     *seconds = (int)batteryState.dischargingTime;
-    *percent = (int)batteryState.level * 100;
+    *percent = (int)SDL_round(batteryState.level * 100.0);
 
     return true;
 }

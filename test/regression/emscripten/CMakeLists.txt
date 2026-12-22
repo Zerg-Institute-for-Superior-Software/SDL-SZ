@@ -11,6 +11,11 @@ function(add_emscripten_regression_test NAME)
     )
 endfunction()
 
+add_emscripten_regression_test(power
+    CASES
+        percentage
+)
+
 add_emscripten_regression_test(timer
     CASES
         remove_from_callback
