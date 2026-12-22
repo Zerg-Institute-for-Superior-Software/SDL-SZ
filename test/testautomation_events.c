@@ -1,6 +1,8 @@
 /**
  * Events test suite
  */
+#include <stddef.h>
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
@@ -751,6 +753,91 @@ static int SDLCALL events_getEventDescription(void *arg)
     return TEST_COMPLETED;
 }
 
+#define EVENT_WITH_WINDOW(type, structure) { type, #type, offsetof(structure, windowID) }
+
+/**
+ * Gets the window of every kind of event that has one
+ *
+ * \sa SDL_GetWindowFromEvent
+ *
+ */
+static int SDLCALL events_getWindowFromEvent(void *arg)
+{
+    static const struct
+    {
+        Uint32 type;
+        const char *name;
+        size_t offset;
+    } types[] = {
+        EVENT_WITH_WINDOW(SDL_EVENT_WINDOW_SHOWN, SDL_WindowEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_KEY_DOWN, SDL_KeyboardEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_KEY_UP, SDL_KeyboardEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_TEXT_EDITING, SDL_TextEditingEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_TEXT_EDITING_CANDIDATES, SDL_TextEditingCandidatesEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_TEXT_INPUT, SDL_TextInputEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_MOUSE_MOTION, SDL_MouseMotionEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_MouseButtonEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_MOUSE_BUTTON_UP, SDL_MouseButtonEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_MOUSE_WHEEL, SDL_MouseWheelEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_RENDER_TARGETS_RESET, SDL_RenderEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_RENDER_DEVICE_RESET, SDL_RenderEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_RENDER_DEVICE_LOST, SDL_RenderEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_FINGER_DOWN, SDL_TouchFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_FINGER_UP, SDL_TouchFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_FINGER_MOTION, SDL_TouchFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_FINGER_CANCELED, SDL_TouchFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PINCH_BEGIN, SDL_PinchFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PINCH_UPDATE, SDL_PinchFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PINCH_END, SDL_PinchFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_HOLD_BEGIN, SDL_HoldFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_HOLD_END, SDL_HoldFingerEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_PROXIMITY_IN, SDL_PenProximityEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_PROXIMITY_OUT, SDL_PenProximityEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_MOTION, SDL_PenMotionEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_DOWN, SDL_PenTouchEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_UP, SDL_PenTouchEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_BUTTON_DOWN, SDL_PenButtonEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_BUTTON_UP, SDL_PenButtonEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_PEN_AXIS, SDL_PenAxisEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_DROP_BEGIN, SDL_DropEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_DROP_FILE, SDL_DropEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_DROP_TEXT, SDL_DropEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_DROP_COMPLETE, SDL_DropEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_DROP_POSITION, SDL_DropEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_USER, SDL_UserEvent)
+    };
+    SDL_Window *window;
+    SDL_Window *result;
+    SDL_WindowID windowID;
+    SDL_Event event;
+    int i;
+
+    window = SDL_CreateWindow("events_getWindowFromEvent", 64, 64, SDL_WINDOW_HIDDEN);
+    SDLTest_AssertCheck(window != NULL, "Create window, expected non-NULL, got %p", (void *)window);
+    if (!window) {
+        return TEST_ABORTED;
+    }
+    windowID = SDL_GetWindowID(window);
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        SDL_zero(event);
+        event.type = types[i].type;
+        SDL_memcpy((Uint8 *)&event + types[i].offset, &windowID, sizeof(windowID));
+        result = SDL_GetWindowFromEvent(&event);
+        SDLTest_AssertCheck(result == window, "Check window of %s, expected: %p, got: %p", types[i].name, (void *)window, (void *)result);
+    }
+
+    SDL_zero(event);
+    event.type = SDL_EVENT_QUIT;
+    result = SDL_GetWindowFromEvent(&event);
+    SDLTest_AssertCheck(result == NULL, "Check window of SDL_EVENT_QUIT, expected: NULL, got: %p", (void *)result);
+
+    SDL_DestroyWindow(window);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Events test cases */
@@ -776,6 +863,10 @@ static const SDLTest_TestCaseReference eventsTest_removeEventWatchInFilter = {
 
 static const SDLTest_TestCaseReference eventsTest_readdEventWatchInWatch = {
     events_readdEventWatchInWatch, "events_readdEventWatchInWatch", "Removes an event watch in another one after it was removed and added again", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference eventsTest_getWindowFromEvent = {
+    events_getWindowFromEvent, "events_getWindowFromEvent", "Gets the window of every kind of event that has one", TEST_ENABLED
 };
 
 static const SDLTest_TestCaseReference eventsTest_hasEventsAfterWait = {
@@ -806,6 +897,7 @@ static const SDLTest_TestCaseReference *eventsTests[] = {
     &eventsTest_removeEventWatchNested,
     &eventsTest_removeEventWatchInFilter,
     &eventsTest_readdEventWatchInWatch,
+    &eventsTest_getWindowFromEvent,
     &eventsTest_hasEventsAfterWait,
     &eventsTest_getEventDescription,
     &eventsTest_registerTooManyEvents,

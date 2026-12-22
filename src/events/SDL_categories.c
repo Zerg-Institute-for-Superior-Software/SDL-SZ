@@ -259,6 +259,9 @@ SDL_Window *SDL_GetWindowFromEvent(const SDL_Event *event)
     case SDL_EVENTCATEGORY_PINCH:
         windowID = event->pinch.windowID;
         break;
+    case SDL_EVENTCATEGORY_HOLD:
+        windowID = event->hold.windowID;
+        break;
     default:
         // < 0  -> invalid event type (error is set by SDL_GetEventCategory)
         // else -> event has no associated window (not an error)
