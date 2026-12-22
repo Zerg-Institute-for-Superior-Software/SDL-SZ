@@ -129,6 +129,7 @@ if(SDL_DUMMYVIDEO)
             SDL_VIDEO_DRIVER_VITA=1
             VITA_bootstrap=DUMMY_bootstrap # Take the place of the dummy driver
         CASES
+            held_keys
             second_window
     )
     # The driver has u"" strings, and SDL_egl_c.h repeats typedefs of the EGL headers

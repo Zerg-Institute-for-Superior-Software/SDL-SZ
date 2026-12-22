@@ -232,7 +232,28 @@ static void second_window(void)
     SDL_Quit();
 }
 
+/* The report has the keys that are down, without gaps */
+static void held_keys(void)
+{
+    has_keyboard = true;
+    init_video();
+    create_window();
+
+    check_keys(SDL_SCANCODE_A, 0, 0, "+A");
+    check_keys(SDL_SCANCODE_A, SDL_SCANCODE_B, 0, "+B");
+    check_keys(SDL_SCANCODE_A, SDL_SCANCODE_B, SDL_SCANCODE_C, "+C");
+    check_keys(SDL_SCANCODE_A, SDL_SCANCODE_B, SDL_SCANCODE_C, "");
+    check_keys(SDL_SCANCODE_B, SDL_SCANCODE_C, 0, "-A");
+    check_keys(SDL_SCANCODE_C, SDL_SCANCODE_D, 0, "-B +D");
+    check_keys(SDL_SCANCODE_D, SDL_SCANCODE_C, 0, "");
+    check_keys(SDL_SCANCODE_E, SDL_SCANCODE_F, SDL_SCANCODE_D, "-C +E +F");
+    check_keys(0, 0, 0, "-E -F -D");
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
+    { "held_keys", held_keys },
     { "second_window", second_window },
     { NULL, NULL }
 };
