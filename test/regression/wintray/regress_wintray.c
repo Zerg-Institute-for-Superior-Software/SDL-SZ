@@ -237,14 +237,23 @@ static void submenu_position(void)
     destroy_tray(tray);
 }
 
+static void check_shown_label(SDL_TrayEntry *entry, UINT pos, const char *expected)
+{
+    char shown[32] = "";
+
+    GetMenuStringA(entry->parent->hMenu, pos, shown, sizeof(shown), MF_BYPOSITION);
+    CHECK(SDL_strcmp(shown, expected) == 0);
+    if (SDL_strcmp(shown, expected) != 0) {
+        printf("expected '%s', Windows shows '%s'\n", expected, shown);
+    }
+}
+
 static void check_label(SDL_TrayEntry *entry, UINT pos, const char *expected)
 {
     const char *label = SDL_GetTrayEntryLabel(entry);
-    char shown[32] = "";
 
     CHECK(label && SDL_strcmp(label, expected) == 0);
-    GetMenuStringA(entry->parent->hMenu, pos, shown, sizeof(shown), MF_BYPOSITION);
-    CHECK(SDL_strcmp(shown, expected) == 0);
+    check_shown_label(entry, pos, expected);
 }
 
 static void null_label(void)
@@ -265,6 +274,36 @@ static void null_label(void)
     SDL_SetTrayEntryLabel(submenu, NULL);
     check_label(button, 0, "New button");
     check_label(submenu, 1, "New submenu");
+
+    destroy_tray(tray);
+}
+
+/* The new label can be a part of the current one */
+static void part_of_label(void)
+{
+    static char long_label[5000];
+    SDL_Tray *tray = create_tray();
+    SDL_TrayMenu *menu = SDL_GetTrayMenu(tray);
+    SDL_TrayEntry *entry = SDL_InsertTrayEntryAt(menu, -1, "* Unsaved & new", SDL_TRAYENTRY_BUTTON);
+    const char *label;
+
+    REQUIRE(entry != NULL);
+    SDL_SetTrayEntryLabel(entry, SDL_GetTrayEntryLabel(entry) + 2);
+    label = SDL_GetTrayEntryLabel(entry);
+    CHECK(label && SDL_strcmp(label, "Unsaved & new") == 0);
+    check_shown_label(entry, 0, "Unsaved && new");
+
+    SDL_SetTrayEntryLabel(entry, SDL_GetTrayEntryLabel(entry));
+    check_shown_label(entry, 0, "Unsaved && new");
+
+    /* SDL only keeps the start of a long one */
+    SDL_memset(long_label, 'x', sizeof(long_label) - 1);
+    SDL_SetTrayEntryLabel(entry, long_label);
+    label = SDL_GetTrayEntryLabel(entry);
+    REQUIRE(label != NULL);
+    CHECK_INT(SDL_strlen(label), 4095);
+    SDL_SetTrayEntryLabel(entry, label + 4090);
+    check_label(entry, 0, "xxxxx");
 
     destroy_tray(tray);
 }
@@ -430,6 +469,7 @@ static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
     { "submenu_position", submenu_position },
     { "null_label", null_label },
+    { "part_of_label", part_of_label },
     { "separator_label", separator_label },
     { "many_new_entries", many_new_entries },
     { "insert_out_of_memory", insert_out_of_memory },

@@ -809,13 +809,16 @@ void SDL_SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
         return;
     }
 
-    SDL_snprintf(entry->label_cache, sizeof(entry->label_cache), "%s", label);
-
     wchar_t *label_w = escape_label(label);
 
     if (!label_w) {
         return;
     }
+
+    // The new label can be a part of the current one, from SDL_GetTrayEntryLabel()
+    const size_t label_len = SDL_min(SDL_strlen(label), sizeof(entry->label_cache) - 1);
+    SDL_memmove(entry->label_cache, label, label_len);
+    entry->label_cache[label_len] = '\0';
 
     MENUITEMINFOW mii;
     mii.cbSize = sizeof(MENUITEMINFOW);

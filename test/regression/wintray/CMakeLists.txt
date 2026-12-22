@@ -5,6 +5,7 @@ if(WIN32)
             entry_enabled
             submenu_position
             null_label
+            part_of_label
             separator_label
             many_new_entries
             insert_out_of_memory
