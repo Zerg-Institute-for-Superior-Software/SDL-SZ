@@ -1642,6 +1642,354 @@ static void framebuffers_of_released_texture(void)
     UninstallFailingAllocator();
 }
 
+/* A command buffer keeps lists of what it uses. This is more than a new one has room for. */
+#define NUM_USED 6
+
+/* Everything that a command buffer can use */
+typedef struct UsedResources
+{
+    SDL_GPUTexture *targets[NUM_USED];
+    SDL_GPUTexture *textures[NUM_USED];
+    SDL_GPUSampler *samplers[NUM_USED];
+    SDL_GPUBuffer *vertex_buffers[NUM_USED];
+    SDL_GPUBuffer *storage_buffers[NUM_USED];
+    SDL_GPUGraphicsPipeline *pipelines[NUM_USED];
+    SDL_GPUComputePipeline *compute_pipelines[NUM_USED];
+} UsedResources;
+
+static const struct
+{
+    VkObjectType type;
+    int count; /* in UsedResources */
+} used_objects[] = {
+    { VK_OBJECT_TYPE_IMAGE, 2 * NUM_USED },
+    { VK_OBJECT_TYPE_SAMPLER, NUM_USED },
+    { VK_OBJECT_TYPE_BUFFER, 2 * NUM_USED },
+    { VK_OBJECT_TYPE_PIPELINE, 2 * NUM_USED },
+    { VK_OBJECT_TYPE_FRAMEBUFFER, NUM_USED },
+};
+
+static void CreateUsedResources(SDL_GPUDevice *device, UsedResources *used)
+{
+    SDL_GPUShaderCreateInfo2 bindings[2]; /* vertex shader, fragment shader */
+    SDL_GPUComputePipelineCreateInfo compute_bindings;
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUColorTargetInfo target;
+    int i;
+
+    SDL_zeroa(bindings);
+    bindings[0].stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    bindings[1].stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    bindings[1].num_samplers = 1;
+    SDL_zero(compute_bindings);
+    compute_bindings.num_readwrite_storage_buffers = 1;
+    SDL_zero(sampler_info);
+    SDL_zero(target);
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    for (i = 0; i < NUM_USED; ++i) {
+        used->targets[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        used->textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        used->samplers[i] = SDL_CreateGPUSampler(device, &sampler_info);
+        used->vertex_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX);
+        used->storage_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE);
+        used->pipelines[i] = CreatePipeline(device, &bindings[0], &bindings[1]);
+        used->compute_pipelines[i] = CreateComputePipeline(device, &compute_bindings);
+        REQUIRE(used->targets[i] && used->textures[i] && used->samplers[i] && used->vertex_buffers[i] && used->storage_buffers[i] && used->compute_pipelines[i]);
+
+        /* This creates the framebuffer */
+        target.texture = used->targets[i];
+        RenderToTargets(device, &target, 1);
+    }
+}
+
+static void ReleaseUsedResources(SDL_GPUDevice *device, UsedResources *used)
+{
+    int i;
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_ReleaseGPUTexture(device, used->targets[i]);
+        SDL_ReleaseGPUTexture(device, used->textures[i]);
+        SDL_ReleaseGPUSampler(device, used->samplers[i]);
+        SDL_ReleaseGPUBuffer(device, used->vertex_buffers[i]);
+        SDL_ReleaseGPUBuffer(device, used->storage_buffers[i]);
+        SDL_ReleaseGPUGraphicsPipeline(device, used->pipelines[i]);
+        SDL_ReleaseGPUComputePipeline(device, used->compute_pipelines[i]);
+    }
+}
+
+/* Writes to a buffer in a compute pass */
+static void WriteBuffer(SDL_GPUCommandBuffer *command_buffer, SDL_GPUBuffer *buffer, bool cycle, SDL_GPUComputePipeline *pipeline)
+{
+    SDL_GPUStorageBufferReadWriteBinding binding;
+    SDL_GPUComputePass *compute_pass;
+
+    SDL_zero(binding);
+    binding.buffer = buffer;
+    binding.cycle = cycle;
+    compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, &binding, 1);
+    REQUIRE(compute_pass != NULL);
+    if (pipeline) {
+        SDL_BindGPUComputePipeline(compute_pass, pipeline);
+    }
+    SDL_EndGPUComputePass(compute_pass);
+}
+
+static void WriteTexture(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture, bool cycle)
+{
+    SDL_GPUStorageTextureReadWriteBinding binding;
+    SDL_GPUComputePass *compute_pass;
+
+    SDL_zero(binding);
+    binding.texture = texture;
+    binding.cycle = cycle;
+    compute_pass = SDL_BeginGPUComputePass(command_buffer, &binding, 1, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_EndGPUComputePass(compute_pass);
+}
+
+static void SubmitEmptyCommandBuffer(SDL_GPUDevice *device)
+{
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(command_buffer != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+}
+
+static void FailAllAllocations(bool fail)
+{
+    allocations_recover = false;
+    allocations_left = fail ? 0 : -1;
+}
+
+/* What was released must exist until the command buffer that uses it is done, even if there is no memory
+   to remember that it is used */
+static void released_resources_without_memory(void)
+{
+    static const Uint8 data[16];
+    UsedResources used;
+    SDL_GPUDevice *device;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPURenderPass *render_pass;
+    SDL_GPUTextureSamplerBinding sampler_binding;
+    SDL_GPUBufferBinding buffer_binding;
+    int counts[SDL_arraysize(used_objects)];
+    int i, cancel;
+
+    InstallFailingAllocator();
+    device = CreateDevice();
+    for (cancel = 0; cancel < 2; ++cancel) {
+        CreateUsedResources(device, &used);
+        CHECK(SDL_WaitForGPUIdle(device));
+        for (i = 0; i < SDL_arraysize(used_objects); ++i) {
+            counts[i] = CountObjects(used_objects[i].type);
+        }
+
+        command_buffer = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffer != NULL);
+        FailAllAllocations(true);
+        for (i = 0; i < NUM_USED; ++i) {
+            SDL_zero(sampler_binding);
+            sampler_binding.texture = used.textures[i];
+            sampler_binding.sampler = used.samplers[i];
+            SDL_zero(buffer_binding);
+            buffer_binding.buffer = used.vertex_buffers[i];
+            render_pass = BeginRenderPass(command_buffer, used.targets[i]);
+            SDL_BindGPUGraphicsPipeline(render_pass, used.pipelines[i]);
+            SDL_BindGPUFragmentSamplers(render_pass, 0, &sampler_binding, 1);
+            SDL_BindGPUVertexBuffers(render_pass, 0, &buffer_binding, 1);
+            SDL_EndGPURenderPass(render_pass);
+            WriteBuffer(command_buffer, used.storage_buffers[i], false, used.compute_pipelines[i]);
+        }
+        /* The command buffer couldn't give back the last of these uniform buffers */
+        for (i = 0; i < 4; ++i) {
+            SDL_PushGPUVertexUniformData(command_buffer, i, data, sizeof(data));
+            SDL_PushGPUFragmentUniformData(command_buffer, i, data, sizeof(data));
+        }
+        FailAllAllocations(false);
+
+        ReleaseUsedResources(device, &used);
+        SubmitEmptyCommandBuffer(device);
+        CHECK(SDL_WaitForGPUIdle(device));
+        for (i = 0; i < SDL_arraysize(used_objects); ++i) {
+            CHECK_INT(CountObjects(used_objects[i].type), counts[i]);
+        }
+
+        if (cancel) {
+            CHECK(SDL_CancelGPUCommandBuffer(command_buffer));
+        } else {
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        }
+        CHECK(SDL_WaitForGPUIdle(device));
+        for (i = 0; i < SDL_arraysize(used_objects); ++i) {
+            CHECK_INT(CountObjects(used_objects[i].type), counts[i] - used_objects[i].count);
+        }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
+/* Cycling must not hand out what a command buffer still uses */
+static void cycled_resources_without_memory(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUBuffer *other_buffers[NUM_USED], *buffer;
+    SDL_GPUTexture *other_textures[NUM_USED], *texture;
+    SDL_GPUTransferBuffer *transfer_buffer;
+    SDL_GPUTransferBufferCreateInfo transfer_info;
+    SDL_GPUTransferBufferLocation source;
+    SDL_GPUBufferRegion destination;
+    SDL_GPUCommandBuffer *command_buffers[3];
+    SDL_GPUCopyPass *copy_pass;
+    void *data;
+    int i, buffers, images;
+
+    InstallFailingAllocator();
+    device = CreateDevice();
+    for (i = 0; i < NUM_USED; ++i) {
+        other_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE);
+        other_textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+        REQUIRE(other_buffers[i] != NULL && other_textures[i] != NULL);
+    }
+    buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE);
+    texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+    SDL_zero(transfer_info);
+    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    transfer_info.size = 256;
+    transfer_buffer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+    REQUIRE(buffer != NULL && texture != NULL && transfer_buffer != NULL);
+    data = SDL_MapGPUTransferBuffer(device, transfer_buffer, false);
+    SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+    CHECK(SDL_WaitForGPUIdle(device)); /* creating a texture uses it */
+    for (i = 0; i < SDL_arraysize(command_buffers); ++i) {
+        command_buffers[i] = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffers[i] != NULL);
+    }
+
+    FailAllAllocations(true);
+    for (i = 0; i < NUM_USED; ++i) {
+        WriteBuffer(command_buffers[0], other_buffers[i], false, NULL);
+        WriteTexture(command_buffers[0], other_textures[i], false);
+    }
+    WriteBuffer(command_buffers[0], buffer, false, NULL);
+    WriteTexture(command_buffers[0], texture, false);
+    copy_pass = SDL_BeginGPUCopyPass(command_buffers[0]);
+    SDL_zero(source);
+    source.transfer_buffer = transfer_buffer;
+    SDL_zero(destination);
+    destination.buffer = buffer;
+    destination.size = 256;
+    SDL_UploadToGPUBuffer(copy_pass, &source, &destination, false);
+    SDL_EndGPUCopyPass(copy_pass);
+    FailAllAllocations(false);
+
+    /* The first one is used by the first command buffer, and then the second one is by this one */
+    buffers = CountObjects(VK_OBJECT_TYPE_BUFFER);
+    images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+    for (i = 1; i <= 2; ++i) {
+        WriteBuffer(command_buffers[1], buffer, true, NULL);
+        WriteTexture(command_buffers[1], texture, true);
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_BUFFER), buffers + i);
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), images + i);
+    }
+    CHECK(SDL_MapGPUTransferBuffer(device, transfer_buffer, true) != data);
+    SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+    buffers = CountObjects(VK_OBJECT_TYPE_BUFFER);
+    images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+
+    /* They can all be used again when the command buffers are done */
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[0]));
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[1]));
+    CHECK(SDL_WaitForGPUIdle(device));
+    for (i = 0; i < 3; ++i) {
+        WriteBuffer(command_buffers[2], buffer, true, NULL);
+        WriteTexture(command_buffers[2], texture, true);
+    }
+    SDL_MapGPUTransferBuffer(device, transfer_buffer, true);
+    SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_BUFFER), buffers);
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), images);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[2]));
+
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_ReleaseGPUBuffer(device, other_buffers[i]);
+        SDL_ReleaseGPUTexture(device, other_textures[i]);
+    }
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
+/* A buffer must not be moved while a command buffer that isn't submitted yet writes to it */
+static void defragmentation_without_memory(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUBuffer *other_buffers[NUM_USED], *buffers[4];
+    SDL_GPUCommandBuffer *command_buffer;
+    const FakeObject *last;
+    int i;
+
+    InstallFailingAllocator();
+    device = CreateDevice();
+    for (i = 0; i < NUM_USED; ++i) {
+        other_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE);
+        REQUIRE(other_buffers[i] != NULL);
+    }
+
+    /* Leave gaps in a block of memory, and then create a buffer that doesn't fit into any of them */
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+    info.size = 4 * 1024 * 1024;
+    for (i = 0; i < 3; ++i) {
+        buffers[i] = SDL_CreateGPUBuffer(device, &info);
+        REQUIRE(buffers[i] != NULL);
+    }
+    SDL_ReleaseGPUBuffer(device, buffers[1]);
+    CHECK(SDL_WaitForGPUIdle(device));
+    command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(command_buffer != NULL);
+    info.size = 60 * 1024 * 1024;
+    buffers[3] = SDL_CreateGPUBuffer(device, &info);
+    REQUIRE(buffers[3] != NULL);
+
+    FailAllAllocations(true);
+    for (i = 0; i < NUM_USED; ++i) {
+        WriteBuffer(command_buffer, other_buffers[i], false, NULL);
+    }
+    WriteBuffer(command_buffer, buffers[0], false, NULL);
+    FailAllAllocations(false);
+
+    last = FakeLast(VK_OBJECT_TYPE_BUFFER);
+    SubmitEmptyCommandBuffer(device);
+    CHECK(FakeLast(VK_OBJECT_TYPE_BUFFER) == last);
+
+    /* Now it is moved */
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    CHECK(SDL_WaitForGPUIdle(device));
+    SubmitEmptyCommandBuffer(device);
+    CHECK(FakeLast(VK_OBJECT_TYPE_BUFFER) != last);
+
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_ReleaseGPUBuffer(device, other_buffers[i]);
+    }
+    SDL_ReleaseGPUBuffer(device, buffers[0]);
+    SDL_ReleaseGPUBuffer(device, buffers[2]);
+    SDL_ReleaseGPUBuffer(device, buffers[3]);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1667,6 +2015,9 @@ static const RegressionCase cases[] = {
     { "vulkan_errors_during_draw", vulkan_errors_during_draw },
     { "memory_block_with_gap", memory_block_with_gap },
     { "framebuffers_of_released_texture", framebuffers_of_released_texture },
+    { "released_resources_without_memory", released_resources_without_memory },
+    { "cycled_resources_without_memory", cycled_resources_without_memory },
+    { "defragmentation_without_memory", defragmentation_without_memory },
     { NULL, NULL }
 };
 

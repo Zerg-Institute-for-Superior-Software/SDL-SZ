@@ -524,6 +524,12 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdDispatch(VkCommandBuffer command_buf
     ++fake.num_dispatches;
 }
 
+static VKAPI_ATTR void VKAPI_CALL fake_vkCmdCopyBuffer(VkCommandBuffer command_buffer, VkBuffer source, VkBuffer destination, uint32_t count, const VkBufferCopy *regions)
+{
+    FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(source));
+    FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(destination));
+}
+
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdPipelineBarrier(VkCommandBuffer command_buffer, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, VkDependencyFlags flags, uint32_t num_memory_barriers, const VkMemoryBarrier *memory_barriers, uint32_t num_buffer_barriers, const VkBufferMemoryBarrier *buffer_barriers, uint32_t num_image_barriers, const VkImageMemoryBarrier *image_barriers)
 {
 }
@@ -714,6 +720,7 @@ static const struct
     FAKE_FUNCTION(vkCmdBeginRenderPass),
     FAKE_FUNCTION(vkCmdBindDescriptorSets),
     FAKE_FUNCTION(vkCmdBindPipeline),
+    FAKE_FUNCTION(vkCmdCopyBuffer),
     FAKE_FUNCTION(vkCmdDispatch),
     FAKE_FUNCTION(vkCmdDraw),
     FAKE_FUNCTION(vkCmdEndRenderPass),

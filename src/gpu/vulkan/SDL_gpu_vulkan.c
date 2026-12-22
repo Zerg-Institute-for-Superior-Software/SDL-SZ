@@ -1110,6 +1110,8 @@ typedef struct VulkanCommandBuffer
     Sint32 usedUniformBufferCount;
     Sint32 usedUniformBufferCapacity;
 
+    bool tracksAllResources; // there was no memory to track them one by one
+
     VulkanFenceHandle *inFlightFence;
     bool autoReleaseFence;
 
@@ -1224,6 +1226,8 @@ struct VulkanRenderer
 
     SDL_AtomicInt layoutResourceID;
 
+    SDL_AtomicInt allResourcesReferenceCount; // adds to the reference count of every resource
+
     Uint32 minUBOAlignment;
 
     // Deferred resource destruction
@@ -1285,6 +1289,7 @@ struct VulkanRenderer
 
 static bool VULKAN_INTERNAL_DefragmentMemory(VulkanRenderer *renderer, VulkanCommandBuffer *commandBuffer);
 static bool VULKAN_INTERNAL_BeginCommandBuffer(VulkanRenderer *renderer, VulkanCommandBuffer *commandBuffer);
+static void VULKAN_INTERNAL_ReturnUniformBufferToPool(VulkanRenderer *renderer, VulkanUniformBuffer *uniformBuffer);
 static void VULKAN_ReleaseTexture(SDL_GPURenderer *driverData, SDL_GPUTexture *texture);
 static void VULKAN_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window);
 static bool VULKAN_Wait(SDL_GPURenderer *driverData);
@@ -2506,6 +2511,24 @@ static Uint8 VULKAN_INTERNAL_BindMemoryForBuffer(
 
 // Resource tracking
 
+// Nothing can be destroyed, cycled or defragmented until this command buffer is done
+static void VULKAN_INTERNAL_TrackAllResources(
+    VulkanCommandBuffer *commandBuffer)
+{
+    if (!commandBuffer->tracksAllResources) {
+        commandBuffer->tracksAllResources = true;
+        (void)SDL_AtomicIncRef(&commandBuffer->renderer->allResourcesReferenceCount);
+    }
+}
+
+static bool VULKAN_INTERNAL_IsReferenced(
+    VulkanRenderer *renderer,
+    SDL_AtomicInt *referenceCount)
+{
+    return SDL_GetAtomicInt(referenceCount) > 0 ||
+           SDL_GetAtomicInt(&renderer->allResourcesReferenceCount) > 0;
+}
+
 #define TRACK_RESOURCE(resource, type, array, count, capacity, refcountvar)  \
     for (Sint32 i = commandBuffer->count - 1; i >= 0; i -= 1) { \
         if (commandBuffer->array[i] == resource) {              \
@@ -2514,10 +2537,15 @@ static Uint8 VULKAN_INTERNAL_BindMemoryForBuffer(
     }                                                           \
                                                                 \
     if (commandBuffer->count == commandBuffer->capacity) {      \
-        commandBuffer->capacity += 1;                           \
-        commandBuffer->array = SDL_realloc(                     \
+        type *newArray = SDL_realloc(                           \
             commandBuffer->array,                               \
-            commandBuffer->capacity * sizeof(type));            \
+            (commandBuffer->capacity + 1) * sizeof(type));      \
+        if (!newArray) {                                        \
+            VULKAN_INTERNAL_TrackAllResources(commandBuffer);   \
+            return;                                             \
+        }                                                       \
+        commandBuffer->array = newArray;                        \
+        commandBuffer->capacity += 1;                           \
     }                                                           \
     commandBuffer->array[commandBuffer->count] = resource;      \
     commandBuffer->count += 1;                                  \
@@ -2636,21 +2664,26 @@ static void VULKAN_INTERNAL_TrackFramebuffer(
         framebuffer->referenceCount);
 }
 
-static void VULKAN_INTERNAL_TrackUniformBuffer(
+// Returns false if there is no memory to remember it, because it has to be returned to the pool later
+static bool VULKAN_INTERNAL_TrackUniformBuffer(
     VulkanCommandBuffer *commandBuffer,
     VulkanUniformBuffer *uniformBuffer)
 {
     for (Sint32 i = commandBuffer->usedUniformBufferCount - 1; i >= 0; i -= 1) {
         if (commandBuffer->usedUniformBuffers[i] == uniformBuffer) {
-            return;
+            return true;
         }
     }
 
     if (commandBuffer->usedUniformBufferCount == commandBuffer->usedUniformBufferCapacity) {
-        commandBuffer->usedUniformBufferCapacity += 1;
-        commandBuffer->usedUniformBuffers = SDL_realloc(
+        VulkanUniformBuffer **usedUniformBuffers = SDL_realloc(
             commandBuffer->usedUniformBuffers,
-            commandBuffer->usedUniformBufferCapacity * sizeof(VulkanUniformBuffer *));
+            (commandBuffer->usedUniformBufferCapacity + 1) * sizeof(VulkanUniformBuffer *));
+        if (!usedUniformBuffers) {
+            return false;
+        }
+        commandBuffer->usedUniformBuffers = usedUniformBuffers;
+        commandBuffer->usedUniformBufferCapacity += 1;
     }
     commandBuffer->usedUniformBuffers[commandBuffer->usedUniformBufferCount] = uniformBuffer;
     commandBuffer->usedUniformBufferCount += 1;
@@ -2658,6 +2691,8 @@ static void VULKAN_INTERNAL_TrackUniformBuffer(
     VULKAN_INTERNAL_TrackBuffer(
         commandBuffer,
         uniformBuffer->buffer);
+
+    return true;
 }
 
 #undef TRACK_RESOURCE
@@ -6369,7 +6404,7 @@ static void VULKAN_INTERNAL_CycleActiveBuffer(
     // If a previously-cycled buffer is available, we can use that.
     for (Uint32 i = 0; i < container->bufferCount; i += 1) {
         buffer = container->buffers[i];
-        if (SDL_GetAtomicInt(&buffer->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &buffer->referenceCount)) {
             container->activeBuffer = buffer;
             return;
         }
@@ -6419,7 +6454,7 @@ static void VULKAN_INTERNAL_CycleActiveTexture(
     for (Uint32 i = 0; i < container->textureCount; i += 1) {
         texture = container->textures[i];
 
-        if (SDL_GetAtomicInt(&texture->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &texture->referenceCount)) {
             container->activeTexture = texture;
             return;
         }
@@ -6471,7 +6506,7 @@ static VulkanBuffer *VULKAN_INTERNAL_PrepareBufferForWrite(
 {
     if (
         cycle &&
-        SDL_GetAtomicInt(&bufferContainer->activeBuffer->referenceCount) > 0) {
+        VULKAN_INTERNAL_IsReferenced(renderer, &bufferContainer->activeBuffer->referenceCount)) {
         VULKAN_INTERNAL_CycleActiveBuffer(
             renderer,
             bufferContainer);
@@ -6503,7 +6538,7 @@ static VulkanTextureSubresource *VULKAN_INTERNAL_PrepareTextureSubresourceForWri
     if (
         cycle &&
         textureContainer->canBeCycled &&
-        SDL_GetAtomicInt(&textureContainer->activeTexture->referenceCount) > 0) {
+        VULKAN_INTERNAL_IsReferenced(renderer, &textureContainer->activeTexture->referenceCount)) {
         VULKAN_INTERNAL_CycleActiveTexture(
             renderer,
             commandBuffer,
@@ -8288,7 +8323,12 @@ static VulkanUniformBuffer *VULKAN_INTERNAL_AcquireUniformBufferFromPool(
         return NULL;
     }
 
-    VULKAN_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer);
+    if (!VULKAN_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer)) {
+        SDL_LockMutex(renderer->acquireUniformBufferLock);
+        VULKAN_INTERNAL_ReturnUniformBufferToPool(renderer, uniformBuffer);
+        SDL_UnlockMutex(renderer->acquireUniformBufferLock);
+        return NULL;
+    }
 
     return uniformBuffer;
 }
@@ -9778,7 +9818,7 @@ static void *VULKAN_MapTransferBuffer(
 
     if (
         cycle &&
-        SDL_GetAtomicInt(&transferBufferContainer->activeBuffer->referenceCount) > 0) {
+        VULKAN_INTERNAL_IsReferenced(renderer, &transferBufferContainer->activeBuffer->referenceCount)) {
         VULKAN_INTERNAL_CycleActiveBuffer(
             renderer,
             transferBufferContainer);
@@ -10703,6 +10743,8 @@ static bool VULKAN_INTERNAL_AllocateCommandBuffer(
     commandBuffer->usedUniformBufferCount = 0;
     commandBuffer->usedUniformBuffers = SDL_malloc(
         commandBuffer->usedUniformBufferCapacity * sizeof(VulkanUniformBuffer *));
+
+    commandBuffer->tracksAllResources = false;
 
     commandBuffer->swapchainRequested = false;
 
@@ -11754,7 +11796,7 @@ static void VULKAN_INTERNAL_PerformPendingDestroys(
     SDL_LockMutex(renderer->disposeLock);
 
     for (Sint32 i = renderer->texturesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->texturesToDestroy[i]->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->texturesToDestroy[i]->referenceCount)) {
             VULKAN_INTERNAL_DestroyTexture(
                 renderer,
                 renderer->texturesToDestroy[i]);
@@ -11765,7 +11807,7 @@ static void VULKAN_INTERNAL_PerformPendingDestroys(
     }
 
     for (Sint32 i = renderer->buffersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->buffersToDestroy[i]->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->buffersToDestroy[i]->referenceCount)) {
             VULKAN_INTERNAL_DestroyBuffer(
                 renderer,
                 renderer->buffersToDestroy[i]);
@@ -11776,7 +11818,7 @@ static void VULKAN_INTERNAL_PerformPendingDestroys(
     }
 
     for (Sint32 i = renderer->graphicsPipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->graphicsPipelinesToDestroy[i]->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->graphicsPipelinesToDestroy[i]->referenceCount)) {
             VULKAN_INTERNAL_DestroyGraphicsPipeline(
                 renderer,
                 renderer->graphicsPipelinesToDestroy[i]);
@@ -11787,7 +11829,7 @@ static void VULKAN_INTERNAL_PerformPendingDestroys(
     }
 
     for (Sint32 i = renderer->computePipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->computePipelinesToDestroy[i]->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->computePipelinesToDestroy[i]->referenceCount)) {
             VULKAN_INTERNAL_DestroyComputePipeline(
                 renderer,
                 renderer->computePipelinesToDestroy[i]);
@@ -11809,7 +11851,7 @@ static void VULKAN_INTERNAL_PerformPendingDestroys(
     }
 
     for (Sint32 i = renderer->samplersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->samplersToDestroy[i]->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->samplersToDestroy[i]->referenceCount)) {
             VULKAN_INTERNAL_DestroySampler(
                 renderer,
                 renderer->samplersToDestroy[i]);
@@ -11820,7 +11862,7 @@ static void VULKAN_INTERNAL_PerformPendingDestroys(
     }
 
     for (Sint32 i = renderer->framebuffersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->framebuffersToDestroy[i]->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->framebuffersToDestroy[i]->referenceCount)) {
             VULKAN_INTERNAL_DestroyFramebuffer(
                 renderer,
                 renderer->framebuffersToDestroy[i]);
@@ -11900,6 +11942,11 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(
         (void)SDL_AtomicDecRef(&commandBuffer->usedFramebuffers[i]->referenceCount);
     }
     commandBuffer->usedFramebufferCount = 0;
+
+    if (commandBuffer->tracksAllResources) {
+        (void)SDL_AtomicDecRef(&renderer->allResourcesReferenceCount);
+        commandBuffer->tracksAllResources = false;
+    }
 
     // Reset presentation data
 
@@ -12286,7 +12333,7 @@ static bool VULKAN_INTERNAL_DefragmentMemory(
     // Find an allocation that doesn't have any pending transfer operations
     Sint32 indexToDefrag = -1;
     for (Sint32 i = renderer->allocationsToDefragCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->allocationsToDefrag[i]->referenceCount) == 0) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->allocationsToDefrag[i]->referenceCount)) {
             indexToDefrag = i;
             break;
         }
@@ -14866,6 +14913,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     renderer->descriptorSetCachePool = SDL_calloc(renderer->descriptorSetCachePoolCapacity, sizeof(DescriptorSetCache *));
 
     SDL_SetAtomicInt(&renderer->layoutResourceID, 0);
+    SDL_SetAtomicInt(&renderer->allResourcesReferenceCount, 0);
 
     // Device limits
 

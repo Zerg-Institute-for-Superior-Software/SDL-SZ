@@ -25,4 +25,7 @@ add_sdl_regression_test(gpu_vulkan_desc
         vulkan_errors_during_draw
         memory_block_with_gap
         framebuffers_of_released_texture
+        released_resources_without_memory
+        cycled_resources_without_memory
+        defragmentation_without_memory
 )
