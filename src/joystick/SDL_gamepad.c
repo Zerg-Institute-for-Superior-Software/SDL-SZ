@@ -2993,8 +2993,12 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
     }
 #endif
 
+    // The default and XInput mappings have to be set before the changes are evaluated
+    PushMappingChangeTracking();
+
     pGamepadMapping = SDL_PrivateAddMappingForGUID(guid, mappingString, &existing, priority);
     if (!pGamepadMapping) {
+        PopMappingChangeTracking();
         goto done;
     }
 
@@ -3011,6 +3015,8 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
 #endif
         result = 1;
     }
+
+    PopMappingChangeTracking();
 done:
     SDL_free(appended);
     SDL_free(remapped);

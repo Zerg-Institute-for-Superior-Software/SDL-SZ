@@ -1030,6 +1030,62 @@ static int SDLCALL joystick_testReloadMappingsEvents(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * A new default mapping is used at once for the joysticks that are connected.
+ */
+static int SDLCALL joystick_testAddDefaultMapping(void *arg)
+{
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    SDLTest_Log("The mapping database has a default mapping on this platform");
+    return TEST_SKIPPED;
+#else
+    SDL_JoystickID joystick_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_FLIGHT_STICK);
+    SDL_JoystickID gamepad_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_GAMEPAD);
+    SDL_Gamepad *gamepad;
+    SDL_Joystick *joystick;
+    GamepadEvents events;
+    const char *name;
+
+    SDLTest_AssertCheck(joystick_id && gamepad_id, "SDL_AttachVirtualJoystick()");
+    SDLTest_AssertCheck(!SDL_IsGamepad(joystick_id), "The joystick should not be a gamepad without a default mapping");
+    GetGamepadEvents(joystick_id, &events);
+
+    SDLTest_AssertCheck(SDL_AddGamepadMapping("default,First Default Name,a:b0,b:b1,") == 1, "Add a default mapping");
+    GetGamepadEvents(joystick_id, &events);
+    SDLTest_AssertCheck(events.added == 1, "Adding a default mapping: %d SDL_EVENT_GAMEPAD_ADDED for the joystick (expected 1)", events.added);
+    SDLTest_AssertCheck(SDL_IsGamepad(joystick_id), "The joystick should be a gamepad with a default mapping");
+
+    gamepad = SDL_OpenGamepad(joystick_id);
+    SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad()");
+    if (gamepad) {
+        SDLTest_AssertCheck(SDL_AddGamepadMapping("default,Second Default Name,a:b1,b:b0,") >= 0, "Add another default mapping");
+        GetGamepadEvents(joystick_id, &events);
+        SDLTest_AssertCheck(events.remapped == 1, "Changing the default mapping: %d SDL_EVENT_GAMEPAD_REMAPPED for the joystick (expected 1)", events.remapped);
+        name = SDL_GetGamepadName(gamepad);
+        SDLTest_AssertCheck(name && SDL_strcmp(name, "Second Default Name") == 0, "SDL_GetGamepadName() -> \"%s\" (expected \"Second Default Name\")", name);
+
+        joystick = SDL_GetGamepadJoystick(gamepad);
+        SDL_SetJoystickVirtualButton(joystick, 1, true);
+        SDL_UpdateJoysticks();
+        SDLTest_AssertCheck(SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH), "Joystick button 1 should press button \"a\"");
+        SDLTest_AssertCheck(!SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST), "Joystick button 1 should not press button \"b\"");
+        SDL_CloseGamepad(gamepad);
+    }
+
+    /* This one has its own mapping */
+    GetGamepadEvents(gamepad_id, &events);
+    SDL_AddGamepadMapping("default,Third Default Name,a:b0,b:b1,");
+    GetGamepadEvents(gamepad_id, &events);
+    SDLTest_AssertCheck(events.added == 0 && events.remapped == 0 && events.removed == 0, "Changing the default mapping: no events for the gamepad");
+
+    SDL_DetachVirtualJoystick(joystick_id);
+    SDL_DetachVirtualJoystick(gamepad_id);
+    SDL_ReloadGamepadMappings();
+
+    return TEST_COMPLETED;
+#endif
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1073,6 +1129,9 @@ static const SDLTest_TestCaseReference joystickTestAutomaticMappingAllocationFai
 static const SDLTest_TestCaseReference joystickTestReloadMappingsEvents = {
     joystick_testReloadMappingsEvents, "joystick_testReloadMappingsEvents", "Test the gamepad events after resetting the mappings", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestAddDefaultMapping = {
+    joystick_testAddDefaultMapping, "joystick_testAddDefaultMapping", "Test adding a default mapping while joysticks are connected", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1089,6 +1148,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestMappingAllocationFailure,
     &joystickTestAutomaticMappingAllocationFailure,
     &joystickTestReloadMappingsEvents,
+    &joystickTestAddDefaultMapping,
     NULL
 };
 
