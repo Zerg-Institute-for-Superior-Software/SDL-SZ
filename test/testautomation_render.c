@@ -7454,6 +7454,82 @@ static int SDLCALL render_testLogicalSizeRounding(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that draw colors that don't fit in 8 bits are limited and rounded
+ *
+ * \sa SDL_GetRenderDrawColor
+ * \sa SDL_SetRenderDrawColorFloat
+ */
+static int SDLCALL render_testDrawColorConversion(void *arg)
+{
+    const struct
+    {
+        float value;
+        int expected;
+    } values[] = {
+        { 0.0f, 0 },
+        { 0.5f, 128 },
+        { 1.0f, 255 },
+        { 1.004f, 255 },
+        { 1.01f, 255 },
+        { 2.0f, 255 },
+        { 100.0f, 255 },
+        { 1e20f, 255 },
+        { 0.999f, 255 },
+        { 0.001f, 0 },
+        { -0.1f, 0 },
+        { -100.0f, 0 }
+    };
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(16, 16, &surface);
+    int i, j, wrong = 0;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(values); ++i) {
+        for (j = 0; j < 4; ++j) {
+            /* The other components are something else */
+            float color[4] = { 0.2f, 0.2f, 0.2f, 0.2f };
+            Uint8 actual[4] = { 1, 1, 1, 1 };
+            int expected[4] = { 51, 51, 51, 51 };
+
+            color[j] = values[i].value;
+            expected[j] = values[i].expected;
+            CHECK_FUNC(SDL_SetRenderDrawColorFloat, (software, color[0], color[1], color[2], color[3]))
+            CHECK_FUNC(SDL_GetRenderDrawColor, (software, &actual[0], &actual[1], &actual[2], &actual[3]))
+            SDLTest_AssertCheck(actual[0] == expected[0] && actual[1] == expected[1] && actual[2] == expected[2] && actual[3] == expected[3],
+                                "Validate the draw color with %g for component %d, expected: %d,%d,%d,%d, got: %d,%d,%d,%d", values[i].value, j,
+                                expected[0], expected[1], expected[2], expected[3], actual[0], actual[1], actual[2], actual[3]);
+        }
+    }
+
+    for (i = 0; i < 256; ++i) {
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+
+        if (!SDL_SetRenderDrawColor(software, (Uint8)i, (Uint8)(255 - i), (Uint8)(i ^ 0x55), (Uint8)(i ^ 0xAA)) ||
+            !SDL_GetRenderDrawColor(software, &r, &g, &b, &a) ||
+            r != i || g != 255 - i || b != (i ^ 0x55) || a != (i ^ 0xAA)) {
+            ++wrong;
+        }
+    }
+    SDLTest_AssertCheck(wrong == 0, "Validate that 8 bit draw colors are returned as they were set, expected: 0 wrong ones, got: %d", wrong);
+
+    /* The debug text gets the draw color as 8 bits */
+    CHECK_FUNC(SDL_SetRenderDrawColorFloat, (software, 0.0f, 0.0f, 0.0f, 1.0f))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_SetRenderDrawColorFloat, (software, 1.004f, 1.004f, 1.004f, 1.004f))
+    CHECK_FUNC(SDL_RenderDebugText, (software, 0.0f, 0.0f, "X"))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    SDLTest_AssertCheck(countPixels(surface, 0, 0, 8, 8, 0xFFFFFF) > 0, "Verify that the debug text is visible");
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7769,6 +7845,10 @@ static const SDLTest_TestCaseReference renderTestLogicalSizeRounding = {
     render_testLogicalSizeRounding, "render_testLogicalSizeRounding", "Tests the rounding of viewports and clip rectangles with a logical size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestDrawColorConversion = {
+    render_testDrawColorConversion, "render_testDrawColorConversion", "Tests getting a draw color that doesn't fit in 8 bits", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7861,6 +7941,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareWithoutOutput,
     &renderTestHugeClipRect,
     &renderTestLogicalSizeRounding,
+    &renderTestDrawColorConversion,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
