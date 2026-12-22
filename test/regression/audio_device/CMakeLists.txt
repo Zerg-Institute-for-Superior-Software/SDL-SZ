@@ -1,6 +1,6 @@
 add_sdl_regression_test(audio_device
     SOURCES regress_audio_device.c
-    DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1
+    DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1 SDL_ASSERT_LEVEL=2
     CASES
         default_change_post_open_fails
         unbind_during_close
@@ -17,4 +17,5 @@ add_sdl_regression_test(audio_device
         unplug_during_post_open
         use_in_callback_during_post_open
         reopen_post_open_fails
+        bind_bound_streams
 )

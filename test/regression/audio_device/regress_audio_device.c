@@ -1062,6 +1062,36 @@ static void reopen_post_open_fails(void)
     SDL_Quit();
 }
 
+/* It's an error, but no reason for a failed assertion, to bind a stream that is bound already. It must not matter if it's
+   the first one in the list of the device, the last one, or between others. */
+static void bind_bound_streams(void)
+{
+    SDL_AudioStream *streams[3];
+    int num_bound;
+    int i;
+
+    StartAudio();
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    REQUIRE(playback_id);
+    for (i = 0; i < SDL_arraysize(streams); ++i) {
+        streams[i] = CreateStream();
+    }
+
+    for (num_bound = 1; num_bound <= SDL_arraysize(streams); ++num_bound) {
+        CHECK(SDL_BindAudioStream(playback_id, streams[num_bound - 1]));
+        for (i = 0; i < num_bound; ++i) {
+            SDL_ClearError();
+            CHECK(!SDL_BindAudioStream(playback_id, streams[i]));
+            CHECK(SDL_strcmp(SDL_GetError(), "Stream #0 is already bound to a device") == 0);
+            CHECK_INT(SDL_GetAudioStreamDevice(streams[i]), playback_id);
+        }
+    }
+
+    SDL_UnbindAudioStreams(streams, SDL_arraysize(streams));
+    CHECK(SDL_BindAudioStreams(playback_id, streams, SDL_arraysize(streams)));
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -1078,6 +1108,7 @@ static const RegressionCase cases[] = {
     { "unplug_during_post_open", unplug_during_post_open },
     { "use_in_callback_during_post_open", use_in_callback_during_post_open },
     { "reopen_post_open_fails", reopen_post_open_fails },
+    { "bind_bound_streams", bind_bound_streams },
     { NULL, NULL }
 };
 
@@ -1174,10 +1205,18 @@ static void *SDLCALL TestRealloc(void *ptr, size_t size)
     return new_ptr;
 }
 
+static SDL_AssertState SDLCALL HandleAssertion(const SDL_AssertData *data, void *userdata)
+{
+    printf("%s:%d: assertion failed: %s\n", data->filename, data->linenum, data->condition);
+    CHECK(!"no assertion fails");
+    return SDL_ASSERTION_IGNORE;
+}
+
 int main(int argc, char *argv[])
 {
     int result;
 
+    SDL_SetAssertionHandler(HandleAssertion, NULL);
     if (!SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree)) {
         return 1;
     }
