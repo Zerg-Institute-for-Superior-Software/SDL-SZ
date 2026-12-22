@@ -8852,6 +8852,138 @@ static int SDLCALL surface_testPixelColorspace(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests functions that access the pixels of a surface after it has been RLE encoded by a blit
+ */
+static int SDLCALL surface_testRLEPixelAccess(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_ARGB8888
+    };
+    const SDL_Color first = { 0xff, 0x00, 0x00, 0xff }, second = { 0x00, 0x00, 0xff, 0xff }, background = { 0x00, 0xff, 0x00, 0xff };
+    enum { READ, READ_FLOAT, WRITE, WRITE_FLOAT, NUM_FUNCTIONS };
+    const char *functions[] = { "SDL_ReadSurfacePixel", "SDL_ReadSurfacePixelFloat", "SDL_WriteSurfacePixel", "SDL_WriteSurfacePixelFloat" };
+    Uint32 pixels[4 * 2];
+    SDL_Surface *surface, *dst;
+    int i, j, preallocated;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        for (preallocated = 0; preallocated < 2; ++preallocated) {
+            for (j = 0; j < NUM_FUNCTIONS; ++j) {
+                const SDL_Color *expected = (j == WRITE || j == WRITE_FLOAT) ? &second : &first;
+                Uint8 r = 0, g = 0, b = 0;
+                float fr = 0.0f, fg = 0.0f, fb = 0.0f;
+
+                surface = preallocated ? SDL_CreateSurfaceFrom(4, 2, formats[i], pixels, 4 * SDL_BYTESPERPIXEL(formats[i])) : SDL_CreateSurface(4, 2, formats[i]);
+                dst = SDL_CreateSurface(4, 2, formats[i]);
+                SDLTest_AssertCheck(surface != NULL && dst != NULL, "Create %s surfaces", name);
+                if (!surface || !dst) {
+                    SDL_DestroySurface(surface);
+                    SDL_DestroySurface(dst);
+                    continue;
+                }
+                CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, SDL_MapSurfaceRGB(surface, first.r, first.g, first.b)));
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, SDL_BLENDMODE_NONE));
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, SDL_MapSurfaceRGB(surface, 0xff, 0xff, 0x00)));
+                CHECK_FUNC(SDL_SetSurfaceRLE, (surface, true));
+                CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+                if (!SDL_MUSTLOCK(surface)) {
+                    SDLTest_Log("This %s surface isn't RLE encoded", name);
+                }
+
+                switch (j) {
+                case READ:
+                    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 1, 1, &r, &g, &b, NULL));
+                    break;
+                case READ_FLOAT:
+                    CHECK_FUNC(SDL_ReadSurfacePixelFloat, (surface, 1, 1, &fr, &fg, &fb, NULL));
+                    r = (Uint8)SDL_lroundf(SDL_clamp(fr, 0.0f, 1.0f) * 255.0f);
+                    g = (Uint8)SDL_lroundf(SDL_clamp(fg, 0.0f, 1.0f) * 255.0f);
+                    b = (Uint8)SDL_lroundf(SDL_clamp(fb, 0.0f, 1.0f) * 255.0f);
+                    break;
+                case WRITE:
+                    CHECK_FUNC(SDL_WriteSurfacePixel, (surface, 1, 1, second.r, second.g, second.b, second.a));
+                    break;
+                case WRITE_FLOAT:
+                default:
+                    CHECK_FUNC(SDL_WriteSurfacePixelFloat, (surface, 1, 1, second.r / 255.0f, second.g / 255.0f, second.b / 255.0f, second.a / 255.0f));
+                    break;
+                }
+
+                if (j == READ || j == READ_FLOAT) {
+                    if (formats[i] == SDL_PIXELFORMAT_XRGB2101010) {
+                        /* The value was set in HDR10, so just check that it isn't black */
+                        SDLTest_AssertCheck(r > 0x80, "%s() with %s, expected a red pixel, got: %d,%d,%d", functions[j], name, r, g, b);
+                    } else {
+                        SDLTest_AssertCheck(r == expected->r && g == expected->g && b == expected->b, "%s() with %s and %s pixels, expected: %d,%d,%d, got: %d,%d,%d",
+                                            functions[j], name, preallocated ? "preallocated" : "own", expected->r, expected->g, expected->b, r, g, b);
+                    }
+                } else {
+                    /* The next blit has to use the changed pixel */
+                    CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, background.r, background.g, background.b)));
+                    CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+                    CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 1, 1, &r, &g, &b, NULL));
+                    SDLTest_AssertCheck(SDL_abs(r - expected->r) <= 4 && SDL_abs(g - expected->g) <= 4 && SDL_abs(b - expected->b) <= 4,
+                                        "Blit after %s() with %s and %s pixels, expected: %d,%d,%d, got: %d,%d,%d",
+                                        functions[j], name, preallocated ? "preallocated" : "own", expected->r, expected->g, expected->b, r, g, b);
+                }
+                SDL_DestroySurface(surface);
+                SDL_DestroySurface(dst);
+            }
+        }
+    }
+
+    /* Premultiply the alpha of an RLE encoded surface */
+    for (preallocated = 0; preallocated < 2; ++preallocated) {
+        surface = preallocated ? SDL_CreateSurfaceFrom(4, 2, SDL_PIXELFORMAT_ARGB8888, pixels, 4 * 4) : SDL_CreateSurface(4, 2, SDL_PIXELFORMAT_ARGB8888);
+        dst = SDL_CreateSurface(4, 2, SDL_PIXELFORMAT_XRGB8888);
+        SDLTest_AssertCheck(surface != NULL && dst != NULL, "SDL_CreateSurface()");
+        if (surface && dst) {
+            Uint8 r = 0, g = 0, b = 0, a = 0;
+
+            CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 0x80C86432));
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, SDL_BLENDMODE_BLEND));
+            CHECK_FUNC(SDL_SetSurfaceRLE, (surface, true));
+            CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+            if (!SDL_MUSTLOCK(surface)) {
+                SDLTest_Log("This surface isn't RLE encoded");
+            }
+            CHECK_FUNC(SDL_PremultiplySurfaceAlpha, (surface, false));
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+            CHECK_FUNC(SDL_BlitSurface, (surface, NULL, dst, NULL));
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 1, 1, &r, &g, &b, NULL));
+            /* The blit multiplies by the alpha again */
+            SDLTest_AssertCheck(SDL_abs(r - 50) <= 2 && SDL_abs(g - 25) <= 2 && SDL_abs(b - 13) <= 2, "Blit after SDL_PremultiplySurfaceAlpha() with %s pixels, expected: 50,25,13, got: %d,%d,%d",
+                                preallocated ? "preallocated" : "own", r, g, b);
+            CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 1, 1, &r, &g, &b, &a));
+            SDLTest_AssertCheck(SDL_abs(r - 100) <= 1 && SDL_abs(g - 50) <= 1 && SDL_abs(b - 25) <= 1 && a == 0x80, "Premultiplied pixel, expected: 100,50,25,128, got: %d,%d,%d,%d", r, g, b, a);
+        }
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(dst);
+    }
+
+    /* A surface that is locked by the application but has no pixels isn't valid for these functions */
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        surface = SDL_CreateSurfaceFrom(4, 2, formats[i], NULL, 0);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom() without pixels");
+        if (surface) {
+            CHECK_FUNC(SDL_LockSurface, (surface));
+            SDLTest_AssertCheck(!SDL_ReadSurfacePixel(surface, 1, 1, NULL, NULL, NULL, NULL), "SDL_ReadSurfacePixel() has to fail without pixels");
+            SDLTest_AssertCheck(!SDL_ReadSurfacePixelFloat(surface, 1, 1, NULL, NULL, NULL, NULL), "SDL_ReadSurfacePixelFloat() has to fail without pixels");
+            SDLTest_AssertCheck(!SDL_WriteSurfacePixel(surface, 1, 1, 1, 2, 3, 4), "SDL_WriteSurfacePixel() has to fail without pixels");
+            SDLTest_AssertCheck(!SDL_WriteSurfacePixelFloat(surface, 1, 1, 0.1f, 0.2f, 0.3f, 0.4f), "SDL_WriteSurfacePixelFloat() has to fail without pixels");
+            SDLTest_AssertCheck(!SDL_PremultiplySurfaceAlpha(surface, false), "SDL_PremultiplySurfaceAlpha() has to fail without pixels");
+            SDL_UnlockSurface(surface);
+            SDLTest_AssertCheck(!SDL_MUSTLOCK(surface), "The surface has to be unlocked now");
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9381,6 +9513,10 @@ static const SDLTest_TestCaseReference surfaceTestPixelColorspace = {
     surface_testPixelColorspace, "surface_testPixelColorspace", "Test reading and writing pixels with different colorspaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEPixelAccess = {
+    surface_testRLEPixelAccess, "surface_testRLEPixelAccess", "Test pixel access functions with RLE encoded surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9496,6 +9632,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateColorkey,
     &surfaceTestDuplicateIdentical,
     &surfaceTestPixelColorspace,
+    &surfaceTestRLEPixelAccess,
     &surfaceTest16BitTo32Bit,
     NULL
 };

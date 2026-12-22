@@ -3150,6 +3150,7 @@ bool SDL_PremultiplyAlpha(int width, int height,
 bool SDL_PremultiplySurfaceAlpha(SDL_Surface *surface, bool linear)
 {
     SDL_Colorspace colorspace;
+    bool result;
 
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         return SDL_InvalidParamError("surface");
@@ -3157,7 +3158,13 @@ bool SDL_PremultiplySurfaceAlpha(SDL_Surface *surface, bool linear)
 
     colorspace = surface->colorspace;
 
-    return SDL_PremultiplyAlphaPixelsAndColorspace(surface->w, surface->h, surface->format, colorspace, surface->props, surface->pixels, surface->pitch, surface->format, colorspace, surface->props, surface->pixels, surface->pitch, linear);
+    // An RLE encoded surface has to be encoded again after this
+    if (!SDL_LockSurface(surface)) {
+        return false;
+    }
+    result = SDL_PremultiplyAlphaPixelsAndColorspace(surface->w, surface->h, surface->format, colorspace, surface->props, surface->pixels, surface->pitch, surface->format, colorspace, surface->props, surface->pixels, surface->pitch, linear);
+    SDL_UnlockSurface(surface);
+    return result;
 }
 
 bool SDL_UnPremultiplySurfaceAlpha(SDL_Surface *surface)
@@ -3308,6 +3315,17 @@ Uint32 SDL_MapSurfaceRGBA(SDL_Surface *surface, Uint8 r, Uint8 g, Uint8 b, Uint8
     return SDL_MapRGBA(surface->fmt, surface->palette, r, g, b, a);
 }
 
+static bool SDL_SurfaceHasPixels(SDL_Surface *surface)
+{
+    if (!surface->pixels && SDL_MUSTLOCK(surface)) {
+        // The pixels of an RLE encoded surface are restored when it's locked
+        if (SDL_LockSurface(surface)) {
+            SDL_UnlockSurface(surface);
+        }
+    }
+    return (surface->pixels != NULL);
+}
+
 // This function Copyright 2023 Collabora Ltd., contributed to SDL under the ZLib license
 bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g, Uint8 *b, Uint8 *a)
 {
@@ -3343,7 +3361,7 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
         a = &unused;
     }
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !surface->pixels) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
         return SDL_InvalidParamError("surface");
     }
 
@@ -3479,7 +3497,7 @@ bool SDL_ReadSurfacePixelFloat(SDL_Surface *surface, int x, int y, float *r, flo
         a = &unused;
     }
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !surface->pixels) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
         return SDL_InvalidParamError("surface");
     }
 
@@ -3556,7 +3574,7 @@ bool SDL_WriteSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 r, Uint8 g,
     Uint8 *p;
     bool result = false;
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !surface->pixels) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
         return SDL_InvalidParamError("surface");
     }
 
@@ -3624,7 +3642,7 @@ bool SDL_WriteSurfacePixelFloat(SDL_Surface *surface, int x, int y, float r, flo
 {
     bool result = false;
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !surface->pixels) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
         return SDL_InvalidParamError("surface");
     }
 
