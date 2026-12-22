@@ -7020,6 +7020,113 @@ static int SDLCALL render_testTargetViewportAfterResize(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helper: Check the presentation rectangle and viewport of a renderer with a logical size, and what is drawn to its output
+ */
+static void checkLogicalOutput(SDL_Renderer *target, int logical_w, int logical_h, const SDL_FRect *expected, const char *what)
+{
+    const SDL_FRect quarter = { 0.0f, 0.0f, logical_w / 2.0f, logical_h / 2.0f };
+    const int expected_count = (int)(expected->w / 2.0f) * (int)(expected->h / 2.0f);
+    SDL_FRect presentation = { 0.0f, 0.0f, 0.0f, 0.0f };
+    SDL_Rect viewport = { 0, 0, 0, 0 };
+    SDL_Surface *pixels;
+
+    CHECK_FUNC(SDL_GetRenderLogicalPresentationRect, (target, &presentation))
+    SDLTest_AssertCheck(presentation.x == expected->x && presentation.y == expected->y && presentation.w == expected->w && presentation.h == expected->h,
+                        "Validate the presentation rectangle of %s, expected: %g,%g %gx%g, got: %g,%g %gx%g", what,
+                        expected->x, expected->y, expected->w, expected->h, presentation.x, presentation.y, presentation.w, presentation.h);
+    CHECK_FUNC(SDL_GetRenderViewport, (target, &viewport))
+    SDLTest_AssertCheck(viewport.x == 0 && viewport.y == 0 && viewport.w == logical_w && viewport.h == logical_h,
+                        "Validate the viewport of %s, expected: 0,0 %dx%d, got: %d,%d %dx%d", what,
+                        logical_w, logical_h, viewport.x, viewport.y, viewport.w, viewport.h);
+
+    CHECK_FUNC(SDL_SetRenderDrawColor, (target, 0, 0, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (target))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (target, 255, 0, 0, 255))
+    CHECK_FUNC(SDL_RenderFillRect, (target, &quarter))
+    pixels = SDL_RenderReadPixels(target, NULL);
+    SDLTest_AssertCheck(pixels != NULL, "Verify SDL_RenderReadPixels() result: %s", pixels ? "success" : SDL_GetError());
+    if (pixels) {
+        const int count = countPixels(pixels, 0, 0, pixels->w, pixels->h, 0xFF0000);
+        SDLTest_AssertCheck(count == expected_count, "Validate the number of red pixels in %s, expected: %d, got: %d", what, expected_count, count);
+        SDL_DestroySurface(pixels);
+    }
+}
+
+/**
+ * Tests that the logical presentation is updated if the software renderer gets another surface or window
+ *
+ * \sa SDL_SetSoftwareRendererSurface
+ * \sa SDL_SetSoftwareRendererWindow
+ */
+static int SDLCALL render_testSoftwareSetOutputLogicalSize(void *arg)
+{
+    const SDL_FRect first_rect = { 0.0f, 0.0f, 64.0f, 48.0f };
+    const SDL_FRect second_rect = { 4.0f, 0.0f, 32.0f, 24.0f };
+    SDL_FRect window_rect = { 0.0f, 0.0f, 0.0f, 0.0f };
+    SDL_Rect viewport = { -1, -1, -1, -1 };
+    SDL_Surface *first, *second;
+    SDL_Window *other_window;
+    SDL_Renderer *software = createSurfaceRenderer(64, 48, &first);
+    SDL_Texture *texture;
+    int i, w = 0, h = 0;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    second = SDL_CreateSurface(40, 24, RENDER_COMPARE_FORMAT);
+    SDLTest_AssertCheck(second != NULL, "Verify SDL_CreateSurface() result");
+    other_window = SDL_CreateWindow("software renderer", 80, 60, SDL_WINDOW_HIDDEN);
+    SDLTest_AssertCheck(other_window != NULL, "Verify SDL_CreateWindow() result");
+    CHECK_FUNC(SDL_GetWindowSizeInPixels, (other_window, &w, &h))
+    window_rect.w = (float)w;
+    window_rect.h = (float)h;
+    texture = SDL_CreateTexture(software, RENDER_COMPARE_FORMAT, SDL_TEXTUREACCESS_TARGET, 50, 50);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+
+    /* The output is changed while a texture is the render target in the second pass */
+    for (i = 0; i < 2; ++i) {
+        SDL_Texture *target = (i == 1) ? texture : NULL;
+
+        CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 16, 12, SDL_LOGICAL_PRESENTATION_LETTERBOX))
+        checkLogicalOutput(software, 16, 12, &first_rect, "the first surface");
+
+        CHECK_FUNC(SDL_SetRenderTarget, (software, target))
+        CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, second))
+        if (target) {
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+            CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+            checkReadPixels(software, 50, 50, 0x0000FF, "a render target");
+        }
+        CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+        checkLogicalOutput(software, 16, 12, &second_rect, "the second surface");
+
+        CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 16, 12, SDL_LOGICAL_PRESENTATION_STRETCH))
+        CHECK_FUNC(SDL_SetRenderTarget, (software, target))
+        CHECK_FUNC(SDL_SetSoftwareRendererWindow, (software, other_window))
+        CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+        checkLogicalOutput(software, 16, 12, &window_rect, "the window");
+
+        CHECK_FUNC(SDL_SetRenderTarget, (software, target))
+        CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, first))
+        CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+        checkLogicalOutput(software, 16, 12, &first_rect, "the first surface");
+    }
+
+    /* There is nothing to draw to without a surface */
+    CHECK_FUNC(SDL_SetSoftwareRendererSurface, (software, NULL))
+    CHECK_FUNC(SDL_GetRenderViewport, (software, &viewport))
+    SDLTest_AssertCheck(viewport.x == 0 && viewport.y == 0 && viewport.w == 0 && viewport.h == 0,
+                        "Validate the viewport without a surface, expected: 0,0 0x0, got: %d,%d %dx%d", viewport.x, viewport.y, viewport.w, viewport.h);
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroyWindow(other_window);
+    SDL_DestroySurface(first);
+    SDL_DestroySurface(second);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7315,6 +7422,10 @@ static const SDLTest_TestCaseReference renderTestTargetViewportAfterResize = {
     render_testTargetViewportAfterResize, "render_testTargetViewportAfterResize", "Tests drawing to a render target after the window was resized", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareSetOutputLogicalSize = {
+    render_testSoftwareSetOutputLogicalSize, "render_testSoftwareSetOutputLogicalSize", "Tests a logical size with a software renderer that gets another surface or window", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7402,6 +7513,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareViewportAfterResize,
     &renderTestViewportWithoutOutput,
     &renderTestTargetViewportAfterResize,
+    &renderTestSoftwareSetOutputLogicalSize,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,

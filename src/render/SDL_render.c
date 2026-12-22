@@ -1177,18 +1177,9 @@ static bool SDL_UpdateSoftwareRendererOutput(SDL_Renderer *renderer, SDL_Window 
 
     renderer->window = window;
 
-    if (surface) {
-        renderer->main_view.pixel_w = surface->w;
-        renderer->main_view.pixel_h = surface->h;
-    } else {
-        renderer->main_view.pixel_w = 0;
-        renderer->main_view.pixel_h = 0;
-    }
     renderer->main_view.viewport.w = -1;
     renderer->main_view.viewport.h = -1;
-    UpdatePixelViewport(renderer, &renderer->main_view);
-    UpdatePixelClipRect(renderer, &renderer->main_view);
-    UpdateMainViewDimensions(renderer);
+    UpdateLogicalPresentation(renderer, &renderer->main_view);
 
     renderer->SDR_white_point = 1.0f;
     renderer->HDR_headroom = 1.0f;
