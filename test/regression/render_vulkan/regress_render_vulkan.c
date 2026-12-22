@@ -16,6 +16,7 @@
 #include "regression.h"
 
 #include "fake_render_vulkan.h"
+#include "render/SDL_sysrender.h"
 
 static SDL_Window *window;
 
@@ -158,6 +159,145 @@ static void draws_of_unfinished_frames(void)
     DestroyRenderer(renderer);
 }
 
+/* Gives each byte of the three planes a value that depends on its place */
+static Uint8 GetPlaneByte(int plane, int byte, int y)
+{
+    return (Uint8)(plane * 80 + y * 13 + byte * 3 + 1);
+}
+
+/* Fills an area of a planar YUV texture, and checks what the driver copies to the images. With a pitch of 0, this
+ * locks the texture.
+ */
+static void CheckPlanarUpload(SDL_Renderer *renderer, SDL_Texture *texture, int x, int y, int w, int h, int pitch)
+{
+    static const char *const image_properties[] = {
+        SDL_PROP_TEXTURE_VULKAN_TEXTURE_NUMBER,
+        SDL_PROP_TEXTURE_VULKAN_TEXTURE_U_NUMBER,
+        SDL_PROP_TEXTURE_VULKAN_TEXTURE_V_NUMBER
+    };
+    const SDL_PropertiesID props = SDL_GetTextureProperties(texture);
+    const int bpp = SDL_BYTESPERPIXEL(texture->format);
+    const bool subsampled = (texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL);
+    const bool lock = (pitch == 0);
+    const SDL_Rect rect = { x, y, w, h };
+    void *pixels = NULL;
+    Uint8 *row;
+    int i, j, k;
+
+    if (lock) {
+        CHECK(SDL_LockTexture(texture, &rect, &pixels, &pitch));
+    } else {
+        /* A larger area than the planes need would hide reads behind them */
+        const int chroma_size = subsampled ? ((pitch / bpp + 1) / 2) * bpp * ((h + 1) / 2) : pitch * h;
+        pixels = SDL_malloc(pitch * h + 2 * chroma_size);
+    }
+    REQUIRE(pixels != NULL);
+
+    /* The planes follow each other, YV12 has V before U */
+    row = (Uint8 *)pixels;
+    for (i = 0; i < 3; ++i) {
+        const int plane = (i > 0 && texture->format == SDL_PIXELFORMAT_YV12) ? 3 - i : i;
+        const bool chroma = (i > 0 && subsampled);
+        const int plane_w = chroma ? (w + 1) / 2 : w;
+        const int plane_h = chroma ? (h + 1) / 2 : h;
+        const int plane_pitch = chroma ? ((pitch / bpp + 1) / 2) * bpp : pitch;
+        for (j = 0; j < plane_h; ++j) {
+            for (k = 0; k < plane_w * bpp; ++k) {
+                row[k] = GetPlaneByte(plane, k, j);
+            }
+            row += plane_pitch;
+        }
+    }
+
+    fake_render.num_uploads = 0;
+    if (lock) {
+        SDL_UnlockTexture(texture);
+    } else {
+        CHECK(SDL_UpdateTexture(texture, &rect, pixels, pitch));
+        SDL_free(pixels);
+    }
+
+    CHECK_INT(fake_render.num_uploads, 3);
+    for (i = 0; i < 3; ++i) {
+        const Uint64 image = (Uint64)SDL_GetNumberProperty(props, image_properties[i], 0);
+        const bool chroma = (i > 0 && subsampled);
+        const int divisor = chroma ? 2 : 1;
+        const FakeUpload *upload = NULL;
+        int wrong = 0;
+
+        for (j = 0; j < 3; ++j) {
+            if (fake_render.uploads[j].image && FAKE_HANDLE(fake_render.uploads[j].image) == image) {
+                upload = &fake_render.uploads[j];
+            }
+        }
+        REQUIRE(upload != NULL);
+        CHECK_INT(upload->offset.x, x / divisor);
+        CHECK_INT(upload->offset.y, y / divisor);
+        CHECK_INT(upload->extent.width, (w + divisor - 1) / divisor);
+        CHECK_INT(upload->extent.height, (h + divisor - 1) / divisor);
+        for (j = 0; j < (int)upload->extent.height; ++j) {
+            for (k = 0; k < (int)upload->extent.width * bpp; ++k) {
+                if (upload->pixels[j * upload->extent.width * bpp + k] != GetPlaneByte(i, k, j)) {
+                    ++wrong;
+                }
+            }
+        }
+        if (wrong) {
+            printf("%s, %dx%d, plane %d:\n", SDL_GetPixelFormatName(texture->format), w, h, i);
+        }
+        CHECK_INT(wrong, 0);
+    }
+}
+
+static SDL_Texture *CreatePlanarTexture(SDL_Renderer *renderer, SDL_PixelFormat format, int w, int h)
+{
+    const bool is_float = (format == SDL_PIXELFORMAT_I0FL || format == SDL_PIXELFORMAT_I4FL);
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Texture *texture;
+
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, is_float ? SDL_COLORSPACE_BT2020_FULL : SDL_COLORSPACE_BT709_LIMITED);
+    texture = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    if (!texture) {
+        printf("SDL_CreateTextureWithProperties: %s\n", SDL_GetError());
+    }
+    REQUIRE(texture != NULL);
+    /* Otherwise SDL would convert the planes itself */
+    REQUIRE(texture->native == NULL && texture->internal != NULL);
+    return texture;
+}
+
+/* All planes of a YUV texture must reach their images */
+static void update_planar_texture(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_I444, SDL_PIXELFORMAT_I0FL, SDL_PIXELFORMAT_I4FL
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int bpp = SDL_BYTESPERPIXEL(formats[i]);
+        SDL_Texture *texture = CreatePlanarTexture(renderer, formats[i], 16, 10);
+        CheckPlanarUpload(renderer, texture, 0, 0, 16, 10, 16 * bpp);
+        CheckPlanarUpload(renderer, texture, 0, 0, 16, 10, 19 * bpp);
+        CheckPlanarUpload(renderer, texture, 2, 4, 7, 5, 7 * bpp);
+        CheckPlanarUpload(renderer, texture, 0, 0, 16, 10, 0);
+        SDL_DestroyTexture(texture);
+
+        texture = CreatePlanarTexture(renderer, formats[i], 13, 9);
+        CheckPlanarUpload(renderer, texture, 0, 0, 13, 9, 13 * bpp);
+        CheckPlanarUpload(renderer, texture, 0, 0, 13, 9, 0);
+        SDL_DestroyTexture(texture);
+    }
+
+    DestroyRenderer(renderer);
+}
+
 /* If there is no memory for the vertices, the draws fail, and later ones work again */
 static void out_of_memory_vertices(void)
 {
@@ -199,6 +339,7 @@ static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "draws_of_unfinished_frames", draws_of_unfinished_frames },
+    { "update_planar_texture", update_planar_texture },
     { NULL, NULL }
 };
 
