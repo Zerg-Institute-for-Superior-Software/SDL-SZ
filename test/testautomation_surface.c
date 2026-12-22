@@ -10872,6 +10872,82 @@ static int SDLCALL surface_testBlitNewPaletteSameAddress(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helpers for surface_testReleaseSharedPalette
+ */
+typedef struct
+{
+    SDL_Surface *surfaces[25000];
+    SDL_Semaphore *start;
+} ReleasePaletteThread;
+
+static int SDLCALL ReleasePaletteThreadFunc(void *userdata)
+{
+    ReleasePaletteThread *data = (ReleasePaletteThread *)userdata;
+    int i;
+
+    SDL_WaitSemaphore(data->start);
+    for (i = 0; i < SDL_arraysize(data->surfaces); ++i) {
+        SDL_SetSurfacePalette(data->surfaces[i], NULL);
+    }
+    return 0;
+}
+
+/**
+ * Tests removing the same palette from different surfaces on different threads
+ */
+static int SDLCALL surface_testReleaseSharedPalette(void *arg)
+{
+    const int num_threads = 4;
+    ReleasePaletteThread *data = (ReleasePaletteThread *)SDL_calloc(num_threads, sizeof(*data));
+    SDL_Semaphore *start = SDL_CreateSemaphore(0);
+    SDL_Palette *palette = SDL_CreatePalette(256);
+    SDL_Thread *threads[4];
+    int num_references = 0;
+    int i, j;
+
+    SDLTest_AssertCheck(data && start && palette, "Create the palette and the thread data");
+    if (!data || !start || !palette) {
+        SDL_free(data);
+        SDL_DestroySemaphore(start);
+        SDL_DestroyPalette(palette);
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < num_threads; ++i) {
+        data[i].start = start;
+        for (j = 0; j < SDL_arraysize(data[i].surfaces); ++j) {
+            data[i].surfaces[j] = SDL_CreateSurfaceFrom(0, 0, SDL_PIXELFORMAT_INDEX8, NULL, 0);
+            if (SDL_SetSurfacePalette(data[i].surfaces[j], palette)) {
+                ++num_references;
+            }
+        }
+    }
+    SDLTest_AssertCheck(palette->refcount == num_references + 1, "Verify the reference count of the palette, expected: %d, got: %d", num_references + 1, palette->refcount);
+
+    for (i = 0; i < num_threads; ++i) {
+        threads[i] = SDL_CreateThread(ReleasePaletteThreadFunc, "ReleasePalette", &data[i]);
+        SDLTest_AssertCheck(threads[i] != NULL, "SDL_CreateThread()");
+    }
+    for (i = 0; i < num_threads; ++i) {
+        SDL_SignalSemaphore(start);
+    }
+    for (i = 0; i < num_threads; ++i) {
+        SDL_WaitThread(threads[i], NULL);
+        for (j = 0; j < SDL_arraysize(data[i].surfaces); ++j) {
+            SDL_DestroySurface(data[i].surfaces[j]);
+        }
+    }
+
+    SDLTest_AssertCheck(palette->refcount == 1, "Verify the reference count without the surfaces, expected: 1, got: %d", palette->refcount);
+    palette->refcount = 1;
+    SDL_DestroyPalette(palette);
+    SDL_DestroySemaphore(start);
+    SDL_free(data);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -12922,6 +12998,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitNewPaletteSameAddress = {
     surface_testBlitNewPaletteSameAddress, "surface_testBlitNewPaletteSameAddress", "Test blitting to a new palette with the address of a destroyed palette.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestReleaseSharedPalette = {
+    surface_testReleaseSharedPalette, "surface_testReleaseSharedPalette", "Test removing a palette from surfaces on different threads.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -13142,6 +13222,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestStretchLargePitch,
     &surfaceTestBlitColorspaceChange,
     &surfaceTestBlitNewPaletteSameAddress,
+    &surfaceTestReleaseSharedPalette,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

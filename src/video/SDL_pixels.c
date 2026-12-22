@@ -1325,7 +1325,7 @@ void SDL_DestroyPalette(SDL_Palette *palette)
     if (!palette) {
         return;
     }
-    if (--palette->refcount > 0) {
+    if (SDL_AddAtomicInt((SDL_AtomicInt *)&palette->refcount, -1) > 1) {
         return;
     }
     SDL_free(palette->colors);
