@@ -855,6 +855,60 @@ static void d3d11_failed_resize(void)
     CloseRenderer();
 }
 
+static SDL_Texture *CreateSolidTexture(Uint32 color)
+{
+    Uint32 pixels[4 * 4];
+    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC, 4, 4);
+
+    REQUIRE(texture != NULL);
+    SDL_memset4(pixels, color, SDL_arraysize(pixels));
+    REQUIRE(SDL_UpdateTexture(texture, NULL, pixels, 4 * sizeof(*pixels)));
+    return texture;
+}
+
+static void DrawTextureAt(SDL_Texture *texture, int x, int y, int w, int h)
+{
+    SDL_FRect rect;
+
+    rect.x = (float)x;
+    rect.y = (float)y;
+    rect.w = (float)w;
+    rect.h = (float)h;
+    CHECK(SDL_RenderTexture(renderer, texture, NULL, &rect));
+}
+
+static void d3d11_resize_during_render_target(void)
+{
+    static const Uint32 pixels[4 * 4];
+    SDL_Texture *target, *red, *green;
+    SDL_Surface *surface;
+
+    OpenRenderer("direct3d11");
+    target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET, 32, 32);
+    REQUIRE(target != NULL);
+    red = CreateSolidTexture(0xFF0000);
+    green = CreateSolidTexture(0x00FF00);
+    Clear(0, 0, 0);
+    REQUIRE(SDL_SetRenderTarget(renderer, target));
+    Clear(0, 0, 0);
+    DrawTextureAt(red, 0, 0, 8, 8);
+    /* This draws the queued commands first. SDL_FlushRenderer() would also reset the cached state. */
+    CHECK(SDL_UpdateTexture(red, NULL, pixels, 4 * sizeof(*pixels)));
+    ResizeWindow();
+    DrawTextureAt(green, 16, 16, 8, 8);
+
+    surface = ReadPixels();
+    CHECK_INT(GetSurfacePixel(surface, 4, 4), 0xFF0000);
+    CHECK_INT(GetSurfacePixel(surface, 20, 20), 0x00FF00);
+    SDL_DestroySurface(surface);
+    REQUIRE(SDL_SetRenderTarget(renderer, NULL));
+    surface = ReadPixels();
+    CHECK_INT(surface->w, RESIZED_W);
+    CHECK_INT(GetSurfacePixel(surface, 20, 20), 0x000000);
+    SDL_DestroySurface(surface);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -875,6 +929,7 @@ int main(int argc, char *argv[])
         { "d3d12_failed_resize", d3d12_failed_resize },
         { "d3d11_resize_after_device_lost", d3d11_resize_after_device_lost },
         { "d3d11_failed_resize", d3d11_failed_resize },
+        { "d3d11_resize_during_render_target", d3d11_resize_during_render_target },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

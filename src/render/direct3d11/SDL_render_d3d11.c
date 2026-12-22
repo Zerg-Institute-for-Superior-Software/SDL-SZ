@@ -976,6 +976,7 @@ static void D3D11_ReleaseMainRenderTargetView(SDL_Renderer *renderer)
 {
     D3D11_RenderData *data = (D3D11_RenderData *)renderer->internal;
     ID3D11DeviceContext_OMSetRenderTargets(data->d3dContext, 0, NULL, NULL);
+    data->currentRenderTargetView = NULL;
     SAFE_RELEASE(data->mainRenderTargetView);
 }
 

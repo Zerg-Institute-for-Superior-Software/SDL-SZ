@@ -22,4 +22,5 @@ add_sdl_regression_test(win_render_d3d
         d3d12_failed_resize
         d3d11_resize_after_device_lost
         d3d11_failed_resize
+        d3d11_resize_during_render_target
 )
