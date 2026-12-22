@@ -53,4 +53,6 @@ add_sdl_regression_test(gpu_webgpu
         blit_sample_types
         compute_cube_face
         fragment_cube_face
+        compute_storage_read_mips
+        graphics_storage_read_mips
 )

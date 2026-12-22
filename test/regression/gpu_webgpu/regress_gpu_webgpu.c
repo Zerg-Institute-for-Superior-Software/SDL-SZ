@@ -342,7 +342,7 @@ static SDL_GPUTexture *CreateTextureWithMips(SDL_GPUDevice *device, SDL_GPUTextu
     info.usage = usage;
     info.width = 16;
     info.height = 16;
-    info.layer_count_or_depth = (type == SDL_GPU_TEXTURETYPE_CUBE) ? 6 : 12;
+    info.layer_count_or_depth = (type == SDL_GPU_TEXTURETYPE_CUBE) ? 6 : (type == SDL_GPU_TEXTURETYPE_2D) ? 1 : 12;
     info.num_levels = 4;
     texture = SDL_CreateGPUTexture(device, &info);
     REQUIRE(texture != NULL);
@@ -2429,6 +2429,99 @@ static void fragment_cube_face(void)
     DestroyDevice(device);
 }
 
+static const SDL_GPUTextureType all_texture_types[] = {
+    SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTURETYPE_CUBE, SDL_GPU_TEXTURETYPE_CUBE_ARRAY
+};
+
+/* The first binding is the largest mip level of the whole texture */
+static void CheckStorageReadBinding(WGPUBindGroup group, SDL_GPUTexture *texture)
+{
+    const SDL_GPUTextureCreateInfo *info = &((WebGPUTextureContainer *)texture)->header.info;
+    const WGPUTextureViewDescriptor *view;
+
+    REQUIRE(group != NULL && group->num_entries > 0 && group->entries[0].textureView != NULL);
+    CHECK(group->entries[0].textureView->texture == GetTexture(texture));
+    view = &group->entries[0].textureView->desc;
+    CHECK_INT(view->baseMipLevel, 0);
+    CHECK_INT(view->mipLevelCount, 1);
+    CHECK_INT(view->baseArrayLayer, 0);
+    CHECK_INT(view->arrayLayerCount, (info->type == SDL_GPU_TEXTURETYPE_3D) ? 1 : info->layer_count_or_depth);
+}
+
+static void compute_storage_read_mips(void)
+{
+    static const Uint8 code[] = "fn main() {}";
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUStorageBufferReadWriteBinding output;
+    SDL_GPUComputePipelineCreateInfo info;
+    int i;
+
+    SDL_zero(output);
+    output.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    SDL_zero(info);
+    info.code = code;
+    info.code_size = sizeof(code) - 1;
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_WGSL;
+    info.num_readonly_storage_textures = 1;
+    info.num_readwrite_storage_buffers = 1;
+    info.threadcount_x = info.threadcount_y = info.threadcount_z = 1;
+
+    for (i = 0; i < SDL_arraysize(all_texture_types); ++i) {
+        SDL_GPUTexture *texture = CreateTextureWithMips(device, all_texture_types[i], SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ);
+        SDL_GPUComputePipeline *pipeline = SDL_CreateGPUComputePipeline(device, &info);
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPUComputePass *pass = SDL_BeginGPUComputePass(cmd, NULL, 0, &output, 1);
+
+        REQUIRE(pipeline != NULL && pass != NULL);
+        SDL_BindGPUComputePipeline(pass, pipeline);
+        SDL_BindGPUComputeStorageTextures(pass, 0, &texture, 1);
+        SDL_DispatchGPUCompute(pass, 1, 1, 1);
+        SDL_EndGPUComputePass(pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        REQUIRE(fake.num_draws == i + 1);
+        CheckStorageReadBinding(fake.draws[i].groups[0], texture);
+        SDL_ReleaseGPUComputePipeline(device, pipeline);
+        SDL_ReleaseGPUTexture(device, texture);
+    }
+
+    SDL_ReleaseGPUBuffer(device, output.buffer);
+    DestroyDevice(device);
+}
+
+/* Both stages read the same texture */
+static void graphics_storage_read_mips(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUShaderCreateInfo2 shader_info;
+    int i;
+
+    SDL_zero(shader_info);
+    shader_info.num_readonly_storage_textures = 1;
+    for (i = 0; i < SDL_arraysize(all_texture_types); ++i) {
+        SDL_GPUTexture *texture = CreateTextureWithMips(device, all_texture_types[i], SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ);
+        SDL_GPUGraphicsPipeline *pipeline = CreatePipelineWithAllBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &shader_info, &shader_info);
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPURenderPass *pass = BeginRenderPass(cmd, target);
+
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+        SDL_BindGPUVertexStorageTextures(pass, 0, &texture, 1);
+        SDL_BindGPUFragmentStorageTextures(pass, 0, &texture, 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        REQUIRE(fake.num_draws == i + 1);
+        CheckStorageReadBinding(fake.draws[i].groups[0], texture);
+        CheckStorageReadBinding(fake.draws[i].groups[2], texture);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+        SDL_ReleaseGPUTexture(device, texture);
+    }
+
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2482,6 +2575,8 @@ static const RegressionCase cases[] = {
     { "blit_sample_types", blit_sample_types },
     { "compute_cube_face", compute_cube_face },
     { "fragment_cube_face", fragment_cube_face },
+    { "compute_storage_read_mips", compute_storage_read_mips },
+    { "graphics_storage_read_mips", graphics_storage_read_mips },
     { NULL, NULL }
 };
 
