@@ -108,6 +108,47 @@ static ID3DBlob *CompileShader(const char *source, const char *profile)
     return code;
 }
 
+static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage stage, const char *source)
+{
+    ID3DBlob *code = CompileShader(source, (stage == SDL_GPU_SHADERSTAGE_VERTEX) ? "vs_5_1" : "ps_5_1");
+    SDL_GPUShaderCreateInfo info;
+    SDL_GPUShader *shader;
+
+    SDL_zero(info);
+    info.code = (const Uint8 *)ID3D10Blob_GetBufferPointer(code);
+    info.code_size = ID3D10Blob_GetBufferSize(code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_DXBC;
+    info.stage = stage;
+    shader = SDL_CreateGPUShader(device, &info);
+    REQUIRE(shader != NULL);
+    ID3D10Blob_Release(code);
+    return shader;
+}
+
+/* The pipeline draws triangles to an R8G8B8A8_UNORM texture. */
+static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, const char *vertex_source, const char *fragment_source)
+{
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUGraphicsPipeline *pipeline;
+
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+
+    SDL_zero(info);
+    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source);
+    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source);
+    info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.target_info.color_target_descriptions = &target;
+    info.target_info.num_color_targets = 1;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+    SDL_ReleaseGPUShader(device, info.vertex_shader);
+    SDL_ReleaseGPUShader(device, info.fragment_shader);
+    return pipeline;
+}
+
 /* The shader's main function has to have numthreads(1, 1, 1). */
 static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, const char *source, Uint32 write_textures, Uint32 write_buffers)
 {
@@ -190,6 +231,30 @@ static void ReadTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *tra
     REQUIRE(mapped != NULL);
     SDL_memcpy(data, mapped, size);
     SDL_UnmapGPUTransferBuffer(device, transfer);
+}
+
+static void UploadToBuffer(SDL_GPUDevice *device, SDL_GPUBuffer *buffer, const void *data, Uint32 size)
+{
+    SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
+    void *mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
+    SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    SDL_GPUTransferBufferLocation source;
+    SDL_GPUBufferRegion region;
+
+    REQUIRE(mapped != NULL);
+    SDL_memcpy(mapped, data, size);
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+
+    source.transfer_buffer = transfer;
+    source.offset = 0;
+    region.buffer = buffer;
+    region.offset = 0;
+    region.size = size;
+    SDL_UploadToGPUBuffer(pass, &source, &region, false);
+    SDL_EndGPUCopyPass(pass);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
+    SDL_ReleaseGPUTransferBuffer(device, transfer);
 }
 
 static void ReadBuffer(SDL_GPUDevice *device, SDL_GPUBuffer *buffer, void *data, Uint32 size)
@@ -564,6 +629,157 @@ static void wait_for_many_fences(void)
     DestroyDevice(device);
 }
 
+#define NUM_QUERY_RESULTS 200
+#define NO_RESULT         0x0123456789ABCDEFull
+
+typedef struct QueryTest
+{
+    SDL_GPUDevice *device;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUTexture *target;
+    SDL_GPUBuffer *buffer;
+    Uint64 results[NUM_QUERY_RESULTS];
+} QueryTest;
+
+static void SetUpQueryTest(QueryTest *test)
+{
+    static const char vertex_source[] =
+        "float4 main(uint id : SV_VertexID) : SV_Position\n"
+        "{\n"
+        "    return float4((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0, 0.0, 1.0);\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return float4(1.0, 1.0, 1.0, 1.0);\n"
+        "}\n";
+    int i;
+
+    test->device = CreateDevice();
+    test->pipeline = CreateGraphicsPipeline(test->device, vertex_source, fragment_source);
+    test->target = CreateTexture(test->device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
+    test->buffer = CreateBuffer(test->device, SDL_GPU_BUFFERUSAGE_QUERY, sizeof(test->results));
+    for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
+        test->results[i] = NO_RESULT;
+    }
+    UploadToBuffer(test->device, test->buffer, test->results, sizeof(test->results));
+}
+
+static void CleanUpQueryTest(QueryTest *test)
+{
+    SDL_ReleaseGPUBuffer(test->device, test->buffer);
+    SDL_ReleaseGPUTexture(test->device, test->target);
+    SDL_ReleaseGPUGraphicsPipeline(test->device, test->pipeline);
+    DestroyDevice(test->device);
+}
+
+static SDL_GPURenderPass *BeginQueryPass(QueryTest *test, SDL_GPUCommandBuffer *commands, SDL_GPUBuffer *buffer)
+{
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPURenderPassInfo pass_info;
+    SDL_GPURenderPass *pass;
+
+    SDL_zero(target_info);
+    target_info.texture = test->target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_zero(pass_info);
+    pass_info.color_target_infos = &target_info;
+    pass_info.num_color_targets = 1;
+    pass_info.occlusion_buffer = buffer;
+    pass = SDL_BeginGPURenderPass2(commands, &pass_info);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUGraphicsPipeline(pass, test->pipeline);
+    return pass;
+}
+
+/* The triangle covers all of the 4x4 pixels. */
+static void DrawWithQuery(SDL_GPURenderPass *pass, Uint32 offset)
+{
+    SDL_BeginGPUOcclusionQuery(pass, SDL_GPU_OCCLUSION_QUERY_PRECISE, offset);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPUOcclusionQuery(pass, offset);
+}
+
+static void too_many_occlusion_queries(void)
+{
+    QueryTest test;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+    Uint32 i;
+
+    SetUpQueryTest(&test);
+    commands = AcquireCommandBuffer(test.device);
+    pass = BeginQueryPass(&test, commands, test.buffer);
+    SDL_ClearError();
+    for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
+        DrawWithQuery(pass, i * sizeof(Uint64));
+        CHECK((*SDL_GetError() != '\0') == (i >= MAX_OCCLUSION_QUERIES_PER_PASS));
+    }
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    ReadBuffer(test.device, test.buffer, test.results, sizeof(test.results));
+    for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
+        CHECK_INT(test.results[i], (i < MAX_OCCLUSION_QUERIES_PER_PASS) ? 16 : NO_RESULT);
+    }
+    CleanUpQueryTest(&test);
+}
+
+/* A pass can use an offset more than once, and then the last result counts. */
+static void repeated_occlusion_queries(void)
+{
+    QueryTest test;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+    Uint32 i;
+
+    SetUpQueryTest(&test);
+    commands = AcquireCommandBuffer(test.device);
+    pass = BeginQueryPass(&test, commands, test.buffer);
+    for (i = 0; i < 100; ++i) {
+        DrawWithQuery(pass, i * sizeof(Uint64));
+    }
+    for (i = 0; i < 99; ++i) {
+        DrawWithQuery(pass, 1 * sizeof(Uint64));
+    }
+    SDL_BeginGPUOcclusionQuery(pass, SDL_GPU_OCCLUSION_QUERY_PRECISE, 1 * sizeof(Uint64));
+    SDL_EndGPUOcclusionQuery(pass, 1 * sizeof(Uint64));
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    ReadBuffer(test.device, test.buffer, test.results, sizeof(test.results));
+    for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
+        CHECK_INT(test.results[i], (i == 1) ? 0 : (i < 100) ? 16 : NO_RESULT);
+    }
+    CleanUpQueryTest(&test);
+}
+
+/* There is no place for the result of a query if the pass has no buffer for it. */
+static void occlusion_query_without_buffer(void)
+{
+    QueryTest test;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+    Uint32 i;
+
+    SetUpQueryTest(&test);
+    commands = AcquireCommandBuffer(test.device);
+    pass = BeginQueryPass(&test, commands, NULL);
+    DrawWithQuery(pass, 1 * sizeof(Uint64));
+    SDL_EndGPURenderPass(pass);
+    pass = BeginQueryPass(&test, commands, test.buffer);
+    DrawWithQuery(pass, 2 * sizeof(Uint64));
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    ReadBuffer(test.device, test.buffer, test.results, sizeof(test.results));
+    for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
+        CHECK_INT(test.results[i], (i == 2) ? 16 : NO_RESULT);
+    }
+    CleanUpQueryTest(&test);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -572,6 +788,9 @@ static const RegressionCase cases[] = {
     { "wait_for_recycled_fence", wait_for_recycled_fence },
     { "wait_for_idle_with_recycled_fence", wait_for_idle_with_recycled_fence },
     { "wait_for_many_fences", wait_for_many_fences },
+    { "too_many_occlusion_queries", too_many_occlusion_queries },
+    { "repeated_occlusion_queries", repeated_occlusion_queries },
+    { "occlusion_query_without_buffer", occlusion_query_without_buffer },
     { NULL, NULL }
 };
 

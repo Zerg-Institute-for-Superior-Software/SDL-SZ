@@ -12,4 +12,7 @@ add_sdl_regression_test(gpu_d3d12_commands
         wait_for_recycled_fence
         wait_for_idle_with_recycled_fence
         wait_for_many_fences
+        too_many_occlusion_queries
+        repeated_occlusion_queries
+        occlusion_query_without_buffer
 )

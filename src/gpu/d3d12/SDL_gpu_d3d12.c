@@ -5744,20 +5744,36 @@ static void D3D12_BeginOcclusionQuery(
     Uint32 offset)
 {
     D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer*)commandBuffer;
+    D3D12Renderer *renderer = d3d12CommandBuffer->renderer;
 
-    if (d3d12CommandBuffer->occlusionQueryHeap) {
+    if (d3d12CommandBuffer->occlusionBuffer != NULL) {
         D3D12_QUERY_TYPE queryType = type == SDL_GPU_OCCLUSION_QUERY_PRECISE ? D3D12_QUERY_TYPE_OCCLUSION : D3D12_QUERY_TYPE_BINARY_OCCLUSION;
-        d3d12CommandBuffer->occlusionQueryOffsets[offset / 8] = offset;
-        d3d12CommandBuffer->occlusionQueryTypes[offset / 8] = queryType;
+        Uint32 queryIndex = offset / 8;
+        Uint32 i;
 
-        d3d12CommandBuffer->occlusionQueryIndices[d3d12CommandBuffer->occlusionQueryCount] = offset / 8;
-        d3d12CommandBuffer->occlusionQueryCount += 1;
+        if (queryIndex >= MAX_OCCLUSION_QUERIES_PER_PASS) {
+            SET_STRING_ERROR_AND_RETURN("Occlusion query offset exceeds the limit!", );
+        }
+
+        d3d12CommandBuffer->occlusionQueryOffsets[queryIndex] = offset;
+        d3d12CommandBuffer->occlusionQueryTypes[queryIndex] = queryType;
+
+        // Only resolve a query once if its offset is used again
+        for (i = 0; i < d3d12CommandBuffer->occlusionQueryCount; i += 1) {
+            if (d3d12CommandBuffer->occlusionQueryIndices[i] == queryIndex) {
+                break;
+            }
+        }
+        if (i == d3d12CommandBuffer->occlusionQueryCount) {
+            d3d12CommandBuffer->occlusionQueryIndices[i] = queryIndex;
+            d3d12CommandBuffer->occlusionQueryCount += 1;
+        }
 
         ID3D12GraphicsCommandList_BeginQuery(
             d3d12CommandBuffer->graphicsCommandList,
             d3d12CommandBuffer->occlusionQueryHeap,
             queryType,
-            offset / 8);
+            queryIndex);
     }
 }
 
@@ -5767,7 +5783,7 @@ static void D3D12_EndOcclusionQuery(
 {
     D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer*)commandBuffer;
 
-    if (d3d12CommandBuffer->occlusionQueryHeap) {
+    if (d3d12CommandBuffer->occlusionBuffer != NULL && offset / 8 < MAX_OCCLUSION_QUERIES_PER_PASS) {
         ID3D12GraphicsCommandList_EndQuery(
             d3d12CommandBuffer->graphicsCommandList,
             d3d12CommandBuffer->occlusionQueryHeap,
