@@ -4054,6 +4054,111 @@ static int SDLCALL render_testBlend10BitFormats(void *arg)
 }
 
 /**
+ * Tests that scaled textures look the same if they are partly outside of the target, with palettes and transparent texels
+ */
+static int SDLCALL render_testScaledPaletteTextureAtEdge(void *arg)
+{
+    static const SDL_PixelFormat targets[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8 };
+    static const struct
+    {
+        const char *name;
+        SDL_PixelFormat format;
+        bool transparent;
+    } textures[] = {
+        { "a palette", SDL_PIXELFORMAT_INDEX8, false },
+        { "a palette and a colorkey", SDL_PIXELFORMAT_INDEX8, true },
+        { "SDL_PIXELFORMAT_XRGB8888", SDL_PIXELFORMAT_XRGB8888, false }
+    };
+    static const struct
+    {
+        const char *name;
+        int x, y;
+    } positions[] = {
+        { "inside", 8, 8 }, { "at the left", -4, 8 }, { "at the top", 8, -4 }, { "at the right", 25, 8 }, { "at the bottom", 8, 25 }
+    };
+    SDL_Color colors[4] = { { 0, 0, 255, 255 }, { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 255, 255, 255, 255 } };
+    int i, j, k, x, y;
+
+    for (i = 0; i < SDL_arraysize(targets); ++i) {
+        SDL_Surface *surface;
+        SDL_Renderer *software = createFormatRenderer(targets[i], 32, 32, &surface);
+        if (!software) {
+            return TEST_ABORTED;
+        }
+        if (SDL_ISPIXELFORMAT_INDEXED(targets[i])) {
+            SDL_Palette *palette = SDL_CreateSurfacePalette(surface);
+            SDLTest_AssertCheck(palette != NULL, "Verify SDL_CreateSurfacePalette() result");
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)))
+        }
+
+        for (j = 0; j < SDL_arraysize(textures); ++j) {
+            SDL_Texture *texture = NULL;
+            SDL_Surface *image;
+            SDL_Palette *palette;
+
+            /* The texture has red, green and white texels, and the white ones can be transparent */
+            image = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_INDEX8);
+            palette = SDL_CreateSurfacePalette(image);
+            SDLTest_AssertCheck(palette != NULL, "Verify SDL_CreateSurfacePalette() result");
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)))
+            for (y = 0; y < 4 && palette; ++y) {
+                for (x = 0; x < 4; ++x) {
+                    ((Uint8 *)image->pixels)[y * image->pitch + x] = (Uint8)(1 + (x + 2 * y) % 3);
+                }
+            }
+            if (textures[j].transparent) {
+                CHECK_FUNC(SDL_SetSurfaceColorKey, (image, true, 3))
+            }
+            if (textures[j].format == SDL_PIXELFORMAT_INDEX8) {
+                texture = SDL_CreateTextureFromSurface(software, image);
+            } else {
+                SDL_Surface *converted = SDL_ConvertSurface(image, textures[j].format);
+                texture = SDL_CreateTextureFromSurface(software, converted);
+                SDL_DestroySurface(converted);
+            }
+            SDLTest_AssertCheck(texture && texture->format == textures[j].format, "Validate the format of the texture, expected: %s, got: %s",
+                                SDL_GetPixelFormatName(textures[j].format), SDL_GetPixelFormatName(texture ? texture->format : SDL_PIXELFORMAT_UNKNOWN));
+            SDL_DestroySurface(image);
+            CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_NEAREST))
+
+            for (k = 0; k < SDL_arraysize(positions); ++k) {
+                const SDL_FRect dst = { (float)positions[k].x, (float)positions[k].y, 12.0f, 12.0f };
+                int wrong = 0;
+
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, colors[0].r, colors[0].g, colors[0].b, 255))
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &dst))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+                for (y = 0; y < surface->h; ++y) {
+                    for (x = 0; x < surface->w; ++x) {
+                        const int tx = x - positions[k].x;
+                        const int ty = y - positions[k].y;
+                        int index = 0;
+                        if (tx >= 0 && ty >= 0 && tx < 12 && ty < 12) {
+                            index = 1 + (tx / 3 + 2 * (ty / 3)) % 3;
+                            if (textures[j].transparent && index == 3) {
+                                index = 0;
+                            }
+                        }
+                        if (countPixels(surface, x, y, 1, 1, ((Uint32)colors[index].r << 16) | ((Uint32)colors[index].g << 8) | colors[index].b) != 1) {
+                            ++wrong;
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0, "Validate a texture with %s on %s, %s, expected: 0 wrong pixels, got: %d",
+                                    textures[j].name, SDL_GetPixelFormatName(targets[i]), positions[k].name, wrong);
+            }
+            SDL_DestroyTexture(texture);
+        }
+
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4266,6 +4371,10 @@ static const SDLTest_TestCaseReference renderTestBlend10BitFormats = {
     render_testBlend10BitFormats, "render_testBlend10BitFormats", "Tests blending on surfaces with 10 bits per channel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestScaledPaletteTextureAtEdge = {
+    render_testScaledPaletteTextureAtEdge, "render_testScaledPaletteTextureAtEdge", "Tests scaled textures with palettes at the edges of the target", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4311,6 +4420,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestLockMJPGTexture,
     &renderTestLockTextureColorspace,
     &renderTestBlend10BitFormats,
+    &renderTestScaledPaletteTextureAtEdge,
     &renderTestSoftware,
     NULL
 };
