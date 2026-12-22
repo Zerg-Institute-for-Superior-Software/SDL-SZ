@@ -142,6 +142,7 @@ typedef struct FakeDraw
     WGPUIndexFormat index_format;
     uint64_t index_offset;
     uint64_t index_size;
+    WGPUBuffer indirect_buffer;  /* only for indirect draws and dispatches */
 
     WGPUColor blend_constant;
 } FakeDraw;
@@ -1739,6 +1740,7 @@ static void FakeRunShader(FakePass *pass, WGPUPipelineLayout layout)
     if (fake.num_draws < FAKE_MAX_DRAWS) {
         fake.draws[fake.num_draws++] = pass->state;
     }
+    pass->state.indirect_buffer = NULL;
 }
 
 static WGPUTextureView FakeCheckAttachment(FakePass *pass, WGPUTextureView view, bool resolve)
@@ -1933,11 +1935,12 @@ static bool FakeDrawCommon(WGPURenderPassEncoder encoder)
     return true;
 }
 
-static void FakeCheckIndirect(WGPUCommandEncoder encoder, WGPUBuffer buffer, uint64_t offset, uint64_t size)
+static void FakeUseIndirect(FakePass *pass, WGPUBuffer buffer, uint64_t offset, uint64_t size)
 {
     FakeCheck(offset % 4 == 0, "indirect buffer offset %u is no multiple of 4", (unsigned int)offset);
     FakeCheckBufferRange(buffer, WGPUBufferUsage_Indirect, offset, size);
-    FakeKeep(encoder, buffer);
+    FakeKeep(pass->encoder, buffer);
+    pass->state.indirect_buffer = buffer;
 }
 
 void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder encoder, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance)
@@ -1951,7 +1954,7 @@ void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder encoder, uint32_t num_verti
 
 void wgpuRenderPassEncoderDrawIndirect(WGPURenderPassEncoder encoder, WGPUBuffer buffer, uint64_t offset)
 {
-    FakeCheckIndirect(encoder->pass.encoder, buffer, offset, 16);
+    FakeUseIndirect(&encoder->pass, buffer, offset, 16);
     FakeDrawCommon(encoder);
 }
 
@@ -1972,7 +1975,7 @@ void wgpuRenderPassEncoderDrawIndexed(WGPURenderPassEncoder encoder, uint32_t nu
 void wgpuRenderPassEncoderDrawIndexedIndirect(WGPURenderPassEncoder encoder, WGPUBuffer buffer, uint64_t offset)
 {
     FakeCheck(encoder->pass.state.index_buffer != NULL, "indexed draw without an index buffer");
-    FakeCheckIndirect(encoder->pass.encoder, buffer, offset, 20);
+    FakeUseIndirect(&encoder->pass, buffer, offset, 20);
     FakeDrawCommon(encoder);
 }
 
@@ -2069,7 +2072,7 @@ void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder encoder, ui
 
 void wgpuComputePassEncoderDispatchWorkgroupsIndirect(WGPUComputePassEncoder encoder, WGPUBuffer buffer, uint64_t offset)
 {
-    FakeCheckIndirect(encoder->pass.encoder, buffer, offset, 12);
+    FakeUseIndirect(&encoder->pass, buffer, offset, 12);
     wgpuComputePassEncoderDispatchWorkgroups(encoder, 1, 1, 1);
 }
 

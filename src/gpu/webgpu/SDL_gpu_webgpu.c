@@ -5650,6 +5650,7 @@ static void WEBGPU_DrawPrimitivesIndirect(SDL_GPUCommandBuffer *renderPass, SDL_
     WEBGPU_INTERNAL_EnsureGraphicsPipelineIsBound((WebGPUCommandBuffer *)renderPass);
 
     WEBGPU_INTERNAL_BindQueuedGraphicsResources((WebGPUCommandBuffer *)renderPass);
+    WEBGPU_INTERNAL_TrackBuffer((WebGPUCommandBuffer *)renderPass, ((WebGPUBufferContainer *)buffer)->activeBuffer);
 
     for (int i = 0; i < drawCount; i++) {
         // ZEUS!
@@ -5675,6 +5676,7 @@ static void WEBGPU_DrawIndexedPrimitivesIndirect(SDL_GPUCommandBuffer *renderPas
     WEBGPU_INTERNAL_EnsureGraphicsPipelineIsBound((WebGPUCommandBuffer *)renderPass);
 
     WEBGPU_INTERNAL_BindQueuedGraphicsResources((WebGPUCommandBuffer *)renderPass);
+    WEBGPU_INTERNAL_TrackBuffer((WebGPUCommandBuffer *)renderPass, ((WebGPUBufferContainer *)buffer)->activeBuffer);
 
     for (int i = 0; i < drawCount; i++) {
         wgpuRenderPassEncoderDrawIndexedIndirect(((WebGPUCommandBuffer *)renderPass)->renderPassEncoder,
@@ -5760,6 +5762,7 @@ static void WEBGPU_DispatchComputeIndirect(SDL_GPUCommandBuffer *commandBuffer, 
     WEBGPU_INTERNAL_EnsureComputePipelineIsBound(cmdBuf);
 
     WEBGPU_INTERNAL_BindQueuedComputeResources(cmdBuf);
+    WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)buffer)->activeBuffer);
     wgpuComputePassEncoderDispatchWorkgroupsIndirect(cmdBuf->computePassEncoder, ((WebGPUBufferContainer *)buffer)->activeBuffer->buffer, offset);
 }
 

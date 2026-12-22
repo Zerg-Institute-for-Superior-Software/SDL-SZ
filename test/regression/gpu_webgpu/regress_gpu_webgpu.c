@@ -2583,6 +2583,98 @@ static void sample_depth_stencil(void)
     DestroyDevice(device);
 }
 
+/* Uploads consecutive numbers with a command buffer of its own */
+static void UploadNumbers(SDL_GPUDevice *device, SDL_GPUBuffer *buffer, Uint32 size, Uint8 first, bool cycle)
+{
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation source;
+    SDL_GPUBufferRegion destination;
+
+    FillTransferBuffer(device, transfer_buffer, size, first, false);
+    SDL_zero(source);
+    source.transfer_buffer = transfer_buffer;
+    SDL_zero(destination);
+    destination.buffer = buffer;
+    destination.size = size;
+    SDL_UploadToGPUBuffer(pass, &source, &destination, cycle);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+}
+
+typedef enum IndirectCommand
+{
+    INDIRECT_DRAW,
+    INDIRECT_INDEXED_DRAW,
+    INDIRECT_DISPATCH,
+    NUM_INDIRECT_COMMANDS
+} IndirectCommand;
+
+/* The arguments of a recorded command stay the same when others are uploaded with cycling, even if that is submitted first */
+static void indirect_buffer_cycle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUGraphicsPipeline *pipeline = CreatePipeline(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    SDL_GPUComputePipeline *compute_pipeline = CreateComputePipeline(device);
+    SDL_GPUStorageTextureReadWriteBinding output;
+    SDL_GPUBufferBinding index_buffer;
+    int i, j;
+
+    SDL_zero(output);
+    output.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_zero(index_buffer);
+    index_buffer.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDEX, 16);
+
+    for (i = 0; i < NUM_INDIRECT_COMMANDS; ++i) {
+        SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDIRECT, 20);
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        WGPUBuffer recorded;
+
+        UploadNumbers(device, buffer, 20, 10, false);
+        if (i == INDIRECT_DISPATCH) {
+            SDL_GPUComputePass *pass = SDL_BeginGPUComputePass(cmd, &output, 1, NULL, 0);
+            SDL_BindGPUComputePipeline(pass, compute_pipeline);
+            SDL_DispatchGPUComputeIndirect(pass, buffer, 0);
+            SDL_EndGPUComputePass(pass);
+        } else {
+            SDL_GPURenderPass *pass = BeginRenderPass(cmd, target);
+            SDL_BindGPUGraphicsPipeline(pass, pipeline);
+            if (i == INDIRECT_INDEXED_DRAW) {
+                SDL_BindGPUIndexBuffer(pass, &index_buffer, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+                SDL_DrawGPUIndexedPrimitivesIndirect(pass, buffer, 0, 1);
+            } else {
+                SDL_DrawGPUPrimitivesIndirect(pass, buffer, 0, 1);
+            }
+            SDL_EndGPURenderPass(pass);
+        }
+        REQUIRE(fake.num_draws == i + 1);
+        recorded = fake.draws[i].indirect_buffer;
+        REQUIRE(recorded != NULL && recorded->data == GetBufferData(buffer));
+
+        UploadNumbers(device, buffer, 20, 100, true);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        for (j = 0; j < 20; ++j) {
+            if (recorded->data[j] != 10 + j) {
+                printf("command %d, byte %d\n", i, j);
+                CHECK_INT(recorded->data[j], 10 + j);
+                break;
+            }
+        }
+        CheckBuffer(buffer, 0, 20, 100);
+        SDL_ReleaseGPUBuffer(device, buffer);
+    }
+
+    SDL_ReleaseGPUBuffer(device, index_buffer.buffer);
+    SDL_ReleaseGPUTexture(device, output.texture);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2639,6 +2731,7 @@ static const RegressionCase cases[] = {
     { "compute_storage_read_mips", compute_storage_read_mips },
     { "graphics_storage_read_mips", graphics_storage_read_mips },
     { "sample_depth_stencil", sample_depth_stencil },
+    { "indirect_buffer_cycle", indirect_buffer_cycle },
     { NULL, NULL }
 };
 

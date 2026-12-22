@@ -56,4 +56,5 @@ add_sdl_regression_test(gpu_webgpu
         compute_storage_read_mips
         graphics_storage_read_mips
         sample_depth_stencil
+        indirect_buffer_cycle
 )
