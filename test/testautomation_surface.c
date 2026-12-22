@@ -10948,6 +10948,50 @@ static int SDLCALL surface_testReleaseSharedPalette(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that rotated lines don't vanish
+ */
+static int SDLCALL surface_testRotateLine(void *arg)
+{
+    const SDL_Point sizes[] = { { 1, 40 }, { 40, 1 }, { 1, 1 }, { 2, 40 }, { 40, 2 } };
+    const float angles[] = { 0.0f, 10.0f, 30.0f, 45.0f, 90.0f, 135.0f, 200.0f, 330.0f, -60.0f };
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB4444 };
+    int i, j, k, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(sizes); ++j) {
+            const int area = sizes[j].x * sizes[j].y;
+            SDL_Surface *surface = SDL_CreateSurface(sizes[j].x, sizes[j].y, formats[i]);
+            SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+            CHECK_FUNC(SDL_ClearSurface, (surface, 1.0f, 0.0f, 0.0f, 1.0f));
+
+            for (k = 0; k < SDL_arraysize(angles); ++k) {
+                SDL_Surface *rotated = SDL_RotateSurface(surface, angles[k]);
+                int covered = 0;
+
+                SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface()");
+                if (rotated) {
+                    for (y = 0; y < rotated->h; ++y) {
+                        for (x = 0; x < rotated->w; ++x) {
+                            Uint8 r = 0, a = 0;
+                            SDL_ReadSurfacePixel(rotated, x, y, &r, NULL, NULL, &a);
+                            covered += (r * a) / 255;
+                        }
+                    }
+                    covered /= 255;
+                    /* About half a pixel can be lost at each edge */
+                    SDLTest_AssertCheck(covered * 100 >= area * 30 && covered * 100 <= area * 125, "Rotate %dx%d %s by %g degrees, expected: about %d red pixels, got: %d in %dx%d pixels",
+                                        sizes[j].x, sizes[j].y, SDL_GetPixelFormatName(formats[i]), angles[k], area, covered, rotated->w, rotated->h);
+                    SDL_DestroySurface(rotated);
+                }
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -13002,6 +13046,10 @@ static const SDLTest_TestCaseReference surfaceTestReleaseSharedPalette = {
     surface_testReleaseSharedPalette, "surface_testReleaseSharedPalette", "Test removing a palette from surfaces on different threads.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateLine = {
+    surface_testRotateLine, "surface_testRotateLine", "Test rotating surfaces that are one pixel wide or high.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -13223,6 +13271,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitColorspaceChange,
     &surfaceTestBlitNewPaletteSameAddress,
     &surfaceTestReleaseSharedPalette,
+    &surfaceTestRotateLine,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,

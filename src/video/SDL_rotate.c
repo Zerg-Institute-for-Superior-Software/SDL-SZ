@@ -283,8 +283,9 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
 
     /*
      * Switch between interpolating and non-interpolating code
+     * Interpolating needs 2x2 source pixels
      */
-    if (smooth) {
+    if (smooth && sw > 0 && sh > 0) {
         int y;
         for (y = 0; y < dst->h; y++) {
             int x;
