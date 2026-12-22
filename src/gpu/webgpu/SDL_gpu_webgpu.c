@@ -948,6 +948,7 @@ struct WebGPUBufferContainer
 typedef struct WebGPUTextureView
 {
     WGPUTextureView view;
+    WGPUTextureViewDimension dimension; // A single face of a cube is a 2D texture.
     WebGPUTexture *parent;
 
     Uint64 identifier;
@@ -2223,7 +2224,7 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(WebG
                 .storageTexture = {
                     .access = WGPUStorageTextureAccess_ReadWrite, // TODO: Check that readwrite is supported for texture type
                     .format = SDLToWebGPU_TextureFormat[textureViewVert->parent->format],
-                    .viewDimension = SDLToWebGPU_TextureTypeToViewDimension[textureViewVert->parent->type],
+                    .viewDimension = textureViewVert->dimension,
                 },
                 .visibility = WGPUShaderStage_Vertex,
             };
@@ -2238,7 +2239,7 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(WebG
                 .storageTexture = {
                     .access = WGPUStorageTextureAccess_Undefined,
                     .format = SDLToWebGPU_TextureFormat[textureViewFrag->parent->format],
-                    .viewDimension = SDLToWebGPU_TextureTypeToViewDimension[textureViewFrag->parent->type],
+                    .viewDimension = textureViewFrag->dimension,
                 },
                 .visibility = WGPUShaderStage_Fragment,
             };
@@ -2406,7 +2407,7 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentComputeBinds(WebGP
                 .storageTexture = {
                     .access = WGPUStorageTextureAccess_Undefined,
                     .format = SDLToWebGPU_TextureFormat[textureViewRW->parent->format],
-                    .viewDimension = SDLToWebGPU_TextureTypeToViewDimension[textureViewRW->parent->type],
+                    .viewDimension = textureViewRW->dimension,
                 },
                 .visibility = WGPUShaderStage_Compute,
             };
@@ -3179,6 +3180,7 @@ static WebGPUTextureView *WEBGPU_INTERNAL_CreateTextureView(WebGPURenderer *rend
 
     result->identifier = SDL_AtomicIncRef(&renderer->nextBindableResourceID);
     result->view = wgpuTextureCreateView(texture->texture, &desc);
+    result->dimension = dimension;
     result->parent = texture;
 
     return result;

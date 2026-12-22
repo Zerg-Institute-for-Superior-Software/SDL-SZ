@@ -1162,6 +1162,7 @@ WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice device, const WGP
         }
         if (FakeIsStorageTexture(entry)) {
             ++num_storage_textures;
+            FakeCheck(entry->storageTexture.viewDimension != WGPUTextureViewDimension_Cube && entry->storageTexture.viewDimension != WGPUTextureViewDimension_CubeArray, "binding %u is a cube, which can't be a storage texture", (unsigned int)entry->binding);
             FakeCheck(FakeFormatSupportsStorage(device, entry->storageTexture.format, entry->storageTexture.access),
                        "format 0x%x doesn't support storage access %d", (unsigned int)entry->storageTexture.format, (int)entry->storageTexture.access);
         }

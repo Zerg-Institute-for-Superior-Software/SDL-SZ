@@ -342,7 +342,7 @@ static SDL_GPUTexture *CreateTextureWithMips(SDL_GPUDevice *device, SDL_GPUTextu
     info.usage = usage;
     info.width = 16;
     info.height = 16;
-    info.layer_count_or_depth = 12;
+    info.layer_count_or_depth = (type == SDL_GPU_TEXTURETYPE_CUBE) ? 6 : 12;
     info.num_levels = 4;
     texture = SDL_CreateGPUTexture(device, &info);
     REQUIRE(texture != NULL);
@@ -2369,6 +2369,66 @@ static void blit_sample_types(void)
     DestroyDeviceWithMixedFormats(device, bindings);
 }
 
+/* A shader writes to a single face of a cube, which is a 2D texture for it */
+static void TestWriteCubeFace(SDL_GPUTextureType type)
+{
+    static const Uint32 face = 5;
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTextureWithMips(device, type, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUStorageTextureReadWriteBinding binding;
+    SDL_GPUComputePass *pass;
+
+    SDL_zero(binding);
+    binding.texture = texture;
+    binding.mip_level = 1;
+    binding.layer = face;
+    pass = SDL_BeginGPUComputePass(cmd, &binding, 1, NULL, 0);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTextureFill(texture, 1, face, 1, FAKE_SHADER_BYTE);
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+static void compute_cube_face(void)
+{
+    TestWriteCubeFace(SDL_GPU_TEXTURETYPE_CUBE);
+    TestWriteCubeFace(SDL_GPU_TEXTURETYPE_CUBE_ARRAY);
+}
+
+static void fragment_cube_face(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 16, 16);
+    SDL_GPUTexture *texture = CreateTextureWithMips(device, SDL_GPU_TEXTURETYPE_CUBE, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE);
+    SDL_GPUShaderCreateInfo2 shader_info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass;
+
+    SDL_zero(shader_info);
+    shader_info.num_readwrite_storage_textures = 1;
+    pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &shader_info);
+    pass = BeginStoragePass(cmd, target, &texture, 1, NULL, 0);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CheckTextureFill(texture, 0, 0, 1, FAKE_SHADER_BYTE);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2420,6 +2480,8 @@ static const RegressionCase cases[] = {
     { "changed_sample_type", changed_sample_type },
     { "changed_sample_type_compute", changed_sample_type_compute },
     { "blit_sample_types", blit_sample_types },
+    { "compute_cube_face", compute_cube_face },
+    { "fragment_cube_face", fragment_cube_face },
     { NULL, NULL }
 };
 
