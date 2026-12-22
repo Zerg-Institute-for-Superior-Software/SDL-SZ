@@ -272,6 +272,7 @@ static int AAUDIO_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen
         if (!RecoverAAudioDevice(device)) {
             return -1;  // oh well, we went down hard.
         }
+        return 0;  // the new stream hasn't recorded anything yet.
     }
 
     SDL_assert(buflen == device->buffer_size);  // If this isn't true, we need to change semaphore trigger logic and account for wrapping copies here

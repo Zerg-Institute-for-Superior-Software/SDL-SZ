@@ -10,6 +10,14 @@ function(add_android_regression_test NAME)
     )
 endfunction()
 
+if(SDL_DUMMYAUDIO)
+    add_android_regression_test(aaudio
+        SOURCES regress_android_aaudio.c
+        CASES
+            record_after_error
+    )
+endif()
+
 if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
     add_android_regression_test(hid
         SOURCES regress_android_hid.cpp
