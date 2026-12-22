@@ -545,6 +545,41 @@ static void window_without_surface(void)
     SDL_Quit();
 }
 
+/* A window can be claimed more than once, but it doesn't outlive the device that way */
+static void window_claimed_twice(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_Window *other_window = CreateClaimedWindow(device);
+
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(PresentFrame(device, other_window), FRAME_PRESENTED);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 2);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK(SDL_ClaimWindowForGPUDevice(device, other_window));
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 2);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 2);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(PresentFrame(device, other_window), FRAME_PRESENTED);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_DestroyWindow(other_window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -554,6 +589,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_swapchain", out_of_memory_swapchain },
     { "lost_surface", lost_surface },
     { "window_without_surface", window_without_surface },
+    { "window_claimed_twice", window_claimed_twice },
     { NULL, NULL }
 };
 

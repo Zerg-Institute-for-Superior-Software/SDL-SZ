@@ -9,4 +9,5 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         out_of_memory_swapchain
         lost_surface
         window_without_surface
+        window_claimed_twice
 )
