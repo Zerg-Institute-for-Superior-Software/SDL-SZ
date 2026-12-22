@@ -18,6 +18,14 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+if(SDL_HAPTIC)
+    add_android_regression_test(haptic
+        SOURCES regress_android_haptic.c
+        CASES
+            stop_all_effects
+    )
+endif()
+
 if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
     add_android_regression_test(hid
         SOURCES regress_android_hid.cpp

@@ -240,6 +240,7 @@ bool SDL_SYS_HapticResume(SDL_Haptic *haptic)
 
 bool SDL_SYS_HapticStopAll(SDL_Haptic *haptic)
 {
+    Android_JNI_HapticStop(((SDL_hapticlist_item *)haptic->hwdata)->device_id);
     return true;
 }
 
