@@ -535,6 +535,7 @@ typedef struct FakeDataObject
     IDataObjectVtbl *lpVtbl;
     CLIPFORMAT format;
     HGLOBAL global;
+    IEnumFORMATETC *formats;
 } FakeDataObject;
 
 static HRESULT STDMETHODCALLTYPE DataObject_QueryInterface(IDataObject *self, REFIID iid, void **object)
@@ -591,8 +592,12 @@ static HRESULT STDMETHODCALLTYPE DataObject_SetData(IDataObject *self, FORMATETC
 
 static HRESULT STDMETHODCALLTYPE DataObject_EnumFormatEtc(IDataObject *self, DWORD direction, IEnumFORMATETC **result)
 {
-    *result = NULL;
-    return E_NOTIMPL;
+    FakeDataObject *data = (FakeDataObject *)self;
+
+    /* The receiver releases it */
+    *result = data->formats;
+    data->formats = NULL;
+    return *result ? S_OK : E_NOTIMPL;
 }
 
 static HRESULT STDMETHODCALLTYPE DataObject_DAdvise(IDataObject *self, FORMATETC *format, DWORD flags, IAdviseSink *sink, DWORD *connection)
@@ -636,7 +641,7 @@ static SDL_Window *CreateDropWindow(void)
 }
 
 /* OLE does this when the user releases the mouse button. */
-static void DropGlobal(SDL_Window *window, UINT format, HGLOBAL global)
+static void DropGlobalWithFormats(SDL_Window *window, UINT format, HGLOBAL global, IEnumFORMATETC *formats)
 {
     IDropTarget *target = (IDropTarget *)window->internal->drop_target;
     const POINTL point = { 10, 10 };
@@ -646,10 +651,16 @@ static void DropGlobal(SDL_Window *window, UINT format, HGLOBAL global)
     data.lpVtbl = &data_object_vtbl;
     data.format = (CLIPFORMAT)format;
     data.global = global;
+    data.formats = formats;
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     CHECK(target->lpVtbl->Drop(target, (IDataObject *)&data, 0, point, &effect) == S_OK);
     CHECK_INT(effect, DROPEFFECT_COPY);
     CHECK(data.global == NULL);
+}
+
+static void DropGlobal(SDL_Window *window, UINT format, HGLOBAL global)
+{
+    DropGlobalWithFormats(window, format, global, NULL);
 }
 
 static void CheckDroppedText(const char *expected)
@@ -751,6 +762,206 @@ static void drop_unterminated_text(void)
     SDL_Quit();
 }
 
+/* The formats of a data object. The last one is for a certain printer. */
+typedef struct FakeFormats
+{
+    IEnumFORMATETCVtbl *lpVtbl;
+    int refcount;
+    int position;
+    DVTARGETDEVICE *device;
+} FakeFormats;
+
+static HRESULT STDMETHODCALLTYPE Formats_QueryInterface(IEnumFORMATETC *self, REFIID iid, void **object)
+{
+    *object = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE Formats_AddRef(IEnumFORMATETC *self)
+{
+    return (ULONG)++((FakeFormats *)self)->refcount;
+}
+
+static ULONG STDMETHODCALLTYPE Formats_Release(IEnumFORMATETC *self)
+{
+    return (ULONG)--((FakeFormats *)self)->refcount;
+}
+
+static HRESULT STDMETHODCALLTYPE Formats_Next(IEnumFORMATETC *self, ULONG count, FORMATETC *format, ULONG *fetched)
+{
+    FakeFormats *formats = (FakeFormats *)self;
+
+    CHECK_INT(formats->refcount, 1);
+    REQUIRE(count == 1);
+    if (formats->position == 2) {
+        return S_FALSE;
+    }
+    format->cfFormat = formats->position ? CF_ENHMETAFILE : CF_TEXT;
+    format->ptd = formats->position ? formats->device : NULL;
+    format->dwAspect = formats->position ? DVASPECT_DOCPRINT : DVASPECT_CONTENT;
+    format->lindex = -1;
+    format->tymed = formats->position ? TYMED_ENHMF : TYMED_HGLOBAL;
+    ++formats->position;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Formats_Skip(IEnumFORMATETC *self, ULONG count)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE Formats_Reset(IEnumFORMATETC *self)
+{
+    ((FakeFormats *)self)->position = 0;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Formats_Clone(IEnumFORMATETC *self, IEnumFORMATETC **result)
+{
+    *result = NULL;
+    return E_NOTIMPL;
+}
+
+static IEnumFORMATETCVtbl formats_vtbl = {
+    Formats_QueryInterface,
+    Formats_AddRef,
+    Formats_Release,
+    Formats_Next,
+    Formats_Skip,
+    Formats_Reset,
+    Formats_Clone
+};
+
+/* COM calls this for all memory that is passed between components. */
+static void *watched_memory;
+static int watched_memory_freed;
+
+static HRESULT STDMETHODCALLTYPE Spy_QueryInterface(IMallocSpy *self, REFIID iid, void **object)
+{
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IMallocSpy)) {
+        *object = self;
+        return S_OK;
+    }
+    *object = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE Spy_AddRef(IMallocSpy *self)
+{
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE Spy_Release(IMallocSpy *self)
+{
+    return 1;
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PreAlloc(IMallocSpy *self, SIZE_T size)
+{
+    return size;
+}
+
+static void *STDMETHODCALLTYPE Spy_PostAlloc(IMallocSpy *self, void *actual)
+{
+    return actual;
+}
+
+static void *STDMETHODCALLTYPE Spy_PreFree(IMallocSpy *self, void *request, BOOL spied)
+{
+    if (request && request == watched_memory) {
+        ++watched_memory_freed;
+    }
+    return request;
+}
+
+static void STDMETHODCALLTYPE Spy_PostFree(IMallocSpy *self, BOOL spied)
+{
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PreRealloc(IMallocSpy *self, void *request, SIZE_T size, void **new_request, BOOL spied)
+{
+    *new_request = request;
+    return size;
+}
+
+static void *STDMETHODCALLTYPE Spy_PostRealloc(IMallocSpy *self, void *actual, BOOL spied)
+{
+    return actual;
+}
+
+static void *STDMETHODCALLTYPE Spy_PreGetSize(IMallocSpy *self, void *request, BOOL spied)
+{
+    return request;
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PostGetSize(IMallocSpy *self, SIZE_T actual, BOOL spied)
+{
+    return actual;
+}
+
+static void *STDMETHODCALLTYPE Spy_PreDidAlloc(IMallocSpy *self, void *request, BOOL spied)
+{
+    return request;
+}
+
+static int STDMETHODCALLTYPE Spy_PostDidAlloc(IMallocSpy *self, void *request, BOOL spied, int actual)
+{
+    return actual;
+}
+
+static void STDMETHODCALLTYPE Spy_PreHeapMinimize(IMallocSpy *self)
+{
+}
+
+static void STDMETHODCALLTYPE Spy_PostHeapMinimize(IMallocSpy *self)
+{
+}
+
+static IMallocSpyVtbl spy_vtbl = {
+    Spy_QueryInterface,
+    Spy_AddRef,
+    Spy_Release,
+    Spy_PreAlloc,
+    Spy_PostAlloc,
+    Spy_PreFree,
+    Spy_PostFree,
+    Spy_PreRealloc,
+    Spy_PostRealloc,
+    Spy_PreGetSize,
+    Spy_PostGetSize,
+    Spy_PreDidAlloc,
+    Spy_PostDidAlloc,
+    Spy_PreHeapMinimize,
+    Spy_PostHeapMinimize
+};
+
+static void drop_releases_formats(void)
+{
+    static IMallocSpy spy = { &spy_vtbl };
+    FakeFormats formats = { &formats_vtbl, 1, 0, NULL };
+    SDL_Window *window;
+
+    InitVideo();
+    window = CreateDropWindow();
+
+    formats.device = (DVTARGETDEVICE *)CoTaskMemAlloc(sizeof(*formats.device));
+    REQUIRE(formats.device != NULL);
+    SDL_zerop(formats.device);
+    formats.device->tdSize = sizeof(*formats.device);
+    watched_memory = formats.device;
+    REQUIRE(CoRegisterMallocSpy(&spy) == S_OK);
+
+    DropGlobalWithFormats(window, CF_TEXT, CreateGlobal("abc", 4), (IEnumFORMATETC *)&formats);
+    CoRevokeMallocSpy();
+    CheckDroppedText("abc");
+    CheckDropEnd();
+    CHECK_INT(formats.position, 2);
+    CHECK_INT(formats.refcount, 0);
+    CHECK_INT(watched_memory_freed, 1);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -761,6 +972,7 @@ static const RegressionCase cases[] = {
     { "transparent_shape", transparent_shape },
     { "display_change_in_fullscreen", display_change_in_fullscreen },
     { "drop_unterminated_text", drop_unterminated_text },
+    { "drop_releases_formats", drop_releases_formats },
     { NULL, NULL }
 };
 

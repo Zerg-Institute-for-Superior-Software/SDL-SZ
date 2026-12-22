@@ -2026,7 +2026,9 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                     SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                  ". In Drop, Supported format is %08x, Predefined", fetc.cfFormat);
                 }
+                CoTaskMemFree(fetc.ptd);
             }
+            pEnumFormatEtc->lpVtbl->Release(pEnumFormatEtc);
         }
     }
 
