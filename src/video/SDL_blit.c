@@ -200,6 +200,12 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
         return SDL_SetError("Blit combination not supported");
     }
 
+    // YUV surfaces have to be converted first
+    if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+        SDL_InvalidateMap(map);
+        return SDL_SetError("Blit combination not supported");
+    }
+
     // We should have cleared out RLE at this point
     SDL_assert(!(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL));
 

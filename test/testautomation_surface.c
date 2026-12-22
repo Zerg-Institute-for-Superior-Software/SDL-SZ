@@ -4071,6 +4071,94 @@ static int SDLCALL surface_testBlitInvalid(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests blitting YUV surfaces, which has to work or to fail, but not to crash
+ */
+static int SDLCALL surface_testBlitYUV(void *arg)
+{
+    const SDL_PixelFormat src_formats[] = {
+        SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YV12,
+        SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU
+    };
+    const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_RGBA128_FLOAT
+    };
+    const struct
+    {
+        const char *name;
+        SDL_Rect dstrect;
+        bool scaled;
+        bool tiled;
+        bool same_colorspace;
+    } tests[] = {
+        { "blit", { 0, 0, 16, 16 }, false, false, false },
+        { "blit with the same colorspace", { 0, 0, 16, 16 }, false, false, true },
+        { "clipped blit", { -5, -5, 16, 16 }, false, false, false },
+        { "tiled blit", { 0, 0, 32, 32 }, false, true, false },
+        { "clipped scaled blit", { -5, -5, 32, 32 }, true, false, false },
+        /* This is known to work */
+        { "scaled blit", { 0, 0, 32, 32 }, true, false, false }
+    };
+    SDL_Surface *rgb, *src, *dst;
+    int i, j, k;
+
+    rgb = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(rgb != NULL, "SDL_CreateSurface()");
+    if (!rgb) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_FillSurfaceRect, (rgb, NULL, SDL_MapSurfaceRGB(rgb, 0xFF, 0x00, 0x00)));
+
+    for (i = 0; i < SDL_arraysize(src_formats); ++i) {
+        src = SDL_ConvertSurface(rgb, src_formats[i]);
+        if (!src) {
+            SDLTest_Log("SDL was built without YUV support: %s", SDL_GetError());
+            SDL_DestroySurface(rgb);
+            return TEST_SKIPPED;
+        }
+
+        for (j = 0; j < SDL_arraysize(dst_formats); ++j) {
+            dst = SDL_CreateSurface(32, 32, dst_formats[j]);
+            SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(dst_formats[j]));
+            if (!dst) {
+                continue;
+            }
+
+            for (k = 0; k < SDL_arraysize(tests); ++k) {
+                bool drawn;
+                float r, g, b, a;
+
+                CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, tests[k].same_colorspace ? SDL_GetSurfaceColorspace(src) : SDL_COLORSPACE_SRGB));
+                CHECK_FUNC(SDL_ClearSurface, (dst, 0.0f, 0.0f, 0.0f, 1.0f));
+                SDL_ClearError();
+                if (tests[k].scaled) {
+                    drawn = SDL_BlitSurfaceScaled(src, NULL, dst, &tests[k].dstrect, SDL_SCALEMODE_LINEAR);
+                } else if (tests[k].tiled) {
+                    drawn = SDL_BlitSurfaceTiled(src, NULL, dst, &tests[k].dstrect);
+                } else {
+                    drawn = SDL_BlitSurface(src, NULL, dst, &tests[k].dstrect);
+                }
+
+                if (!drawn) {
+                    SDLTest_AssertCheck(*SDL_GetError() != '\0', "%s to %s, %s failed: %s",
+                                        SDL_GetPixelFormatName(src_formats[i]), SDL_GetPixelFormatName(dst_formats[j]), tests[k].name, SDL_GetError());
+                    SDLTest_AssertCheck(k != SDL_arraysize(tests) - 1, "The unclipped scaled blit should not fail");
+                }
+                CHECK_FUNC(SDL_ReadSurfacePixelFloat, (dst, 3, 3, &r, &g, &b, &a));
+                SDLTest_AssertCheck(drawn ? (r > 0.9f && g < 0.1f && b < 0.1f) : (r < 0.1f && g < 0.1f && b < 0.1f),
+                                    "%s to %s, %s returned %s, the pixel should be %s, got: %g,%g,%g",
+                                    SDL_GetPixelFormatName(src_formats[i]), SDL_GetPixelFormatName(dst_formats[j]), tests[k].name, drawn ? "true" : "false",
+                                    drawn ? "red" : "black", r, g, b);
+            }
+            SDL_DestroySurface(dst);
+        }
+        SDL_DestroySurface(src);
+    }
+    SDL_DestroySurface(rgb);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testBlitsWithBadCoordinates(void *arg)
 {
     const SDL_Rect rect[8] = {
@@ -5526,6 +5614,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitInvalid = {
     surface_testBlitInvalid, "surface_testBlitInvalid", "Tests blitting routines with invalid surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitYUV = {
+    surface_testBlitYUV, "surface_testBlitYUV", "Tests blitting YUV surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitsWithBadCoordinates = {
     surface_testBlitsWithBadCoordinates, "surface_testBlitsWithBadCoordinates", "Test blitting routines with bad coordinates.", TEST_ENABLED
 };
@@ -5643,6 +5735,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBitmapDeepColor,
     &surfaceTestBlitIndex8To10Bit,
     &surfaceTestBlitInvalid,
+    &surfaceTestBlitYUV,
     &surfaceTestBlitsWithBadCoordinates,
     &surfaceTestOverflow,
     &surfaceTestSetGetClipRect,
