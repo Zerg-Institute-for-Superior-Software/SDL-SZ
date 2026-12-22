@@ -1001,6 +1001,34 @@ static void blank_frames_mjpg_converted(void)
     CheckBlankFrameFromMJPG(48, 32, SDL_PIXELFORMAT_RGBA32, 96, 64);
 }
 
+/* PipeWire uses this for cameras that have no fixed framerate, for example */
+static void blank_frames_without_framerate(void)
+{
+    FakeCamera camera = { "Camera", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 0, 1 } };
+    SDL_Camera *device;
+    SDL_Surface *frame = OpenAndUnplug(&camera, NULL, &device);
+    Uint64 end;
+    int count = 0;
+
+    REQUIRE(frame != NULL);
+    end = SDL_GetTicks() + 300;
+    while (SDL_GetTicks() < end) {
+        SDL_ReleaseCameraFrame(device, frame);
+        SDL_Delay(1);
+        frame = SDL_AcquireCameraFrame(device, NULL);
+        if (frame) {
+            count++;
+        }
+    }
+    SDL_ReleaseCameraFrame(device, frame);
+    if (count < 1 || count > 30) {
+        SDL_Log("%d frames in 300 ms", count);
+    }
+    CHECK(count >= 1);
+    CHECK(count <= 30);
+    CloseUnplugged(&camera, device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_open_before_backend", failed_open_before_backend },
     { "failed_open_in_backend", failed_open_in_backend },
@@ -1022,6 +1050,7 @@ static const RegressionCase cases[] = {
     { "blank_frames_odd_size", blank_frames_odd_size },
     { "blank_frames_mjpg", blank_frames_mjpg },
     { "blank_frames_mjpg_converted", blank_frames_mjpg_converted },
+    { "blank_frames_without_framerate", blank_frames_without_framerate },
     { NULL, NULL }
 };
 
