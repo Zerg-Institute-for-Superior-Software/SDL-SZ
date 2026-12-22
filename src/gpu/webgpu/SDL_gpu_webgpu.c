@@ -3683,10 +3683,15 @@ static void WEBGPU_INTERNAL_EnsureGraphicsPipelineExists(WebGPURenderer *rendere
     WebGPUShader *vertexShader = (WebGPUShader *)pipeline->createInfo.vertex_shader;
     WebGPUShader *fragmentShader = (WebGPUShader *)pipeline->createInfo.fragment_shader;
 
+    // Vulkan and D3D12 don't use the bias for lines and points, and WebGPU doesn't accept it for them.
+    bool enableDepthBias = pipeline->createInfo.rasterizer_state.enable_depth_bias &&
+                           (pipeline->createInfo.primitive_type == SDL_GPU_PRIMITIVETYPE_TRIANGLELIST ||
+                            pipeline->createInfo.primitive_type == SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP);
+
     WGPUDepthStencilState depthStencilState = {
-        .depthBias = pipeline->createInfo.rasterizer_state.enable_depth_bias ? (Sint32)pipeline->createInfo.rasterizer_state.depth_bias_constant_factor : 0,
-        .depthBiasClamp = pipeline->createInfo.rasterizer_state.enable_depth_bias ? pipeline->createInfo.rasterizer_state.depth_bias_clamp : 0.0f,
-        .depthBiasSlopeScale = pipeline->createInfo.rasterizer_state.enable_depth_bias ? pipeline->createInfo.rasterizer_state.depth_bias_slope_factor : 0.0f,
+        .depthBias = enableDepthBias ? (Sint32)pipeline->createInfo.rasterizer_state.depth_bias_constant_factor : 0,
+        .depthBiasClamp = enableDepthBias ? pipeline->createInfo.rasterizer_state.depth_bias_clamp : 0.0f,
+        .depthBiasSlopeScale = enableDepthBias ? pipeline->createInfo.rasterizer_state.depth_bias_slope_factor : 0.0f,
         .depthCompare = pipeline->createInfo.depth_stencil_state.enable_depth_test ? SDLToWebGPU_CompareFunc[pipeline->createInfo.depth_stencil_state.compare_op] : WGPUCompareFunction_Always,
         .depthWriteEnabled = pipeline->createInfo.depth_stencil_state.enable_depth_test && pipeline->createInfo.depth_stencil_state.enable_depth_write,
         .stencilBack = pipeline->createInfo.depth_stencil_state.enable_stencil_test ? (WGPUStencilFaceState){

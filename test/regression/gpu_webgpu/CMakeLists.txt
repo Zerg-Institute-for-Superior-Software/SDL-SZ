@@ -63,4 +63,5 @@ add_sdl_regression_test(gpu_webgpu
         depth_target_cycle
         swapchain_target_cycle
         supported_formats
+        depth_bias_lines
 )

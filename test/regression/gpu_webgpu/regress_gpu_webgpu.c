@@ -3032,6 +3032,65 @@ static void supported_formats(void)
     DestroyDevice(device);
 }
 
+/* Only triangles have a depth bias */
+static void depth_bias_lines(void)
+{
+    static const struct
+    {
+        SDL_GPUPrimitiveType type;
+        bool expected;
+    } tests[] = {
+        { SDL_GPU_PRIMITIVETYPE_TRIANGLELIST, true },
+        { SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP, true },
+        { SDL_GPU_PRIMITIVETYPE_LINELIST, false },
+        { SDL_GPU_PRIMITIVETYPE_LINESTRIP, false },
+        { SDL_GPU_PRIMITIVETYPE_POINTLIST, false },
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUDepthStencilTargetInfo target_info;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *pass;
+    int i;
+
+    SDL_zero(target_info);
+    target_info.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 4, 4);
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(cmd, NULL, 0, &target_info);
+    REQUIRE(pass != NULL);
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_GPUGraphicsPipelineCreateInfo info;
+        SDL_GPUGraphicsPipeline *pipeline;
+        const WGPUDepthStencilState *state;
+
+        SDL_zero(info);
+        info.primitive_type = tests[i].type;
+        info.rasterizer_state.enable_depth_bias = true;
+        info.rasterizer_state.depth_bias_constant_factor = 2.0f;
+        info.rasterizer_state.depth_bias_slope_factor = 1.5f;
+        info.rasterizer_state.depth_bias_clamp = 0.25f;
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+        pipeline = CreatePipelineFromInfo(device, &info, NULL, NULL);
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+        SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+
+        REQUIRE(fake.num_draws == i + 1);
+        state = &fake.draws[i].render_pipeline->depth_stencil;
+        printf("primitive type %d\n", (int)tests[i].type);
+        CHECK_INT(state->depthBias, tests[i].expected ? 2 : 0);
+        CHECK(state->depthBiasSlopeScale == (tests[i].expected ? 1.5f : 0.0f));
+        CHECK(state->depthBiasClamp == (tests[i].expected ? 0.25f : 0.0f));
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    }
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ReleaseGPUTexture(device, target_info.texture);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3095,6 +3154,7 @@ static const RegressionCase cases[] = {
     { "depth_target_cycle", depth_target_cycle },
     { "swapchain_target_cycle", swapchain_target_cycle },
     { "supported_formats", supported_formats },
+    { "depth_bias_lines", depth_bias_lines },
     { NULL, NULL }
 };
 

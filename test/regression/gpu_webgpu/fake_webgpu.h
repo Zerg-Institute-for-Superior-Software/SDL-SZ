@@ -1389,6 +1389,9 @@ WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice device, const WGPUR
         pipeline->depth_stencil = *descriptor->depthStencil;
         FakeCheck(FakeGetFormat(pipeline->depth_stencil.format).depth, "format 0x%x has no depth", (unsigned int)pipeline->depth_stencil.format);
         FakeCheck(pipeline->depth_stencil.depthWriteEnabled != WGPUOptionalBool_Undefined && pipeline->depth_stencil.depthCompare != WGPUCompareFunction_Undefined, "the depth state is incomplete");
+        if (descriptor->primitive.topology != WGPUPrimitiveTopology_TriangleList && descriptor->primitive.topology != WGPUPrimitiveTopology_TriangleStrip) {
+            FakeCheck(pipeline->depth_stencil.depthBias == 0 && pipeline->depth_stencil.depthBiasSlopeScale == 0.0f && pipeline->depth_stencil.depthBiasClamp == 0.0f, "lines and points can't have a depth bias");
+        }
     }
     if (descriptor->fragment) {
         FakeUse(descriptor->fragment->module, FAKE_SHADER_MODULE);
