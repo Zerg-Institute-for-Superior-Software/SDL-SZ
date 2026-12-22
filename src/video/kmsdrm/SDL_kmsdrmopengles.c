@@ -424,13 +424,6 @@ static bool KMSDRM_GLES_SwapWindowLegacy(SDL_VideoDevice *_this, SDL_Window *win
        even if you do async flips. */
     uint32_t flip_flags = DRM_MODE_PAGE_FLIP_EVENT;
 
-    // Skip the swap if we've switched away to another VT
-    if (windata->egl_surface == EGL_NO_SURFACE) {
-        // Wait a bit, throttling to ~100 FPS
-        SDL_Delay(10);
-        return true;
-    }
-
     // Recreate the GBM / EGL surfaces if the display mode has changed
     if (windata->egl_surface_dirty) {
         KMSDRM_UpdateSurfaces(_this, window);
@@ -540,9 +533,16 @@ static bool KMSDRM_GLES_SwapWindowLegacy(SDL_VideoDevice *_this, SDL_Window *win
 bool KMSDRM_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window * window)
 {
     SDL_WindowData *windata = (SDL_WindowData *) window->internal;
+    SDL_VideoData *viddata = _this->internal;
+
+    // Skip the swap if we've switched away to another VT
+    if (viddata->vt_switched_away) {
+        // Wait a bit, throttling to ~100 FPS
+        SDL_Delay(10);
+        return true;
+    }
 
     if (windata->swap_window == NULL) {
-        SDL_VideoData *viddata = _this->internal;
         if (viddata->is_atomic) {
             // We want the fenced version by default, but it needs extensions.
             if ( (SDL_GetHintBoolean(SDL_HINT_VIDEO_DOUBLE_BUFFER, false)) || (!SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_ANDROID_native_fence_sync")) ) {

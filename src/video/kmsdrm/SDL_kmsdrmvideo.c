@@ -1975,6 +1975,8 @@ static void KMSDRM_ReleaseVT(void *userdata)
     SDL_VideoData *viddata = _this->internal;
     int i;
 
+    viddata->vt_switched_away = true;
+
     if (!viddata->gbm_init) {
         return;
     }
@@ -1993,6 +1995,8 @@ static void KMSDRM_AcquireVT(void *userdata)
     SDL_VideoDevice *_this = (SDL_VideoDevice *)userdata;
     SDL_VideoData *viddata = _this->internal;
     int i;
+
+    viddata->vt_switched_away = false;
 
     if (!viddata->gbm_init) {
         return;

@@ -734,6 +734,68 @@ static void failed_frames(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* An app that doesn't notice that the user is on another terminal goes on slowly, without errors. */
+static void frames_on_other_vt(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        SDL_Window *window;
+        SDL_GLContext context;
+        Uint64 start;
+        int num_frames;
+        int i;
+
+        Init((SwapMethod)method);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CHECK(ShowFrame(window, 0));
+
+        FakeKMS_LeaveVT();
+        CHECK(SDL_SetWindowSize(window, 1280, 720));
+        num_frames = fakekms.num_frames;
+        start = SDL_GetTicks();
+        for (i = 0; i < 5; ++i) {
+            CHECK(SDL_GL_SwapWindow(window));
+        }
+        CHECK(SDL_GetTicks() - start >= 40);
+        CHECK_INT(fakekms.num_frames, num_frames);
+        CHECK_INT(fakekms.num_gbm_surfaces, 0);
+        CHECK_INT(fakekms.screens[0].frame, 0);
+
+        FakeKMS_EnterVT();
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].w, 1280);
+
+        /* The app can also replace the window in the meantime. */
+        FakeKMS_LeaveVT();
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        window = CreateWindow(SDL_WINDOW_OPENGL);
+        context = CreateContext(window);
+        CHECK(SDL_GL_SwapWindow(window));
+        CHECK_INT(fakekms.screens[0].frame, 0);
+        FakeKMS_EnterVT();
+        CHECK(ShowFrame(window, 0));
+
+        /* If there is no surface for another reason, it's an error, and the next frame tries again. */
+        if (method != SWAP_FENCED) {
+            CHECK(SDL_SetWindowSize(window, 1280, 720));
+            fakekms.no_gbm_surface = true;
+            CHECK(!SDL_GL_SwapWindow(window));
+            CHECK(!SDL_GL_SwapWindow(window));
+            fakekms.no_gbm_surface = false;
+            CHECK(ShowFrame(window, 0));
+            CHECK_INT(fakekms.screens[0].w, 1280);
+        }
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -747,6 +809,7 @@ int main(int argc, char *argv[])
         { "unshown_window", unshown_window },
         { "current_window_stays_current", current_window_stays_current },
         { "failed_frames", failed_frames },
+        { "frames_on_other_vt", frames_on_other_vt },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

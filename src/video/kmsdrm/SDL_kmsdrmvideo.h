@@ -117,6 +117,8 @@ struct SDL_VideoData
     bool gbm_init;
 
     bool is_atomic;  // true if atomic interfaces are supported.
+
+    bool vt_switched_away; // Is the user on another VT? We don't have any surfaces then.
 };
 
 struct SDL_DisplayModeData
