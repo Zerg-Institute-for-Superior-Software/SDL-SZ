@@ -187,6 +187,7 @@ bool PSP_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 	unsigned char list[64] __attribute__((aligned(64)));
 	pspUtilityMsgDialogParams dialog;
 	int status;
+	int button;
     void *guBuffer = NULL;
 
 	// check if it's possible to use existing video context
@@ -252,12 +253,11 @@ bool PSP_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 	}
 
 	// success
-	if (dialog.buttonPressed == PSP_UTILITY_MSGDIALOG_RESULT_YES)
-		*buttonID = messageboxdata->buttons[0].buttonID;
-	else if (dialog.buttonPressed == PSP_UTILITY_MSGDIALOG_RESULT_NO)
-		*buttonID = messageboxdata->buttons[1].buttonID;
+	button = (dialog.buttonPressed == PSP_UTILITY_MSGDIALOG_RESULT_NO) ? 1 : 0;
+	if (button < messageboxdata->numbuttons)
+		*buttonID = messageboxdata->buttons[button].buttonID;
 	else
-		*buttonID = messageboxdata->buttons[0].buttonID;
+		*buttonID = -1;
 
 	return true;
 }

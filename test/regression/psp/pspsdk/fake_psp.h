@@ -10,7 +10,7 @@
   freely.
 */
 
-/* The part of the PSP SDK that SDL's renderer needs, see fake_psp.c. */
+/* The part of the PSP SDK that SDL's renderer and video driver need, see fake_psp.c. */
 #ifndef fake_psp_h_
 #define fake_psp_h_
 
@@ -107,6 +107,7 @@ void sceGuViewport(int cx, int cy, int width, int height);
 void sceGuScissor(int x, int y, int w, int h);
 void sceGuEnable(int state);
 void sceGuDisable(int state);
+int sceGuGetStatus(int state);
 void sceGuShadeModel(int mode);
 void sceGuColor(unsigned int color);
 void sceGuBlendFunc(int op, int src, int dest, unsigned int srcfix, unsigned int destfix);

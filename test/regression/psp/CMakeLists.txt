@@ -11,6 +11,17 @@ if(SDL_FILESYSTEM_UNIX)
     )
 endif()
 
+if(SDL_DUMMYVIDEO)
+    add_sdl_regression_test(psp/video
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/pspsdk"
+        SOURCES
+            regress_psp_video.c
+            fake_psp.c
+        CASES
+            message_box_buttons
+    )
+endif()
+
 if(SDL_RENDER AND SDL_DUMMYVIDEO)
     # The renderer is linked before the static library, so SDL_render.c isn't taken from there
     add_sdl_regression_test(psp/render

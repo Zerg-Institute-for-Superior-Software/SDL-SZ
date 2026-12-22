@@ -640,6 +640,11 @@ void sceGuDisable(int state)
     ge.enabled[state] = false;
 }
 
+int sceGuGetStatus(int state)
+{
+    return ge.enabled[state] ? GU_TRUE : GU_FALSE;
+}
+
 void sceGuShadeModel(int mode)
 {
     ge.shade_model = mode;
