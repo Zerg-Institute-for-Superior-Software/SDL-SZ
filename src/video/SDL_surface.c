@@ -3592,7 +3592,8 @@ bool SDL_WriteSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 r, Uint8 g,
         pixel = SDL_MapRGBA(surface->fmt, surface->palette, r, g, b, a);
         *p = (Uint8)((*p & ~mask) | ((pixel << shift) & mask));
         result = true;
-    } else if (bytes_per_pixel <= sizeof(pixel) && !SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+    } else if (bytes_per_pixel <= sizeof(pixel) && !SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
+               (SDL_COLORSPACEPRIMARIES(surface->colorspace) == SDL_COLOR_PRIMARIES_BT709 || SDL_ISPIXELFORMAT_INDEXED(surface->format))) {
         pixel = SDL_MapRGBA(surface->fmt, surface->palette, r, g, b, a);
 #if SDL_BYTEORDER == SDL_BIG_ENDIAN
         SDL_memcpy(p, ((Uint8 *)&pixel) + (sizeof(pixel) - bytes_per_pixel), bytes_per_pixel);
@@ -3635,7 +3636,8 @@ bool SDL_WriteSurfacePixelFloat(SDL_Surface *surface, int x, int y, float r, flo
         return SDL_InvalidParamError("y");
     }
 
-    if (SDL_BYTESPERPIXEL(surface->format) <= sizeof(Uint32) && !SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+    if (SDL_BYTESPERPIXEL(surface->format) <= sizeof(Uint32) && !SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
+        (SDL_COLORSPACEPRIMARIES(surface->colorspace) == SDL_COLOR_PRIMARIES_BT709 || SDL_ISPIXELFORMAT_INDEXED(surface->format))) {
         Uint8 r8, g8, b8, a8;
 
         r8 = (Uint8)SDL_round(SDL_clamp(r, 0.0f, 1.0f) * 255.0f);

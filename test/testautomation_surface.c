@@ -8780,6 +8780,78 @@ static int SDLCALL surface_testDuplicateIdentical(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that reading a pixel gives the color that was written, also if the surface has another colorspace
+ */
+static int SDLCALL surface_testPixelColorspace(void *arg)
+{
+    const struct
+    {
+        SDL_PixelFormat format;
+        SDL_Colorspace colorspace;
+    } surfaces[] = {
+        { SDL_PIXELFORMAT_XRGB2101010, SDL_COLORSPACE_UNKNOWN }, /* The default for this format is HDR10 */
+        { SDL_PIXELFORMAT_ABGR2101010, SDL_COLORSPACE_UNKNOWN },
+        { SDL_PIXELFORMAT_XRGB2101010, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_ABGR8888, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_RGBA64, SDL_COLORSPACE_SRGB },
+        { SDL_PIXELFORMAT_RGBA64, SDL_COLORSPACE_HDR10 },
+        { SDL_PIXELFORMAT_RGBA128_FLOAT, SDL_COLORSPACE_HDR10 }
+    };
+    const SDL_Color colors[] = {
+        { 0xff, 0xff, 0xff, 0xff }, { 0xff, 0x00, 0x00, 0xff }, { 0x80, 0x80, 0x80, 0xff }, { 0x20, 0xc0, 0x60, 0xff }, { 0x00, 0x00, 0x00, 0xff }
+    };
+    /* 10-bit HDR10 has a much larger range, and a step of one component changes the dark components of an sRGB color more */
+    const int tolerance = 4;
+    SDL_Surface *surface;
+    int i, j, use_float;
+
+    for (i = 0; i < SDL_arraysize(surfaces); ++i) {
+        surface = SDL_CreateSurface(2, 1, surfaces[i].format);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(surfaces[i].format));
+        if (!surface) {
+            continue;
+        }
+        if (surfaces[i].colorspace != SDL_COLORSPACE_UNKNOWN) {
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (surface, surfaces[i].colorspace));
+        }
+
+        for (j = 0; j < SDL_arraysize(colors); ++j) {
+            const SDL_Color *color = &colors[j];
+
+            for (use_float = 0; use_float < 2; ++use_float) {
+                Uint8 r = 0, g = 0, b = 0, a = 0;
+                float fr = 0.0f, fg = 0.0f, fb = 0.0f, fa = 0.0f;
+                const float limit = tolerance / 255.0f;
+
+                if (use_float && surfaces[i].format == SDL_PIXELFORMAT_RGBA128_FLOAT) {
+                    /* The pixels of this format are read and written without any conversion */
+                    continue;
+                }
+                if (use_float) {
+                    CHECK_FUNC(SDL_WriteSurfacePixelFloat, (surface, 1, 0, color->r / 255.0f, color->g / 255.0f, color->b / 255.0f, color->a / 255.0f));
+                } else {
+                    CHECK_FUNC(SDL_WriteSurfacePixel, (surface, 1, 0, color->r, color->g, color->b, color->a));
+                }
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 1, 0, &r, &g, &b, &a));
+                SDLTest_AssertCheck(SDL_abs(r - color->r) <= tolerance && SDL_abs(g - color->g) <= tolerance && SDL_abs(b - color->b) <= tolerance && a == color->a,
+                                    "%s in colorspace 0x%x, written as %s, expected: %d,%d,%d,%d, got: %d,%d,%d,%d",
+                                    SDL_GetPixelFormatName(surfaces[i].format), (unsigned int)SDL_GetSurfaceColorspace(surface), use_float ? "float" : "Uint8",
+                                    color->r, color->g, color->b, color->a, r, g, b, a);
+                if (surfaces[i].format != SDL_PIXELFORMAT_RGBA128_FLOAT) {
+                    CHECK_FUNC(SDL_ReadSurfacePixelFloat, (surface, 1, 0, &fr, &fg, &fb, &fa));
+                    SDLTest_AssertCheck(SDL_fabsf(fr - color->r / 255.0f) <= limit && SDL_fabsf(fg - color->g / 255.0f) <= limit && SDL_fabsf(fb - color->b / 255.0f) <= limit && fa == 1.0f,
+                                        "Read as float, expected: %g,%g,%g,1, got: %g,%g,%g,%g", color->r / 255.0f, color->g / 255.0f, color->b / 255.0f, fr, fg, fb, fa);
+                }
+            }
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -9305,6 +9377,10 @@ static const SDLTest_TestCaseReference surfaceTestDuplicateIdentical = {
     surface_testDuplicateIdentical, "surface_testDuplicateIdentical", "Test that a duplicate is identical to the original surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestPixelColorspace = {
+    surface_testPixelColorspace, "surface_testPixelColorspace", "Test reading and writing pixels with different colorspaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -9419,6 +9495,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateProperty,
     &surfaceTestRotateColorkey,
     &surfaceTestDuplicateIdentical,
+    &surfaceTestPixelColorspace,
     &surfaceTest16BitTo32Bit,
     NULL
 };
