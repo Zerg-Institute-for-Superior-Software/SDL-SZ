@@ -3175,9 +3175,8 @@ static void VULKAN_INTERNAL_DestroyFramebuffer(
 
 typedef struct CheckOneFramebufferForRemovalData
 {
-    Uint32 keysToRemoveCapacity;
     Uint32 keysToRemoveCount;
-    FramebufferHashTableKey **keysToRemove;
+    FramebufferHashTableKey *keysToRemove[8];
     VkImageView view;
 } CheckOneFramebufferForRemovalData;
 
@@ -3203,44 +3202,34 @@ static bool SDLCALL CheckOneFramebufferForRemoval(void *userdata, const SDL_Hash
     }
 
     if (remove) {
-        if (data->keysToRemoveCount == data->keysToRemoveCapacity) {
-            data->keysToRemoveCapacity *= 2;
-            void *ptr = SDL_realloc(data->keysToRemove, data->keysToRemoveCapacity * sizeof(FramebufferHashTableKey *));
-            if (!ptr) {
-                return false;  // ugh, stop iterating. We're in trouble.
-            }
-            data->keysToRemove = (FramebufferHashTableKey **) ptr;
-        }
         data->keysToRemove[data->keysToRemoveCount] = key;
         data->keysToRemoveCount++;
     }
 
-    return true;  // keep iterating.
+    return data->keysToRemoveCount < SDL_arraysize(data->keysToRemove);  // keep iterating while there is room.
 }
 
 static void VULKAN_INTERNAL_RemoveFramebuffersContainingView(
     VulkanRenderer *renderer,
     VkImageView view)
 {
-    // Can't remove while iterating!
+    // Can't remove while iterating! This can't fail either, so remove a few at a time instead of allocating.
 
-    CheckOneFramebufferForRemovalData data = { 8, 0, NULL, view };
-    data.keysToRemove = (FramebufferHashTableKey **) SDL_malloc(data.keysToRemoveCapacity * sizeof(FramebufferHashTableKey *));
-    if (!data.keysToRemove) {
-        return;  // uhoh.
-    }
+    CheckOneFramebufferForRemovalData data;
+    data.view = view;
 
     SDL_LockMutex(renderer->framebufferFetchLock);
 
-    SDL_IterateHashTable(renderer->framebufferHashTable, CheckOneFramebufferForRemoval, &data);
+    do {
+        data.keysToRemoveCount = 0;
+        SDL_IterateHashTable(renderer->framebufferHashTable, CheckOneFramebufferForRemoval, &data);
 
-    for (Uint32 i = 0; i < data.keysToRemoveCount; i += 1) {
-        SDL_RemoveFromHashTable(renderer->framebufferHashTable, (void *)data.keysToRemove[i]);
-    }
+        for (Uint32 i = 0; i < data.keysToRemoveCount; i += 1) {
+            SDL_RemoveFromHashTable(renderer->framebufferHashTable, (void *)data.keysToRemove[i]);
+        }
+    } while (data.keysToRemoveCount == SDL_arraysize(data.keysToRemove));
 
     SDL_UnlockMutex(renderer->framebufferFetchLock);
-
-    SDL_free(data.keysToRemove);
 }
 
 static void VULKAN_INTERNAL_DestroyTexture(

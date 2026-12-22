@@ -1577,6 +1577,71 @@ static void memory_block_with_gap(void)
     UninstallFailingAllocator();
 }
 
+static int CountObjects(VkObjectType type)
+{
+    const FakeObject *object;
+    int count = 0;
+    for (object = fake.objects; object; object = object->next) {
+        if (object->type == type) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* A framebuffer must not stay in the cache when one of its views is destroyed, because a new view can
+   get the same handle. There is no need for memory to remove it. */
+static void framebuffers_of_released_texture(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *textures[12];
+    SDL_GPUColorTargetInfo targets[2];
+    int i, no_memory;
+
+    InstallFailingAllocator();
+    device = CreateDevice();
+    SDL_zeroa(targets);
+    for (i = 0; i < SDL_arraysize(targets); ++i) {
+        targets[i].load_op = SDL_GPU_LOADOP_CLEAR;
+        targets[i].store_op = SDL_GPU_STOREOP_STORE;
+    }
+
+    for (no_memory = 0; no_memory < 2; ++no_memory) {
+        for (i = 0; i < SDL_arraysize(textures); ++i) {
+            textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+            REQUIRE(textures[i] != NULL);
+        }
+
+        /* The first texture is in all of the framebuffers but one */
+        targets[0].texture = textures[1];
+        RenderToTargets(device, targets, 1);
+        targets[0].texture = textures[0];
+        for (i = 1; i < SDL_arraysize(textures); ++i) {
+            targets[1].texture = textures[i];
+            RenderToTargets(device, targets, 2);
+        }
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_FRAMEBUFFER), SDL_arraysize(textures));
+
+        allocations_recover = false;
+        allocations_left = no_memory ? 0 : -1;
+        SDL_ReleaseGPUTexture(device, textures[0]);
+        CHECK(SDL_WaitForGPUIdle(device));
+        allocations_left = -1;
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_FRAMEBUFFER), 1);
+
+        for (i = 1; i < SDL_arraysize(textures); ++i) {
+            SDL_ReleaseGPUTexture(device, textures[i]);
+        }
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_FRAMEBUFFER), 0);
+    }
+
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -1601,6 +1666,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_draw", out_of_memory_draw },
     { "vulkan_errors_during_draw", vulkan_errors_during_draw },
     { "memory_block_with_gap", memory_block_with_gap },
+    { "framebuffers_of_released_texture", framebuffers_of_released_texture },
     { NULL, NULL }
 };
 
