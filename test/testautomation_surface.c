@@ -5207,6 +5207,78 @@ static int SDLCALL surface_testRLEAlphaMod8Bit(void *arg)
 }
 
 /**
+ * Tests the alpha channel of the destination after blending translucent surfaces, with and without RLE
+ */
+static int SDLCALL surface_testRLEDestinationAlpha(void *arg)
+{
+    const SDL_PixelFormat src_formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA8888, SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_BGRA8888
+    };
+    const struct
+    {
+        SDL_PixelFormat format;
+        int tolerance;
+    } destinations[] = {
+        { SDL_PIXELFORMAT_ARGB8888, 1 },
+        { SDL_PIXELFORMAT_ABGR8888, 1 },
+        { SDL_PIXELFORMAT_RGBA8888, 1 },
+        { SDL_PIXELFORMAT_XRGB8888, 1 },
+        /* 32 levels of a color are 8 or 9 apart */
+        { SDL_PIXELFORMAT_ARGB1555, 17 },
+        { SDL_PIXELFORMAT_XRGB1555, 17 }
+    };
+    const SDL_Color backgrounds[] = {
+        { 0x00, 0x00, 0x00, 0x00 }, { 0x20, 0x40, 0x80, 0x80 }, { 0x20, 0x40, 0x80, 0xFF }
+    };
+    const SDL_Color image[7] = {
+        { 0xFF, 0x00, 0x00, 0xFF }, { 0xFF, 0x00, 0x00, 0x40 }, { 0x00, 0xFF, 0x00, 0x80 }, { 0x10, 0x20, 0x30, 0x01 },
+        { 0x00, 0x00, 0xFF, 0x00 }, { 0x60, 0x70, 0x80, 0xFE }, { 0x00, 0x00, 0xFF, 0xFF }
+    };
+    int i, j, k, x;
+
+    for (i = 0; i < SDL_arraysize(src_formats); ++i) {
+        for (j = 0; j < SDL_arraysize(destinations); ++j) {
+            SDL_Surface *src = SDL_CreateSurface(SDL_arraysize(image), 1, src_formats[i]);
+            SDL_Surface *dst = SDL_CreateSurface(SDL_arraysize(image), 1, destinations[j].format);
+            SDLTest_AssertCheck(src != NULL && dst != NULL, "Create a %s surface and a %s surface", SDL_GetPixelFormatName(src_formats[i]), SDL_GetPixelFormatName(destinations[j].format));
+            if (!src || !dst) {
+                return TEST_ABORTED;
+            }
+            for (x = 0; x < SDL_arraysize(image); ++x) {
+                CHECK_FUNC(SDL_WriteSurfacePixel, (src, x, 0, image[x].r, image[x].g, image[x].b, image[x].a));
+            }
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+
+            for (k = 0; k < SDL_arraysize(backgrounds); ++k) {
+                const SDL_Color background = backgrounds[k];
+                char description[32];
+                SDL_Color expected[7];
+
+                if (SDL_BYTESPERPIXEL(destinations[j].format) == 2 && background.a != 0xFF) {
+                    /* One bit of alpha is only good for opaque pixels */
+                    continue;
+                }
+
+                /* dstRGB = (srcRGB * srcA) + (dstRGB * (1-srcA)), dstA = srcA + (dstA * (1-srcA)) */
+                for (x = 0; x < SDL_arraysize(image); ++x) {
+                    const int a = image[x].a;
+                    expected[x].r = (Uint8)((image[x].r * a + background.r * (255 - a)) / 255);
+                    expected[x].g = (Uint8)((image[x].g * a + background.g * (255 - a)) / 255);
+                    expected[x].b = (Uint8)((image[x].b * a + background.b * (255 - a)) / 255);
+                    expected[x].a = (Uint8)((255 * a + background.a * (255 - a)) / 255);
+                }
+                (void)SDL_snprintf(description, sizeof(description), "background alpha %d", background.a);
+                CheckBlitWithRLE(src, dst, background, expected, destinations[j].tolerance, description);
+            }
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -6006,6 +6078,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEAlphaMod8Bit = {
     surface_testRLEAlphaMod8Bit, "surface_testRLEAlphaMod8Bit", "Test blending RGB332 RLE surfaces with an alpha mod.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEDestinationAlpha = {
+    surface_testRLEDestinationAlpha, "surface_testRLEDestinationAlpha", "Test the destination alpha of blended RLE surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -6102,6 +6178,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEColorkeyChange,
     &surfaceTestRLEAlphaModNone,
     &surfaceTestRLEAlphaMod8Bit,
+    &surfaceTestRLEDestinationAlpha,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,

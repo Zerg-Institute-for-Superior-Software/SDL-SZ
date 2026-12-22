@@ -576,6 +576,15 @@ done:
         dst = d1 | d | 0xff000000;                       \
     } while (0)
 
+// The same for destinations that have an alpha channel in the top 8 bits
+#define BLIT_TRANSL_8888(src, dst)                                    \
+    do {                                                              \
+        unsigned srcA = (src) >> 24;                                  \
+        unsigned dstA = srcA + ((dst) >> 24) * (255 - srcA) / 255;    \
+        BLIT_TRANSL_888(src, dst);                                    \
+        dst = ((dst) & 0x00ffffff) | (dstA << 24);                    \
+    } while (0)
+
 /*
  * For 16bpp pixels, we have stored the 5 most significant alpha bits in
  * bits 5-10. As before, we can process all 3 RGB components at the same time.
@@ -692,7 +701,11 @@ static void RLEAlphaClipBlit(int w, Uint8 *srcbuf, SDL_Surface *surf_dst,
         }
         break;
     case 4:
-        RLEALPHACLIPBLIT(Uint32, Uint16, BLIT_TRANSL_888);
+        if (df->Amask) {
+            RLEALPHACLIPBLIT(Uint32, Uint16, BLIT_TRANSL_8888);
+        } else {
+            RLEALPHACLIPBLIT(Uint32, Uint16, BLIT_TRANSL_888);
+        }
         break;
     }
 }
@@ -841,7 +854,11 @@ static bool SDLCALL SDL_RLEAlphaBlit(SDL_Surface *surf_src, const SDL_Rect *srcr
             }
             break;
         case 4:
-            RLEALPHABLIT(Uint32, Uint16, BLIT_TRANSL_888);
+            if (df->Amask) {
+                RLEALPHABLIT(Uint32, Uint16, BLIT_TRANSL_8888);
+            } else {
+                RLEALPHABLIT(Uint32, Uint16, BLIT_TRANSL_888);
+            }
             break;
         }
     }
@@ -966,7 +983,10 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
     masksum = df->Rmask | df->Gmask | df->Bmask;
     switch (df->bytes_per_pixel) {
     case 2:
-        // 16bpp: only support 565 and 555 formats
+        // 16bpp: only support 565 and 555 formats without alpha
+        if (df->Amask) {
+            return false;
+        }
         switch (masksum) {
         case 0xffff:
             if (df->Gmask == 0x07e0 || df->Rmask == 0x07e0 || df->Bmask == 0x07e0) {
