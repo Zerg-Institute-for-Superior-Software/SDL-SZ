@@ -454,20 +454,25 @@ static SDL_RenderCommand *AllocateRenderCommand(SDL_Renderer *renderer)
     return result;
 }
 
+// Convert a range of pixels to integers, with edges that are far outside of any output but can still be added to others
+static void GetPixelRange(float position, float size, int *pixel_position, int *pixel_size)
+{
+    const double limit = (double)(1 << 28);
+    const double start = SDL_floorf(position);
+    const double end = start + SDL_ceilf(size);
+
+    *pixel_position = (int)SDL_clamp(start, -limit, limit);
+    *pixel_size = (int)SDL_clamp(end, -limit, limit) - *pixel_position;
+}
+
 static void UpdatePixelViewport(SDL_Renderer *renderer, SDL_RenderViewState *view)
 {
-    view->pixel_viewport.x = (int)SDL_floorf((view->viewport.x * view->current_scale.x) + view->logical_offset.x);
-    view->pixel_viewport.y = (int)SDL_floorf((view->viewport.y * view->current_scale.y) + view->logical_offset.y);
-    if (view->viewport.w >= 0) {
-        view->pixel_viewport.w = (int)SDL_ceilf(view->viewport.w * view->current_scale.x);
-    } else {
-        view->pixel_viewport.w = view->pixel_w;
-    }
-    if (view->viewport.h >= 0) {
-        view->pixel_viewport.h = (int)SDL_ceilf(view->viewport.h * view->current_scale.y);
-    } else {
-        view->pixel_viewport.h = view->pixel_h;
-    }
+    const float x = (view->viewport.x * view->current_scale.x) + view->logical_offset.x;
+    const float y = (view->viewport.y * view->current_scale.y) + view->logical_offset.y;
+    const float w = (view->viewport.w >= 0) ? (view->viewport.w * view->current_scale.x) : (float)view->pixel_w;
+    const float h = (view->viewport.h >= 0) ? (view->viewport.h * view->current_scale.y) : (float)view->pixel_h;
+    GetPixelRange(x, w, &view->pixel_viewport.x, &view->pixel_viewport.w);
+    GetPixelRange(y, h, &view->pixel_viewport.y, &view->pixel_viewport.h);
 }
 
 static bool QueueCmdSetViewport(SDL_Renderer *renderer)
@@ -501,10 +506,8 @@ static void UpdatePixelClipRect(SDL_Renderer *renderer, SDL_RenderViewState *vie
 {
     const float scale_x = view->current_scale.x;
     const float scale_y = view->current_scale.y;
-    view->pixel_clip_rect.x = (int)SDL_floorf(view->clip_rect.x * scale_x);
-    view->pixel_clip_rect.y = (int)SDL_floorf(view->clip_rect.y * scale_y);
-    view->pixel_clip_rect.w = (int)SDL_ceilf(view->clip_rect.w * scale_x);
-    view->pixel_clip_rect.h = (int)SDL_ceilf(view->clip_rect.h * scale_y);
+    GetPixelRange(view->clip_rect.x * scale_x, view->clip_rect.w * scale_x, &view->pixel_clip_rect.x, &view->pixel_clip_rect.w);
+    GetPixelRange(view->clip_rect.y * scale_y, view->clip_rect.h * scale_y, &view->pixel_clip_rect.y, &view->pixel_clip_rect.h);
 }
 
 static bool QueueCmdSetClipRect(SDL_Renderer *renderer)
@@ -3396,6 +3399,22 @@ bool SDL_ConvertEventToRenderCoordinates(SDL_Renderer *renderer, SDL_Event *even
     return true;
 }
 
+static int FloatToInt(float value)
+{
+    if (value >= (float)SDL_MAX_SINT32) {
+        return SDL_MAX_SINT32; // This can't be represented as a float, so it was rounded up
+    }
+    return (int)SDL_max(value, (float)SDL_MIN_SINT32);
+}
+
+static void GetEnclosingRect(const SDL_FRect *frect, SDL_Rect *rect)
+{
+    rect->x = FloatToInt(SDL_floorf(frect->x));
+    rect->y = FloatToInt(SDL_floorf(frect->y));
+    rect->w = FloatToInt(SDL_ceilf(frect->w));
+    rect->h = FloatToInt(SDL_ceilf(frect->h));
+}
+
 bool SDL_SetRenderViewport(SDL_Renderer *renderer, const SDL_Rect *rect)
 {
     if (rect) {
@@ -3416,10 +3435,7 @@ bool SDL_GetRenderViewport(SDL_Renderer *renderer, SDL_Rect *rect)
     SDL_FRect frect;
     if (SDL_GetRenderViewportFloat(renderer, &frect)) {
         if (rect) {
-            rect->x = (int)SDL_floorf(frect.x);
-            rect->y = (int)SDL_floorf(frect.y);
-            rect->w = (int)SDL_ceilf(frect.w);
-            rect->h = (int)SDL_ceilf(frect.h);
+            GetEnclosingRect(&frect, rect);
         }
         return true;
     } else {
@@ -3575,10 +3591,7 @@ bool SDL_GetRenderClipRect(SDL_Renderer *renderer, SDL_Rect *rect)
     SDL_FRect frect;
     if (SDL_GetRenderClipRectFloat(renderer, &frect)) {
         if (rect) {
-            rect->x = (int)SDL_floorf(frect.x);
-            rect->y = (int)SDL_floorf(frect.y);
-            rect->w = (int)SDL_ceilf(frect.w);
-            rect->h = (int)SDL_ceilf(frect.h);
+            GetEnclosingRect(&frect, rect);
         }
         return true;
     } else {

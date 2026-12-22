@@ -7238,6 +7238,106 @@ static int SDLCALL render_testSoftwareWithoutOutput(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that clip rectangles and viewports can be a lot larger than the output
+ *
+ * \sa SDL_SetRenderClipRect
+ * \sa SDL_SetRenderViewport
+ */
+static int SDLCALL render_testHugeClipRect(void *arg)
+{
+    const int half = 1 << 30;
+    const SDL_Rect small = { 1, 1, 2, 2 };
+    const SDL_Rect viewport = { 4, 2, 100, 100 };
+    const SDL_FRect fill = { 0.0f, 0.0f, 1000.0f, 1000.0f };
+    /* The size and position of a rectangle, and the first pixel that it covers. It covers everything after that pixel */
+    const struct
+    {
+        SDL_Rect rect;
+        int first_x, first_y;
+    } rects[] = {
+        { { 0, 0, 32, 24 }, 0, 0 },
+        { { 0, 0, 1000000000, 1000000000 }, 0, 0 },
+        { { 0, 0, 1 << 30, 1 << 30 }, 0, 0 },
+        { { 0, 0, SDL_MAX_SINT32, SDL_MAX_SINT32 }, 0, 0 },
+        { { 3, 5, SDL_MAX_SINT32, SDL_MAX_SINT32 }, 3, 5 },
+        { { -100, -200, SDL_MAX_SINT32, SDL_MAX_SINT32 }, 0, 0 },
+        { { -half, -half, SDL_MAX_SINT32, SDL_MAX_SINT32 }, 0, 0 },
+        { { -half, -half, half, half }, 32, 24 },
+        { { SDL_MIN_SINT32, SDL_MIN_SINT32, SDL_MAX_SINT32, SDL_MAX_SINT32 }, 32, 24 },
+        { { SDL_MAX_SINT32, SDL_MAX_SINT32, SDL_MAX_SINT32, SDL_MAX_SINT32 }, 32, 24 }
+    };
+    const char *names[] = { "clip rectangle", "clip rectangle with a viewport", "clip rectangle with a scale", "viewport" };
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(32, 24, &surface);
+    int i, j;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(rects); ++i) {
+        const SDL_Rect *rect = &rects[i].rect;
+
+        for (j = 0; j < SDL_arraysize(names); ++j) {
+            SDL_Rect actual = { 0, 0, 0, 0 };
+            int first_x = rects[i].first_x, first_y = rects[i].first_y;
+            int expected, count, count_inside = 0;
+
+            if (j == 3 && rect->x < -1000) {
+                continue; /* The rectangle that is drawn would be outside of the output */
+            }
+
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+
+            /* The renderer has to replace this one */
+            CHECK_FUNC(SDL_SetRenderClipRect, (software, &small))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+            CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+            CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+            if (j == 3) {
+                CHECK_FUNC(SDL_SetRenderViewport, (software, rect))
+                CHECK_FUNC(SDL_GetRenderViewport, (software, &actual))
+            } else {
+                if (j == 1) {
+                    CHECK_FUNC(SDL_SetRenderViewport, (software, &viewport))
+                    first_x += viewport.x;
+                    first_y += viewport.y;
+                } else if (j == 2) {
+                    CHECK_FUNC(SDL_SetRenderScale, (software, 2.0f, 2.0f))
+                    first_x *= 2;
+                    first_y *= 2;
+                }
+                CHECK_FUNC(SDL_SetRenderClipRect, (software, rect))
+                CHECK_FUNC(SDL_GetRenderClipRect, (software, &actual))
+            }
+            SDLTest_AssertCheck(SDL_RectsEqual(rect, &actual), "Validate the %s, expected: %d,%d %dx%d, got: %d,%d %dx%d", names[j],
+                                rect->x, rect->y, rect->w, rect->h, actual.x, actual.y, actual.w, actual.h);
+            CHECK_FUNC(SDL_RenderFillRect, (software, &fill))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+            CHECK_FUNC(SDL_SetRenderViewport, (software, NULL))
+            CHECK_FUNC(SDL_SetRenderScale, (software, 1.0f, 1.0f))
+
+            expected = SDL_max(surface->w - first_x, 0) * SDL_max(surface->h - first_y, 0);
+            count = countPixels(surface, 0, 0, surface->w, surface->h, 0xFF0000);
+            if (expected > 0) {
+                count_inside = countPixels(surface, first_x, first_y, surface->w - first_x, surface->h - first_y, 0xFF0000);
+            }
+            SDLTest_AssertCheck(count == expected && count_inside == expected, "Validate the number of red pixels with the %s %d,%d %dx%d, expected: %d, got: %d, at the right position: %d",
+                                names[j], rect->x, rect->y, rect->w, rect->h, expected, count, count_inside);
+        }
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7545,6 +7645,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareWithoutOutput = {
     render_testSoftwareWithoutOutput, "render_testSoftwareWithoutOutput", "Tests creating textures with a software renderer that has no surface", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestHugeClipRect = {
+    render_testHugeClipRect, "render_testHugeClipRect", "Tests clip rectangles and viewports that are a lot larger than the output", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7635,6 +7739,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareSetOutputLogicalSize,
     &renderTestSoftwareSetOutputViewport,
     &renderTestSoftwareWithoutOutput,
+    &renderTestHugeClipRect,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
