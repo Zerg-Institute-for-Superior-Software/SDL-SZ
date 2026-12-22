@@ -1550,6 +1550,12 @@ static bool CharacterMatchesSet(char c, const char *set, size_t set_len)
     return result;
 }
 
+// Returns the result of a scan that ends early. Running out of text before the first conversion is an error.
+static int GetEarlyScanResult(const char *text, int result)
+{
+    return (*text || result > 0) ? result : -1;
+}
+
 // NOLINTNEXTLINE(readability-non-const-parameter)
 int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_list ap)
 {
@@ -1590,7 +1596,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     ++fmt;
                     continue;
                 }
-                break;
+                return GetEarlyScanResult(text, result);
             }
             if (*fmt == '*') {
                 suppress = true;
@@ -1601,6 +1607,9 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
             if (*fmt == 'c') {
                 if (!count) {
                     count = 1;
+                }
+                if (SDL_strnlen(text, (size_t)count) < (size_t)count) {
+                    return GetEarlyScanResult(text, result);
                 }
                 if (suppress) {
                     while (count--) {
@@ -1800,8 +1809,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     done = true;
                     break;
                 case 's':
+                    if (!*text) {
+                        return GetEarlyScanResult(text, result);
+                    }
                     if (suppress) {
-                        while (!SDL_isspace((unsigned char)*text)) {
+                        while (*text && !SDL_isspace((unsigned char)*text)) {
                             ++text;
                             if (count) {
                                 if (--count == 0) {
@@ -1811,7 +1823,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         }
                     } else {
                         char *valuep = va_arg(ap, char *);
-                        while (!SDL_isspace((unsigned char)*text)) {
+                        while (*text && !SDL_isspace((unsigned char)*text)) {
                             *valuep++ = *text++;
                             if (count) {
                                 if (--count == 0) {
@@ -1862,8 +1874,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     }
                     if (*fmt) {
                         size_t set_len = (fmt - set);
+                        if (!*text) {
+                            return GetEarlyScanResult(text, result);
+                        }
                         if (suppress) {
-                            while (CharacterMatchesSet(*text, set, set_len)) {
+                            while (*text && CharacterMatchesSet(*text, set, set_len)) {
                                 ++text;
                                 if (count) {
                                     if (--count == 0) {
@@ -1874,7 +1889,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         } else {
                             bool had_match = false;
                             char *valuep = va_arg(ap, char *);
-                            while (CharacterMatchesSet(*text, set, set_len)) {
+                            while (*text && CharacterMatchesSet(*text, set, set_len)) {
                                 had_match = true;
                                 *valuep++ = *text++;
                                 if (count) {
@@ -1906,7 +1921,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
             continue;
         }
         // Text didn't match format specifier
-        break;
+        return GetEarlyScanResult(text, result);
     }
 
     return result;
