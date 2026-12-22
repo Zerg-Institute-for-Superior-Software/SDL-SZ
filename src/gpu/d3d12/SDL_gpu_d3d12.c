@@ -3292,7 +3292,14 @@ static void D3D12_INTERNAL_ConvertVertexInputState(
 {
     for (Uint32 i = 0; i < vertexInputState.num_vertex_attributes; i += 1) {
         SDL_GPUVertexAttribute attribute = vertexInputState.vertex_attributes[i];
-        SDL_GPUVertexInputRate inputRate = vertexInputState.vertex_buffer_descriptions[attribute.buffer_slot].input_rate;
+        SDL_GPUVertexInputRate inputRate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+
+        for (Uint32 j = 0; j < vertexInputState.num_vertex_buffers; j += 1) {
+            if (vertexInputState.vertex_buffer_descriptions[j].slot == attribute.buffer_slot) {
+                inputRate = vertexInputState.vertex_buffer_descriptions[j].input_rate;
+                break;
+            }
+        }
 
         desc[i].SemanticName = semantic;
         desc[i].SemanticIndex = attribute.location;

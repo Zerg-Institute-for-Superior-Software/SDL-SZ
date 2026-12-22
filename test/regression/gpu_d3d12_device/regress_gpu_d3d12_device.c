@@ -1538,6 +1538,149 @@ static void new_descriptor_heap_in_compute_pass(void)
     DestroyDevice(device);
 }
 
+/*
+  Draws two instances with their position offset and color in one vertex buffer and the corners of
+  a triangle in another one. The first instance covers the target, the second one its right half.
+*/
+static void DrawInstances(SDL_GPUDevice *device, const SDL_GPUVertexBufferDescription *descriptions, Uint32 corner_slot, Uint32 instance_slot)
+{
+    static const char vertex_source[] =
+        "struct Output { float4 color : COLOR; float4 position : SV_Position; };\n"
+        "Output main(float2 corner : TEXCOORD0, float offset : TEXCOORD1, float4 color : TEXCOORD2)\n"
+        "{\n"
+        "    Output output;\n"
+        "    output.color = color;\n"
+        "    output.position = float4(corner.x + offset, corner.y, 0.0, 1.0);\n"
+        "    return output;\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main(float4 color : COLOR) : SV_Target0\n"
+        "{\n"
+        "    return color;\n"
+        "}\n";
+    static const float corners[3][2] = { { -1.0f, -1.0f }, { 3.0f, -1.0f }, { -1.0f, 3.0f } };
+    const ShaderResources no_resources = { 0, 0, 0, 0, 0, 0 };
+    struct
+    {
+        float offset;
+        Uint32 color;
+    } instances[3];
+    SDL_GPUVertexAttribute attributes[3];
+    SDL_GPUColorTargetDescription target_description;
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 2, 1, 1);
+    SDL_GPUBuffer *corner_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, sizeof(corners));
+    SDL_GPUBuffer *instance_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, sizeof(instances));
+    SDL_GPUBufferBinding bindings[4];
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+    Uint32 pixels[4];
+    Uint32 i;
+
+    SDL_zeroa(instances);
+    instances[0].color = 0xFF0000FF;
+    instances[1].offset = 1.0f;
+    instances[1].color = 0xFF00FF00;
+    UploadToBuffer(device, corner_buffer, corners, sizeof(corners));
+    UploadToBuffer(device, instance_buffer, instances, sizeof(instances));
+
+    SDL_zeroa(attributes);
+    attributes[0].location = 0;
+    attributes[0].buffer_slot = corner_slot;
+    attributes[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attributes[1].location = 1;
+    attributes[1].buffer_slot = instance_slot;
+    attributes[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT;
+    attributes[2].location = 2;
+    attributes[2].buffer_slot = instance_slot;
+    attributes[2].format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM;
+    attributes[2].offset = sizeof(float);
+    SDL_zero(target_description);
+    target_description.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(info);
+    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source, no_resources);
+    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source, no_resources);
+    info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.vertex_input_state.vertex_buffer_descriptions = descriptions;
+    info.vertex_input_state.num_vertex_buffers = 2;
+    info.vertex_input_state.vertex_attributes = attributes;
+    info.vertex_input_state.num_vertex_attributes = SDL_arraysize(attributes);
+    info.target_info.color_target_descriptions = &target_description;
+    info.target_info.num_color_targets = 1;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    SDL_ReleaseGPUShader(device, info.vertex_shader);
+    SDL_ReleaseGPUShader(device, info.fragment_shader);
+    REQUIRE(pipeline != NULL);
+
+    for (i = 0; i < SDL_arraysize(bindings); ++i) {
+        bindings[i].buffer = (i == instance_slot) ? instance_buffer : corner_buffer;
+        bindings[i].offset = 0;
+    }
+    SDL_zero(target_info);
+    target_info.texture = target;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    pass = SDL_BeginGPURenderPass(commands, &target_info, 1, NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_BindGPUVertexBuffers(pass, 0, bindings, SDL_arraysize(bindings));
+    SDL_DrawGPUPrimitives(pass, 3, 2, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    ReadPixels(device, target, 0, 0, 2, pixels);
+    CHECK_INT(pixels[0], 0xFF0000FF);
+    CHECK_INT(pixels[1], 0xFF00FF00);
+    CHECK_INT(pixels[2], 0xFF0000FF);
+    CHECK_INT(pixels[3], 0xFF00FF00);
+
+    SDL_ReleaseGPUBuffer(device, corner_buffer);
+    SDL_ReleaseGPUBuffer(device, instance_buffer);
+    SDL_ReleaseGPUTexture(device, target);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+}
+
+/* The slot in the description of a vertex buffer doesn't have to be its index in the array. */
+static void vertex_buffer_descriptions_in_any_order(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUVertexBufferDescription descriptions[4];
+    int i;
+
+    SDL_zeroa(descriptions);
+    for (i = 0; i < (int)SDL_arraysize(descriptions); ++i) {
+        descriptions[i].pitch = 8;
+    }
+
+    descriptions[0].slot = 0;
+    descriptions[0].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    descriptions[1].slot = 1;
+    descriptions[1].input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
+    DrawInstances(device, descriptions, 0, 1);
+
+    descriptions[0].slot = 1;
+    descriptions[0].input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
+    descriptions[1].slot = 0;
+    descriptions[1].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    DrawInstances(device, descriptions, 0, 1);
+
+    /* The last two descriptions are not part of the pipeline and must not be used. */
+    descriptions[0].slot = 2;
+    descriptions[0].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    descriptions[1].slot = 3;
+    descriptions[1].input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
+    descriptions[2].slot = 2;
+    descriptions[2].input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
+    descriptions[3].slot = 3;
+    descriptions[3].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    DrawInstances(device, descriptions, 2, 3);
+
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -1551,6 +1694,7 @@ static const RegressionCase cases[] = {
     { "full_descriptor_heap", full_descriptor_heap },
     { "new_descriptor_heap_in_render_pass", new_descriptor_heap_in_render_pass },
     { "new_descriptor_heap_in_compute_pass", new_descriptor_heap_in_compute_pass },
+    { "vertex_buffer_descriptions_in_any_order", vertex_buffer_descriptions_in_any_order },
     { NULL, NULL }
 };
 
