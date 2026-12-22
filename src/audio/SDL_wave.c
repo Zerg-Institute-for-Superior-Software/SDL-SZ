@@ -1307,6 +1307,12 @@ static bool LAW_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len)
     return true;
 }
 
+// The size of a sample frame in the file. nBlockAlign should be the same, but it's smaller in some files.
+static size_t PCM_GetFrameSize(const WaveFormat *format)
+{
+    return (size_t)format->channels * format->bitspersample / 8;
+}
+
 static bool PCM_Init(WaveFile *file, size_t datalength)
 {
     WaveFormat *format = &file->format;
@@ -1337,12 +1343,12 @@ static bool PCM_Init(WaveFile *file, size_t datalength)
     }
 
     if ((file->trunchint == TruncVeryStrict || file->trunchint == TruncStrict)) {
-        if (format->blockalign > 1 && datalength % format->blockalign) {
+        if (datalength % PCM_GetFrameSize(format)) {
             return SDL_SetError("Truncated data chunk in WAVE file");
         }
     }
 
-    file->sampleframes = WaveAdjustToFactValue(file, datalength / format->blockalign);
+    file->sampleframes = WaveAdjustToFactValue(file, datalength / PCM_GetFrameSize(format));
     if (file->sampleframes < 0) {
         return false;
     }
@@ -1408,7 +1414,7 @@ static bool PCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len)
     size_t outputsize;
 
     if (chunk->length != chunk->size) {
-        file->sampleframes = WaveAdjustToFactValue(file, chunk->size / format->blockalign);
+        file->sampleframes = WaveAdjustToFactValue(file, chunk->size / PCM_GetFrameSize(format));
         if (file->sampleframes < 0) {
             return false;
         }
@@ -1427,7 +1433,7 @@ static bool PCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len)
     }
 
     outputsize = (size_t)file->sampleframes;
-    if (SafeMult(&outputsize, format->blockalign)) {
+    if (SafeMult(&outputsize, PCM_GetFrameSize(format))) {
         return SDL_SetError("WAVE file too big");
     } else if (outputsize > SDL_MAX_UINT32 || file->sampleframes > SIZE_MAX) {
         return SDL_SetError("WAVE file too big");

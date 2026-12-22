@@ -3191,6 +3191,93 @@ static int SDLCALL audio_loadIMAADPCMDropFrame(void *arg)
     return TEST_COMPLETED;
 }
 
+#define WAVE_FORMAT_PCM 0x0001
+
+/**
+ * Check that PCM files are loaded correctly if their block alignment is missing or smaller than a sample frame
+ *
+ * \sa SDL_LoadWAV_IO
+ */
+static int SDLCALL audio_loadPCMSmallBlockAlign(void *arg)
+{
+    static const struct
+    {
+        const char *fact_hint;
+        const char *truncation_hint;
+        int fact;
+        int extra_bytes; /* an incomplete sample frame at the end */
+        int expected_frames;
+    } modes[] = {
+        { NULL, NULL, 0, 0, 20 },
+        { NULL, NULL, 0, 1, 20 },
+        { "truncate", NULL, 7, 0, 7 },
+        { NULL, "strict", 0, 0, 20 },
+        { NULL, "strict", 0, 1, -1 }
+    };
+    Uint8 data[20 * 2 * 4 + 1];
+    int bits, channels, block_align, i, j;
+
+    audio_fillNoise(data, sizeof(data));
+
+    for (bits = 8; bits <= 32; bits += 8) {
+        for (channels = 1; channels <= 2; ++channels) {
+            const int frame_size = channels * bits / 8;
+            for (block_align = 0; block_align <= frame_size; ++block_align) {
+                if (block_align > 0 && frame_size % block_align != 0) {
+                    continue;
+                }
+                for (i = 0; i < SDL_arraysize(modes); ++i) {
+                    const int num_samples = modes[i].expected_frames * channels;
+                    Uint8 expected[20 * 2 * 4];
+                    int expected_len = 0;
+                    audio_Wave wave;
+                    SDL_AudioSpec spec;
+                    Uint8 *output = NULL;
+                    Uint32 output_len = 0;
+                    bool result;
+
+                    if (modes[i].extra_bytes && frame_size == 1) {
+                        continue;
+                    }
+
+                    /* 24-bit samples are returned as the upper bytes of 32-bit samples */
+                    for (j = 0; j < num_samples * bits / 8; ++j) {
+                        if (bits == 24 && j % 3 == 0) {
+                            expected[expected_len++] = 0;
+                        }
+                        expected[expected_len++] = data[j];
+                    }
+
+                    SDL_zero(wave);
+                    wave.format = WAVE_FORMAT_PCM;
+                    wave.channels = (Uint16)channels;
+                    wave.block_align = (Uint16)block_align;
+                    wave.bits = (Uint16)bits;
+                    wave.fact = modes[i].fact;
+                    wave.data = data;
+                    wave.data_len = 20 * frame_size + modes[i].extra_bytes;
+
+                    SDL_SetHint(SDL_HINT_WAVE_FACT_CHUNK, modes[i].fact_hint);
+                    SDL_SetHint(SDL_HINT_WAVE_TRUNCATION, modes[i].truncation_hint);
+                    result = SDL_LoadWAV_IO(audio_openWave(&wave), true, &spec, &output, &output_len);
+                    SDL_ResetHint(SDL_HINT_WAVE_FACT_CHUNK);
+                    SDL_ResetHint(SDL_HINT_WAVE_TRUNCATION);
+
+                    if (modes[i].expected_frames < 0) {
+                        SDLTest_AssertCheck(result == false, "%d bits, %d channels, block alignment %d: an incomplete frame should be an error in strict mode", bits, channels, block_align);
+                    } else {
+                        SDLTest_AssertCheck(result == true && output_len == (Uint32)expected_len && SDL_memcmp(output, expected, expected_len) == 0,
+                                            "%d bits, %d channels, block alignment %d, fact %d: %d bytes should be loaded, got %d", bits, channels, block_align, modes[i].fact, expected_len, (int)output_len);
+                    }
+                    SDL_free(output);
+                }
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -3348,6 +3435,10 @@ static const SDLTest_TestCaseReference audioTestLoadIMAADPCMDropFrame = {
     audio_loadIMAADPCMDropFrame, "audio_loadIMAADPCMDropFrame", "Load truncated IMA ADPCM files up to the last complete sample frame.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestLoadPCMSmallBlockAlign = {
+    audio_loadPCMSmallBlockAlign, "audio_loadPCMSmallBlockAlign", "Load PCM files without a proper block alignment.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -3369,6 +3460,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadMSADPCMFactLength,
     &audioTestLoadIMAADPCMPartialSubBlock,
     &audioTestLoadIMAADPCMDropFrame,
+    &audioTestLoadPCMSmallBlockAlign,
     NULL
 };
 
