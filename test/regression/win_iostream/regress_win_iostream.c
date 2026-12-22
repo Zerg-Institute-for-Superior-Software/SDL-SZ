@@ -13,6 +13,8 @@
 #include "SDL_internal.h"
 #include "core/windows/SDL_windows.h"
 
+#include <winioctl.h>
+
 /* The most that WriteFile() accepts in one call. A volume that is almost full can do this. */
 static DWORD write_limit = 0xFFFFFFFF;
 
@@ -241,6 +243,79 @@ static void disk_short_writes(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static bool AccessFileAt(DWORD access, Sint64 offset, void *buffer, DWORD size)
+{
+    HANDLE file = CreateFileA(TEST_FILE, access, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    LARGE_INTEGER position;
+    DWORD amount = 0;
+
+    position.QuadPart = offset;
+    REQUIRE(file != INVALID_HANDLE_VALUE);
+    REQUIRE(SetFilePointerEx(file, position, NULL, FILE_BEGIN));
+    if (access == GENERIC_READ) {
+        REQUIRE(ReadFile(file, buffer, size, &amount, NULL));
+    } else {
+        REQUIRE(WriteFile(file, buffer, size, &amount, NULL));
+    }
+    CloseHandle(file);
+    return amount == size;
+}
+
+static void write_after_read_far(void)
+{
+    static const Sint64 offsets[] = {
+        0,
+        SDL_SINT64_C(0x7FFFFF00),  /* the read-ahead crosses 2 GiB */
+        SDL_SINT64_C(0xFFFFFF00),  /* the read-ahead crosses 4 GiB */
+        SDL_SINT64_C(0x100000000),
+        SDL_SINT64_C(0x140000000)
+    };
+    static Uint8 data[3000];
+    static Uint8 expected[3000];
+    static Uint8 contents[3000];
+    LARGE_INTEGER file_size;
+    HANDLE file;
+    DWORD size;
+    bool sparse;
+    int i;
+
+    /* A sparse file doesn't need the space */
+    file = CreateFileA(TEST_FILE, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    REQUIRE(file != INVALID_HANDLE_VALUE);
+    file_size.QuadPart = SDL_SINT64_C(0x140010000);
+    sparse = DeviceIoControl(file, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &size, NULL) &&
+             SetFilePointerEx(file, file_size, NULL, FILE_BEGIN) &&
+             SetEndOfFile(file);
+    CloseHandle(file);
+    if (!sparse) {
+        SDL_RemovePath(TEST_FILE);
+        SKIP("the file system doesn't have sparse files");
+    }
+
+    FillPattern(data, sizeof(data));
+    for (i = 0; i < SDL_arraysize(offsets); ++i) {
+        SDL_IOStream *io;
+
+        printf("writing at 0x%llx\n", (unsigned long long)offsets[i]);
+        REQUIRE(AccessFileAt(GENERIC_WRITE, offsets[i], data, sizeof(data)));
+
+        io = SDL_IOFromFile(TEST_FILE, "r+b");
+        REQUIRE(io != NULL);
+        CHECK_INT(SDL_SeekIO(io, offsets[i], SDL_IO_SEEK_SET), offsets[i]);
+        CHECK_INT(SDL_ReadIO(io, contents, 4), 4);
+        CHECK(SDL_memcmp(contents, data, 4) == 0);
+        CHECK_INT(SDL_WriteIO(io, "PATCH", 5), 5);
+        CHECK_INT(SDL_TellIO(io), offsets[i] + 9);
+        CHECK(SDL_CloseIO(io));
+
+        SDL_memcpy(expected, data, sizeof(data));
+        SDL_memcpy(expected + 4, "PATCH", 5);
+        REQUIRE(AccessFileAt(GENERIC_READ, offsets[i], contents, sizeof(contents)));
+        CHECK(SDL_memcmp(contents, expected, sizeof(expected)) == 0);
+    }
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static int num_assertions;
 
 static SDL_AssertState SDLCALL CountAssertion(const SDL_AssertData *data, void *userdata)
@@ -293,6 +368,7 @@ static const RegressionCase cases[] = {
     { "pipe_write_after_read", pipe_write_after_read },
     { "disk_short_writes", disk_short_writes },
     { "async_read_at_end", async_read_at_end },
+    { "write_after_read_far", write_after_read_far },
     { NULL, NULL }
 };
 

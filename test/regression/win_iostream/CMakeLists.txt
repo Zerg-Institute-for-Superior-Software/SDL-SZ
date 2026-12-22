@@ -7,5 +7,6 @@ if(WIN32)
             pipe_write_after_read
             disk_short_writes
             async_read_at_end
+            write_after_read_far
     )
 endif()

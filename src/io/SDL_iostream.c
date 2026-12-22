@@ -353,8 +353,9 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
 
     // Invalidate read-ahead buffer if it has data. Pipes and devices have no position that reads and writes share.
     if (iodata->left && iodata->is_disk) {
-        if (!SetFilePointer(iodata->h, -(LONG)iodata->left,
-                            NULL, FILE_CURRENT)) {
+        LARGE_INTEGER windowsoffset;
+        windowsoffset.QuadPart = -(LONGLONG)iodata->left;
+        if (!SetFilePointerEx(iodata->h, windowsoffset, NULL, FILE_CURRENT)) {
             *status = SDL_IO_STATUS_ERROR;
             WIN_SetError("Error seeking in datastream");
             return 0;
