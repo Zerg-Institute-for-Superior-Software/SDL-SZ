@@ -193,6 +193,20 @@ static bool WaitForDisconnect(SDL_Gamepad *gamepad)
     return true;
 }
 
+static bool WaitForReads(FakeHidDevice *device)
+{
+    const Uint64 deadline = SDL_GetTicks() + 2000;
+
+    while (FakeHid_CountPackets(device) > 0) {
+        if (SDL_GetTicks() >= deadline) {
+            return false;
+        }
+        SDL_Delay(1);
+        SDL_UpdateJoysticks();
+    }
+    return true;
+}
+
 static bool WaitForButton(SDL_Gamepad *gamepad, SDL_GamepadButton button)
 {
     const Uint64 deadline = SDL_GetTicks() + 2000;
@@ -689,6 +703,38 @@ static void wii_idle_before_opening(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static void wii_interrupted_connection(void)
+{
+    static FakeWii remote;
+    SDL_Gamepad *gamepad;
+    int i;
+
+    InitWithWiiRemote(&remote);
+    gamepad = OpenGamepad(&remote.hid);
+
+    /* SDL asks for the status once at the start, and then the remote only sends its reports */
+    SDL_UpdateJoysticks();
+    CHECK(WaitForValue(&remote.num_status_requests, 1));
+    CHECK(WaitForReads(&remote.hid));
+    CHECK(SDL_GamepadConnected(gamepad));
+
+    /* The remote is out of range for some time */
+    clock_offset += 4000;
+    CHECK(WaitForDisconnect(gamepad));
+    SDL_CloseGamepad(gamepad);
+    for (i = 0; i < 10; ++i) {
+        SDL_UpdateJoysticks();
+        CHECK(FindJoystick(remote.hid.path) == 0);
+        SDL_Delay(1);
+    }
+
+    /* The Bluetooth connection still exists, so the remote continues with its reports */
+    FakeWii_SendReport(&remote);
+    CHECK(WaitForJoystick(remote.hid.path) != 0);
+    CHECK_INT(remote.hid.num_opens, 1);
+    SDL_CloseGamepad(OpenGamepad(&remote.hid));
+}
+
 static const RegressionCase cases[] = {
     { "reconnect_open_joystick", reconnect_open_joystick },
     { "reconnect_before_opening", reconnect_before_opening },
@@ -703,6 +749,7 @@ static const RegressionCase cases[] = {
     SWITCH2_CASE(switch2_player_led_hint),
     { "wii_change_extension", wii_change_extension },
     { "wii_idle_before_opening", wii_idle_before_opening },
+    { "wii_interrupted_connection", wii_interrupted_connection },
     { NULL, NULL }
 };
 

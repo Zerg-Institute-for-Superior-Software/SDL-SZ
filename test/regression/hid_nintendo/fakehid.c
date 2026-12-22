@@ -69,6 +69,16 @@ void FakeHid_QueuePacket(FakeHidDevice *device, const void *data, int size)
     SDL_UnlockSpinlock(&packet_lock);
 }
 
+int FakeHid_CountPackets(FakeHidDevice *device)
+{
+    int result;
+
+    SDL_LockSpinlock(&packet_lock);
+    result = device->num_packets;
+    SDL_UnlockSpinlock(&packet_lock);
+    return result;
+}
+
 static bool IsConnected(SDL_hid_device *handle)
 {
     bool result;

@@ -1526,12 +1526,11 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
     SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)device->context;
     SDL_Joystick *joystick = NULL;
     int size;
+    int packet_count = 0;
     Uint64 now;
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
-    } else {
-        return false;
     }
 
     now = SDL_GetTicks();
@@ -1540,7 +1539,16 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
         if (joystick) {
             HandleInput(ctx, joystick);
         }
+        ++packet_count;
         ctx->m_ulLastInput = now;
+    }
+
+    if (device->num_joysticks == 0) {
+        // We lost the connection to the controller, it's back when it sends something again
+        if (packet_count > 0) {
+            HIDAPI_JoystickConnected(device, NULL);
+        }
+        return (size >= 0);
     }
 
     /* Check to see if we've lost connection to the controller.

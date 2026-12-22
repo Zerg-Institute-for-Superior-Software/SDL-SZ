@@ -20,6 +20,7 @@ typedef struct FakeWii
 {
     FakeHidDevice hid;
     bool classic_controller;
+    SDL_AtomicInt num_status_requests;
     SDL_AtomicInt report; /* The data report that the remote sends all the time, or 0 if SDL hasn't asked for one */
 } FakeWii;
 

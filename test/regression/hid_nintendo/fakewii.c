@@ -40,6 +40,7 @@ static void HandleWrite(FakeHidDevice *device, const Uint8 *data, int size)
         break;
     case 0x15: /* Status request */
         SendStatus(remote);
+        SDL_AddAtomicInt(&remote->num_status_requests, 1);
         break;
     case 0x16: /* Write memory */
         reply[0] = 0x22;

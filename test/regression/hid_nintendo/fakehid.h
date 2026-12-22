@@ -56,4 +56,7 @@ extern void FakeHid_Unplug(FakeHidDevice *device);
 /* Adds a packet that one of the next reads returns */
 extern void FakeHid_QueuePacket(FakeHidDevice *device, const void *data, int size);
 
+/* Returns the number of packets that SDL hasn't read yet */
+extern int FakeHid_CountPackets(FakeHidDevice *device);
+
 #endif /* fakehid_h_ */
