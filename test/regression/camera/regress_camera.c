@@ -204,6 +204,7 @@ typedef struct FakeCamera
 
     FakeFailure failure;  /* what goes wrong when it is opened */
     SDL_AtomicInt lost;   /* somebody has pulled the plug */
+    SDL_AtomicInt paused; /* it's connected, but has no new frame */
 
     SDL_Thread *thread;   /* the thread of the platform, if the backend has one */
     SDL_AtomicInt stop;
@@ -315,6 +316,9 @@ static SDL_CameraFrameResult FAKE_AcquireFrame(SDL_Camera *device, SDL_Surface *
 
     if (SDL_GetAtomicInt(&camera->lost)) {
         return SDL_CAMERA_FRAME_ERROR;
+    }
+    if (SDL_GetAtomicInt(&camera->paused)) {
+        return SDL_CAMERA_FRAME_SKIP;
     }
     frame->pixels = camera->pixels;
     frame->pitch = camera->pitch;
@@ -776,6 +780,129 @@ static void properties_after_reopen(void)
     SDL_free(camera.pixels);
 }
 
+/* Opens a camera, unplugs it and waits for a frame that is still delivered then */
+static SDL_Surface *OpenAndUnplug(FakeCamera *camera, const SDL_CameraSpec *spec, SDL_Camera **device)
+{
+    SDL_Surface *frame;
+    bool busy = true;
+
+    StartCameras();
+    *device = SDL_OpenCamera(PlugCamera(camera), spec);
+    REQUIRE(*device != NULL);
+    REQUIRE((frame = WaitForFrame(*device)) != NULL);
+    SDL_ReleaseCameraFrame(*device, frame);
+
+    /* get rid of all frames from before, also of one that is still being converted */
+    SDL_SetAtomicInt(&camera->paused, 1);
+    while (busy) {
+        SDL_Delay(1);
+        SDL_LockMutex((*device)->lock);
+        busy = ((*device)->iterating != 0);
+        SDL_UnlockMutex((*device)->lock);
+    }
+    while ((frame = SDL_AcquireCameraFrame(*device, NULL)) != NULL) {
+        SDL_ReleaseCameraFrame(*device, frame);
+    }
+
+    SDL_CameraDisconnected(camera->device);
+    return WaitForFrame(*device);
+}
+
+static void CloseUnplugged(FakeCamera *camera, SDL_Camera *device)
+{
+    SDL_CloseCamera(device);
+    CHECK_INT(camera->num_freed, 1);
+    SDL_Quit();
+    SDL_free(camera->pixels);
+}
+
+static void CheckBlackSurface(SDL_Surface *surface)
+{
+    int x, y, num_wrong = 0;
+
+    for (y = 0; y < surface->h; y++) {
+        for (x = 0; x < surface->w; x++) {
+            Uint8 r = 255, g = 255, b = 255, a = 0;
+            if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, &a) || r > 2 || g > 2 || b > 2 || a != 255) {
+                num_wrong++;
+            }
+        }
+    }
+    CHECK_INT(num_wrong, 0);
+}
+
+static void CheckBlankFrame(SDL_PixelFormat format, int w, int h)
+{
+    FakeCamera camera = { "Camera" };
+    SDL_Camera *device;
+    SDL_Surface *frame;
+    SDL_Surface *copy = NULL;
+    SDL_Surface *converted;
+    size_t pitch;
+
+    camera.spec.format = format;
+    camera.spec.colorspace = (format == SDL_PIXELFORMAT_P010) ? SDL_COLORSPACE_BT2020_FULL : SDL_GetDefaultColorspaceForFormat(format);
+    camera.spec.width = w;
+    camera.spec.height = h;
+    camera.spec.framerate_numerator = 100;
+    camera.spec.framerate_denominator = 1;
+    frame = OpenAndUnplug(&camera, NULL, &device);
+    REQUIRE(frame != NULL);
+    CHECK_INT(frame->format, format);
+    CHECK_INT(frame->w, w);
+    CHECK_INT(frame->h, h);
+
+    REQUIRE(SDL_CalculateSurfaceSize(format, w, h, NULL, &pitch, true));
+    if (frame->pitch != (int)pitch) {
+        SDL_Log("%s", SDL_GetPixelFormatName(format));
+    }
+    CHECK_INT(frame->pitch, (int)pitch);
+
+    /* it can be used like any other image */
+    copy = SDL_CreateSurfaceFrom(w, h, format, frame->pixels, frame->pitch);
+    CHECK(copy != NULL);
+    if (copy) {
+        SDL_SetSurfaceColorspace(copy, SDL_GetSurfaceColorspace(frame));
+        converted = SDL_ConvertSurface(copy, (format == SDL_PIXELFORMAT_P010) ? SDL_PIXELFORMAT_XBGR2101010 : SDL_PIXELFORMAT_RGBA32);
+        REQUIRE(converted != NULL);
+        CheckBlackSurface(converted);
+        SDL_DestroySurface(converted);
+        SDL_DestroySurface(copy);
+    }
+
+    SDL_ReleaseCameraFrame(device, frame);
+    CloseUnplugged(&camera, device);
+}
+
+static void blank_frames_packed_yuv(void)
+{
+    CheckBlankFrame(SDL_PIXELFORMAT_YUY2, 32, 16);
+    CheckBlankFrame(SDL_PIXELFORMAT_UYVY, 32, 16);
+    CheckBlankFrame(SDL_PIXELFORMAT_YVYU, 32, 16);
+    CheckBlankFrame(SDL_PIXELFORMAT_YUY2, 33, 17);
+}
+
+static void blank_frames_p010(void)
+{
+    CheckBlankFrame(SDL_PIXELFORMAT_P010, 32, 16);
+}
+
+static void blank_frames_odd_size(void)
+{
+    CheckBlankFrame(SDL_PIXELFORMAT_NV12, 33, 17);
+    CheckBlankFrame(SDL_PIXELFORMAT_IYUV, 33, 17);
+}
+
+static void blank_frames(void)
+{
+    CheckBlankFrame(SDL_PIXELFORMAT_NV12, 32, 16);
+    CheckBlankFrame(SDL_PIXELFORMAT_NV21, 32, 16);
+    CheckBlankFrame(SDL_PIXELFORMAT_IYUV, 32, 16);
+    CheckBlankFrame(SDL_PIXELFORMAT_YV12, 32, 16);
+    CheckBlankFrame(SDL_PIXELFORMAT_RGB24, 33, 17);
+    CheckBlankFrame(SDL_PIXELFORMAT_XRGB8888, 33, 17);
+}
+
 static const RegressionCase cases[] = {
     { "failed_open_before_backend", failed_open_before_backend },
     { "failed_open_in_backend", failed_open_in_backend },
@@ -791,6 +918,10 @@ static const RegressionCase cases[] = {
     { "lookup_and_release_before_removal", lookup_and_release_before_removal },
     { "unplug_during_quit", unplug_during_quit },
     { "properties_after_reopen", properties_after_reopen },
+    { "blank_frames", blank_frames },
+    { "blank_frames_packed_yuv", blank_frames_packed_yuv },
+    { "blank_frames_p010", blank_frames_p010 },
+    { "blank_frames_odd_size", blank_frames_odd_size },
     { NULL, NULL }
 };
 

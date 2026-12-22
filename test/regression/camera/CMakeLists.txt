@@ -19,4 +19,8 @@ add_sdl_regression_test(camera
         lookup_and_release_before_removal
         unplug_during_quit
         properties_after_reopen
+        blank_frames
+        blank_frames_packed_yuv
+        blank_frames_p010
+        blank_frames_odd_size
 )

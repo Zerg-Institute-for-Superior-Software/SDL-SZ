@@ -152,6 +152,7 @@ struct SDL_Camera
 
     // A fake video frame we allocate if the camera fails/disconnects.
     Uint8 *zombie_pixels;
+    int zombie_pitch;
 
     // non-zero if acquire_surface needs to be scaled for final output.
     int needs_scaling;  // -1: downscale, 0: no scaling, 1: upscale

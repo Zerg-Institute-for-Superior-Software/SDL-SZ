@@ -134,50 +134,40 @@ static bool ZombieWaitDevice(SDL_Camera *device)
     return true;
 }
 
-static size_t GetFrameBufLen(const SDL_CameraSpec *spec)
-{
-    const size_t w = (const size_t) spec->width;
-    const size_t h = (const size_t) spec->height;
-    const size_t wxh = w * h;
-    const SDL_PixelFormat fmt = spec->format;
-
-    switch (fmt) {
-        // Some YUV formats have a larger Y plane than their U or V planes.
-        case SDL_PIXELFORMAT_YV12:
-        case SDL_PIXELFORMAT_IYUV:
-        case SDL_PIXELFORMAT_NV12:
-        case SDL_PIXELFORMAT_NV21:
-            return wxh + (wxh / 2);
-
-        default: break;
-    }
-
-    // this is correct for most things.
-    return wxh * SDL_BYTESPERPIXEL(fmt);
-}
-
 static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface *frame, Uint64 *timestampNS, float *rotation)
 {
     const SDL_CameraSpec *spec = &device->actual_spec;
 
     if (!device->zombie_pixels) {
         // attempt to allocate and initialize a fake frame of pixels.
-        const size_t buflen = GetFrameBufLen(&device->actual_spec);
-        device->zombie_pixels = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
+        size_t buflen, pitch;
+        if (SDL_CalculateSurfaceSize(spec->format, spec->width, spec->height, &buflen, &pitch, true)) {
+            device->zombie_pixels = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
+        }
         if (!device->zombie_pixels) {
             *timestampNS = 0;
             return SDL_CAMERA_FRAME_SKIP; // oh well, say there isn't a frame yet, so we'll go back to waiting. Maybe allocation will succeed later...?
         }
+        device->zombie_pitch = (int)pitch;
 
         Uint8 *dst = device->zombie_pixels;
+        const size_t luma_len = pitch * spec->height;  // the size of the Y plane, in planar formats.
         switch (spec->format) {
             // in YUV formats, the U and V values must be 128 to get a black frame. If set to zero, it'll be bright green.
             case SDL_PIXELFORMAT_YV12:
             case SDL_PIXELFORMAT_IYUV:
             case SDL_PIXELFORMAT_NV12:
             case SDL_PIXELFORMAT_NV21:
-                SDL_memset(dst, 0, spec->width * spec->height);  // set Y to zero.
-                SDL_memset(dst + (spec->width * spec->height), 128, (spec->width * spec->height) / 2); // set U and V to 128.
+                SDL_memset(dst, 0, luma_len);  // set Y to zero.
+                SDL_memset(dst + luma_len, 128, buflen - luma_len); // set U and V to 128.
+                break;
+
+            case SDL_PIXELFORMAT_P010:
+                // The same with 16 bits per value.
+                SDL_memset(dst, 0, luma_len);
+                for (size_t i = luma_len; i < buflen; i += 2) {
+                    *(Uint16 *)(dst + i) = 0x8000;
+                }
                 break;
 
             case SDL_PIXELFORMAT_YUY2:
@@ -212,12 +202,7 @@ static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface 
 
     *timestampNS = SDL_GetTicksNS();
     frame->pixels = device->zombie_pixels;
-
-    // SDL (currently) wants the pitch of YUV formats to be the pitch of the (1-byte-per-pixel) Y plane.
-    frame->pitch = spec->width;
-    if (!SDL_ISPIXELFORMAT_FOURCC(spec->format)) {  // checking if it's not FOURCC to only do this for non-YUV data is good enough for now.
-        frame->pitch *= SDL_BYTESPERPIXEL(spec->format);
-    }
+    frame->pitch = device->zombie_pitch;
 
     #if DEBUG_CAMERA
     SDL_Log("CAMERA: dev[%p] Acquired Zombie frame, timestamp %llu", device, (unsigned long long) *timestampNS);
