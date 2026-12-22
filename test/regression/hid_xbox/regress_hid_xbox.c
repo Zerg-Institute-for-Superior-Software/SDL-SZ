@@ -372,6 +372,39 @@ static void gip_unfinished_messages(void)
     CheckGIPSerial(joystick, "0123456789ABCD");
 }
 
+static void gip_share_button_in_long_report(void)
+{
+    static const GIPController controller = {
+        0x045e, 0x02ea, 1, 0, "Windows.Xbox.Input.Gamepad",
+        { &GUID_IController, &GUID_IGamepad, &GUID_IConsoleFunctionMap_InputReport }
+    };
+    /* The driver keeps 64 bytes of the last report. At this offset from them is a byte with the
+     * value 1 in its data, which looks as if the button had been down already. */
+    const int offset = (int)(offsetof(GIP_Attachment, features) - offsetof(GIP_Attachment, last_input)) +
+                       ((SDL_BYTEORDER == SDL_BIG_ENDIAN) ? 3 : 0);
+    const int share = 11; /* After the buttons of an Xbox One controller */
+    SDL_Joystick *joystick = OpenGIPController(&controller);
+    Uint8 report[256] = { 0 };
+
+    REQUIRE(SDL_GetNumJoystickButtons(joystick) == share + 1);
+
+    /* The button is 18 bytes before the end of the report */
+    report[26] = 1;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, 44);
+    CHECK(SDL_GetJoystickButton(joystick, share));
+    report[26] = 0;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, 44);
+    CHECK(!SDL_GetJoystickButton(joystick, share));
+
+    REQUIRE(offset >= 64 && offset + 18 <= (int)sizeof(report));
+    report[offset] = 1;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, offset + 18);
+    CHECK(SDL_GetJoystickButton(joystick, share));
+    report[offset] = 0;
+    SendGIP(GIP_LL_INPUT_REPORT, 0, report, offset + 18);
+    CHECK(!SDL_GetJoystickButton(joystick, share));
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -513,6 +546,7 @@ static const RegressionCase cases[] = {
     { "xboxone_cut_off_header", xboxone_cut_off_header },
     { "bigbutton_wrong_controller", bigbutton_wrong_controller },
     { "bigbutton_unopened_controller", bigbutton_unopened_controller },
+    { "gip_share_button_in_long_report", gip_share_button_in_long_report },
     { NULL, NULL }
 };
 

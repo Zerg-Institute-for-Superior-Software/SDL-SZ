@@ -2396,7 +2396,8 @@ static bool GIP_HandleLLInputReport(
             function_map_offset = num_bytes - 18;
         }
         if (function_map_offset >= 5) {
-            if (attachment->last_input[function_map_offset] != bytes[function_map_offset]) {
+            if (function_map_offset >= (int)sizeof(attachment->last_input) ||
+                attachment->last_input[function_map_offset] != bytes[function_map_offset]) {
                 SDL_SendJoystickButton(timestamp,
                     joystick,
                     attachment->share_button_idx,
