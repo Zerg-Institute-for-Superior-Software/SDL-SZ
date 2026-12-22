@@ -104,6 +104,7 @@ typedef struct GamepadMapping_t
     char *name _guarded;
     char *mapping _guarded;
     SDL_GamepadMappingPriority priority _guarded;
+    int refcount _guarded; // one for the list of mappings and one for each open gamepad that uses it
     struct GamepadMapping_t *next _guarded;
 } GamepadMapping_t;
 
@@ -136,7 +137,6 @@ struct SDL_Gamepad
     SDL_Joystick *joystick _guarded; // underlying joystick device
     int ref_count _guarded;
 
-    const char *name _guarded;
     SDL_GamepadType type _guarded;
     SDL_GamepadFaceStyle face_style _guarded;
     GamepadMapping_t *mapping _guarded;
@@ -2242,6 +2242,17 @@ static void SDL_FixupHIDAPIMapping(SDL_Gamepad *gamepad)
     }
 }
 
+static void SDL_PrivateReleaseGamepadMapping(GamepadMapping_t *mapping)
+{
+    SDL_AssertJoysticksLocked();
+
+    if (mapping && --mapping->refcount == 0) {
+        SDL_free(mapping->name);
+        SDL_free(mapping->mapping);
+        SDL_free(mapping);
+    }
+}
+
 /*
  * Make a new button mapping struct
  */
@@ -2251,9 +2262,10 @@ static void SDL_PrivateLoadButtonMapping(SDL_Gamepad *gamepad, GamepadMapping_t 
 
     SDL_AssertJoysticksLocked();
 
-    gamepad->name = pGamepadMapping->name;
-    gamepad->num_bindings = 0;
+    ++pGamepadMapping->refcount;
+    SDL_PrivateReleaseGamepadMapping(gamepad->mapping);
     gamepad->mapping = pGamepadMapping;
+    gamepad->num_bindings = 0;
     if (gamepad->joystick->naxes != 0 && gamepad->last_match_axis) {
         SDL_memset(gamepad->last_match_axis, 0, gamepad->joystick->naxes * sizeof(*gamepad->last_match_axis));
     }
@@ -2486,6 +2498,7 @@ static GamepadMapping_t *SDL_PrivateAddMappingForGUID(SDL_GUID jGUID, const char
         pGamepadMapping->mapping = pchMapping;
         pGamepadMapping->next = NULL;
         pGamepadMapping->priority = priority;
+        pGamepadMapping->refcount = 1;
 
         if (s_pSupportedGamepads) {
             // Add the mapping to the end of the list
@@ -4207,11 +4220,11 @@ const char *SDL_GetGamepadName(SDL_Gamepad *gamepad)
     {
         CHECK_GAMEPAD_MAGIC(gamepad, NULL);
 
-        if (SDL_strcmp(gamepad->name, "*") == 0 ||
+        if (SDL_strcmp(gamepad->mapping->name, "*") == 0 ||
             gamepad->joystick->steam_handle != 0) {
             result = SDL_GetJoystickName(gamepad->joystick);
         } else {
-            result = SDL_GetPersistentString(gamepad->name);
+            result = SDL_GetPersistentString(gamepad->mapping->name);
         }
     }
     SDL_UnlockJoysticks();
@@ -4557,6 +4570,7 @@ void SDL_CloseGamepad(SDL_Gamepad *gamepad)
     }
 
     SDL_SetObjectValid(gamepad, SDL_OBJECT_TYPE_GAMEPAD, false);
+    SDL_PrivateReleaseGamepadMapping(gamepad->mapping);
     SDL_free(gamepad->bindings);
     SDL_free(gamepad->last_match_axis);
     SDL_free(gamepad->last_hat_mask);
@@ -4602,9 +4616,7 @@ void SDL_QuitGamepadMappings(void)
     while (s_pSupportedGamepads) {
         pGamepadMap = s_pSupportedGamepads;
         s_pSupportedGamepads = s_pSupportedGamepads->next;
-        SDL_free(pGamepadMap->name);
-        SDL_free(pGamepadMap->mapping);
-        SDL_free(pGamepadMap);
+        SDL_PrivateReleaseGamepadMapping(pGamepadMap);
     }
 
     SDL_FreeVIDPIDList(&SDL_allowed_gamepads);

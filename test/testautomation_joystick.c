@@ -666,6 +666,120 @@ static int SDLCALL joystick_testMappingHugeNumbers(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Attach a joystick with 6 axes, 16 buttons and a hat. It is a gamepad if it has the type for that, or once there is a mapping for it. */
+static SDL_JoystickID AttachVirtualDevice(SDL_JoystickType type)
+{
+    SDL_VirtualJoystickDesc desc;
+
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = (Uint16)type;
+    desc.naxes = 6;
+    desc.nbuttons = 16;
+    desc.nhats = 1;
+    desc.vendor_id = 0x1234;
+    desc.product_id = 0x5678;
+    desc.name = "Test Device";
+    return SDL_AttachVirtualJoystick(&desc);
+}
+
+/* Add a mapping to the database, `mapping` is the part after the GUID */
+static int AddMappingForGUID(SDL_GUID guid, const char *mapping)
+{
+    char guid_string[33];
+    char *string = NULL;
+    int result = -1;
+
+    SDL_GUIDToString(guid, guid_string, sizeof(guid_string));
+    if (SDL_asprintf(&string, "%s,%s", guid_string, mapping) >= 0) {
+        result = SDL_AddGamepadMapping(string);
+        SDL_free(string);
+    }
+    return result;
+}
+
+/**
+ * An open gamepad stays usable when the mapping database is reset.
+ *
+ * \sa SDL_ReloadGamepadMappings
+ */
+static int SDLCALL joystick_testReloadMappingsWithOpenGamepad(void *arg)
+{
+    int i;
+
+    /* First with a mapping that SDL creates for the device, then with one that is gone after the reload */
+    for (i = 0; i < 2; ++i) {
+        const char *desc = (i == 0) ? "automatic mapping" : "added mapping";
+        SDL_JoystickID device_id = AttachVirtualDevice((i == 0) ? SDL_JOYSTICK_TYPE_GAMEPAD : SDL_JOYSTICK_TYPE_FLIGHT_STICK);
+        SDL_Gamepad *gamepad;
+        char *old_name, *old_mapping, *mapping;
+        const char *name;
+
+        SDLTest_AssertCheck(device_id != 0, "SDL_AttachVirtualJoystick()");
+        if (i == 1) {
+            AddMappingForGUID(SDL_GetJoystickGUIDForID(device_id), "Custom Gamepad Name,a:b3,b:b1,start:b2,");
+        }
+        gamepad = SDL_OpenGamepad(device_id);
+        SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad() with an %s", desc);
+        if (gamepad) {
+            name = SDL_GetGamepadName(gamepad);
+            old_name = SDL_strdup(name ? name : "");
+            old_mapping = SDL_GetGamepadMapping(gamepad);
+
+            SDLTest_AssertCheck(SDL_ReloadGamepadMappings(), "SDL_ReloadGamepadMappings()");
+            SDLTest_AssertCheck(SDL_GamepadConnected(gamepad), "The gamepad should still be connected");
+
+            name = SDL_GetGamepadName(gamepad);
+            SDLTest_AssertCheck(name && old_name && SDL_strcmp(name, old_name) == 0, "Name with an %s -> \"%s\" (expected \"%s\")", desc, name, old_name);
+            mapping = SDL_GetGamepadMapping(gamepad);
+            SDLTest_AssertCheck(mapping && old_mapping && SDL_strcmp(mapping, old_mapping) == 0, "Mapping with an %s -> \"%s\" (expected \"%s\")", desc, mapping, old_mapping);
+            SDL_free(mapping);
+            SDL_free(old_mapping);
+            SDL_free(old_name);
+        }
+        CloseVirtualGamepad(gamepad, device_id);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * A gamepad that was unplugged stays usable until it is closed, even if its mapping changes.
+ */
+static int SDLCALL joystick_testChangeMappingOfUnpluggedGamepad(void *arg)
+{
+    SDL_JoystickID device_id = AttachVirtualDevice(SDL_JOYSTICK_TYPE_FLIGHT_STICK);
+    const SDL_GUID guid = SDL_GetJoystickGUIDForID(device_id);
+    SDL_Gamepad *gamepad;
+    const char *name;
+    char *mapping;
+
+    SDLTest_AssertCheck(AddMappingForGUID(guid, "First Gamepad Name,a:b0,b:b1,") == 1, "Add a mapping");
+    gamepad = SDL_OpenGamepad(device_id);
+    SDLTest_AssertCheck(gamepad != NULL, "SDL_OpenGamepad()");
+    SDLTest_AssertCheck(SDL_DetachVirtualJoystick(device_id), "SDL_DetachVirtualJoystick()");
+    if (gamepad) {
+        name = SDL_GetGamepadName(gamepad);
+        SDLTest_AssertCheck(name && SDL_strcmp(name, "First Gamepad Name") == 0, "Name after unplugging -> \"%s\"", name);
+
+        SDLTest_AssertCheck(AddMappingForGUID(guid, "Second Gamepad Name,a:b1,b:b0,") == 0, "Update the mapping");
+        name = SDL_GetGamepadName(gamepad);
+        SDLTest_AssertCheck(name && (SDL_strcmp(name, "First Gamepad Name") == 0 || SDL_strcmp(name, "Second Gamepad Name") == 0),
+                            "Name after updating the mapping -> \"%s\" (expected the first or the second name)", name);
+
+        SDLTest_AssertCheck(SDL_ReloadGamepadMappings(), "SDL_ReloadGamepadMappings()");
+        name = SDL_GetGamepadName(gamepad);
+        SDLTest_AssertCheck(name && (SDL_strcmp(name, "First Gamepad Name") == 0 || SDL_strcmp(name, "Second Gamepad Name") == 0),
+                            "Name after reloading the mappings -> \"%s\" (expected the first or the second name)", name);
+        mapping = SDL_GetGamepadMapping(gamepad);
+        SDLTest_AssertCheck(mapping && SDL_strstr(mapping, " Gamepad Name,a:b") != NULL, "Mapping after reloading the mappings -> \"%s\"", mapping);
+        SDL_free(mapping);
+
+        SDL_CloseGamepad(gamepad);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -688,6 +802,12 @@ static const SDLTest_TestCaseReference joystickTest5 = {
 static const SDLTest_TestCaseReference joystickTestMappingHugeNumbers = {
     joystick_testMappingHugeNumbers, "joystick_testMappingHugeNumbers", "Test mappings with axis and button numbers that are too large", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestReloadMappingsWithOpenGamepad = {
+    joystick_testReloadMappingsWithOpenGamepad, "joystick_testReloadMappingsWithOpenGamepad", "Test resetting the mappings while a gamepad is open", TEST_ENABLED
+};
+static const SDLTest_TestCaseReference joystickTestChangeMappingOfUnpluggedGamepad = {
+    joystick_testChangeMappingOfUnpluggedGamepad, "joystick_testChangeMappingOfUnpluggedGamepad", "Test changing the mapping of a gamepad that is open but unplugged", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -697,6 +817,8 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTest4,
     &joystickTest5,
     &joystickTestMappingHugeNumbers,
+    &joystickTestReloadMappingsWithOpenGamepad,
+    &joystickTestChangeMappingOfUnpluggedGamepad,
     NULL
 };
 
