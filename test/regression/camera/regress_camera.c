@@ -90,28 +90,98 @@ static void TestUnlockRWLock(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS
 
 #include "regression.h"
 
-/* An allocator that can run out of memory */
+/* An allocator that can run out of memory, and shows what is written to freed memory even without a sanitizer */
+
+#define FREED_VALUE 0xDD
+
+typedef struct Block
+{
+    union
+    {
+        struct
+        {
+            size_t size;
+            struct Block *next;
+        } info;
+        Uint64 alignment[4];
+    } header;
+} Block;
 
 static bool out_of_memory;
+static bool keep_freed_blocks;
+static SDL_SpinLock freed_blocks_lock;
+static Block *freed_blocks;
+static SDL_AtomicInt num_blocks; /* that are allocated */
 
 static void *SDLCALL TestMalloc(size_t size)
 {
-    return out_of_memory ? NULL : malloc(size);
+    Block *block = out_of_memory ? NULL : (Block *)malloc(sizeof(*block) + size);
+
+    if (!block) {
+        return NULL;
+    }
+    block->header.info.size = size;
+    SDL_AddAtomicInt(&num_blocks, 1);
+    return block + 1;
 }
 
 static void *SDLCALL TestCalloc(size_t nmemb, size_t size)
 {
-    return out_of_memory ? NULL : calloc(nmemb, size);
-}
+    void *mem = TestMalloc(nmemb * size);
 
-static void *SDLCALL TestRealloc(void *mem, size_t size)
-{
-    return out_of_memory ? NULL : realloc(mem, size);
+    if (mem) {
+        memset(mem, 0, nmemb * size);
+    }
+    return mem;
 }
 
 static void SDLCALL TestFree(void *mem)
 {
-    free(mem);
+    Block *block;
+
+    if (!mem) {
+        return;
+    }
+    SDL_AddAtomicInt(&num_blocks, -1);
+    block = (Block *)mem - 1;
+    if (keep_freed_blocks) {
+        memset(mem, FREED_VALUE, block->header.info.size);
+        SDL_LockSpinlock(&freed_blocks_lock);
+        block->header.info.next = freed_blocks;
+        freed_blocks = block;
+        SDL_UnlockSpinlock(&freed_blocks_lock);
+    } else {
+        free(block);
+    }
+}
+
+static void *SDLCALL TestRealloc(void *mem, size_t size)
+{
+    void *newmem = TestMalloc(size);
+
+    if (newmem && mem) {
+        memcpy(newmem, mem, SDL_min(((Block *)mem - 1)->header.info.size, size));
+        TestFree(mem);
+    }
+    return newmem;
+}
+
+static int CountChangedFreedBlocks(void)
+{
+    int result = 0;
+    const Block *block;
+
+    for (block = freed_blocks; block; block = block->header.info.next) {
+        const Uint8 *mem = (const Uint8 *)(block + 1);
+        size_t i;
+        for (i = 0; i < block->header.info.size; i++) {
+            if (mem[i] != FREED_VALUE) {
+                result++;
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 /* The backend */
@@ -643,6 +713,46 @@ static void lookup_and_release_before_removal(void)
     SDL_free(wanted_camera.pixels);
 }
 
+static FakeCamera hub_cameras[2] = {
+    { "Camera 1", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } },
+    { "Camera 2", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } }
+};
+
+static void UnplugOtherCameraOnHub(void)
+{
+    /* the first one that is closed has stopped already */
+    close_hook = NULL;
+    SDL_CameraDisconnected(hub_cameras[hub_cameras[0].device->closing ? 1 : 0].device);
+}
+
+/* SDL still has events of the cameras when it quits, and one more is unplugged at that time */
+static void unplug_during_quit(void)
+{
+    int blocks_after_quit[2];
+    int i, j;
+
+    for (i = 0; i < 2; i++) {
+        StartCameras();
+        for (j = 0; j < 2; j++) {
+            SDL_Camera *device = SDL_OpenCamera(PlugCamera(&hub_cameras[j]), NULL);
+            REQUIRE(device != NULL);
+            REQUIRE(WaitForFrame(device) != NULL);
+        }
+        keep_freed_blocks = true;
+        close_hook = UnplugOtherCameraOnHub;
+        SDL_Quit();
+        keep_freed_blocks = false;
+        CHECK_INT(hub_cameras[0].num_freed, i + 1);
+        CHECK_INT(hub_cameras[1].num_freed, i + 1);
+        CHECK_INT(CountChangedFreedBlocks(), 0);
+        blocks_after_quit[i] = SDL_GetAtomicInt(&num_blocks);
+    }
+    CHECK_INT(blocks_after_quit[1], blocks_after_quit[0]);
+
+    SDL_free(hub_cameras[0].pixels);
+    SDL_free(hub_cameras[1].pixels);
+}
+
 static const RegressionCase cases[] = {
     { "failed_open_before_backend", failed_open_before_backend },
     { "failed_open_in_backend", failed_open_in_backend },
@@ -656,6 +766,7 @@ static const RegressionCase cases[] = {
     { "lookup_during_unplug", lookup_during_unplug },
     { "lookup_before_removal", lookup_before_removal },
     { "lookup_and_release_before_removal", lookup_and_release_before_removal },
+    { "unplug_during_quit", unplug_during_quit },
     { NULL, NULL }
 };
 

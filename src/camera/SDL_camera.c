@@ -1620,21 +1620,20 @@ void SDL_QuitCamera(void)
     SDL_SetAtomicInt(&camera_driver.shutting_down, 1);
     SDL_HashTable *device_hash = camera_driver.device_hash;
     camera_driver.device_hash = NULL;
-    SDL_PendingCameraEvent *pending_events = camera_driver.pending_events.next;
-    camera_driver.pending_events.next = NULL;
     SDL_SetAtomicInt(&camera_driver.device_count, 0);
     SDL_UnlockRWLock(camera_driver.device_hash_lock);
-
-    SDL_PendingCameraEvent *pending_next = NULL;
-    for (SDL_PendingCameraEvent *i = pending_events; i; i = pending_next) {
-        pending_next = i->next;
-        SDL_free(i);
-    }
 
     SDL_DestroyHashTable(device_hash);
 
     // Free the driver data
     camera_driver.impl.Deinitialize();
+
+    // Drop these last, the threads of open cameras could still add events until now.
+    SDL_PendingCameraEvent *pending_next = NULL;
+    for (SDL_PendingCameraEvent *i = camera_driver.pending_events.next; i; i = pending_next) {
+        pending_next = i->next;
+        SDL_free(i);
+    }
 
     SDL_DestroyRWLock(camera_driver.device_hash_lock);
 
