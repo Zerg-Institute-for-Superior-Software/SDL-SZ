@@ -15,6 +15,8 @@
 #include "SDL_internal.h"
 
 #include <InterfaceKit.h>
+#include "../../../src/core/haiku/SDL_BeApp.h"
+#include "../../../src/video/haiku/SDL_bmessagebox.h"
 #include "../../../src/video/haiku/SDL_bmodes.h"
 #include "../../../src/video/haiku/SDL_BWin.h"
 extern "C" {
@@ -30,6 +32,11 @@ FakeScreen fake_screen;
 BApplication *be_app;
 static BClipboard the_clipboard;
 BClipboard *be_clipboard = &the_clipboard;
+static BFont the_font;
+const BFont *be_plain_font = &the_font;
+const char *BAlert::clicked;
+std::string BAlert::last_default;
+const char *SDL_signature = "application/x-SDL-executable";
 
 extern "C" {
 SDL_BLooper *SDL_Looper;
@@ -106,7 +113,7 @@ static SDL_VideoDevice *Test_CreateDevice(void)
 VideoBootStrap DUMMY_bootstrap = {
     "haiku", "Haiku graphics",
     Test_CreateDevice,
-    NULL,
+    HAIKU_ShowMessageBox,
     false
 };
 
@@ -263,10 +270,55 @@ static void test_minimum_size(void)
     quit_video();
 }
 
+static int click_message_box(const SDL_MessageBoxButtonData *buttons, int num_buttons, const char *label)
+{
+    SDL_MessageBoxData data;
+    int id = -100;
+
+    SDL_zero(data);
+    data.title = "title";
+    data.message = "message";
+    data.buttons = buttons;
+    data.numbuttons = num_buttons;
+    BAlert::clicked = label;
+    CHECK(SDL_ShowMessageBox(&data, &id));
+    return id;
+}
+
+/* The application gets the ID that it gave to the button, in whatever order the buttons are. */
+static void test_message_box_buttons(void)
+{
+    static const SDL_MessageBoxButtonData buttons[] = {
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 30, "Save" },
+        { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 10, "Cancel" },
+        { 0, 20, "Discard" },
+    };
+    static const SDL_MessageBoxButtonData no_escape_button[] = {
+        { 0, 1, "One" },
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, "Two" },
+    };
+
+    init_video();
+    CHECK_INT(click_message_box(buttons, 3, "Save"), 30);
+    CHECK_INT(click_message_box(buttons, 3, "Cancel"), 10);
+    CHECK_INT(click_message_box(buttons, 3, "Discard"), 20);
+    CHECK(BAlert::last_default == "Save");
+    CHECK_INT(click_message_box(buttons, 3, NULL), 10); /* Closing the alert is like the Escape key */
+
+    CHECK_INT(click_message_box(no_escape_button, 2, "One"), 1);
+    CHECK_INT(click_message_box(no_escape_button, 2, "Two"), 2);
+    CHECK(BAlert::last_default == "Two");
+    CHECK_INT(click_message_box(no_escape_button, 2, NULL), -1);
+
+    CHECK_INT(click_message_box(NULL, 0, "OK"), 0);
+    quit_video();
+}
+
 static const RegressionCase cases[] = {
     { "exclusive_fullscreen", test_exclusive_fullscreen },
     { "clipboard_text", test_clipboard_text },
     { "minimum_size", test_minimum_size },
+    { "message_box_buttons", test_message_box_buttons },
     { NULL, NULL }
 };
 

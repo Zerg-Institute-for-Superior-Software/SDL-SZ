@@ -36,6 +36,7 @@ extern "C++" {
 #include <vector>
 
 typedef int8_t int8;
+typedef uint8_t uint8;
 typedef int32_t int32;
 typedef uint16_t uint16;
 typedef uint32_t uint32;
@@ -93,6 +94,7 @@ enum
     B_NOT_ZOOMABLE = 0x40,
     B_WILL_DRAW = 0x20000000,
     B_FRAME_EVENTS = 0x4000000,
+    B_CLOSE_ON_ESCAPE = 0x200000,
     B_FOLLOW_ALL_SIDES = 0x1234
 };
 
@@ -461,12 +463,23 @@ class BBitmap
 {
 };
 
+typedef struct
+{
+    uint8 red;
+    uint8 green;
+    uint8 blue;
+    uint8 alpha;
+} rgb_color;
+
 class BView : public BHandler
 {
   public:
     BView(BRect, const char *, uint32, uint32) {}
 
     void DrawBitmap(const BBitmap *, BPoint) {}
+    void SetViewColor(rgb_color) {}
+    void SetLowColor(rgb_color) {}
+    void SetHighColor(rgb_color) {}
 };
 
 class BGLView : public BView
@@ -565,6 +578,146 @@ class BWindow : public BLooper
     bool hidden;
     bool minimized;
     float min_width, max_width, min_height, max_height;
+};
+
+enum color_which
+{
+    B_PANEL_TEXT_COLOR = 10
+};
+
+inline rgb_color ui_color(color_which)
+{
+    const rgb_color black = { 0, 0, 0, 255 };
+    return black;
+}
+
+#define max_c(a, b) ((a) > (b) ? (a) : (b))
+
+enum
+{
+    B_FONT_ALL = 0x1FF
+};
+
+class BFont
+{
+  public:
+    float Size() const { return 12.0f; }
+};
+
+extern const BFont *be_plain_font;
+
+/* Only for ASCII characters */
+class BString
+{
+  public:
+    BString(const char *string) : text(string) {}
+
+    int32 CountChars() const { return (int32)text.size(); }
+    const char *CharAt(int32 index) const { return text.c_str() + index; }
+
+  private:
+    std::string text;
+};
+
+class BSize
+{
+  public:
+    float Width() const { return 100.0f; }
+};
+
+class BButton : public BView
+{
+  public:
+    BButton(const char *text) : BView(BRect(), "", 0, 0), label(text) {}
+
+    const char *Label() const { return label.c_str(); }
+
+  private:
+    std::string label;
+};
+
+class BTextView : public BView
+{
+  public:
+    BTextView() : BView(BRect(), "", 0, 0) {}
+
+    void SetWordWrap(bool) {}
+    void SetStylable(bool) {}
+    void SetFontAndColor(const BFont *, uint32, const rgb_color *) {}
+    void Insert(const char *) {}
+    BSize PreferredSize() const { return BSize(); }
+};
+
+class BLayout
+{
+  public:
+    BLayout() : view(BRect(), "", 0, 0) {}
+
+    BView *View() { return &view; }
+
+  private:
+    BView view;
+};
+
+enum button_width
+{
+    B_WIDTH_FROM_LABEL = 2
+};
+
+enum alert_type
+{
+    B_INFO_ALERT = 1,
+    B_WARNING_ALERT = 3,
+    B_STOP_ALERT = 4
+};
+
+/* The user clicks the button with the label "clicked", or closes the alert if that is NULL */
+class BAlert : public BWindow
+{
+  public:
+    BAlert(const char *title, const char *, const char *, const char *, const char *, button_width, alert_type)
+        : BWindow(BRect(0.0f, 0.0f, 99.0f, 99.0f), title, B_MODAL_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, 0), icon(BRect(), "", 0, 0), default_button(NULL)
+    {
+    }
+    ~BAlert()
+    {
+        for (size_t i = 0; i < buttons.size(); ++i) {
+            delete buttons[i];
+        }
+    }
+
+    void SetType(alert_type) {}
+    void AddButton(const char *label) { buttons.push_back(new BButton(label)); }
+    int32 CountButtons() const { return (int32)buttons.size(); }
+    BButton *ButtonAt(int32 index) const { return buttons[index]; }
+    void SetDefaultButton(BButton *button) { default_button = button; }
+    BTextView *TextView() { return &text; }
+    BLayout *GetLayout() { return &layout; }
+    BView *FindView(const char *) { return &icon; }
+
+    /* Returns the index of the button, or -1 if there was no click. This deletes the alert. */
+    int32 Go()
+    {
+        int32 result = -1;
+        for (int32 i = 0; i < CountButtons(); ++i) {
+            if (clicked && strcmp(ButtonAt(i)->Label(), clicked) == 0) {
+                result = i;
+            }
+        }
+        last_default = default_button ? default_button->Label() : "";
+        Quit();
+        return result;
+    }
+
+    static const char *clicked;
+    static std::string last_default; /* The default button of the last alert */
+
+  private:
+    BTextView text;
+    BLayout layout;
+    BView icon;
+    std::vector<BButton *> buttons;
+    BButton *default_button;
 };
 
 struct stat_beos;

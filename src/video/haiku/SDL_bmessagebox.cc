@@ -306,6 +306,13 @@ public:
 		return fCloseButton;
 	}
 
+	// The buttons in the order in which they were added to the alert.
+	const std::vector<const SDL_MessageBoxButtonData *> &
+	GetButtons(void) const
+	{
+		return fButtons;
+	}
+
 	virtual
 	~HAIKU_SDL_MessageBox(void)
 	{
@@ -357,6 +364,7 @@ bool HAIKU_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonI
 		return SDL_SetError("Cannot create the HAIKU_SDL_MessageBox (BAlert inheritor) object. Lack of memory?");
 	}
 	const int closeButton = SDL_MessageBox->GetCloseButtonId();
+	const std::vector<const SDL_MessageBoxButtonData *> buttons = SDL_MessageBox->GetButtons();
 	int pushedButton = SDL_MessageBox->Go();
 
 	// The close button is equivalent to pressing Escape.
@@ -370,8 +378,12 @@ bool HAIKU_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonI
 		delete messageBox;
 	}
 	*/
-	// Initialize button by real pushed value then.
-	*buttonID = pushedButton;
+	// Initialize button by real pushed value then. The alert returns the index of the button, and not its ID.
+	if (pushedButton >= 0 && pushedButton < static_cast<int>(buttons.size())) {
+		*buttonID = buttons[pushedButton]->buttonID;
+	} else {
+		*buttonID = pushedButton;
+	}
 
 	return true;
 }

@@ -4,18 +4,29 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER)
 endif()
 
 foreach(header
+    Alert.h
     AppKit.h
+    Application.h
+    Button.h
     Cursor.h
     Entry.h
     FilePanel.h
+    Font.h
+    GraphicsDefs.h
+    InterfaceDefs.h
     InterfaceKit.h
+    Layout.h
     LocaleRoster.h
     Looper.h
     Messenger.h
     OpenGLKit.h
     Path.h
+    String.h
     SupportDefs.h
+    TextView.h
     TypeConstants.h
+    View.h
+    Window.h
     opengl/GLView.h
 )
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/kits/${header}" CONTENT "#include \"fakebe.h\"\n")
@@ -42,11 +53,13 @@ if(SDL_DUMMYVIDEO)
             regress_haiku_video.cpp
             haiku_modes.cpp
             "${SDL3_SOURCE_DIR}/src/video/haiku/SDL_bclipboard.cc"
+            "${SDL3_SOURCE_DIR}/src/video/haiku/SDL_bmessagebox.cc"
             "${SDL3_SOURCE_DIR}/src/video/haiku/SDL_bwindow.cc"
         CASES
             exclusive_fullscreen
             clipboard_text
             minimum_size
+            message_box_buttons
     )
 endif()
 
