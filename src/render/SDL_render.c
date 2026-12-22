@@ -6736,18 +6736,17 @@ bool SDL_SetGPURenderStateFragmentUniforms(SDL_GPURenderState *state, Uint32 slo
     if (!buffers) {
         return false;
     }
+    state->uniform_buffers = buffers;
 
     SDL_GPURenderStateUniformBuffer *buffer = &buffers[state->num_uniform_buffers];
     buffer->slot_index = slot_index;
     buffer->length = length;
     buffer->data = SDL_malloc(length);
     if (!buffer->data) {
-        SDL_free(buffers);
         return false;
     }
     SDL_memcpy(buffer->data, data, length);
 
-    state->uniform_buffers = buffers;
     ++state->num_uniform_buffers;
     return true;
 }
@@ -6772,12 +6771,10 @@ void SDL_DestroyGPURenderState(SDL_GPURenderState *state)
         state->renderer->DestroyGPURenderState(state->renderer, state);
     }
 
-    if (state->num_uniform_buffers > 0) {
-        for (int i = 0; i < state->num_uniform_buffers; i++) {
-            SDL_free(state->uniform_buffers[i].data);
-        }
-        SDL_free(state->uniform_buffers);
+    for (int i = 0; i < state->num_uniform_buffers; i++) {
+        SDL_free(state->uniform_buffers[i].data);
     }
+    SDL_free(state->uniform_buffers);
     SDL_free(state->sampler_bindings);
     SDL_free(state->storage_textures);
     SDL_free(state->storage_buffers);

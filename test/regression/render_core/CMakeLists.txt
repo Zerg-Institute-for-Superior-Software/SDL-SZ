@@ -8,4 +8,5 @@ add_sdl_regression_test(render_core
         SDL_VIDEO_DRIVER=dummy
     CASES
         vsync_of_window_surface
+        uniforms_without_memory
 )

@@ -124,10 +124,175 @@ static void vsync_of_window_surface(void)
     SDL_DestroySurface(surface);
 }
 
+/* An allocator that overwrites freed memory and keeps it, always moves memory in realloc(), and can fail */
+typedef union MemoryBlock
+{
+    struct
+    {
+        union MemoryBlock *next;
+        size_t size;
+        bool freed;
+    } info;
+    double alignment[4];
+} MemoryBlock;
+
+static MemoryBlock *memory_blocks;
+static int num_bad_frees;
+static int fail_allocation = -1; /* The number of allocations until one fails, or negative */
+
+static void *SDLCALL TestMalloc(size_t size)
+{
+    MemoryBlock *block;
+
+    if (fail_allocation >= 0 && fail_allocation-- == 0) {
+        return NULL;
+    }
+    block = (MemoryBlock *)malloc(sizeof(*block) + size);
+    if (!block) {
+        return NULL;
+    }
+    block->info.next = memory_blocks;
+    block->info.size = size;
+    block->info.freed = false;
+    memory_blocks = block;
+    memset(block + 1, 0xCD, size);
+    return block + 1;
+}
+
+static void *SDLCALL TestCalloc(size_t count, size_t size)
+{
+    void *memory = TestMalloc(count * size);
+    if (memory) {
+        memset(memory, 0, count * size);
+    }
+    return memory;
+}
+
+static bool IsAllocated(const void *memory)
+{
+    const MemoryBlock *block;
+
+    for (block = memory_blocks; block; block = block->info.next) {
+        if (memory == block + 1) {
+            return !block->info.freed;
+        }
+    }
+    return false;
+}
+
+static void SDLCALL TestFree(void *memory)
+{
+    if (!memory) {
+        return;
+    }
+    if (!IsAllocated(memory)) {
+        ++num_bad_frees;
+        return;
+    }
+    memset(memory, 0xDD, ((MemoryBlock *)memory - 1)->info.size);
+    ((MemoryBlock *)memory - 1)->info.freed = true;
+}
+
+static void *SDLCALL TestRealloc(void *memory, size_t size)
+{
+    void *new_memory;
+
+    if (memory && !IsAllocated(memory)) {
+        ++num_bad_frees;
+        return NULL;
+    }
+    new_memory = TestMalloc(size);
+    if (memory && new_memory) {
+        memcpy(new_memory, memory, SDL_min(size, ((MemoryBlock *)memory - 1)->info.size));
+        TestFree(memory);
+    }
+    return new_memory;
+}
+
+static int CountAllocatedBlocks(void)
+{
+    const MemoryBlock *block;
+    int count = 0;
+
+    for (block = memory_blocks; block; block = block->info.next) {
+        if (!block->info.freed) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+static void CheckUniform(const SDL_GPURenderState *state, int index, Uint32 slot, const Uint8 *data, Uint32 length)
+{
+    REQUIRE(index < state->num_uniform_buffers);
+    CHECK_INT(state->uniform_buffers[index].slot_index, slot);
+    CHECK_INT(state->uniform_buffers[index].length, length);
+    REQUIRE(IsAllocated(state->uniform_buffers[index].data));
+    CHECK(memcmp(state->uniform_buffers[index].data, data, length) == 0);
+}
+
+/* The array of uniforms was freed if there was no memory for the data of another one, but it was still used */
+static void uniforms_without_memory(void)
+{
+    static const Uint8 first[4] = { 1, 2, 3, 4 };
+    static const Uint8 second[8] = { 5, 6, 7, 8, 9, 10, 11, 12 };
+    SDL_GPURenderStateCreateInfo info;
+    SDL_Renderer *renderer;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
+    renderer = CreateRenderer();
+    SDL_SetError("This allocates the buffer for errors");
+
+    /* The renderer only checks that there is a device, and doesn't use it or the shader for this */
+    REQUIRE(SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, renderer));
+    SDL_zero(info);
+    info.fragment_shader = (SDL_GPUShader *)renderer;
+
+    for (i = 0; i < 8; ++i) {
+        const int num_uniforms = (i & 1);         /* The number of uniforms before the failure */
+        const int failure = (i & 2) ? 1 : 0;      /* The first allocation is for the array, the second one is for the data */
+        const bool use_again = (i & 4) ? true : false;
+        const int before = CountAllocatedBlocks();
+        SDL_GPURenderState *state = SDL_CreateGPURenderState(renderer, &info);
+
+        printf("%d uniforms, allocation %d fails, %s\n", num_uniforms, failure, use_again ? "used again" : "destroyed");
+        REQUIRE(state != NULL);
+        if (num_uniforms > 0) {
+            REQUIRE(SDL_SetGPURenderStateFragmentUniforms(state, 0, first, sizeof(first)));
+        }
+
+        fail_allocation = failure;
+        CHECK(!SDL_SetGPURenderStateFragmentUniforms(state, 1, second, sizeof(second)));
+        CHECK_INT(fail_allocation, -1);
+        fail_allocation = -1;
+        CHECK_INT(state->num_uniform_buffers, num_uniforms);
+        CHECK(!state->uniform_buffers || IsAllocated(state->uniform_buffers));
+        if (regression_failures > 0) {
+            break; /* It would crash */
+        }
+
+        if (use_again) {
+            REQUIRE(SDL_SetGPURenderStateFragmentUniforms(state, 1, second, sizeof(second)));
+            CHECK_INT(state->num_uniform_buffers, num_uniforms + 1);
+            CheckUniform(state, num_uniforms, 1, second, sizeof(second));
+        }
+        if (num_uniforms > 0) {
+            CheckUniform(state, 0, 0, first, sizeof(first));
+        }
+        SDL_DestroyGPURenderState(state);
+        CHECK_INT(num_bad_frees, 0);
+        CHECK_INT(CountAllocatedBlocks(), before);
+    }
+
+    DestroyRenderer(renderer);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
         { "vsync_of_window_surface", vsync_of_window_surface },
+        { "uniforms_without_memory", uniforms_without_memory },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
