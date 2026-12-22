@@ -4033,7 +4033,8 @@ bool SDL_ShouldFocusPopup(SDL_Window *window)
     for (toplevel_parent = window->parent; SDL_WINDOW_IS_POPUP(toplevel_parent); toplevel_parent = toplevel_parent->parent) {
     }
 
-    SDL_Window *current_focus = toplevel_parent->keyboard_focus;
+    // This isn't set until a popup takes or returns the focus.
+    SDL_Window *current_focus = toplevel_parent->keyboard_focus ? toplevel_parent->keyboard_focus : toplevel_parent;
     bool found_higher_focus = false;
 
     /* Traverse the window tree from the currently focused window to the toplevel parent and see if we encounter

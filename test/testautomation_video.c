@@ -2670,6 +2670,55 @@ static int SDLCALL video_raiseWindow(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests giving the keyboard focus to a popup menu that was created without it
+ *
+ * \sa SDL_CreatePopupWindow
+ * \sa SDL_SetWindowFocusable
+ */
+static int SDLCALL video_makePopupFocusable(void *arg)
+{
+    const bool is_x11 = (SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0);
+    SDL_Window *parent;
+    SDL_Window *popup;
+    bool result;
+
+    parent = createVideoSuiteTestWindow("video_makePopupFocusable");
+    if (!parent) {
+        return TEST_ABORTED;
+    }
+
+    popup = SDL_CreatePopupWindow(parent, 10, 10, 50, 50, SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE);
+    if (!popup) {
+        SDLTest_Log("Skipping test: SDL_CreatePopupWindow() failed: %s", SDL_GetError());
+        destroyVideoSuiteTestWindow(parent);
+        return TEST_SKIPPED;
+    }
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_NOT_FOCUSABLE) != 0, "Validate that the popup is not focusable");
+
+    /* No popup has had the keyboard focus yet */
+    result = SDL_SetWindowFocusable(popup, true);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(popup, true)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_NOT_FOCUSABLE) == 0, "Validate that the popup is focusable");
+    if (is_x11) {
+        SDLTest_AssertCheck(SDL_GetKeyboardFocus() == popup, "Validate that the popup has the keyboard focus");
+    }
+
+    result = SDL_SetWindowFocusable(popup, false);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(popup, false)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_NOT_FOCUSABLE) != 0, "Validate that the popup is not focusable");
+    if (is_x11) {
+        SDLTest_AssertCheck(SDL_GetKeyboardFocus() == parent, "Validate that the parent has the keyboard focus");
+    }
+
+    destroyVideoSuiteTestWindow(popup);
+    destroyVideoSuiteTestWindow(parent);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -2767,6 +2816,10 @@ static const SDLTest_TestCaseReference videoTestRaiseWindow = {
     video_raiseWindow, "video_raiseWindow", "Checks window focus", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference videoTestMakePopupFocusable = {
+    video_makePopupFocusable, "video_makePopupFocusable", "Checks giving the keyboard focus to a popup that was created without it", TEST_ENABLED
+};
+
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestEnableDisableScreensaver,
@@ -2793,6 +2846,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestGetWindowSurface,
     &videoTestGetWindowSurfaceRetry,
     &videoTestRaiseWindow,
+    &videoTestMakePopupFocusable,
     NULL
 };
 
