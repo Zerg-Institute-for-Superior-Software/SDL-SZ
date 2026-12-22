@@ -1920,7 +1920,15 @@ bool SDL_FlipSurface(SDL_Surface *surface, SDL_FlipMode flip)
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         return SDL_InvalidParamError("surface");
     }
+    if (SDL_MUSTLOCK(surface)) {
+        if (!SDL_LockSurface(surface)) {
+            return false;
+        }
+    }
     if (!surface->pixels) {
+        if (SDL_MUSTLOCK(surface)) {
+            SDL_UnlockSurface(surface);
+        }
         return true;
     }
 
@@ -1939,6 +1947,10 @@ bool SDL_FlipSurface(SDL_Surface *surface, SDL_FlipMode flip)
     default:
         result = SDL_InvalidParamError("flip");
         break;
+    }
+
+    if (SDL_MUSTLOCK(surface)) {
+        SDL_UnlockSurface(surface);
     }
     return result;
 }
