@@ -218,10 +218,41 @@ static void char_size(void)
     CHECK_INT(short_number[1], 0x5555);
 }
 
+static void format_after_char(void)
+{
+    char chars[8];
+    char key = '~', value = '~';
+    int number = -1;
+
+    memset(chars, '~', sizeof(chars));
+
+    CHECK_INT(scan("ab", "%c%c", &key, &value), 2);
+    CHECK_INT(key, 'a');
+    CHECK_INT(value, 'b');
+    CHECK_INT(scan("xcz", "%c%c", &key, &value), 2);
+    CHECK_INT(key, 'x');
+    CHECK_INT(value, 'c');
+
+    CHECK_INT(scan("n=12", "%c=%d", &key, &number), 2);
+    CHECK_INT(key, 'n');
+    CHECK_INT(number, 12);
+    CHECK_INT(scan("ab:13", "%2c:%d", chars, &number), 2);
+    CHECK_CHARS(chars, "ab");
+    CHECK_INT(number, 13);
+    CHECK_INT(scan("#14", "%*c%d", &number), 1);
+    CHECK_INT(number, 14);
+
+    /* Unlike other conversions, this one doesn't skip white space */
+    CHECK_INT(scan(" b", "%c%c", &key, &value), 2);
+    CHECK_INT(key, ' ');
+    CHECK_INT(value, 'b');
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
     { "char_size", char_size },
+    { "format_after_char", format_after_char },
     { NULL, NULL }
 };
 
