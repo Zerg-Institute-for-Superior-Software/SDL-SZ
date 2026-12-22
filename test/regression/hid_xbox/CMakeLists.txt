@@ -8,4 +8,5 @@ add_sdl_regression_test(hid_xbox
     CASES
         gip_rejected_first_fragment
         gip_huge_length
+        gip_truncated_fragment
 )

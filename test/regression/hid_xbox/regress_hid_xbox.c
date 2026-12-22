@@ -271,9 +271,40 @@ static void gip_huge_length(void)
     CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
 }
 
+static void gip_truncated_fragment(void)
+{
+    static const Uint8 message[16] = {
+        GIP_EXTCMD_GET_SERIAL_NUMBER, GIP_EXTENDED_STATUS_OK,
+        'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'
+    };
+    SDL_Joystick *joystick = OpenGIPController(&xbox_one_s);
+    const unsigned int flags = SYSTEM | GIP_FLAG_FRAGMENT;
+    const char *serial;
+
+    FakeHid_SetFiller('#');
+
+    /* The second fragment claims 8 bytes and has 2, so the controller has to send it again */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, 16, message, 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 8, 8, &message[8], 2);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 8, 8, &message[8], 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, 16, NULL, 0);
+    SDL_UpdateJoysticks();
+    serial = SDL_GetJoystickSerial(joystick);
+    CHECK(serial != NULL && SDL_strcmp(serial, "ABCDEFGHIJKLMN") == 0);
+
+    /* Bytes after the fragment are not a problem */
+    SendGIPPacket(GIP_CMD_EXTENDED, flags | GIP_FLAG_INIT_FRAG, 8, 14, message, 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 6, 8, &message[8], 8);
+    SendGIPPacket(GIP_CMD_EXTENDED, flags, 0, 14, NULL, 0);
+    SDL_UpdateJoysticks();
+    serial = SDL_GetJoystickSerial(joystick);
+    CHECK(serial != NULL && SDL_strcmp(serial, "ABCDEFGHIJKL") == 0);
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
+    { "gip_truncated_fragment", gip_truncated_fragment },
     { NULL, NULL }
 };
 
