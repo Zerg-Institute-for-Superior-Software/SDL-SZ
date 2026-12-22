@@ -273,6 +273,12 @@ size_t SDL_iconv(SDL_iconv_t cd,
             if (n == 0) {
                 // We can't tell, default to host order
                 cd->src_fmt = ENCODING_UTF16NATIVE;
+            } else if (p == (Uint8 *)src) {
+                // The byte order marker is not a part of the text
+                src += 2;
+                srclen -= 2;
+                *inbuf = src;
+                *inbytesleft = srclen;
             }
         }
         break;
@@ -297,6 +303,12 @@ size_t SDL_iconv(SDL_iconv_t cd,
             if (n == 0) {
                 // We can't tell, default to host order
                 cd->src_fmt = ENCODING_UTF32NATIVE;
+            } else if (p == (Uint8 *)src) {
+                // The byte order marker is not a part of the text
+                src += 4;
+                srclen -= 4;
+                *inbuf = src;
+                *inbytesleft = srclen;
             }
         }
         break;

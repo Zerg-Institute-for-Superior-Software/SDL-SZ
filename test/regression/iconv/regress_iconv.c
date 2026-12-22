@@ -118,8 +118,100 @@ static void output_byte_order_mark(void)
     CHECK(memcmp(output, "\0\0\0a", 4) == 0);
 }
 
+static void input_byte_order_mark(void)
+{
+    /* U+20AC and a letter behind a byte order mark. The mark is not a part of the text. */
+    static const struct
+    {
+        const char *encoding;
+        const char *text;
+        size_t size;
+        size_t mark_size;
+    } inputs[] = {
+        { "UTF-16", "\xFF\xFE\xAC\x20\x61\x00", 6, 2 },
+        { "UTF-16", "\xFE\xFF\x20\xAC\x00\x61", 6, 2 },
+        { "UTF-32", "\xFF\xFE\x00\x00\xAC\x20\x00\x00\x61\x00\x00\x00", 12, 4 },
+        { "UTF-32", "\x00\x00\xFE\xFF\x00\x00\x20\xAC\x00\x00\x00\x61", 12, 4 }
+    };
+    static const char expected[] = "\xE2\x82\xAC\x61";
+    static const Uint16 no_mark16[] = { 0x20AC, 'a', 0 };
+    static const Uint32 no_mark32[] = { 0x20AC, 'a', 0 };
+    static const Uint16 inside16[] = { 0xFEFF, 'a', 0xFEFF, 'b', 0 };
+    static const Uint32 inside32[] = { 0xFEFF, 'a', 0xFEFF, 'b', 0 };
+    char output[16];
+    char *string;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(inputs); ++i) {
+        const int failures = regression_failures;
+        SDL_iconv_t cd;
+        const char *in = inputs[i].text;
+        size_t in_left = inputs[i].size;
+        char *out = output;
+        size_t out_left;
+
+        string = SDL_iconv_string("UTF-8", inputs[i].encoding, inputs[i].text, inputs[i].size);
+        REQUIRE(string != NULL);
+        CHECK(strcmp(string, expected) == 0);
+        SDL_free(string);
+
+        /* There is nothing left if there is only the mark */
+        string = SDL_iconv_string("UTF-8", inputs[i].encoding, inputs[i].text, inputs[i].mark_size);
+        REQUIRE(string != NULL);
+        CHECK(strcmp(string, "") == 0);
+        SDL_free(string);
+
+        /* The mark must not come back if the first character doesn't fit into the output buffer */
+        cd = SDL_iconv_open("UTF-8", inputs[i].encoding);
+        REQUIRE(cd != (SDL_iconv_t)SDL_ICONV_ERROR);
+        out_left = 2;
+        CHECK(SDL_iconv(cd, &in, &in_left, &out, &out_left) == SDL_ICONV_E2BIG);
+        CHECK_INT(out_left, 2);
+        CHECK_INT(in - inputs[i].text, inputs[i].mark_size);
+        CHECK_INT(in_left, inputs[i].size - inputs[i].mark_size);
+        out_left = 4;
+        CHECK_INT(SDL_iconv(cd, &in, &in_left, &out, &out_left), 2);
+        CHECK_INT(in_left, 0);
+        CHECK_INT(out_left, 0);
+        CHECK(memcmp(output, expected, 4) == 0);
+        SDL_iconv_close(cd);
+
+        if (regression_failures != failures) {
+            printf("... for input %d\n", i);
+            fflush(stdout);
+        }
+    }
+
+    /* Text without a mark is in host order */
+    string = SDL_iconv_string("UTF-8", "UTF-16", (const char *)no_mark16, sizeof(no_mark16));
+    REQUIRE(string != NULL);
+    CHECK(strcmp(string, expected) == 0);
+    SDL_free(string);
+    string = SDL_iconv_string("UTF-8", "UTF-32", (const char *)no_mark32, sizeof(no_mark32));
+    REQUIRE(string != NULL);
+    CHECK(strcmp(string, expected) == 0);
+    SDL_free(string);
+
+    /* Anywhere else, or if the encoding says what the byte order is, this is a character */
+    for (i = 0; i < 2; ++i) { /* with and without a mark at the start */
+        string = SDL_iconv_string("UTF-8", "UTF-16", (const char *)(inside16 + i), sizeof(inside16) - i * sizeof(*inside16));
+        REQUIRE(string != NULL);
+        CHECK(strcmp(string, "a\xEF\xBB\xBF" "b") == 0);
+        SDL_free(string);
+        string = SDL_iconv_string("UTF-8", "UTF-32", (const char *)(inside32 + i), sizeof(inside32) - i * sizeof(*inside32));
+        REQUIRE(string != NULL);
+        CHECK(strcmp(string, "a\xEF\xBB\xBF" "b") == 0);
+        SDL_free(string);
+    }
+    string = SDL_iconv_string("UTF-8", "UTF-16LE", "\xFF\xFE\x61\x00\x00\x00", 6);
+    REQUIRE(string != NULL);
+    CHECK(strcmp(string, "\xEF\xBB\xBF" "a") == 0);
+    SDL_free(string);
+}
+
 static const RegressionCase cases[] = {
     { "output_byte_order_mark", output_byte_order_mark },
+    { "input_byte_order_mark", input_byte_order_mark },
     { NULL, NULL }
 };
 
