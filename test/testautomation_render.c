@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_images.h"
+#include "testautomation_memory.h"
 #include "testautomation_suites.h"
 
 /* ================= Test Case Implementation ================== */
@@ -4510,6 +4511,66 @@ static int SDLCALL render_testSoftwareResizeWithTarget(void *arg)
 }
 
 /**
+ * Tests that the software renderer doesn't draw to an old window surface if a new one can't be created
+ */
+static int SDLCALL render_testSoftwareLostWindowSurface(void *arg)
+{
+    SDL_Window *software_window;
+    SDL_Renderer *software = createWindowRenderer(64, 48, &software_window);
+    int i, j;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    /* The window surface is created again without a problem in the first pass, and there is no memory for it in the second one */
+    for (i = 0; i < 2; ++i) {
+        SDL_Surface *others[4];
+
+        /* Make sure that the renderer uses the window surface */
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        checkTargetPixel(software, 32, 24, 0, 0, 255, "the window");
+
+        /* The other surfaces can get the memory of the window surface */
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_DestroyWindowSurface, (software_window))
+        for (j = 0; j < SDL_arraysize(others); ++j) {
+            others[j] = SDL_CreateSurface(64, 48, SDL_PIXELFORMAT_XRGB8888);
+            SDLTest_AssertCheck(others[j] != NULL, "Verify SDL_CreateSurface() result");
+        }
+        if (i == 0) {
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            checkTargetPixel(software, 32, 24, 255, 0, 0, "the window");
+        } else {
+            bool result, failed;
+            FailAllocation(0);
+            result = SDL_FlushRenderer(software);
+            failed = RestoreAllocations();
+            SDLTest_AssertCheck(failed, "Verify that an allocation failed");
+            SDLTest_AssertCheck(result == SDL_WindowHasSurface(software_window), "Validate SDL_FlushRenderer() result, expected: %d, got: %d",
+                                SDL_WindowHasSurface(software_window), result);
+        }
+        for (j = 0; j < SDL_arraysize(others); ++j) {
+            const int count = countPixels(others[j], 0, 0, 64, 48, 0x000000);
+            SDLTest_AssertCheck(count == 64 * 48, "Validate the number of black pixels in surface %d, expected: %d, got: %d", j, 64 * 48, count);
+            SDL_DestroySurface(others[j]);
+        }
+    }
+
+    /* The window can be used again */
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    checkTargetPixel(software, 32, 24, 0, 255, 0, "the window");
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroyWindow(software_window);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -4742,6 +4803,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareResizeWithTarget = {
     render_testSoftwareResizeWithTarget, "render_testSoftwareResizeWithTarget", "Tests a render target of the software renderer when the window is resized", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareLostWindowSurface = {
+    render_testSoftwareLostWindowSurface, "render_testSoftwareLostWindowSurface", "Tests the software renderer when there is no memory for the window surface", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -4792,6 +4857,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGeometryHugeTriangles,
     &renderTestSoftwareOutputSize,
     &renderTestSoftwareResizeWithTarget,
+    &renderTestSoftwareLostWindowSurface,
     &renderTestSoftware,
     NULL
 };

@@ -81,15 +81,11 @@ static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
         return data->surface;
     }
 
-    if (!data->surface) {
-        data->surface = data->window;
+    if (window) {
+        // The old window surface is gone even if there isn't a new one
+        data->window = SDL_GetWindowSurface(window);
     }
-    if (window && (!data->surface || !window->surface_valid)) {
-        SDL_Surface *surface = SDL_GetWindowSurface(window);
-        if (surface) {
-            data->surface = data->window = surface;
-        }
-    }
+    data->surface = data->window;
     return data->surface;
 }
 
