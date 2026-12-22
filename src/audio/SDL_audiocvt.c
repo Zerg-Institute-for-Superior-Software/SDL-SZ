@@ -1193,15 +1193,21 @@ static Sint64 NextAudioStreamIter(SDL_AudioStream *stream, void **inout_iter,
     return output_frames;
 }
 
-static Sint64 GetAudioStreamAvailableFrames(SDL_AudioStream *stream, Sint64 *out_resample_offset)
+// If out_new_track isn't NULL, it says whether data that is added now would start a new track, instead of continuing the last one.
+static Sint64 GetAudioStreamAvailableFrames(SDL_AudioStream *stream, Sint64 *out_resample_offset, bool *out_new_track)
 {
     void *iter = SDL_BeginAudioQueueIter(stream->queue);
 
     Sint64 resample_offset = stream->resample_offset;
     Sint64 output_frames = 0;
+    SDL_AudioSpec spec;
+    int *chmap = NULL;
+    bool flushed = true;
+
+    SDL_zero(spec);
 
     while (iter) {
-        output_frames += NextAudioStreamIter(stream, &iter, &resample_offset, NULL, NULL, NULL);
+        output_frames += NextAudioStreamIter(stream, &iter, &resample_offset, &spec, &chmap, &flushed);
 
         // Already got loads of frames. Just clamp it to something reasonable
         if (output_frames >= SDL_MAX_SINT32) {
@@ -1212,6 +1218,10 @@ static Sint64 GetAudioStreamAvailableFrames(SDL_AudioStream *stream, Sint64 *out
 
     if (out_resample_offset) {
         *out_resample_offset = resample_offset;
+    }
+
+    if (out_new_track) {
+        *out_new_track = flushed || !SDL_AudioSpecsEqual(&spec, &stream->src_spec, chmap, stream->src_chmap);
     }
 
     return output_frames;
@@ -1408,13 +1418,23 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
         Sint64 additional_request = total_request;
 
         Sint64 resample_offset = 0;
-        Sint64 available_frames = GetAudioStreamAvailableFrames(stream, &resample_offset);
+        bool new_track = false;
+        Sint64 available_frames = GetAudioStreamAvailableFrames(stream, &resample_offset, &new_track);
 
         additional_request -= SDL_min(additional_request, available_frames);
+
+        if (new_track) {
+            resample_offset = 0;
+        }
 
         Sint64 resample_rate = GetAudioStreamResampleRate(stream, stream->src_spec.freq, resample_offset);
 
         if (resample_rate) {
+            // The resampler can't output anything before it has the padding on the right, so a new track needs that, too.
+            // If more data gets added to the last track, the offset includes what is missing.
+            if (new_track && (additional_request > 0)) {
+                resample_offset += (Sint64)SDL_GetResamplerPaddingFrames(resample_rate) << 32;
+            }
             total_request = SDL_GetResamplerInputFrames(total_request, resample_rate, resample_offset);
             additional_request = SDL_GetResamplerInputFrames(additional_request, resample_rate, resample_offset);
         }
@@ -1510,7 +1530,7 @@ int SDL_GetAudioStreamAvailable(SDL_AudioStream *stream)
         return 0;
     }
 
-    Sint64 count = GetAudioStreamAvailableFrames(stream, NULL);
+    Sint64 count = GetAudioStreamAvailableFrames(stream, NULL, NULL);
 
     // convert from sample frames to bytes in destination format.
     count *= SDL_AUDIO_FRAMESIZE(stream->dst_spec);

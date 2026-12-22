@@ -2165,6 +2165,120 @@ static int SDLCALL audio_invalidRatioAndGain(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    int num_calls;
+    int additional_amount;
+    int total_amount;
+} audio_GetRequest;
+
+static void audio_putSilence(SDL_AudioStream *stream, int len)
+{
+    static const float silence[2048] = { 0.0f };
+
+    while (len > 0) {
+        const int size = SDL_min(len, (int)sizeof(silence));
+        if (!SDL_PutAudioStreamData(stream, silence, size)) {
+            SDLTest_LogError("SDL_PutAudioStreamData() failed: %s", SDL_GetError());
+            break;
+        }
+        len -= size;
+    }
+}
+
+static void SDLCALL audio_putAdditionalAmount(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    audio_GetRequest *request = (audio_GetRequest *)userdata;
+
+    ++request->num_calls;
+    request->additional_amount = additional_amount;
+    request->total_amount = total_amount;
+    audio_putSilence(stream, additional_amount);
+}
+
+/**
+ * Check that a get callback which supplies what it is asked for always satisfies the request
+ *
+ * \sa SDL_SetAudioStreamGetCallback
+ */
+static int SDLCALL audio_getCallbackAdditionalAmount(void *arg)
+{
+    enum { READ_MORE, FLUSH, CHANGE_FORMAT, CLEAR, PUT_ENOUGH };
+    static const struct
+    {
+        int action;
+        const char *name;
+    } steps[] = {
+        { READ_MORE, "the start" },
+        { READ_MORE, "reading" },
+        { READ_MORE, "reading" },
+        { FLUSH, "a flush" },
+        { READ_MORE, "reading" },
+        { CHANGE_FORMAT, "a format change" },
+        { READ_MORE, "reading" },
+        { CLEAR, "clearing the stream" },
+        { READ_MORE, "reading" },
+        { PUT_ENOUGH, "putting enough data" }
+    };
+    static const int freqs[] = { 8000, 11025, 44100, 48000, 96000, 192000 };
+    enum { REQUEST_FRAMES = 1024 };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(freqs); ++i) {
+        for (j = 0; j < SDL_arraysize(freqs); ++j) {
+            const SDL_AudioSpec output_spec = { SDL_AUDIO_S16, 1, freqs[j] };
+            const int len = REQUEST_FRAMES * SDL_AUDIO_FRAMESIZE(output_spec);
+            SDL_AudioSpec input_spec = { SDL_AUDIO_F32, 1, freqs[i] };
+            Sint16 output[REQUEST_FRAMES];
+            audio_GetRequest request;
+            SDL_AudioStream *stream;
+            bool result;
+
+            SDLTest_Log("Resample from %d Hz to %d Hz", freqs[i], freqs[j]);
+            stream = SDL_CreateAudioStream(&input_spec, &output_spec);
+            SDLTest_AssertCheck(stream != NULL, "SDL_CreateAudioStream() should succeed");
+            result = SDL_SetAudioStreamGetCallback(stream, audio_putAdditionalAmount, &request);
+            SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamGetCallback() should succeed");
+
+            for (k = 0; k < SDL_arraysize(steps); ++k) {
+                int max_total, got;
+
+                if (steps[k].action == FLUSH) {
+                    SDL_FlushAudioStream(stream);
+                } else if (steps[k].action == CHANGE_FORMAT) {
+                    input_spec.channels = 2;
+                    input_spec.freq = freqs[(i + 1) % SDL_arraysize(freqs)];
+                    result = SDL_SetAudioStreamFormat(stream, &input_spec, NULL);
+                    SDLTest_AssertCheck(result == true, "SDL_SetAudioStreamFormat() should succeed");
+                } else if (steps[k].action == CLEAR) {
+                    SDL_ClearAudioStream(stream);
+                }
+
+                /* the resampler also looks at a few frames after the last one that it needs */
+                max_total = (int)(((Sint64)REQUEST_FRAMES * input_spec.freq) / output_spec.freq + 20) * SDL_AUDIO_FRAMESIZE(input_spec);
+                if (steps[k].action == PUT_ENOUGH) {
+                    audio_putSilence(stream, max_total);
+                    SDL_FlushAudioStream(stream);
+                }
+
+                SDL_zero(request);
+                got = SDL_GetAudioStreamData(stream, output, len);
+                SDLTest_AssertCheck(request.num_calls == 1, "The callback should be called once, got %d", request.num_calls);
+                SDLTest_AssertCheck(got == len, "After %s, the stream should deliver %d bytes, got %d", steps[k].name, len, got);
+                SDLTest_AssertCheck(request.additional_amount <= request.total_amount && request.total_amount <= max_total,
+                                    "The callback should be asked for up to %d bytes, got %d additional and %d total", max_total, request.additional_amount, request.total_amount);
+                if (steps[k].action == PUT_ENOUGH) {
+                    SDLTest_AssertCheck(request.additional_amount == 0, "No additional data should be needed, got %d bytes", request.additional_amount);
+                }
+            }
+
+            SDL_DestroyAudioStream(stream);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * The tests below need a device that takes and delivers data on every machine.
  */
@@ -4504,6 +4618,10 @@ static const SDLTest_TestCaseReference audioTestInvalidRatioAndGain = {
     audio_invalidRatioAndGain, "audio_invalidRatioAndGain", "Set frequency ratios and gains that are out of range.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestGetCallbackAdditionalAmount = {
+    audio_getCallbackAdditionalAmount, "audio_getCallbackAdditionalAmount", "Supply exactly the data that a get callback is asked for.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
@@ -4631,6 +4749,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestPutPlanarDataOutOfMemory,
     &audioTestFrequencyRatioLength,
     &audioTestInvalidRatioAndGain,
+    &audioTestGetCallbackAdditionalAmount,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
     &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
