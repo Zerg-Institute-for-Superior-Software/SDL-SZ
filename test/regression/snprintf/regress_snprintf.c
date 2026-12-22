@@ -437,6 +437,33 @@ static void char_width(void)
     CHECK(memcmp(text, "\0  |\0~~~", 8) == 0);
 }
 
+static void wide_char(void)
+{
+    char text[8];
+
+    /* Characters with 1, 2 and 3 bytes in UTF-8, like a wide string with only this character */
+    CHECK_FORMAT("[x]", "[%lc]", L'x');
+    CHECK_FORMAT("[\xC3\xA9]", "[%lc]", 0xE9);
+    CHECK_FORMAT("[\xE3\x82\xB2]", "[%lc]", 0x30B2);
+    CHECK_FORMAT("[\xC2\x80\x7F]", "[%lc%lc]", 0x80, 0x7F);
+
+    /* The width is a number of bytes, and there is no precision */
+    CHECK_FORMAT("[  \xC3\xA9]", "[%4lc]", 0xE9);
+    CHECK_FORMAT("[\xC3\xA9  ]", "[%-4lc]", 0xE9);
+    CHECK_FORMAT("[\xC3\xA9]", "[%.1lc]", 0xE9);
+    CHECK_FORMAT("[   x]", "[%4lc]", L'x');
+
+    /* The other name for this conversion, which was skipped without its argument */
+    CHECK_FORMAT("x\xC3\xA9 name", "%C%C %s", L'x', 0xE9, "name");
+
+    /* Without the 'l' it's only one byte */
+    CHECK_FORMAT("[\xC3\xA9]", "[%c%c]", 0xC3, 0xA9);
+
+    memset(text, '~', sizeof(text));
+    CHECK_INT(SDL_snprintf(text, sizeof(text), "%lc|", (wint_t)0), 2);
+    CHECK(memcmp(text, "\0|\0~", 4) == 0);
+}
+
 static void wide_precision_whole_characters(void)
 {
     /* Three characters with 1, 2 and 3 bytes in UTF-8 */
@@ -599,6 +626,7 @@ static const RegressionCase cases[] = {
     { "pointer_width", pointer_width },
     { "arguments_in_order", arguments_in_order },
     { "char_width", char_width },
+    { "wide_char", wide_char },
     { "wide_precision_whole_characters", wide_precision_whole_characters },
     { "incomplete_conversion", incomplete_conversion },
     { "swprintf_out_of_memory", swprintf_out_of_memory },

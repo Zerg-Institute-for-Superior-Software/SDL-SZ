@@ -2487,12 +2487,23 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     ++length;
                     done = true;
                     break;
+                case 'C':
+                    inttype = DO_LONG;
+                    SDL_FALLTHROUGH;
                 case 'c':
                 {
-                    // char is promoted to int when passed through (...)
-                    const char c = (char)va_arg(ap, int);
-                    // The padding is an empty string, because the character can be a null terminator.
+                    // char is promoted to int when passed through (...), and wint_t is int or promoted to int
+                    const int value = va_arg(ap, int);
+                    const char c = (char)value;
                     info.pad_zeroes = false;
+                    if (inttype > DO_INT && (value < 0 || value > 0x7F)) {
+                        const wchar_t wide[2] = { (wchar_t)value, 0 };
+                        info.precision = -1;
+                        length += SDL_PrintStringW(TEXT_AND_LEN_ARGS, &info, wide);
+                        done = true;
+                        break;
+                    }
+                    // The padding is an empty string, because the character can be a null terminator.
                     --info.width;
                     if (!info.left_justify) {
                         length += SDL_PrintString(TEXT_AND_LEN_ARGS, &info, "");
