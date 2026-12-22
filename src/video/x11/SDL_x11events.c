@@ -1311,7 +1311,7 @@ void X11_GetBorderValues(SDL_WindowData *data)
     // Some compositors will send extents even when the border hint is turned off. Ignore them in this case.
     if (!(data->window->flags & SDL_WINDOW_BORDERLESS)) {
         if (X11_XGetWindowProperty(display, data->xwindow, videodata->atoms._NET_FRAME_EXTENTS, 0, 16, 0, XA_CARDINAL, &type, &format, &nitems, &bytes_after, &property) == Success) {
-            if (type != None && nitems == 4) {
+            if (format == 32 && nitems == 4) {
                 data->border_left = (int)((long *)property)[0];
                 data->border_right = (int)((long *)property)[1];
                 data->border_top = (int)((long *)property)[2];
@@ -2290,7 +2290,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             if (X11_XGetWindowProperty(display, data->xwindow, videodata->atoms.WM_STATE,
                                        0L, 2L, False, videodata->atoms.WM_STATE,
                                        &type, &format, &nitems, &bytes_after, &prop_data) == Success) {
-                if (nitems > 0) {
+                if (format == 32 && nitems > 0) {
                     // WM_STATE: 0=Withdrawn, 1=Normal, 3=Iconic
                     Uint32 state = *(Uint32 *)prop_data;
 

@@ -351,7 +351,7 @@ static void X11_CheckWindowManager(SDL_VideoDevice *_this)
     _NET_SUPPORTING_WM_CHECK = X11_XInternAtom(display, "_NET_SUPPORTING_WM_CHECK", False);
     status = X11_XGetWindowProperty(display, DefaultRootWindow(display), _NET_SUPPORTING_WM_CHECK, 0L, 1L, False, XA_WINDOW, &real_type, &real_format, &items_read, &items_left, &propdata);
     if (status == Success) {
-        if (items_read) {
+        if (real_format == 32 && items_read) {
             wm_window = ((Window *)propdata)[0];
         }
         if (propdata) {
@@ -362,7 +362,7 @@ static void X11_CheckWindowManager(SDL_VideoDevice *_this)
 
     if (wm_window) {
         status = X11_XGetWindowProperty(display, wm_window, _NET_SUPPORTING_WM_CHECK, 0L, 1L, False, XA_WINDOW, &real_type, &real_format, &items_read, &items_left, &propdata);
-        if (status != Success || !items_read || wm_window != ((Window *)propdata)[0]) {
+        if (status != Success || real_format != 32 || !items_read || wm_window != ((Window *)propdata)[0]) {
             wm_window = None;
         }
         if (status == Success && propdata) {

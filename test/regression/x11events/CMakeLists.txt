@@ -25,6 +25,9 @@ add_sdl_regression_test(x11events
         primary_selection_after_late_targets
         primary_selection_after_late_clipboard
         long_text_from_input_method
+        window_state_with_format_8
+        frame_extents_with_format_8
+        window_manager_check_with_format_8
 )
 
 # The cases change the clipboard, the keyboard layout and the settings of the X server, so they can't run at the same time

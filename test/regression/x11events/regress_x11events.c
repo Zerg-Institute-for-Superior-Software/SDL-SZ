@@ -888,6 +888,88 @@ static void long_text_from_input_method(void)
     SDL_Quit();
 }
 
+/* The properties that a window manager sets consist of 32-bit items */
+static void window_state_with_format_8(void)
+{
+    const unsigned char bytes[] = { IconicState };
+    const long state[] = { IconicState, None };
+    Atom WM_STATE;
+
+    StartPeer();
+    CreateWindow();
+    WM_STATE = PeerAtom("WM_STATE");
+
+    X11_XChangeProperty(peer, xwindow, WM_STATE, WM_STATE, 8, PropModeReplace, bytes, SDL_arraysize(bytes));
+    SDL_PumpEvents();
+    CHECK(!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED));
+
+    X11_XChangeProperty(peer, xwindow, WM_STATE, WM_STATE, 32, PropModeReplace, (const unsigned char *)state, SDL_arraysize(state));
+    SDL_PumpEvents();
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+    SDL_Quit();
+}
+
+static void frame_extents_with_format_8(void)
+{
+    const unsigned char bytes[] = { 1, 2, 3, 4 };
+    const long extents[] = { 5, 6, 7, 8 };
+    Atom _NET_FRAME_EXTENTS;
+
+    StartPeer();
+    CreateWindow();
+    _NET_FRAME_EXTENTS = PeerAtom("_NET_FRAME_EXTENTS");
+
+    X11_XChangeProperty(peer, xwindow, _NET_FRAME_EXTENTS, XA_CARDINAL, 8, PropModeReplace, bytes, SDL_arraysize(bytes));
+    SDL_PumpEvents();
+    CHECK_INT(window->internal->border_left, 0);
+    CHECK_INT(window->internal->border_right, 0);
+    CHECK_INT(window->internal->border_top, 0);
+    CHECK_INT(window->internal->border_bottom, 0);
+
+    X11_XChangeProperty(peer, xwindow, _NET_FRAME_EXTENTS, XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)extents, SDL_arraysize(extents));
+    SDL_PumpEvents();
+    CHECK_INT(window->internal->border_left, 5);
+    CHECK_INT(window->internal->border_right, 6);
+    CHECK_INT(window->internal->border_top, 7);
+    CHECK_INT(window->internal->border_bottom, 8);
+    SDL_Quit();
+}
+
+static void window_manager_check_with_format_8(void)
+{
+    Uint32 bytes;
+    Atom _NET_SUPPORTING_WM_CHECK;
+    Window root;
+
+    StartPeer();
+    root = DefaultRootWindow(peer);
+    _NET_SUPPORTING_WM_CHECK = PeerAtom("_NET_SUPPORTING_WM_CHECK");
+
+    /* The window manager has a window that this property points to, on the root window and on that window itself */
+    bytes = (Uint32)peer_window;
+    X11_XChangeProperty(peer, root, _NET_SUPPORTING_WM_CHECK, XA_WINDOW, 8, PropModeReplace, (const unsigned char *)&bytes, sizeof(bytes));
+    X11_XChangeProperty(peer, peer_window, _NET_SUPPORTING_WM_CHECK, XA_WINDOW, 8, PropModeReplace, (const unsigned char *)&bytes, sizeof(bytes));
+    X11_XSync(peer, False);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    CHECK(!SDL_GetVideoDevice()->internal->net_wm);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
+    X11_XChangeProperty(peer, root, _NET_SUPPORTING_WM_CHECK, XA_WINDOW, 32, PropModeReplace, (const unsigned char *)&peer_window, 1);
+    X11_XSync(peer, False);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    CHECK(!SDL_GetVideoDevice()->internal->net_wm);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
+    X11_XChangeProperty(peer, peer_window, _NET_SUPPORTING_WM_CHECK, XA_WINDOW, 32, PropModeReplace, (const unsigned char *)&peer_window, 1);
+    X11_XSync(peer, False);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    CHECK(SDL_GetVideoDevice()->internal->net_wm);
+    SDL_Quit();
+
+    X11_XDeleteProperty(peer, root, _NET_SUPPORTING_WM_CHECK);
+    X11_XSync(peer, False);
+}
+
 static const RegressionCase cases[] = {
     { "drag_source_gone_on_enter", drag_source_gone_on_enter },
     { "drag_source_gone_on_position", drag_source_gone_on_position },
@@ -909,6 +991,9 @@ static const RegressionCase cases[] = {
     { "primary_selection_after_late_targets", primary_selection_after_late_targets },
     { "primary_selection_after_late_clipboard", primary_selection_after_late_clipboard },
     { "long_text_from_input_method", long_text_from_input_method },
+    { "window_state_with_format_8", window_state_with_format_8 },
+    { "frame_extents_with_format_8", frame_extents_with_format_8 },
+    { "window_manager_check_with_format_8", window_manager_check_with_format_8 },
     { NULL, NULL }
 };
 
