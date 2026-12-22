@@ -6576,6 +6576,14 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
         createinfo->target_info,
         SDLToVK_SampleCount[createinfo->multisample_state.sample_count]);
 
+    if (transientRenderPass == VK_NULL_HANDLE) {
+        SDL_stack_free(vertexInputBindingDescriptions);
+        SDL_stack_free(vertexInputAttributeDescriptions);
+        SDL_stack_free(colorBlendAttachmentStates);
+        SDL_free(graphicsPipeline);
+        return NULL;
+    }
+
     // Dynamic state
 
     dynamicStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
@@ -6587,7 +6595,6 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     // Shader stages
 
     graphicsPipeline->vertexShader = (VulkanShader *)createinfo->vertex_shader;
-    SDL_AtomicIncRef(&graphicsPipeline->vertexShader->referenceCount);
 
     shaderStageCreateInfos[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     shaderStageCreateInfos[0].pNext = NULL;
@@ -6598,7 +6605,6 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     shaderStageCreateInfos[0].pSpecializationInfo = NULL;
 
     graphicsPipeline->fragmentShader = (VulkanShader *)createinfo->fragment_shader;
-    SDL_AtomicIncRef(&graphicsPipeline->fragmentShader->referenceCount);
 
     shaderStageCreateInfos[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     shaderStageCreateInfos[1].pNext = NULL;
@@ -6784,6 +6790,10 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
         SDL_stack_free(vertexInputBindingDescriptions);
         SDL_stack_free(vertexInputAttributeDescriptions);
         SDL_stack_free(colorBlendAttachmentStates);
+        renderer->vkDestroyRenderPass(
+            renderer->logicalDevice,
+            transientRenderPass,
+            NULL);
         SDL_free(graphicsPipeline);
         SET_STRING_ERROR_AND_RETURN("Failed to initialize pipeline resource layout!", NULL);
     }
@@ -6834,6 +6844,8 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     }
 
     SDL_SetAtomicInt(&graphicsPipeline->referenceCount, 0);
+    SDL_AtomicIncRef(&graphicsPipeline->vertexShader->referenceCount);
+    SDL_AtomicIncRef(&graphicsPipeline->fragmentShader->referenceCount);
 
     if (renderer->supportsDebugUtils && SDL_HasProperty(createinfo->props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING)) {
         VkDebugUtilsObjectNameInfoEXT nameInfo;

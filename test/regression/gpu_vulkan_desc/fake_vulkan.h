@@ -288,6 +288,7 @@ static VkResult FakeCreatePipeline(const char *function, VkPipelineLayout layout
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t count, const VkGraphicsPipelineCreateInfo *infos, const VkAllocationCallbacks *allocator, VkPipeline *pipelines)
 {
+    FakeFind(VK_OBJECT_TYPE_RENDER_PASS, FAKE_HANDLE(infos->renderPass));
     return FakeCreatePipeline("vkCreateGraphicsPipelines", infos->layout, pipelines);
 }
 

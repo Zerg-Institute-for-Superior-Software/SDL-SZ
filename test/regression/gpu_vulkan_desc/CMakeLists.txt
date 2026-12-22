@@ -8,4 +8,5 @@ add_sdl_regression_test(gpu_vulkan_desc
         resolve_another_color_target
         formats_reported_as_color_targets
         choose_between_two_gpus
+        failed_graphics_pipeline
 )

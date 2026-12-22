@@ -606,6 +606,49 @@ static void choose_between_two_gpus(void)
     SDL_Quit();
 }
 
+/* A pipeline that can't be created must not keep anything alive */
+static void failed_graphics_pipeline(void)
+{
+    static const char *const functions[] = {
+        "vkCreateRenderPass",
+        "vkCreatePipelineLayout",
+        "vkCreateGraphicsPipelines"
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUShaderCreateInfo2 bindings[2];
+        SDL_GPUShader *vertex_shader, *fragment_shader;
+        SDL_GPUGraphicsPipeline *pipeline;
+
+        SDL_zeroa(bindings);
+        bindings[0].stage = SDL_GPU_SHADERSTAGE_VERTEX;
+        bindings[1].stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+        vertex_shader = CreateShader(device, &bindings[0]);
+        fragment_shader = CreateShader(device, &bindings[1]);
+        REQUIRE(vertex_shader != NULL && fragment_shader != NULL);
+
+        printf("%s fails\n", functions[i]);
+        fake.failing_function = functions[i];
+        CHECK(CreatePipelineWithShaders(device, vertex_shader, fragment_shader) == NULL);
+        fake.failing_function = NULL;
+
+        /* The shaders can still be used */
+        pipeline = CreatePipelineWithShaders(device, vertex_shader, fragment_shader);
+        CHECK(pipeline != NULL);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+
+        SDL_ReleaseGPUShader(device, vertex_shader);
+        SDL_ReleaseGPUShader(device, fragment_shader);
+        SDL_DestroyGPUDevice(device);
+        CHECK(FakeLast(VK_OBJECT_TYPE_SHADER_MODULE) == NULL);
+        CHECK(FakeLast(VK_OBJECT_TYPE_RENDER_PASS) == NULL);
+        CHECK_INT(fake.num_errors, 0);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -614,6 +657,7 @@ static const RegressionCase cases[] = {
     { "resolve_another_color_target", resolve_another_color_target },
     { "formats_reported_as_color_targets", formats_reported_as_color_targets },
     { "choose_between_two_gpus", choose_between_two_gpus },
+    { "failed_graphics_pipeline", failed_graphics_pipeline },
     { NULL, NULL }
 };
 
