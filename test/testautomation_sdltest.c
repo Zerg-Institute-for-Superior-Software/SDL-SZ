@@ -1101,6 +1101,51 @@ static int SDLCALL sdltest_randomBoundaryNumberNarrowRange(void *arg)
 }
 
 /**
+ * Calls to SDLTest_RandomSint64BoundaryValue with ranges that have more than SDL_MAX_SINT64 values
+ */
+static int SDLCALL sdltest_randomBoundaryNumberSint64WideRange(void *arg)
+{
+    static const struct
+    {
+        Sint64 first, last;
+    } ranges[] = {
+        { -1, SDL_MAX_SINT64 - 1 },  /* The largest difference that fits into Sint64 */
+        { -1, SDL_MAX_SINT64 },
+        { SDL_MIN_SINT64, 0 },
+        { SDL_MIN_SINT64, SDL_MAX_SINT64 }
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(ranges); ++i) {
+        const Sint64 first = ranges[i].first;
+        const Sint64 last = ranges[i].last;
+        int seen[4] = { 0, 0, 0, 0 };
+        int other = 0;
+        int draw;
+
+        for (draw = 0; draw < 200; ++draw) {
+            const Sint64 value = SDLTest_RandomSint64BoundaryValue(first, last, true);
+            if (value == first) {
+                ++seen[0];
+            } else if (value == first + 1) {
+                ++seen[1];
+            } else if (value == last - 1) {
+                ++seen[2];
+            } else if (value == last) {
+                ++seen[3];
+            } else {
+                ++other;
+            }
+        }
+        SDLTest_AssertCheck(seen[0] && seen[1] && seen[2] && seen[3] && !other,
+                            "Verify values of SDLTest_RandomSint64BoundaryValue(%" SDL_PRIs64 ", %" SDL_PRIs64 ", true); expected: all four boundary values, got: %d, %d, %d and %d times, others: %d",
+                            first, last, seen[0], seen[1], seen[2], seen[3], other);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Calls to SDLTest_RandomIntegerInRange
  */
 static int SDLCALL sdltest_randomIntegerInRange(void *arg)
@@ -1476,12 +1521,16 @@ static const SDLTest_TestCaseReference sdltestTest18 = {
     sdltest_randomBoundaryNumberNarrowRange, "sdltest_randomBoundaryNumberNarrowRange", "Calls to random boundary number generators with very small ranges", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference sdltestTest19 = {
+    sdltest_randomBoundaryNumberSint64WideRange, "sdltest_randomBoundaryNumberSint64WideRange", "Calls to random boundary number generator for Sint64 with very large ranges", TEST_ENABLED
+};
+
 /* Sequence of SDL_test test cases */
 static const SDLTest_TestCaseReference *sdltestTests[] = {
     &sdltestTest1, &sdltestTest2, &sdltestTest3, &sdltestTest4, &sdltestTest5, &sdltestTest6,
     &sdltestTest7, &sdltestTest8, &sdltestTest9, &sdltestTest10, &sdltestTest11, &sdltestTest12,
     &sdltestTest13, &sdltestTest14, &sdltestTest15, &sdltestTest16, &sdltestTest17, &sdltestTest18,
-    NULL
+    &sdltestTest19, NULL
 };
 
 /* SDL_test test suite (global) */
