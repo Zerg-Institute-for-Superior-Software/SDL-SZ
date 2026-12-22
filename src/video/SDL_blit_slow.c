@@ -935,7 +935,7 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
             if (flags & SDL_COPY_COLORKEY) {
                 // colorkey isn't supported
             }
-            if ((flags & (SDL_COPY_BLEND | SDL_COPY_ADD | SDL_COPY_MOD | SDL_COPY_MUL))) {
+            if (flags & SDL_COPY_BLEND_MASK) {
                 ReadFloatPixel(dst, dst_access, dst_fmt, dst_pal, dst_colorspace, dst_white_point, &dstR, &dstG, &dstB, &dstA);
             } else {
                 // don't care
@@ -957,7 +957,7 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
                     srcB = (srcB * srcA);
                 }
             }
-            switch (flags & (SDL_COPY_BLEND | SDL_COPY_ADD | SDL_COPY_MOD | SDL_COPY_MUL)) {
+            switch (flags & SDL_COPY_BLEND_MASK) {
             case 0:
                 dstR = srcR;
                 dstG = srcG;
@@ -965,12 +965,14 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
                 dstA = srcA;
                 break;
             case SDL_COPY_BLEND:
+            case SDL_COPY_BLEND_PREMULTIPLIED:
                 dstR = srcR + ((1.0f - srcA) * dstR);
                 dstG = srcG + ((1.0f - srcA) * dstG);
                 dstB = srcB + ((1.0f - srcA) * dstB);
                 dstA = srcA + ((1.0f - srcA) * dstA);
                 break;
             case SDL_COPY_ADD:
+            case SDL_COPY_ADD_PREMULTIPLIED:
                 dstR = srcR + dstR;
                 dstG = srcG + dstG;
                 dstB = srcB + dstB;

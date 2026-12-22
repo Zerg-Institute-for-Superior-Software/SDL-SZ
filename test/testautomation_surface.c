@@ -5647,6 +5647,110 @@ static int SDLCALL surface_testBlitBlendMul(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests all blend modes with formats that have more than 8 bits per channel
+ */
+static int SDLCALL surface_testBlitBlendWideFormat(void *arg)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_RGBA64,
+        SDL_PIXELFORMAT_RGBA64_FLOAT,
+        SDL_PIXELFORMAT_RGBA128_FLOAT
+    };
+    static const struct {
+        SDL_BlendMode mode;
+        const char *name;
+    } modes[] = {
+        { SDL_BLENDMODE_NONE, "none" },
+        { SDL_BLENDMODE_BLEND, "blend" },
+        { SDL_BLENDMODE_BLEND_PREMULTIPLIED, "blend premultiplied" },
+        { SDL_BLENDMODE_ADD, "add" },
+        { SDL_BLENDMODE_ADD_PREMULTIPLIED, "add premultiplied" },
+        { SDL_BLENDMODE_MOD, "mod" },
+        { SDL_BLENDMODE_MUL, "mul" }
+    };
+    static const float colors[][4] = {
+        { 0.0f, 0.0f, 0.0f, 0.0f },
+        { 0.5f, 0.25f, 0.0f, 0.5f },
+        { 0.5f, 0.0f, 0.25f, 1.0f }
+    };
+    static const float background[4] = { 0.25f, 0.5f, 0.75f, 0.5f };
+    int i, j, k, x, c;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            SDL_Surface *src = SDL_CreateSurface(SDL_arraysize(colors), 1, formats[i]);
+            SDL_Surface *dst = SDL_CreateSurface(SDL_arraysize(colors), 1, formats[j]);
+
+            SDLTest_AssertCheck(src != NULL && dst != NULL, "Verify that the surfaces were created");
+            if (src == NULL || dst == NULL) {
+                return TEST_ABORTED;
+            }
+            /* Without a conversion of the colors the results are easy to calculate */
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (src, SDL_COLORSPACE_SRGB_LINEAR));
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, SDL_COLORSPACE_SRGB_LINEAR));
+            for (x = 0; x < SDL_arraysize(colors); ++x) {
+                CHECK_FUNC(SDL_WriteSurfacePixelFloat, (src, x, 0, colors[x][0], colors[x][1], colors[x][2], colors[x][3]));
+            }
+
+            for (k = 0; k < SDL_arraysize(modes); ++k) {
+                for (x = 0; x < SDL_arraysize(colors); ++x) {
+                    CHECK_FUNC(SDL_WriteSurfacePixelFloat, (dst, x, 0, background[0], background[1], background[2], background[3]));
+                }
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, modes[k].mode));
+                CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+                for (x = 0; x < SDL_arraysize(colors); ++x) {
+                    const float alpha = colors[x][3];
+                    float expected[4], actual[4];
+                    bool matches = true;
+
+                    for (c = 0; c < 4; ++c) {
+                        const float s = colors[x][c];
+                        const float d = background[c];
+                        switch (modes[k].mode) {
+                        case SDL_BLENDMODE_BLEND:
+                            expected[c] = ((c == 3) ? s : s * alpha) + d * (1.0f - alpha);
+                            break;
+                        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+                            expected[c] = s + d * (1.0f - alpha);
+                            break;
+                        case SDL_BLENDMODE_ADD:
+                            expected[c] = (c == 3) ? d : s * alpha + d;
+                            break;
+                        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+                            expected[c] = (c == 3) ? d : s + d;
+                            break;
+                        case SDL_BLENDMODE_MOD:
+                            expected[c] = (c == 3) ? d : s * d;
+                            break;
+                        case SDL_BLENDMODE_MUL:
+                            expected[c] = (c == 3) ? d : s * d + d * (1.0f - alpha);
+                            break;
+                        default:
+                            expected[c] = s;
+                            break;
+                        }
+                    }
+                    CHECK_FUNC(SDL_ReadSurfacePixelFloat, (dst, x, 0, &actual[0], &actual[1], &actual[2], &actual[3]));
+                    for (c = 0; c < 4; ++c) {
+                        if (SDL_fabsf(actual[c] - expected[c]) > 0.01f) {
+                            matches = false;
+                        }
+                    }
+                    SDLTest_AssertCheck(matches, "%s to %s, mode %s, pixel %d, expected: %.3f,%.3f,%.3f,%.3f, got: %.3f,%.3f,%.3f,%.3f",
+                                        SDL_GetPixelFormatName(formats[i]), SDL_GetPixelFormatName(formats[j]), modes[k].name, x,
+                                        expected[0], expected[1], expected[2], expected[3], actual[0], actual[1], actual[2], actual[3]);
+                }
+            }
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 static const SDL_Color small_palette_colors[] = {
     { 255, 0, 255, 255 },
     { 0, 0, 0, 255 },
@@ -10215,6 +10319,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitBlendMul = {
     surface_testBlitBlendMul, "surface_testBlitBlendMul", "Tests blitting routines with mul blending mode.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitBlendWideFormat = {
+    surface_testBlitBlendWideFormat, "surface_testBlitBlendWideFormat", "Tests all blend modes with wide pixel formats.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitColorkeyToPalette = {
     surface_testBlitColorkeyToPalette, "surface_testBlitColorkeyToPalette", "Tests blitting with a color key to a surface with a palette.", TEST_ENABLED
 };
@@ -10516,6 +10624,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendAddPremultiplied,
     &surfaceTestBlitBlendMod,
     &surfaceTestBlitBlendMul,
+    &surfaceTestBlitBlendWideFormat,
     &surfaceTestBlitColorkeyToPalette,
     &surfaceTestBlitIndex8Colorkey,
     &surfaceTestBlitIndexOutsidePalette,
