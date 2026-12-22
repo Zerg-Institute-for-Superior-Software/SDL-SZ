@@ -352,6 +352,9 @@ struct SDL_AudioDevice
     // true if audio thread can skip silence/mix/convert stages and just do a basic memcpy.
     bool simple_copy;
 
+    // true while the audio thread is working on a buffer. The format at the device's end of the bound streams can't change during that time.
+    bool processing;
+
     // Scratch buffers used for mixing.
     Uint8 *work_buffer;
     Uint8 *mix_buffer;

@@ -265,9 +265,11 @@ static void UpdateAudioStreamFormatsPhysical(SDL_AudioDevice *device)
     const SDL_AudioFormat devformat = spec.format;
 
     if (!recording) {
-        const bool simple_copy = AudioDeviceCanUseSimpleCopy(device);
-        device->simple_copy = simple_copy;
-        if (!simple_copy) {
+        // if an app's callback got us here, the audio thread still needs the current format for this buffer. It will update everything when it's done.
+        if (!device->processing) {
+            device->simple_copy = AudioDeviceCanUseSimpleCopy(device);
+        }
+        if (!device->simple_copy) {
             spec.format = SDL_AUDIO_F32;  // mixing and postbuf operates in float32 format.
         }
     }
@@ -1254,6 +1256,8 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
         SDL_assert(buffer_size <= device->buffer_size);  // you can ask for less, but not more.
         SDL_assert(AudioDeviceCanUseSimpleCopy(device) == device->simple_copy);  // make sure this hasn't gotten out of sync.
 
+        device->processing = true;
+
         // can we do a basic copy without silencing/mixing the buffer? This is an extremely likely scenario, so we special-case it.
         if (device->simple_copy) {
             SDL_LogicalAudioDevice *logdev = device->logical_devices;
@@ -1338,6 +1342,11 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                 ConvertAudio(needed_samples / device->spec.channels, final_mix_buffer, SDL_AUDIO_F32, device->spec.channels, NULL, device->work_buffer, device->spec.format, device->spec.channels, NULL, NULL, 1.0f);
                 SDL_memcpy(device_buffer, device->work_buffer, buffer_size);
             }
+        }
+
+        device->processing = false;
+        if (AudioDeviceCanUseSimpleCopy(device) != device->simple_copy) {
+            UpdateAudioStreamFormatsPhysical(device);  // a callback changed something, switch over for the next buffer.
         }
 
         // PlayDevice SHOULD NOT BLOCK, as we are holding a lock right now. Block in WaitDevice instead!

@@ -20,7 +20,15 @@
 #include "regression.h"
 
 #define MAX_FRAMES 4096
+#define GUARD_SIZE 65536
+#define GUARD_BYTE 0xA5
 
+struct SDL_PrivateAudioData
+{
+    Uint8 *buffer;  /* what the hardware plays, followed by GUARD_SIZE bytes that nothing may touch */
+};
+
+static SDL_AudioDevice *playback_devices[2];
 static SDL_AudioDevice *recording_devices[2];
 
 /* The hardware records the same buffer every time, with a different value in every channel */
@@ -31,7 +39,28 @@ static int RecordedSample(int frame, int channel)
 
 static bool FAKE_OpenDevice(SDL_AudioDevice *device)
 {
+    device->hidden = (struct SDL_PrivateAudioData *)SDL_calloc(1, sizeof(*device->hidden));
+    REQUIRE(device->hidden != NULL);
+    if (!device->recording) {
+        device->hidden->buffer = (Uint8 *)SDL_malloc(device->buffer_size + GUARD_SIZE);
+        REQUIRE(device->hidden->buffer != NULL);
+        SDL_memset(device->hidden->buffer + device->buffer_size, GUARD_BYTE, GUARD_SIZE);
+    }
     return true;
+}
+
+static void FAKE_CloseDevice(SDL_AudioDevice *device)
+{
+    if (device->hidden) {
+        SDL_free(device->hidden->buffer);
+        SDL_free(device->hidden);
+        device->hidden = NULL;
+    }
+}
+
+static Uint8 *FAKE_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
+{
+    return device->hidden->buffer;
 }
 
 static int FAKE_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
@@ -56,6 +85,9 @@ static int FAKE_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
 
 static void FAKE_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevice **default_recording)
 {
+    playback_devices[0] = SDL_AddAudioDevice(false, "Speakers", NULL, NULL, NULL, &playback_devices[0]);
+    playback_devices[1] = SDL_AddAudioDevice(false, "Headphones", NULL, NULL, NULL, &playback_devices[1]);
+    *default_playback = playback_devices[0];
     recording_devices[0] = SDL_AddAudioDevice(true, "Microphone", NULL, NULL, NULL, &recording_devices[0]);
     recording_devices[1] = SDL_AddAudioDevice(true, "Headset", NULL, NULL, NULL, &recording_devices[1]);
     *default_recording = recording_devices[0];
@@ -65,6 +97,8 @@ static bool FAKE_Init(SDL_AudioDriverImpl *impl)
 {
     impl->DetectDevices = FAKE_DetectDevices;
     impl->OpenDevice = FAKE_OpenDevice;
+    impl->CloseDevice = FAKE_CloseDevice;
+    impl->GetDeviceBuf = FAKE_GetDeviceBuf;
     impl->RecordDevice = FAKE_RecordDevice;
     impl->ProvidesOwnCallbackThread = true;  /* the tests call the thread functions */
     impl->HasRecordingSupport = true;
@@ -105,6 +139,150 @@ static void CheckRecording(SDL_AudioStream *stream, int channels, float gain)
             }
         }
     }
+}
+
+/* Checks that the hardware plays the same S16 stereo frame during the whole buffer */
+static void CheckPlayback(SDL_AudioDevice *device, int left, int right)
+{
+    const Sint16 *data = (const Sint16 *)device->hidden->buffer;
+    int i;
+
+    CHECK_INT(device->spec.format, SDL_AUDIO_S16);
+    CHECK_INT(device->spec.channels, 2);
+    for (i = 0; i < device->sample_frames; i++) {
+        if (data[i * 2] != left || data[i * 2 + 1] != right) {
+            printf("first difference in frame %d\n", i);
+            CHECK_INT(data[i * 2], left);
+            CHECK_INT(data[i * 2 + 1], right);
+            break;
+        }
+    }
+    for (i = 0; i < GUARD_SIZE; i++) {
+        if (device->hidden->buffer[device->buffer_size + i] != GUARD_BYTE) {
+            printf("byte %d after the end of the device buffer was overwritten\n", i);
+            CHECK(!"buffer overflow");
+            SDL_memset(device->hidden->buffer + device->buffer_size, GUARD_BYTE, GUARD_SIZE);
+            break;
+        }
+    }
+}
+
+/* A sound that repeats one S16 stereo frame. It can run a function when the audio thread asks for data. */
+typedef struct Sound
+{
+    Sint16 frame[2];
+    SDL_AudioStream *stream;
+    void (*on_next_request)(void);
+} Sound;
+
+static void SDLCALL FeedSound(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    Sound *sound = (Sound *)userdata;
+    void (*callback)(void) = sound->on_next_request;
+
+    if (callback) {
+        sound->on_next_request = NULL;
+        callback();
+    }
+    for (; additional_amount > 0; additional_amount -= sizeof(sound->frame)) {
+        CHECK(SDL_PutAudioStreamData(stream, sound->frame, sizeof(sound->frame)));
+    }
+}
+
+static void CreateSound(Sound *sound)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+
+    sound->stream = SDL_CreateAudioStream(&spec, &spec);
+    REQUIRE(sound->stream && SDL_SetAudioStreamGetCallback(sound->stream, FeedSound, sound));
+}
+
+static SDL_AudioDeviceID playback_id;
+static SDL_AudioDeviceID second_id;
+static Sound music = { { 1000, 3000 }, NULL, NULL };
+static Sound effect = { { 200, -400 }, NULL, NULL };
+
+static void SDLCALL HalveSamples(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    int i;
+    for (i = 0; i < buflen / (int)sizeof(float); i++) {
+        buffer[i] *= 0.5f;
+    }
+}
+
+static void BindEffect(void)
+{
+    CHECK(SDL_BindAudioStream(playback_id, effect.stream));
+}
+
+static void UnbindEffect(void)
+{
+    SDL_UnbindAudioStream(effect.stream);
+}
+
+static void SetPostmix(void)
+{
+    CHECK(SDL_SetAudioPostmixCallback(playback_id, HalveSamples, NULL));
+}
+
+static void RemovePostmix(void)
+{
+    CHECK(SDL_SetAudioPostmixCallback(playback_id, NULL, NULL));
+}
+
+static void OpenSecondDevice(void)
+{
+    second_id = SDL_OpenAudioDevice(playback_id, NULL);
+    CHECK(second_id != 0);
+}
+
+static void CloseSecondDevice(void)
+{
+    SDL_CloseAudioDevice(second_id);
+}
+
+/* A get callback may change what else is playing. The audio thread switches between S16
+   and float for that, which must not affect the buffer that it is working on. */
+static void playback_change_in_callback(void)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioDevice *device;
+
+    StartAudio();
+    device = playback_devices[0];
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+    REQUIRE(playback_id);
+    CreateSound(&music);
+    CreateSound(&effect);
+    REQUIRE(SDL_BindAudioStream(playback_id, music.stream));
+    SDL_PlaybackAudioThreadIterate(device);
+    CheckPlayback(device, 1000, 3000);
+
+    #define CHANGE_IN_CALLBACK(action, left_before, right_before, left_after, right_after) \
+        printf("%s\n", #action);                             \
+        music.on_next_request = action;                      \
+        SDL_PlaybackAudioThreadIterate(device);              \
+        CHECK(music.on_next_request == NULL);                \
+        CheckPlayback(device, left_before, right_before);    \
+        SDL_PlaybackAudioThreadIterate(device);              \
+        CheckPlayback(device, left_after, right_after);
+
+    CHANGE_IN_CALLBACK(SetPostmix, 1000, 3000, 500, 1500)
+    CHANGE_IN_CALLBACK(RemovePostmix, 500, 1500, 1000, 3000)
+    CHANGE_IN_CALLBACK(OpenSecondDevice, 1000, 3000, 1000, 3000)
+    CHANGE_IN_CALLBACK(CloseSecondDevice, 1000, 3000, 1000, 3000)
+    CHANGE_IN_CALLBACK(BindEffect, 1000, 3000, 1200, 2600)
+
+    /* streams are handled from the newest to the oldest, so make the effect the older one */
+    SDL_UnbindAudioStream(music.stream);
+    REQUIRE(SDL_BindAudioStream(playback_id, music.stream));
+    CHANGE_IN_CALLBACK(UnbindEffect, 1000, 3000, 1000, 3000)
+    #undef CHANGE_IN_CALLBACK
+
+    SDL_CloseAudioDevice(playback_id);
+    SDL_DestroyAudioStream(music.stream);
+    SDL_DestroyAudioStream(effect.stream);
+    SDL_Quit();
 }
 
 static void recording_gain(void)
@@ -175,6 +353,7 @@ static void recording_shared_device(void)
 }
 
 static const RegressionCase cases[] = {
+    { "playback_change_in_callback", playback_change_in_callback },
     { "recording_gain", recording_gain },
     { "recording_shared_device", recording_shared_device },
     { NULL, NULL }
