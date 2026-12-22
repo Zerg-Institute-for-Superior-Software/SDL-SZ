@@ -1377,6 +1377,63 @@ static void release_during_copy_pass(void)
     DestroyDevice(device);
 }
 
+/* A command buffer that is cancelled in the middle of a pass is used again later, and must not finish the queries of that pass. */
+static void cancel_during_pass(void)
+{
+    static const Uint32 old_values[4] = { 1, 2, 3, 4 };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 1, 1, 1);
+    SDL_GPUBuffer *occlusion_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, sizeof(old_values));
+    SDL_GPUBuffer *timestamp_buffer;
+    SDL_GPUColorTargetInfo target_info;
+    SDL_GPUTimestampInfo timestamp_info;
+    SDL_GPURenderPassInfo pass_info;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUCommandBuffer *cancelled_commands;
+    SDL_GPURenderPass *pass;
+    Uint32 values[4];
+
+    UploadToBuffer(device, occlusion_buffer, old_values, sizeof(old_values));
+    REQUIRE(SDL_WaitForGPUIdle(device));
+    GuardAllocations(true);
+    timestamp_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, 2 * sizeof(Uint64));
+    GuardAllocations(false);
+
+    SDL_zero(target_info);
+    target_info.texture = target;
+    SDL_zero(timestamp_info);
+    timestamp_info.timestamp_buffer = timestamp_buffer;
+    timestamp_info.pass_end_timestamp_offset = sizeof(Uint64);
+    SDL_zero(pass_info);
+    pass_info.color_target_infos = &target_info;
+    pass_info.num_color_targets = 1;
+    pass_info.occlusion_buffer = occlusion_buffer;
+    pass_info.timestamp_info = &timestamp_info;
+    cancelled_commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cancelled_commands != NULL);
+    pass = SDL_BeginGPURenderPass2(cancelled_commands, &pass_info);
+    SDL_BeginGPUOcclusionQuery(pass, SDL_GPU_OCCLUSION_QUERY_PRECISE, sizeof(Uint64));
+    SDL_EndGPUOcclusionQuery(pass, sizeof(Uint64));
+    CHECK(SDL_CancelGPUCommandBuffer(cancelled_commands));
+
+    SDL_ReleaseGPUBuffer(device, timestamp_buffer);
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    /* This pass has a buffer for the results of queries, but no queries. */
+    pass_info.timestamp_info = NULL;
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands == cancelled_commands);
+    pass = SDL_BeginGPURenderPass2(commands, &pass_info);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    ReadValues(device, occlusion_buffer, 4, values);
+    CHECK(SDL_memcmp(values, old_values, sizeof(values)) == 0);
+
+    SDL_ReleaseGPUBuffer(device, occlusion_buffer);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 /* The descriptors of a draw must not be written past the end of a heap if its size is not a multiple of their number. */
 static void full_descriptor_heap(void)
 {
@@ -1897,6 +1954,7 @@ static const RegressionCase cases[] = {
     { "release_during_render_pass", release_during_render_pass },
     { "release_during_compute_pass", release_during_compute_pass },
     { "release_during_copy_pass", release_during_copy_pass },
+    { "cancel_during_pass", cancel_during_pass },
     { "full_descriptor_heap", full_descriptor_heap },
     { "new_descriptor_heap_in_render_pass", new_descriptor_heap_in_render_pass },
     { "new_descriptor_heap_in_compute_pass", new_descriptor_heap_in_compute_pass },

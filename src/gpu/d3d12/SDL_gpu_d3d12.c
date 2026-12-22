@@ -9109,6 +9109,11 @@ static bool D3D12_INTERNAL_CleanCommandBuffer(
     // Reset presentation
     commandBuffer->presentDataCount = 0;
 
+    // Reset queries, which are still set if this was cancelled during a pass
+    commandBuffer->occlusionBuffer = NULL;
+    commandBuffer->occlusionQueryCount = 0;
+    commandBuffer->timestampBuffer = NULL;
+
     // Drop the command buffer's reference to the fence. A cancelled
     // command buffer never acquired one.
     if (!cancel) {

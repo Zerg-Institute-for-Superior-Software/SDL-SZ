@@ -14,6 +14,7 @@ add_sdl_regression_test(gpu_d3d12_device
         release_during_render_pass
         release_during_compute_pass
         release_during_copy_pass
+        cancel_during_pass
         full_descriptor_heap
         new_descriptor_heap_in_render_pass
         new_descriptor_heap_in_compute_pass
