@@ -86,6 +86,7 @@ add_vita_regression_test(messagebox
         SDL_VIDEO_RENDER_VITA_GXM=1
     CASES
         number_of_buttons
+        dialog_fails
 )
 # SDL_egl_c.h repeats typedefs of the EGL headers
 set_target_properties(regress_vita_messagebox PROPERTIES C_STANDARD 11)

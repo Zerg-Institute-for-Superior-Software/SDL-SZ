@@ -40,8 +40,9 @@ bool VITA_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID
     char message[512];
 
     SceMsgDialogResult dialog_result;
-    SceCommonDialogErrorCode init_result;
+    int init_result; // SceCommonDialogErrorCode is unsigned
     bool setup_minimal_gxm = false;
+    bool result = false;
 
     if (messageboxdata->numbuttons > 3) {
         return false;
@@ -106,8 +107,9 @@ bool VITA_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID
             *buttonID = messageboxdata->buttons[0].buttonID;
         }
         sceMsgDialogTerm();
+        result = true;
     } else {
-        return false;
+        SDL_SetError("sceMsgDialogInit() failed: 0x%x", (unsigned int)init_result);
     }
 
     gxm_term_for_common_dialog();
@@ -116,7 +118,7 @@ bool VITA_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID
         gxm_minimal_term_for_common_dialog();
     }
 
-    return true;
+    return result;
 #else
     (void)messageboxdata;
     (void)buttonID;

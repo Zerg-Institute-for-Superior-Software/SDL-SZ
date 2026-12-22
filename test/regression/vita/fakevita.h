@@ -264,9 +264,14 @@ extern int sceImeDialogTerm(void);
 /* The message box */
 
 typedef unsigned char SceChar8;
-typedef int SceCommonDialogErrorCode;
 
-#define SCE_COMMON_DIALOG_ERROR_GXM_IS_UNINITIALIZED ((SceCommonDialogErrorCode)0x80020412)
+/* This is an unsigned type because of the values, like in the SDK */
+typedef enum
+{
+    SCE_COMMON_DIALOG_ERROR_BUSY = 0x80020401,
+    SCE_COMMON_DIALOG_ERROR_NOT_RUNNING = 0x80020404,
+    SCE_COMMON_DIALOG_ERROR_GXM_IS_UNINITIALIZED = 0x80020412
+} SceCommonDialogErrorCode;
 
 #define SCE_MSG_DIALOG_MODE_USER_MSG        1
 #define SCE_MSG_DIALOG_BUTTON_TYPE_OK       0

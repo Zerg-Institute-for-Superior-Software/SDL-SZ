@@ -20,8 +20,14 @@
 
 #include "../regression.h"
 
+#define ERROR_BUSY   ((int)SCE_COMMON_DIALOG_ERROR_BUSY)
+#define ERROR_NO_GXM ((int)SCE_COMMON_DIALOG_ERROR_GXM_IS_UNINITIALIZED)
+
 /* The button that the user presses, counted from 1 */
 static int pressed_button;
+
+/* The results of the next calls of sceMsgDialogInit() */
+static int init_results[2];
 
 static SceInt32 shown_type;
 static bool dialog_open;
@@ -34,6 +40,13 @@ void sceMsgDialogParamInit(SceMsgDialogParam *param)
 
 int sceMsgDialogInit(const SceMsgDialogParam *param)
 {
+    const int result = init_results[0];
+
+    init_results[0] = init_results[1];
+    if (result < 0) {
+        return result;
+    }
+
     CHECK_INT(param->mode, SCE_MSG_DIALOG_MODE_USER_MSG);
     shown_type = param->userMsgParam->buttonType;
     dialog_open = true;
@@ -48,6 +61,9 @@ SceCommonDialogStatus sceMsgDialogGetStatus(void)
 
 int sceMsgDialogGetResult(SceMsgDialogResult *result)
 {
+    if (!dialog_open) {
+        return (int)SCE_COMMON_DIALOG_ERROR_NOT_RUNNING;
+    }
     result->buttonId = pressed_button;
     return 0;
 }
@@ -126,8 +142,42 @@ static void number_of_buttons(void)
     }
 }
 
+static void dialog_fails(void)
+{
+    static const struct
+    {
+        const char *name;
+        int results[2];
+        bool success;
+    } tests[] = {
+        { "GXM is initialized", { 0, 0 }, true },
+        { "GXM isn't initialized", { ERROR_NO_GXM, 0 }, true },
+        { "there is another dialog", { ERROR_BUSY, ERROR_BUSY }, false },
+        { "there is another dialog and GXM isn't initialized", { ERROR_NO_GXM, ERROR_BUSY }, false }
+    };
+    int i;
+
+    pressed_button = 1;
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        int button_id = 1234;
+
+        printf("%s\n", tests[i].name);
+        init_results[0] = tests[i].results[0];
+        init_results[1] = tests[i].results[1];
+        SDL_ClearError();
+        CHECK_INT(show_message_box(1, &button_id), tests[i].success);
+        CHECK_INT(button_id, tests[i].success ? 10 : 1234);
+        CHECK_INT(*SDL_GetError() != '\0', !tests[i].success);
+        CHECK(!dialog_open);
+        CHECK_INT(num_init, 0);
+        CHECK_INT(num_minimal_init, 0);
+        num_init = num_minimal_init = 0;
+    }
+}
+
 static const RegressionCase cases[] = {
     { "number_of_buttons", number_of_buttons },
+    { "dialog_fails", dialog_fails },
     { NULL, NULL }
 };
 
