@@ -21,6 +21,8 @@
 #include <unistd.h>
 #endif
 
+#include <float.h>
+
 /* The host name of the machine is not known here, so use one that the test can choose */
 #if defined(HAVE_GETHOSTNAME) && !defined(SDL_PLATFORM_WINDOWS)
 static const char *host_name = "box";
@@ -151,10 +153,73 @@ static void uri_with_host_and_two_slashes(void)
 #endif
 }
 
+static void CheckFraction(float x, int expected_numerator, int expected_denominator)
+{
+    const int failures = regression_failures;
+    int numerator = -1, denominator = -1;
+
+    SDL_CalculateFraction(x, &numerator, &denominator);
+    CHECK_INT(numerator, expected_numerator);
+    CHECK_INT(denominator, expected_denominator);
+    if (regression_failures != failures) {
+        printf("... for %f\n", x);
+        fflush(stdout);
+    }
+}
+
+static void fraction_of_large_values(void)
+{
+    volatile float infinity = FLT_MAX;
+    infinity *= 2.0f;
+
+    CheckFraction(0.5f, 1, 2);
+    CheckFraction(16.0f / 9.0f, 16, 9);
+    CheckFraction(59.94f, 2997, 50);
+    CheckFraction(60.0f, 60, 1);
+    CheckFraction(100000.0f, 100000, 1);
+    CheckFraction(8388607.5f, 16777215, 2);
+    CheckFraction(8388608.0f, 8388608, 1);
+    CheckFraction(8388609.0f, 8388609, 1);
+    CheckFraction(16777218.0f, 16777218, 1);
+    CheckFraction(1000000000.0f, 1000000000, 1);
+    CheckFraction(2147483520.0f, 2147483520, 1); /* the largest float that fits into an int */
+    CheckFraction(2147483648.0f, SDL_MAX_SINT32, 1);
+    CheckFraction(1e30f, SDL_MAX_SINT32, 1);
+    CheckFraction(FLT_MAX, SDL_MAX_SINT32, 1);
+    CheckFraction(infinity, SDL_MAX_SINT32, 1);
+}
+
+static void fullscreen_with_huge_refresh_rate(void)
+{
+    SDL_DisplayMode mode;
+    SDL_Window *window;
+
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+
+    /* There are no such modes, so both calls must fail */
+    SDL_zero(mode);
+    mode.displayID = SDL_GetPrimaryDisplay();
+    mode.format = SDL_PIXELFORMAT_XRGB8888;
+    mode.w = 640;
+    mode.h = 480;
+    mode.refresh_rate = 12345.0f;
+    CHECK(!SDL_SetWindowFullscreenMode(window, &mode));
+    mode.refresh_rate = 1e30f;
+    CHECK(!SDL_SetWindowFullscreenMode(window, &mode));
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "uri_without_file_scheme", uri_without_file_scheme },
     { "uri_too_short", uri_too_short },
     { "uri_with_host_and_two_slashes", uri_with_host_and_two_slashes },
+    { "fraction_of_large_values", fraction_of_large_values },
+    { "fullscreen_with_huge_refresh_rate", fullscreen_with_huge_refresh_rate },
     { NULL, NULL }
 };
 

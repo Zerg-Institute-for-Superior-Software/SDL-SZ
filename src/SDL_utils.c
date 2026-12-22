@@ -106,6 +106,12 @@ void SDL_CalculateFraction(float x, int *numerator, int *denominator)
     int a = 0, b = 1;
     int c = 1, d = 0;
 
+    if (x >= 8388608.0f) { // 2^23, all larger floats are integers
+        *numerator = (x < 2147483648.0f) ? (int)x : SDL_MAX_SINT32;
+        *denominator = 1;
+        return;
+    }
+
     while (b <= N && d <= N) {
         float mediant = (float)(a + c) / (b + d);
         if (x == mediant) {

@@ -4,4 +4,6 @@ add_sdl_regression_test(utils
         uri_without_file_scheme
         uri_too_short
         uri_with_host_and_two_slashes
+        fraction_of_large_values
+        fullscreen_with_huge_refresh_rate
 )
