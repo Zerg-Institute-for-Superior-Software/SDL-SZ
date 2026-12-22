@@ -5204,6 +5204,15 @@ static int remap_indices(
     return k;
 }
 
+/* Convert a texture coordinate to texels. A coordinate that was calculated as "texel / size" can come out
+ * slightly below the texel again, and the software renderer would truncate it to the previous one. */
+static float GetTexelPosition(float coord, float size)
+{
+    const float texel = coord * size;
+    const float nearest = SDL_roundf(texel);
+    return (SDL_fabsf(texel - nearest) < (1.0f / 64.0f)) ? nearest : texel;
+}
+
 #define DEBUG_SW_RENDER_GEOMETRY 0
 // For the software renderer, try to reinterpret triangles as SDL_Rect
 static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
@@ -5453,10 +5462,10 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             if (texture) {
                 uv0_ = (const float *)((const char *)uv + A * uv_stride);
                 uv1_ = (const float *)((const char *)uv + B * uv_stride);
-                s.x = uv0_[0] * texw;
-                s.y = uv0_[1] * texh;
-                s.w = uv1_[0] * texw - s.x;
-                s.h = uv1_[1] * texh - s.y;
+                s.x = GetTexelPosition(uv0_[0], texw);
+                s.y = GetTexelPosition(uv0_[1], texh);
+                s.w = GetTexelPosition(uv1_[0], texw) - s.x;
+                s.h = GetTexelPosition(uv1_[1], texh) - s.y;
             } else {
                 s.x = s.y = s.w = s.h = 0;
             }

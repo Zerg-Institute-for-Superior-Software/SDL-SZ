@@ -2372,6 +2372,79 @@ static int SDLCALL render_testGeometryRotatedUV(void *arg)
 }
 
 /**
+ * Tests that every texel can be selected with texture coordinates that are divided by the size of the texture
+ */
+static int SDLCALL render_testGeometryTexelEdges(void *arg)
+{
+    const int max_size = 128;
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Renderer *software;
+    Uint32 *pixels;
+    int vertical, size, i;
+
+    software = createSurfaceRenderer(max_size, max_size, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    pixels = (Uint32 *)SDL_malloc(max_size * sizeof(*pixels));
+    SDLTest_AssertCheck(pixels != NULL, "Verify SDL_malloc() result");
+    if (pixels) {
+        for (i = 0; i < max_size; ++i) {
+            pixels[i] = 0xFF000000 | (Uint32)((i + 1) * 0x010100) | (Uint32)(255 - i);
+        }
+    }
+
+    for (vertical = 0; vertical < 2 && pixels; ++vertical) {
+        int total = 0;
+        int wrong = 0;
+
+        for (size = 2; size <= max_size; ++size) {
+            const int w = vertical ? 1 : size;
+            const int h = vertical ? size : 1;
+            SDL_Texture *texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+            if (!texture) {
+                SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+                break;
+            }
+            CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, w * sizeof(*pixels)))
+            CHECK_FUNC(SDL_SetTextureBlendMode, (texture, SDL_BLENDMODE_NONE))
+
+            /* Draw the texture one texel at a time, which has to give a copy of it */
+            CHECK_FUNC(SDL_RenderClear, (software))
+            for (i = 0; i < size; ++i) {
+                const float start = (float)i / (float)size;
+                const float end = (float)(i + 1) / (float)size;
+                if (vertical) {
+                    setRectangle(vertices, 0.0f, (float)i, 1.0f, 1.0f, 0.0f, start, 1.0f, end);
+                } else {
+                    setRectangle(vertices, (float)i, 0.0f, 1.0f, 1.0f, start, 0.0f, end, 1.0f);
+                }
+                CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+            }
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+
+            for (i = 0; i < size; ++i) {
+                const int x = vertical ? 0 : i;
+                const int y = vertical ? i : 0;
+                ++total;
+                if (countPixels(surface, x, y, 1, 1, pixels[i] & 0xFFFFFF) != 1) {
+                    ++wrong;
+                }
+            }
+            SDL_DestroyTexture(texture);
+        }
+        SDLTest_AssertCheck(wrong == 0, "Validate texels selected with %s, expected: 0 of %d are wrong, got: %d", vertical ? "V" : "U", total, wrong);
+    }
+
+    SDL_free(pixels);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -2828,6 +2901,10 @@ static const SDLTest_TestCaseReference renderTestGeometryRotatedUV = {
     render_testGeometryRotatedUV, "render_testGeometryRotatedUV", "Tests geometry with rotated and flipped UVs", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryTexelEdges = {
+    render_testGeometryTexelEdges, "render_testGeometryTexelEdges", "Tests geometry with UVs at the edges of texels", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -2872,6 +2949,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestUVClampingSingleAxis,
     &renderTestGeometryAdjacentTriangles,
     &renderTestGeometryRotatedUV,
+    &renderTestGeometryTexelEdges,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,
