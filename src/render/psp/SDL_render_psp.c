@@ -276,6 +276,12 @@ static void TextureStorageFree(void *storage)
     }
 }
 
+static bool TextureCanSwizzle(PSP_TextureData *psp_texture)
+{
+    // Swizzled textures consist of blocks with 16 bytes and 8 rows
+    return psp_texture->pitch >= 16 && psp_texture->textureHeight >= 8;
+}
+
 static bool TextureSwizzle(PSP_TextureData *psp_texture, void *dst)
 {
     int bytewidth, height;
@@ -405,8 +411,8 @@ static bool TextureUnswizzle(PSP_TextureData *psp_texture, void *dst)
 static bool TextureSpillToSram(PSP_RenderData *data, PSP_TextureData *psp_texture)
 {
     // Assumes the texture is in VRAM
-    if (psp_texture->swizzled) {
-        // Texture was swizzled in vram, just copy to system memory
+    if (psp_texture->swizzled || !TextureCanSwizzle(psp_texture)) {
+        // Texture was swizzled in vram or is too small for it, just copy to system memory
         void *sdata = SDL_malloc(psp_texture->size);
         if (!sdata) {
             return false;
@@ -415,6 +421,7 @@ static bool TextureSpillToSram(PSP_RenderData *data, PSP_TextureData *psp_textur
         SDL_memcpy(sdata, psp_texture->data, psp_texture->size);
         vfree(psp_texture->data);
         psp_texture->data = sdata;
+        sceKernelDcacheWritebackRange(psp_texture->data, psp_texture->size);
         return true;
     } else {
         return TextureSwizzle(psp_texture, NULL); // Will realloc in sysram
@@ -553,7 +560,7 @@ static bool PSP_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
 
 static bool TextureShouldSwizzle(PSP_TextureData *psp_texture, SDL_Texture *texture)
 {
-    return !((texture->access == SDL_TEXTUREACCESS_TARGET) && InVram(psp_texture->data)) && texture->access != SDL_TEXTUREACCESS_STREAMING && (texture->w >= 16 || texture->h >= 16);
+    return !((texture->access == SDL_TEXTUREACCESS_TARGET) && InVram(psp_texture->data)) && texture->access != SDL_TEXTUREACCESS_STREAMING && (texture->w >= 16 || texture->h >= 16) && TextureCanSwizzle(psp_texture);
 }
 
 static void SetTextureScaleMode(SDL_ScaleMode scaleMode)

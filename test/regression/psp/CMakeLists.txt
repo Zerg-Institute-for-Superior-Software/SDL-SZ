@@ -1,0 +1,21 @@
+# SDL's PSP code, compiled on the host against a fake PSP SDK.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    return()
+endif()
+
+if(SDL_RENDER AND SDL_DUMMYVIDEO)
+    # The renderer is linked before the static library, so SDL_render.c isn't taken from there
+    add_sdl_regression_test(psp/render
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/pspsdk"
+        SOURCES
+            regress_psp_render.c
+            fake_psp.c
+            "${SDL3_SOURCE_DIR}/src/render/SDL_render.c"
+        DEFINITIONS SDL_VIDEO_RENDER_PSP=1
+        CASES
+            small_textures
+            small_render_targets
+    )
+    # size_t is an int on the PSP
+    target_compile_options(regress_psp_render PRIVATE -Wno-format)
+endif()
