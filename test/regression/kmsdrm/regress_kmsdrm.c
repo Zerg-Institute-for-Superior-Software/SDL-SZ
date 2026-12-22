@@ -461,6 +461,66 @@ static void vt_switch_with_plain_window(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+static void CheckCardIsUnused(void)
+{
+    CHECK_INT(fakekms.num_gbm_surfaces, 0);
+    CHECK_INT(fakekms.num_cursor_bos, 0);
+    CHECK_INT(fakekms.num_gbm_devices, 0);
+    CHECK(!FakeKMS_IsMaster());
+    CHECK_INT(fakekms.screens[0].frame, 0);
+}
+
+static void CheckFailedWindow(bool *failure)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+
+    *failure = true;
+    SDL_ClearError();
+    window = SDL_CreateWindow("", 640, 480, SDL_WINDOW_OPENGL);
+    CHECK(window == NULL);
+    CHECK(*SDL_GetError() != '\0');
+    SDL_DestroyWindow(window);
+    CheckCardIsUnused();
+
+    /* SDL_CreateRenderer() does this. The window stays if it fails. */
+    window = CreateWindow(0);
+    CHECK(!SDL_ReconfigureWindow(window, SDL_WINDOW_OPENGL));
+    CheckCardIsUnused();
+
+    *failure = false;
+    CHECK(SDL_ReconfigureWindow(window, SDL_WINDOW_OPENGL));
+    context = CreateContext(window);
+    CHECK(ShowFrame(window, 0));
+    FakeKMS_LeaveVT();
+    CHECK_INT(fakekms.num_gbm_surfaces, 0);
+    FakeKMS_EnterVT();
+    CHECK(ShowFrame(window, 0));
+
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    CheckCardIsUnused();
+}
+
+/* An app can try something else if it can't get an OpenGL window. */
+static void failed_window_creation(void)
+{
+    int method;
+
+    for (method = 0; method < NUM_SWAP_METHODS; ++method) {
+        Init((SwapMethod)method);
+        CheckFailedWindow(&fakekms.no_egl_library);
+        CheckFailedWindow(&fakekms.no_egl_display);
+        CheckFailedWindow(&fakekms.no_gbm_device);
+        CheckFailedWindow(&fakekms.no_gbm_surface);
+        if (method != SWAP_LEGACY) {
+            CheckFailedWindow(&fakekms.no_plane);
+        }
+        Quit();
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -469,6 +529,7 @@ int main(int argc, char *argv[])
         { "windows_on_two_displays", windows_on_two_displays },
         { "flip_of_destroyed_window", flip_of_destroyed_window },
         { "vt_switch_with_plain_window", vt_switch_with_plain_window },
+        { "failed_window_creation", failed_window_creation },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

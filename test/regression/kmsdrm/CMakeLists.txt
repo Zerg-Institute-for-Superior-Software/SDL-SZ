@@ -13,6 +13,7 @@ add_sdl_regression_test(kmsdrm
         windows_on_two_displays
         flip_of_destroyed_window
         vt_switch_with_plain_window
+        failed_window_creation
 )
 
 # Don't show warnings about the headers of the libraries.

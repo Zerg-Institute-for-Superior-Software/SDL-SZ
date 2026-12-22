@@ -1619,6 +1619,11 @@ static void KMSDRM_DestroySurfaces(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_DisplayData *dispdata = SDL_GetDisplayDriverDataForWindow(window);
     int ret;
 
+    if (!windata->gs) {
+        // They couldn't be created, or we've switched away to another VT
+        return;
+    }
+
     /**********************************************/
     // Wait for last issued pageflip to complete.
     /**********************************************/
@@ -2215,9 +2220,6 @@ bool KMSDRM_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Propert
         windata->double_buffer = true;
     }
 
-    // set up initial OpenGL/Vulkan state, if the window requested it.
-    KMSDRM_ReconfigureWindow(_this, window, window->flags);
-
     /* Add window to the internal list of tracked windows. Note, while it may
        seem odd to support multiple fullscreen windows, some apps create an
        extra window as a dummy surface when working with multiple contexts */
@@ -2234,6 +2236,13 @@ bool KMSDRM_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Propert
     }
 
     viddata->windows[viddata->num_windows++] = window;
+
+    // set up initial OpenGL/Vulkan state, if the window requested it.
+    if (!KMSDRM_ReconfigureWindow(_this, window, window->flags)) {
+        // SDL_RecreateWindow() keeps the window, so clean up here
+        DestroyWindowGPUState(_this, window);
+        return false;
+    }
 
     // If we have just created a Vulkan window, establish that we are in Vulkan mode now.
     viddata->vulkan_mode = is_vulkan;
