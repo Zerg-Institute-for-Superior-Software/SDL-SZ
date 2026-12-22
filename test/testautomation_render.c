@@ -2282,6 +2282,96 @@ static int SDLCALL render_testGeometryAdjacentTriangles(void *arg)
 }
 
 /**
+ * Create a 2x2 texture that is red, green in the first row and blue, white in the second row
+ */
+static SDL_Texture *createFourColorTexture(SDL_Renderer *target)
+{
+    const Uint32 pixels[4] = { 0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF };
+    SDL_Texture *texture = SDL_CreateTexture(target, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 2, 2);
+
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+    if (texture) {
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, 2 * sizeof(pixels[0])))
+        CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_NEAREST))
+    }
+    return texture;
+}
+
+/**
+ * Tests rectangles with rotated and flipped texture coordinates
+ */
+static int SDLCALL render_testGeometryRotatedUV(void *arg)
+{
+    /* The corners of the rectangle and of the texture, and the color of the texture there */
+    static const SDL_FPoint corners[4] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+    static const Uint32 colors[4] = { 0xFF0000, 0x00FF00, 0xFFFFFF, 0x0000FF };
+    SDL_Vertex vertices[4];
+    SDL_Surface *surface;
+    SDL_Surface *together;
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+    int rotation, flip, i;
+
+    software = createSurfaceRenderer(16, 16, &surface);
+    if (!software) {
+        return TEST_ABORTED;
+    }
+    texture = createFourColorTexture(software);
+    setRectangle(vertices, 0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+
+    for (flip = 0; flip < 2; ++flip) {
+        for (rotation = 0; rotation < 4; ++rotation) {
+            for (i = 0; i < 4; ++i) {
+                vertices[i].tex_coord = corners[(flip ? rotation + 4 - i : rotation + i) % 4];
+            }
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+
+            /* Each quarter of the rectangle has the color of the texture at its corner */
+            for (i = 0; i < 4; ++i) {
+                const Uint32 color = colors[(flip ? rotation + 4 - i : rotation + i) % 4];
+                const int count = countPixels(surface, (int)corners[i].x * 8, (int)corners[i].y * 8, 8, 8, color);
+                SDLTest_AssertCheck(count == 64, "Validate corner %d with rotation %d%s, expected: 64 pixels of color %.6" SDL_PRIx32 ", got: %d",
+                                    i, rotation * 90, flip ? " and flip" : "", color, count);
+            }
+        }
+    }
+
+    /* One corner is moved, so the coordinates are not a rectangle at all */
+    for (i = 0; i < 8; ++i) {
+        int j;
+
+        for (j = 0; j < 4; ++j) {
+            vertices[j].tex_coord = corners[j];
+        }
+        if (i < 4) {
+            vertices[i].tex_coord.x = 0.5f;
+        } else {
+            vertices[i - 4].tex_coord.y = 0.5f;
+        }
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        together = SDL_DuplicateSurface(surface);
+        SDLTest_AssertCheck(together != NULL, "Verify SDL_DuplicateSurface() result");
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, &rectangleIndices[0], 3))
+        CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, &rectangleIndices[3], 3))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        if (together) {
+            SDLTest_AssertCheck(samePixels(together, surface), "Validate that moving %s of corner %d gives the same picture in one and in two calls", i < 4 ? "U" : "V", i % 4);
+            SDL_DestroySurface(together);
+        }
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests texture state changes
  */
 static int SDLCALL render_testTextureState(void *arg)
@@ -2734,6 +2824,10 @@ static const SDLTest_TestCaseReference renderTestGeometryAdjacentTriangles = {
     render_testGeometryAdjacentTriangles, "render_testGeometryAdjacentTriangles", "Tests geometry with two adjacent triangles", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometryRotatedUV = {
+    render_testGeometryRotatedUV, "render_testGeometryRotatedUV", "Tests geometry with rotated and flipped UVs", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestTextureState = {
     render_testTextureState, "render_testTextureState", "Tests texture state changes", TEST_ENABLED
 };
@@ -2777,6 +2871,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGeometryRawStrides,
     &renderTestUVClampingSingleAxis,
     &renderTestGeometryAdjacentTriangles,
+    &renderTestGeometryRotatedUV,
     &renderTestTextureState,
     &renderTestGetSetTextureScaleMode,
     &renderTestRGBSurfaceNoAlpha,

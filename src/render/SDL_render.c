@@ -5419,16 +5419,21 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             }
         }
 
-        // Check if UVs within range
-        if (is_quad && uv) {
+        // Check if UVs within range, and if they map the texture to the rectangle without a rotation
+        if (is_quad && texture) {
+            const float *xy0_ = (const float *)((const char *)xy + A * xy_stride);
+            const float *xy2_ = (const float *)((const char *)xy + C * xy_stride);
             const float *uv0_ = (const float *)((const char *)uv + A * uv_stride);
             const float *uv1_ = (const float *)((const char *)uv + B * uv_stride);
             const float *uv2_ = (const float *)((const char *)uv + C * uv_stride);
             const float *uv3_ = (const float *)((const char *)uv + C2 * uv_stride);
+            const bool C_is_below_A = (xy0_[0] == xy2_[0]);
+            const float *bottom_left = C_is_below_A ? uv2_ : uv3_;
+            const float *top_right = C_is_below_A ? uv3_ : uv2_;
             if (uv0_[0] >= 0.0f && uv0_[0] <= 1.0f && uv0_[1] >= 0.0f && uv0_[1] <= 1.0f &&
                 uv1_[0] >= 0.0f && uv1_[0] <= 1.0f && uv1_[1] >= 0.0f && uv1_[1] <= 1.0f &&
-                uv2_[0] >= 0.0f && uv2_[0] <= 1.0f && uv2_[1] >= 0.0f && uv2_[1] <= 1.0f &&
-                uv3_[0] >= 0.0f && uv3_[0] <= 1.0f && uv3_[1] >= 0.0f && uv3_[1] <= 1.0f) {
+                bottom_left[0] == uv0_[0] && bottom_left[1] == uv1_[1] &&
+                top_right[0] == uv1_[0] && top_right[1] == uv0_[1]) {
                 // ok
             } else {
                 is_quad = 0;
