@@ -8145,7 +8145,7 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
     }
 
     DXGI_SWAP_CHAIN_DESC1 swapchainDesc;
-    IDXGISwapChain3_GetDesc1(windowData->swapchain, &swapchainDesc);
+    res = IDXGISwapChain3_GetDesc1(windowData->swapchain, &swapchainDesc);
     CHECK_D3D12_ERROR_AND_RETURN("Failed to retrieve swapchain descriptor!", false);
 
     windowData->width = swapchainDesc.Width;
@@ -8291,7 +8291,10 @@ static bool D3D12_INTERNAL_CreateSwapchain(
         IDXGIFactory1_Release(pParent);
     }
 
-    IDXGISwapChain3_GetDesc1(swapchain3, &swapchainDesc);
+    res = IDXGISwapChain3_GetDesc1(swapchain3, &swapchainDesc);
+    if (FAILED(res)) {
+        IDXGISwapChain3_Release(swapchain3);
+    }
     CHECK_D3D12_ERROR_AND_RETURN("Failed to retrieve swapchain descriptor!", false);
 
     // Initialize the swapchain data

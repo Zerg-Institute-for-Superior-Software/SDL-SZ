@@ -74,6 +74,17 @@ static HRESULT CreateSwapChainForHwnd(IDXGIFactory4 *factory, IUnknown *queue, H
 #define IDXGIFactory4_CreateSwapChainForHwnd(factory, queue, window, desc, fullscreen_desc, output, swapchain) \
     CreateSwapChainForHwnd(factory, queue, window, desc, fullscreen_desc, output, swapchain)
 
+/* Returned instead of the factory of a swapchain */
+static HRESULT swapchain_parent_error = S_OK;
+
+static HRESULT GetSwapchainParent(IDXGISwapChain3 *swapchain, REFIID riid, void **parent)
+{
+    return FAILED(swapchain_parent_error) ? swapchain_parent_error : IDXGISwapChain3_GetParent(swapchain, riid, parent);
+}
+
+#undef IDXGISwapChain3_GetParent
+#define IDXGISwapChain3_GetParent(swapchain, riid, parent) GetSwapchainParent(swapchain, riid, parent)
+
 /* Returned instead of resizing a swapchain */
 static HRESULT resize_buffers_error = S_OK;
 
@@ -1332,6 +1343,23 @@ static void change_frames_in_flight_with_error(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* The parent is only needed to turn off the Alt+Enter shortcut of DXGI, so the window can be used without it. */
+static void claim_window_without_swapchain_parent(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device, 64, 48);
+
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+
+    swapchain_parent_error = E_NOINTERFACE;
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    swapchain_parent_error = S_OK;
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1351,6 +1379,7 @@ static const RegressionCase cases[] = {
     { "change_swapchain_with_unfinished_frame", change_swapchain_with_unfinished_frame },
     { "change_swapchain_with_error", change_swapchain_with_error },
     { "change_frames_in_flight_with_error", change_frames_in_flight_with_error },
+    { "claim_window_without_swapchain_parent", claim_window_without_swapchain_parent },
     { NULL, NULL }
 };
 
