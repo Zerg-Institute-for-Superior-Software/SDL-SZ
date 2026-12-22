@@ -7688,6 +7688,95 @@ static int SDLCALL surface_testBlitBitmapSmallPalette(void *arg)
 }
 
 /**
+ * Tests that the alpha values of the palette are used if bitmaps are blended
+ */
+static int SDLCALL surface_testBlitBitmapPaletteAlpha(void *arg)
+{
+    const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_RGB565
+    };
+    const Uint8 palette_alphas[] = { 255, 128, 0 };
+    const Uint8 alpha_mods[] = { 254, 128, 1 };
+    const int w = 13, h = 3;
+    const int key = 1;
+    int i, j, k, shift, colorkey, x, y;
+
+    for (i = 0; i < SDL_arraysize(sub_byte_formats); ++i) {
+        SDL_Surface *src = CreateBitmapSurface(sub_byte_formats[i], w, h);
+        SDL_Palette *palette = src ? SDL_GetSurfacePalette(src) : NULL;
+
+        SDLTest_AssertCheck(palette != NULL, "Create the source");
+        if (!palette) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+
+        for (j = 0; j < SDL_arraysize(dst_formats); ++j) {
+            /* RGB565 has 32 levels of red and blue */
+            const int tolerance = (dst_formats[j] == SDL_PIXELFORMAT_RGB565) ? 9 : 2;
+            SDL_Surface *dst = SDL_CreateSurface(w, h, dst_formats[j]);
+
+            SDLTest_AssertCheck(dst != NULL, "Create a %s surface", SDL_GetPixelFormatName(dst_formats[j]));
+            if (!dst) {
+                return TEST_ABORTED;
+            }
+
+            for (shift = 0; shift <= SDL_arraysize(palette_alphas); ++shift) {
+                /* A palette that only has the alpha value 0 is used like one without alpha values */
+                const bool no_alpha = (shift == SDL_arraysize(palette_alphas));
+
+                for (x = 0; x < palette->ncolors; ++x) {
+                    SDL_Color color = GetBitmapColor(x);
+                    color.a = no_alpha ? 0 : palette_alphas[(x + shift) % SDL_arraysize(palette_alphas)];
+                    CHECK_FUNC(SDL_SetPaletteColors, (palette, &color, x, 1));
+                }
+
+                for (k = 0; k < SDL_arraysize(alpha_mods); ++k) {
+                    CHECK_FUNC(SDL_SetSurfaceAlphaMod, (src, alpha_mods[k]));
+
+                    for (colorkey = 0; colorkey < 2; ++colorkey) {
+                        int num_wrong = 0;
+
+                        CHECK_FUNC(SDL_SetSurfaceColorKey, (src, (colorkey != 0), key));
+                        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, 0xFF, 0xFF, 0xFF)));
+                        CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+
+                        for (y = 0; y < h; ++y) {
+                            for (x = 0; x < w; ++x) {
+                                const int index = GetBitmapIndex(sub_byte_formats[i], x, y);
+                                const SDL_Color color = palette->colors[index];
+                                const int palette_alpha = no_alpha ? 0xFF : color.a;
+                                const int alpha = (colorkey && index == key) ? 0 : (palette_alpha * alpha_mods[k] / 0xFF);
+                                /* The background is white */
+                                const int expected_r = (color.r * alpha + 0xFF * (0xFF - alpha)) / 0xFF;
+                                const int expected_g = (color.g * alpha + 0xFF * (0xFF - alpha)) / 0xFF;
+                                const int expected_b = (color.b * alpha + 0xFF * (0xFF - alpha)) / 0xFF;
+                                Uint8 r = 0, g = 0, b = 0, a = 0;
+
+                                if (!SDL_ReadSurfacePixel(dst, x, y, &r, &g, &b, &a) || a != 0xFF ||
+                                    SDL_abs(r - expected_r) > tolerance || SDL_abs(g - expected_g) > tolerance || SDL_abs(b - expected_b) > tolerance) {
+                                    if (num_wrong++ == 0) {
+                                        SDLTest_LogError("Pixel %d,%d with palette alpha %d, expected: 0x%.2x,0x%.2x,0x%.2x,0xff, got: 0x%.2x,0x%.2x,0x%.2x,0x%.2x",
+                                                         x, y, palette_alpha, expected_r, expected_g, expected_b, r, g, b, a);
+                                    }
+                                }
+                            }
+                        }
+                        SDLTest_AssertCheck(num_wrong == 0, "Blend %s to %s, alpha mod %d, %s, number of wrong pixels, expected: 0, got: %d",
+                                            SDL_GetPixelFormatName(sub_byte_formats[i]), SDL_GetPixelFormatName(dst_formats[j]), alpha_mods[k],
+                                            colorkey ? "colorkey" : "no colorkey", num_wrong);
+                    }
+                }
+            }
+            SDL_DestroySurface(dst);
+        }
+        SDL_DestroySurface(src);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests blitting a surface with a palette to formats with 10 bits per channel
  */
 static int SDLCALL surface_testBlitIndex8To10Bit(void *arg)
@@ -13104,6 +13193,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitBitmapSmallPalette = {
     surface_testBlitBitmapSmallPalette, "surface_testBlitBitmapSmallPalette", "Tests blitting bitmaps with an index outside of the palette.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitBitmapPaletteAlpha = {
+    surface_testBlitBitmapPaletteAlpha, "surface_testBlitBitmapPaletteAlpha", "Tests blending bitmaps with a translucent palette.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitIndex8To10Bit = {
     surface_testBlitIndex8To10Bit, "surface_testBlitIndex8To10Bit", "Tests blitting surfaces with a palette to 10-bit formats.", TEST_ENABLED
 };
@@ -13486,6 +13579,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBitmapRows,
     &surfaceTestBlitBitmapDeepColor,
     &surfaceTestBlitBitmapSmallPalette,
+    &surfaceTestBlitBitmapPaletteAlpha,
     &surfaceTestBlitIndex8To10Bit,
     &surfaceTestBlitInvalid,
     &surfaceTestBlitYUV,
