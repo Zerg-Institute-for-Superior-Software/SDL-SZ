@@ -423,12 +423,60 @@ static void xboxone_cut_off_header(void)
     CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_EAST));
 }
 
+/* Opens the first of the four buzzers of an Xbox 360 Big Button receiver */
+static SDL_Joystick *OpenBigButtonController(void)
+{
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(0x045e, 0x02a0, 0xff, 93, 4);
+    InitJoysticks();
+
+    joystick = SDL_OpenJoystick(FindJoystick());
+    REQUIRE(joystick != NULL);
+    return joystick;
+}
+
+static void QueueBigButtonPacket(int controller, Uint8 buttons)
+{
+    const Uint8 packet[5] = { 0, 5, (Uint8)controller, 0, buttons };
+
+    FakeHid_QueuePacket(packet, sizeof(packet));
+}
+
+static void bigbutton_wrong_controller(void)
+{
+    SDL_Joystick *joystick = OpenBigButtonController();
+    const SDL_JoystickID id = SDL_GetJoystickID(joystick);
+    /* The first two bytes have no meaning. The driver keeps them right after the IDs of its four
+     * joysticks, so for a driver that doesn't check the number, controller 4 is this joystick too. */
+    const Uint8 south_down[5] = { (Uint8)id, (Uint8)(id >> 8), 0, 0, 0x10 };
+    bool down = false;
+    int i;
+
+    /* The driver releases buttons after 120 ms without a packet, so this may need
+     * another try on a busy machine. */
+    for (i = 0; i < 20 && !down; ++i) {
+        FakeHid_QueuePacket(south_down, sizeof(south_down));
+        QueueBigButtonPacket(4, 0x20);
+        SDL_UpdateJoysticks();
+        down = SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH);
+        CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_EAST));
+
+        QueueBigButtonPacket(200, 0x20);
+        QueueBigButtonPacket(255, 0x20);
+        SDL_UpdateJoysticks();
+        CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_EAST));
+    }
+    CHECK(down);
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
     { "gip_truncated_fragment", gip_truncated_fragment },
     { "gip_unfinished_messages", gip_unfinished_messages },
     { "xboxone_cut_off_header", xboxone_cut_off_header },
+    { "bigbutton_wrong_controller", bigbutton_wrong_controller },
     { NULL, NULL }
 };
 

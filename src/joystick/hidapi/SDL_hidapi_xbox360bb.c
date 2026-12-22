@@ -118,7 +118,9 @@ static void HIDAPI_DriverXBOX360BB_HandleStatePacket(SDL_DriverXbox360BB_Context
     Uint8 i;
 
     i = data[2];
-    SDL_assert(i < MAX_CONTROLLERS);
+    if (i >= MAX_CONTROLLERS) {
+        return;
+    }
     joystick = SDL_GetJoystickFromID(ctx->joysticks[i]);
     ctx->last_packet[i] = timestamp;
 
