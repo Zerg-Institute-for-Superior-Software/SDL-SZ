@@ -3161,6 +3161,72 @@ static int SDLCALL video_setWindowSizeWhileFullscreen(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Checks that aspect ratio limits don't make a window without a width or height
+ *
+ * \sa SDL_SetWindowAspectRatio
+ * \sa SDL_SetWindowSize
+ */
+static int SDLCALL video_setAspectRatioOfSmallWindow(void *arg)
+{
+    static const struct
+    {
+        int w, h;
+        float aspect;
+        int expected_w, expected_h; /* 0 if the window can't have the size that the aspect ratio asks for */
+    } tests[] = {
+        { 100, 100, 4.0f, 100, 25 },
+        { 100, 100, 0.25f, 25, 100 },
+        { 10, 10, 32.0f, 0, 0 },
+        { 10, 10, 1.0f / 32.0f, 0, 0 },
+        { 1, 1, 21.0f / 9.0f, 0, 0 },
+        { 1, 1, 9.0f / 21.0f, 0, 0 }
+    };
+    SDL_Window *window;
+    int i, w, h;
+    bool result;
+
+    if (!VideoSupportsWindowResizing()) {
+        SDLTest_Log("Skipping test: %s doesn't support resizing windows", SDL_GetCurrentVideoDriver());
+        return TEST_SKIPPED;
+    }
+
+    window = createVideoSuiteTestWindow("video_setAspectRatioOfSmallWindow Test Window");
+    if (!window) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        /* First resize the window with the limits in place, and then set them for a window that has the size */
+        int limits_first;
+        for (limits_first = 1; limits_first >= 0; --limits_first) {
+            const float aspect = limits_first ? tests[i].aspect : 0.0f;
+
+            result = SDL_SetWindowAspectRatio(window, aspect, aspect);
+            SDLTest_AssertCheck(result, "SDL_SetWindowAspectRatio(%f, %f) should succeed", aspect, aspect);
+            result = SDL_SetWindowSize(window, tests[i].w, tests[i].h);
+            SDLTest_AssertCheck(result, "SDL_SetWindowSize(%d, %d) should succeed", tests[i].w, tests[i].h);
+            if (!limits_first) {
+                result = SDL_SetWindowAspectRatio(window, tests[i].aspect, tests[i].aspect);
+                SDLTest_AssertCheck(result, "SDL_SetWindowAspectRatio(%f, %f) should succeed", tests[i].aspect, tests[i].aspect);
+            }
+            SDL_SyncWindow(window);
+
+            w = h = -1;
+            result = SDL_GetWindowSize(window, &w, &h);
+            SDLTest_AssertCheck(result, "SDL_GetWindowSize() should succeed");
+            if (tests[i].expected_w) {
+                SDLTest_AssertCheck(w == tests[i].expected_w && h == tests[i].expected_h, "Verify size; expected: %dx%d, got: %dx%d", tests[i].expected_w, tests[i].expected_h, w, h);
+            } else {
+                SDLTest_AssertCheck(w >= 1 && h >= 1, "Verify size; expected: at least 1x1, got: %dx%d", w, h);
+            }
+        }
+    }
+
+    destroyVideoSuiteTestWindow(window);
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -3257,6 +3323,9 @@ static const SDLTest_TestCaseReference videoTestGetWindowSurfaceRetry = {
 static const SDLTest_TestCaseReference videoTestRaiseWindow = {
     video_raiseWindow, "video_raiseWindow", "Checks window focus", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference videoTestSetAspectRatioOfSmallWindow = {
+    video_setAspectRatioOfSmallWindow, "video_setAspectRatioOfSmallWindow", "Checks that aspect ratio limits don't make a window without a width or height", TEST_ENABLED
+};
 
 static const SDLTest_TestCaseReference videoTestMakePopupFocusable = {
     video_makePopupFocusable, "video_makePopupFocusable", "Checks giving the keyboard focus to a popup that was created without it", TEST_ENABLED
@@ -3324,6 +3393,7 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestGetFloatbuffersAttribute,
     &videoTestGetResetNotificationAttribute,
     &videoTestSetWindowSizeWhileFullscreen,
+    &videoTestSetAspectRatioOfSmallWindow,
     NULL
 };
 

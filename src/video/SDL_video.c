@@ -3315,6 +3315,10 @@ bool SDL_SetWindowSize(SDL_Window *window, int w, int h)
         h = (int)SDL_roundf(w / window->min_aspect);
     }
 
+    // Some platforms can't create zero-sized windows
+    w = SDL_max(w, 1);
+    h = SDL_max(h, 1);
+
     // Make sure we don't exceed any window size limits
     if (window->min_w && w < window->min_w) {
         w = window->min_w;
