@@ -3,4 +3,5 @@ add_sdl_regression_test(snprintf
     CASES
         left_justify_truncated
         float_large_precision
+        char_truncated
 )

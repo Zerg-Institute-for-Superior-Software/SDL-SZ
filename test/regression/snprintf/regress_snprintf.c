@@ -130,9 +130,17 @@ static void float_large_precision(void)
     CHECK(result >= 3 && strncmp(text, expected, (size_t)result) == 0);
 }
 
+static void char_truncated(void)
+{
+    CHECK_FORMAT("x=123456", "%c=%d", 'x', 123456);
+    CHECK_FORMAT("abc-7", "%c%c%c%d", 'a', 'b', 'c', -7);
+    CHECK_FORMAT("path/file", "%s%c%s", "path", '/', "file");
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
+    { "char_truncated", char_truncated },
     { NULL, NULL }
 };
 

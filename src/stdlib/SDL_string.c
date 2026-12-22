@@ -2327,13 +2327,16 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     done = true;
                     break;
                 case 'c':
+                {
                     // char is promoted to int when passed through (...)
+                    const char c = (char)va_arg(ap, int);
                     if (length < maxlen) {
-                        text[length] = (char)va_arg(ap, int);
+                        text[length] = c;
                     }
                     ++length;
                     done = true;
                     break;
+                }
                 case 'h':
                     // short is promoted to int when passed through (...)
                     break;
