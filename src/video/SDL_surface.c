@@ -1464,6 +1464,10 @@ bool SDL_BlitSurfaceTiled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface
         SDL_InvalidateMap(&src->map);
     }
 
+    if (r_src.w <= 0 || r_src.h <= 0) {
+        // Nothing to do
+        return true;
+    }
     int rows = r_dst.h / r_src.h;
     int cols = r_dst.w / r_src.w;
     int remaining_w = r_dst.w % r_src.w;

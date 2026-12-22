@@ -1316,6 +1316,75 @@ static int SDLCALL surface_testBlitTiled(void *arg)
 }
 
 /**
+ *  Tests tiled blitting from surfaces and rectangles without any pixels.
+ */
+static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
+{
+    const SDL_Point sizes[] = {
+        { 0, 0 }, { 4, 0 }, { 0, 4 }
+    };
+    const Uint32 color = 0xFF112233;
+    const SDL_Rect empty = { 1, 1, 0, 2 };
+    Uint32 pixels[4 * 4];
+    SDL_Surface *src, *dst;
+    int i, j;
+    bool ok;
+
+    dst = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!dst) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, color));
+    SDL_memset(pixels, 0xFF, sizeof(pixels));
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        /* A surface that isn't empty except for its size */
+        src = SDL_CreateSurfaceFrom(sizes[i].x, sizes[i].y, SDL_PIXELFORMAT_ARGB8888, pixels, 4 * (int)sizeof(pixels[0]));
+        SDLTest_AssertCheck(src != NULL, "SDL_CreateSurfaceFrom(%d, %d)", sizes[i].x, sizes[i].y);
+        ok = SDL_BlitSurfaceTiled(src, NULL, dst, NULL);
+        SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiled() with a %dx%d source", sizes[i].x, sizes[i].y);
+        ok = SDL_BlitSurfaceTiledWithScale(src, NULL, 2.0f, SDL_SCALEMODE_NEAREST, dst, NULL);
+        SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiledWithScale() with a %dx%d source", sizes[i].x, sizes[i].y);
+        SDL_DestroySurface(src);
+
+        /* This one has no pixel memory either, so the calls may also report an error */
+        src = SDL_CreateSurface(sizes[i].x, sizes[i].y, SDL_PIXELFORMAT_ARGB8888);
+        SDLTest_AssertCheck(src != NULL, "SDL_CreateSurface(%d, %d)", sizes[i].x, sizes[i].y);
+        SDL_BlitSurfaceTiled(src, NULL, dst, NULL);
+        SDLTest_AssertPass("SDL_BlitSurfaceTiled() with a %dx%d source without pixels", sizes[i].x, sizes[i].y);
+        SDL_BlitSurfaceTiledWithScale(src, NULL, 2.0f, SDL_SCALEMODE_NEAREST, dst, NULL);
+        SDLTest_AssertPass("SDL_BlitSurfaceTiledWithScale() with a %dx%d source without pixels", sizes[i].x, sizes[i].y);
+        SDL_DestroySurface(src);
+    }
+
+    src = SDL_CreateSurfaceFrom(4, 4, SDL_PIXELFORMAT_ARGB8888, pixels, 4 * (int)sizeof(pixels[0]));
+    SDLTest_AssertCheck(src != NULL, "SDL_CreateSurfaceFrom()");
+    ok = SDL_BlitSurfaceTiled(src, &empty, dst, NULL);
+    SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiled() with an empty source rectangle");
+    ok = SDL_BlitSurfaceTiledWithScale(src, &empty, 2.0f, SDL_SCALEMODE_NEAREST, dst, NULL);
+    SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiledWithScale() with an empty source rectangle");
+
+    for (i = 0; i < dst->h; ++i) {
+        const Uint32 *row = (const Uint32 *)((const Uint8 *)dst->pixels + i * dst->pitch);
+        for (j = 0; j < dst->w; ++j) {
+            if (row[j] != color) {
+                SDLTest_AssertCheck(false, "The destination should not change, pixel at %d,%d is 0x%.8" SDL_PRIx32, j, i, row[j]);
+            }
+        }
+    }
+
+    ok = SDL_BlitSurfaceTiled(src, NULL, dst, NULL);
+    SDLTest_AssertCheck(ok, "SDL_BlitSurfaceTiled() with a 4x4 source");
+    SDLTest_AssertCheck(*(Uint32 *)dst->pixels == 0xFFFFFFFF, "The first pixel should be white, got: 0x%.8" SDL_PRIx32, *(Uint32 *)dst->pixels);
+
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests scaled tiled blitting when the space for the last tile is smaller than one scaled pixel.
  */
 static int SDLCALL surface_testBlitTiledSmallRemainder(void *arg)
@@ -4009,6 +4078,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitTiled = {
     surface_testBlitTiled, "surface_testBlitTiled", "Tests tiled blitting.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitTiledEmptySource = {
+    surface_testBlitTiledEmptySource, "surface_testBlitTiledEmptySource", "Tests tiled blitting from an empty surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitTiledSmallRemainder = {
     surface_testBlitTiledSmallRemainder, "surface_testBlitTiledSmallRemainder", "Tests scaled tiled blitting with a very small partial tile.", TEST_ENABLED
 };
@@ -4148,6 +4221,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
+    &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,
     &surfaceTestBlit9Grid,
     &surfaceTestBlitMultiple,
