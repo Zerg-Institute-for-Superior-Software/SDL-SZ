@@ -2329,6 +2329,14 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
             } else if (*fmt == '*') {
                 ++fmt;
                 info.width = va_arg(ap, int);
+                if (info.width < 0) {
+                    // This is the '-' flag followed by a positive width.
+                    info.left_justify = true;
+                    info.width = -SDL_max(info.width, -SDL_MAX_SINT32);
+                }
+            }
+            if (info.left_justify) {
+                info.pad_zeroes = false; // the '-' flag overrides the '0' flag.
             }
 
             if (*fmt == '.') {
@@ -2337,11 +2345,8 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     info.precision = SDL_strtol(fmt, (char **)&fmt, 10);
                 } else if (*fmt == '*') {
                     ++fmt;
-                    info.precision = va_arg(ap, int);
+                    info.precision = va_arg(ap, int); // a negative value is the same as no precision.
                 } else {
-                    info.precision = 0;
-                }
-                if (info.precision < 0) {
                     info.precision = 0;
                 }
             }

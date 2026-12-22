@@ -256,6 +256,33 @@ static void float_out_of_range(void)
     CHECK_FORMAT("[nan   ]", "[%-6f]", NAN);
 }
 
+static void negative_star(void)
+{
+    char text[4];
+    volatile int smallest = SDL_MIN_SINT32; /* or GCC warns about the length of the text */
+
+    /* A negative width is a '-' flag and a positive width */
+    CHECK_FORMAT("|7   |", "|%*d|", -4, 7);
+    CHECK_FORMAT("|ab  |", "|%*s|", -4, "ab");
+    CHECK_FORMAT("|   7|", "|%*d|", 4, 7);
+
+    /* The '-' flag overrides the '0' flag */
+    CHECK_FORMAT("|7   |", "|%0*d|", -4, 7);
+    CHECK_FORMAT("|1.5   |", "|%-06.1f|", 1.5);
+    CHECK_FORMAT("|0007|", "|%0*d|", 4, 7);
+
+    /* The smallest integer has no positive counterpart */
+    SDL_snprintf(text, sizeof(text), "%*d", smallest, 7);
+    CHECK(strcmp(text, "7  ") == 0);
+
+    /* A negative precision is the same as no precision */
+    CHECK_FORMAT("|text|", "|%.*s|", -1, "text");
+    CHECK_FORMAT("|0.500000|", "|%.*f|", -3, 0.5);
+    CHECK_FORMAT("|te|", "|%.*s|", 2, "text");
+    CHECK_FORMAT("||", "|%.*s|", 0, "text");
+    CHECK_FORMAT("||", "|%.s|", "text");
+}
+
 static const RegressionCase cases[] = {
     { "left_justify_truncated", left_justify_truncated },
     { "float_large_precision", float_large_precision },
@@ -265,6 +292,7 @@ static const RegressionCase cases[] = {
     { "width_with_precision", width_with_precision },
     { "precision_without_terminator", precision_without_terminator },
     { "float_out_of_range", float_out_of_range },
+    { "negative_star", negative_star },
     { NULL, NULL }
 };
 

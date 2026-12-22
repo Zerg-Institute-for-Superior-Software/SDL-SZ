@@ -9,4 +9,5 @@ add_sdl_regression_test(snprintf
         width_with_precision
         precision_without_terminator
         float_out_of_range
+        negative_star
 )
