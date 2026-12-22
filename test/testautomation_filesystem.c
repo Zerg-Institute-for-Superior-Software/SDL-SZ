@@ -129,14 +129,94 @@ static int SDLCALL filesystem_testCopyFileToItself(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Compares a path that SDL has returned, which has backslashes on Windows */
+static bool IsSamePath(const char *path, const char *expected)
+{
+    for (; *path && *expected; ++path, ++expected) {
+#ifdef SDL_PLATFORM_WINDOWS
+        if (*path == '\\' && *expected == '/') {
+            continue;
+        }
+#endif
+        if (*path != *expected) {
+            break;
+        }
+    }
+    return *path == '\0' && *expected == '\0';
+}
+
+/* Checks that a pattern matches exactly one path, or none if expected is NULL */
+static void CheckGlob(const char *path, const char *pattern, SDL_GlobFlags flags, const char *expected)
+{
+    const int expected_count = expected ? 1 : 0;
+    int count = -1;
+    char **files = SDL_GlobDirectory(path, pattern, flags, &count);
+    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobDirectory(\"%s\", \"%s\", 0x%x) succeeded: %s", path, pattern, (unsigned int)flags, files ? "" : SDL_GetError());
+    if (!files) {
+        return;
+    }
+    SDLTest_AssertCheck(count == expected_count, "Verify count for \"%s\" in \"%s\", expected %d, got %d", pattern, path, expected_count, count);
+    if (expected && count == 1) {
+        SDLTest_AssertCheck(IsSamePath(files[0], expected), "Verify result for \"%s\" in \"%s\", expected \"%s\", got \"%s\"", pattern, path, expected, files[0]);
+    }
+    SDL_free(files);
+}
+
+/**
+ * Case-insensitive patterns don't depend on the name of the directory that is searched
+ */
+static int SDLCALL filesystem_testGlobCaseInsensitivePath(void *arg)
+{
+    /* Case folding changes the length of these names in UTF-8 */
+    static const char *names[] = {
+        "ascii",
+        "\xC4\xB0stanbul",                       /* U+0130, 2 bytes become 3 */
+        "GRO\xE1\xBA\x9E",                       /* U+1E9E, 3 bytes become 2 */
+        "\xE2\x84\xAA\xE2\x84\xAA\xE2\x84\xAA",  /* U+212A, 3 bytes become 1 */
+    };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(names); ++i) {
+        char path[128];
+        char file[256];
+
+        SDL_snprintf(path, sizeof(path), "%s/%s", FILESYSTEM_TEST_ROOT, names[i]);
+        SDL_snprintf(file, sizeof(file), "%s/Sub", path);
+        if (!SDL_CreateDirectory(file)) {
+            SDLTest_Log("Can't create \"%s\", skipping it: %s", file, SDL_GetError());
+            continue;
+        }
+        SDL_snprintf(file, sizeof(file), "%s/File.txt", path);
+        SDLTest_AssertCheck(SDL_SaveFile(file, "1", 1), "Verify \"%s\" was created", file);
+        SDL_snprintf(file, sizeof(file), "%s/Sub/Other.dat", path);
+        SDLTest_AssertCheck(SDL_SaveFile(file, "2", 1), "Verify \"%s\" was created", file);
+
+        CheckGlob(path, "File.txt", 0, "File.txt");
+        CheckGlob(path, "file.TXT", 0, NULL);
+        CheckGlob(path, "file.TXT", SDL_GLOB_CASEINSENSITIVE, "File.txt");
+        CheckGlob(path, "*.TXT", SDL_GLOB_CASEINSENSITIVE, "File.txt");
+        CheckGlob(path, "ile.txt", SDL_GLOB_CASEINSENSITIVE, NULL);
+        CheckGlob(path, "/file.txt", SDL_GLOB_CASEINSENSITIVE, NULL);
+        CheckGlob(path, "SUB", SDL_GLOB_CASEINSENSITIVE, "Sub");
+        CheckGlob(path, "SUB/O*.DAT", SDL_GLOB_CASEINSENSITIVE, "Sub/Other.dat");
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 static const SDLTest_TestCaseReference filesystemTestCopyFileToItself = {
     filesystem_testCopyFileToItself, "filesystem_testCopyFileToItself", "Test copying a file to itself", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestGlobCaseInsensitivePath = {
+    filesystem_testGlobCaseInsensitivePath, "filesystem_testGlobCaseInsensitivePath", "Test case-insensitive patterns in directories with special names", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
+    &filesystemTestGlobCaseInsensitivePath,
     NULL
 };
 

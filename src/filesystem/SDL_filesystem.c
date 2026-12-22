@@ -356,21 +356,22 @@ static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const
         return SDL_ENUM_FAILURE;
     }
 
+    const char *subpath = fullpath + data->basedirlen;
+
     char *folded = NULL;
     if (data->flags & SDL_GLOB_CASEINSENSITIVE) {
-        folded = CaseFoldUtf8String(fullpath);
+        folded = CaseFoldUtf8String(subpath);
         if (!folded) {
             return SDL_ENUM_FAILURE;
         }
     }
 
     bool matched_to_dir = false;
-    const bool matched = data->matcher(data->pattern, (folded ? folded : fullpath) + data->basedirlen, &matched_to_dir);
-    //SDL_Log("GlobDirectoryCallback: Considered %spath='%s' vs pattern='%s': %smatched (matched_to_dir=%s)", folded ? "(folded) " : "", (folded ? folded : fullpath) + data->basedirlen, data->pattern, matched ? "" : "NOT ", matched_to_dir ? "TRUE" : "FALSE");
+    const bool matched = data->matcher(data->pattern, folded ? folded : subpath, &matched_to_dir);
+    //SDL_Log("GlobDirectoryCallback: Considered %spath='%s' vs pattern='%s': %smatched (matched_to_dir=%s)", folded ? "(folded) " : "", folded ? folded : subpath, data->pattern, matched ? "" : "NOT ", matched_to_dir ? "TRUE" : "FALSE");
     SDL_free(folded);
 
     if (matched) {
-        const char *subpath = fullpath + data->basedirlen;
         const size_t slen = SDL_strlen(subpath) + 1;
         if (SDL_WriteIO(data->string_stream, subpath, slen) != slen) {
             SDL_free(fullpath);
