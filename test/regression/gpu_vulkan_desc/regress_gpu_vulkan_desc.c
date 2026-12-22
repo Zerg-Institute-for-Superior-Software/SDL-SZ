@@ -860,6 +860,184 @@ static void vulkan_library_unloaded(void)
     SDL_Quit();
 }
 
+/* A device creates some uniform buffers in advance */
+static void failed_uniform_buffers_of_device(void)
+{
+    static const int successful_buffers[] = { 0, 1, 7 };
+    SDL_GPUDevice *device;
+    int i;
+
+    FakeVulkan_Init();
+    for (i = 0; i < SDL_arraysize(successful_buffers); ++i) {
+        fake.failing_function = "vkCreateBuffer";
+        fake.failing_after = successful_buffers[i];
+        SDL_ClearError();
+        CHECK(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan") == NULL);
+        CHECK(*SDL_GetError() != '\0');
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.libraries_loaded, 0);
+    }
+    fake.failing_function = "vkBindBufferMemory";
+    fake.failing_after = 0;
+    CHECK(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan") == NULL);
+    CHECK(fake.objects == NULL);
+    fake.failing_function = NULL;
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    CHECK(device != NULL);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+/* Pushes uniform data until the uniform buffers that the device has created in advance are used up */
+static void UseUpUniformBuffers(SDL_GPUCommandBuffer *command_buffer)
+{
+    static const Uint8 data[4096];
+    const FakeObject *last = FakeLast(VK_OBJECT_TYPE_BUFFER);
+    int i;
+
+    for (i = 0; i < 10000 && FakeLast(VK_OBJECT_TYPE_BUFFER) == last; ++i) {
+        SDL_PushGPUVertexUniformData(command_buffer, 0, data, sizeof(data));
+    }
+    REQUIRE(FakeLast(VK_OBJECT_TYPE_BUFFER) != last);
+}
+
+static SDL_GPURenderPass *BeginRenderPass(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture)
+{
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *render_pass;
+
+    SDL_zero(target);
+    target.texture = texture;
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    render_pass = SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL);
+    REQUIRE(render_pass != NULL);
+    return render_pass;
+}
+
+static SDL_GPUGraphicsPipeline *CreatePipelineWithUniforms(SDL_GPUDevice *device)
+{
+    SDL_GPUShaderCreateInfo2 bindings[2]; /* vertex shader, fragment shader */
+
+    SDL_zeroa(bindings);
+    bindings[0].stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    bindings[0].num_uniform_buffers = 1;
+    bindings[1].stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    bindings[1].num_uniform_buffers = 1;
+    return CreatePipeline(device, &bindings[0], &bindings[1]);
+}
+
+/* There is no way to return an error for uniform data. It must still be possible to go on. */
+static void no_uniform_buffer_for_data(void)
+{
+    static const Uint8 data[4096];
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUGraphicsPipeline *pipeline = CreatePipelineWithUniforms(device);
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *render_pass;
+    int i, draws;
+
+    REQUIRE(texture != NULL && command_buffer != NULL);
+    render_pass = BeginRenderPass(command_buffer, texture);
+    SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
+    UseUpUniformBuffers(command_buffer);
+
+    /* The new buffer has room for some more data, and then the next one can't be created */
+    fake.failing_function = "vkCreateBuffer";
+    SDL_ClearError();
+    for (i = 0; i < 20; ++i) {
+        SDL_PushGPUVertexUniformData(command_buffer, 0, data, sizeof(data));
+        SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+    }
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(fake.num_errors, 0);
+
+    /* The same for buffers that have never been used in this command buffer */
+    SDL_PushGPUVertexUniformData(command_buffer, 3, data, sizeof(data));
+    SDL_PushGPUFragmentUniformData(command_buffer, 3, data, sizeof(data));
+    SDL_PushGPUComputeUniformData(command_buffer, 3, data, sizeof(data));
+    fake.failing_function = NULL;
+
+    draws = fake.num_draws;
+    SDL_PushGPUVertexUniformData(command_buffer, 0, data, sizeof(data));
+    SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+    CHECK_INT(fake.num_draws, draws + 1);
+    REQUIRE(fake.bound_sets[1] != NULL && fake.bound_sets[3] != NULL);
+    CHECK(FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(fake.bound_sets[1]->buffer_infos[0].buffer)) != NULL);
+    CHECK(FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(fake.bound_sets[3]->buffer_infos[0].buffer)) != NULL);
+
+    SDL_EndGPURenderPass(render_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+/* Draws and dispatches once with pipelines that have uniform buffers */
+static void DrawAndDispatch(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline, SDL_GPUComputePipeline *compute_pipeline, SDL_GPUTexture *texture)
+{
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPURenderPass *render_pass;
+    SDL_GPUComputePass *compute_pass;
+
+    REQUIRE(command_buffer != NULL);
+    render_pass = BeginRenderPass(command_buffer, texture);
+    SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
+    SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(render_pass);
+
+    compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputePipeline(compute_pass, compute_pipeline);
+    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    SDL_EndGPUComputePass(compute_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+}
+
+/* A pipeline takes the uniform buffers that no data was pushed for */
+static void no_uniform_buffer_for_pipeline(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUGraphicsPipeline *pipeline = CreatePipelineWithUniforms(device);
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUComputePipelineCreateInfo bindings;
+    SDL_GPUComputePipeline *compute_pipeline;
+    int draws, dispatches;
+
+    SDL_zero(bindings);
+    bindings.num_uniform_buffers = 1;
+    compute_pipeline = CreateComputePipeline(device, &bindings);
+    REQUIRE(texture != NULL && command_buffer != NULL && compute_pipeline != NULL);
+    UseUpUniformBuffers(command_buffer);
+
+    fake.failing_function = "vkCreateBuffer";
+    SDL_ClearError();
+    DrawAndDispatch(device, pipeline, compute_pipeline, texture);
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(fake.num_errors, 0);
+    fake.failing_function = NULL;
+
+    draws = fake.num_draws;
+    dispatches = fake.num_dispatches;
+    DrawAndDispatch(device, pipeline, compute_pipeline, texture);
+    CHECK_INT(fake.num_draws, draws + 1);
+    CHECK_INT(fake.num_dispatches, dispatches + 1);
+
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -873,6 +1051,9 @@ static const RegressionCase cases[] = {
     { "failed_3d_color_target", failed_3d_color_target },
     { "failed_device_creation", failed_device_creation },
     { "vulkan_library_unloaded", vulkan_library_unloaded },
+    { "failed_uniform_buffers_of_device", failed_uniform_buffers_of_device },
+    { "no_uniform_buffer_for_data", no_uniform_buffer_for_data },
+    { "no_uniform_buffer_for_pipeline", no_uniform_buffer_for_pipeline },
     { NULL, NULL }
 };
 

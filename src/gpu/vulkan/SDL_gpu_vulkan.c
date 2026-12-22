@@ -5278,7 +5278,8 @@ static VkDescriptorSet VULKAN_INTERNAL_FetchDescriptorSet(
     return descriptorSet;
 }
 
-static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
+// Returns false if a uniform buffer is missing because it couldn't be created
+static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
     VulkanRenderer *renderer,
     VulkanCommandBuffer *commandBuffer)
 {
@@ -5308,7 +5309,7 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
         !commandBuffer->needNewFragmentUniformDescriptorSet &&
         !commandBuffer->needNewFragmentUniformOffsets
     ) {
-        return;
+        return true;
     }
 
     if (commandBuffer->needVertexBufferBind && commandBuffer->vertexBufferCount > 0) {
@@ -5323,6 +5324,18 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
     }
 
     resourceLayout = commandBuffer->currentGraphicsPipeline->resourceLayout;
+
+    for (Uint32 i = 0; i < resourceLayout->numVertexUniformBuffers; i += 1) {
+        if (commandBuffer->vertexUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
+
+    for (Uint32 i = 0; i < resourceLayout->numFragmentUniformBuffers; i += 1) {
+        if (commandBuffer->fragmentUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
 
     if (commandBuffer->needNewVertexResourceDescriptorSet) {
         descriptorSetLayout = resourceLayout->descriptorSetLayouts[0];
@@ -5693,6 +5706,8 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
 
     commandBuffer->needNewVertexUniformOffsets = false;
     commandBuffer->needNewFragmentUniformOffsets = false;
+
+    return true;
 }
 
 static void VULKAN_DrawIndexedPrimitives(
@@ -5706,7 +5721,9 @@ static void VULKAN_DrawIndexedPrimitives(
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
 
-    VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer);
+    if (!VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
 
     renderer->vkCmdDrawIndexed(
         vulkanCommandBuffer->commandBuffer,
@@ -5727,7 +5744,9 @@ static void VULKAN_DrawPrimitives(
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
 
-    VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer);
+    if (!VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
 
     renderer->vkCmdDraw(
         vulkanCommandBuffer->commandBuffer,
@@ -5749,7 +5768,9 @@ static void VULKAN_DrawPrimitivesIndirect(
     Uint32 pitch = sizeof(SDL_GPUIndirectDrawCommand);
     Uint32 i;
 
-    VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer);
+    if (!VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
 
     if (renderer->supportsMultiDrawIndirect) {
         // Real multi-draw!
@@ -5786,7 +5807,9 @@ static void VULKAN_DrawIndexedPrimitivesIndirect(
     Uint32 pitch = sizeof(SDL_GPUIndexedIndirectDrawCommand);
     Uint32 i;
 
-    VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer);
+    if (!VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
 
     if (renderer->supportsMultiDrawIndirect) {
         // Real multi-draw!
@@ -7238,6 +7261,11 @@ static VulkanUniformBuffer *VULKAN_INTERNAL_CreateUniformBuffer(
         false,
         NULL);
 
+    if (uniformBuffer->buffer == NULL) {
+        SDL_free(uniformBuffer);
+        return NULL;
+    }
+
     uniformBuffer->drawOffset = 0;
     uniformBuffer->writeOffset = 0;
     uniformBuffer->buffer->uniformBufferForDefrag = uniformBuffer;
@@ -7997,6 +8025,10 @@ static VulkanUniformBuffer *VULKAN_INTERNAL_AcquireUniformBufferFromPool(
 
     SDL_UnlockMutex(renderer->acquireUniformBufferLock);
 
+    if (uniformBuffer == NULL) {
+        return NULL;
+    }
+
     VULKAN_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer);
 
     return uniformBuffer;
@@ -8057,12 +8089,13 @@ static void VULKAN_INTERNAL_PushUniformData(
         return;
     }
 
+    if (uniformBuffer == NULL) {
+        return;
+    }
+
     // If there is no more room, acquire a new uniform buffer
     if (uniformBuffer->writeOffset + blockSize + MAX_UBO_SECTION_SIZE >= uniformBuffer->buffer->size) {
         uniformBuffer = VULKAN_INTERNAL_AcquireUniformBufferFromPool(commandBuffer);
-
-        uniformBuffer->drawOffset = 0;
-        uniformBuffer->writeOffset = 0;
 
         if (uniformBufferStage == VULKAN_UNIFORM_BUFFER_STAGE_VERTEX) {
             commandBuffer->vertexUniformBuffers[slotIndex] = uniformBuffer;
@@ -8077,6 +8110,14 @@ static void VULKAN_INTERNAL_PushUniformData(
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "Unrecognized shader stage!");
             return;
         }
+
+        // Without a buffer, nothing is drawn until there is one for new data
+        if (uniformBuffer == NULL) {
+            return;
+        }
+
+        uniformBuffer->drawOffset = 0;
+        uniformBuffer->writeOffset = 0;
     }
 
     uniformBuffer->drawOffset = uniformBuffer->writeOffset;
@@ -9059,7 +9100,8 @@ static void VULKAN_PushComputeUniformData(
         length);
 }
 
-static void VULKAN_INTERNAL_BindComputeDescriptorSets(
+// Returns false if a uniform buffer is missing because it couldn't be created
+static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
     VulkanRenderer *renderer,
     VulkanCommandBuffer *commandBuffer)
 {
@@ -9086,10 +9128,16 @@ static void VULKAN_INTERNAL_BindComputeDescriptorSets(
         !commandBuffer->needNewComputeUniformDescriptorSet &&
         !commandBuffer->needNewComputeUniformOffsets
     ) {
-        return;
+        return true;
     }
 
     resourceLayout = commandBuffer->currentComputePipeline->resourceLayout;
+
+    for (Uint32 i = 0; i < resourceLayout->numUniformBuffers; i += 1) {
+        if (commandBuffer->computeUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
 
     if (commandBuffer->needNewComputeReadOnlyDescriptorSet) {
         descriptorSetLayout = resourceLayout->descriptorSetLayouts[0];
@@ -9291,6 +9339,8 @@ static void VULKAN_INTERNAL_BindComputeDescriptorSets(
         dynamicOffsets);
 
     commandBuffer->needNewComputeUniformOffsets = false;
+
+    return true;
 }
 
 static void VULKAN_DispatchCompute(
@@ -9302,7 +9352,9 @@ static void VULKAN_DispatchCompute(
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
 
-    VULKAN_INTERNAL_BindComputeDescriptorSets(renderer, vulkanCommandBuffer);
+    if (!VULKAN_INTERNAL_BindComputeDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
 
     renderer->vkCmdDispatch(
         vulkanCommandBuffer->commandBuffer,
@@ -9320,7 +9372,9 @@ static void VULKAN_DispatchComputeIndirect(
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
     VulkanBuffer *vulkanBuffer = ((VulkanBufferContainer *)buffer)->activeBuffer;
 
-    VULKAN_INTERNAL_BindComputeDescriptorSets(renderer, vulkanCommandBuffer);
+    if (!VULKAN_INTERNAL_BindComputeDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
 
     renderer->vkCmdDispatchIndirect(
         vulkanCommandBuffer->commandBuffer,
@@ -14435,15 +14489,29 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
 
     // Create uniform buffer pool
 
-    renderer->uniformBufferPoolCount = 32;
+    renderer->uniformBufferPoolCount = 0;
     renderer->uniformBufferPoolCapacity = 32;
     renderer->uniformBufferPool = SDL_malloc(
         renderer->uniformBufferPoolCapacity * sizeof(VulkanUniformBuffer *));
 
-    for (i = 0; i < renderer->uniformBufferPoolCount; i += 1) {
+    for (i = 0; i < renderer->uniformBufferPoolCapacity; i += 1) {
         renderer->uniformBufferPool[i] = VULKAN_INTERNAL_CreateUniformBuffer(
             renderer,
             UNIFORM_BUFFER_SIZE);
+
+        if (renderer->uniformBufferPool[i] == NULL) {
+#ifdef HAVE_GPU_OPENXR
+            if (xr) {
+                renderer->xr->xrDestroyInstance(*xrInstance);
+                SDL_OpenXR_UnloadLibrary();
+                SDL_free(renderer->xr);
+            }
+#endif // HAVE_GPU_OPENXR
+            VULKAN_DestroyDevice(result);
+            return NULL;
+        }
+
+        renderer->uniformBufferPoolCount += 1;
     }
 
     renderer->descriptorSetCachePoolCapacity = 8;
