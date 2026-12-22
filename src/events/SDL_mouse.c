@@ -740,6 +740,22 @@ void SDL_ConstrainMouseToWindow(SDL_Window *window)
     }
 }
 
+static float ConstrainMouseCoordinate(float value, float last_value, int min, int max)
+{
+    if (value >= (float)(max + 1)) {
+        // The last position may be a fraction of a pixel beyond the maximum, but it can also be outside, e.g. after a resize
+        if (last_value > (float)max && last_value < (float)(max + 1)) {
+            value = last_value;
+        } else {
+            value = (float)max;
+        }
+    }
+    if (value < (float)min) {
+        value = (float)min;
+    }
+    return value;
+}
+
 static void ConstrainMousePosition(SDL_Mouse *mouse, SDL_Window *window, float *x, float *y)
 {
     /* make sure that the pointers find themselves inside the windows,
@@ -765,19 +781,8 @@ static void ConstrainMousePosition(SDL_Mouse *mouse, SDL_Window *window, float *
             }
         }
 
-        if (*x >= (float)(x_max + 1)) {
-            *x = SDL_max((float)x_max, mouse->last_x);
-        }
-        if (*x < (float)x_min) {
-            *x = (float)x_min;
-        }
-
-        if (*y >= (float)(y_max + 1)) {
-            *y = SDL_max((float)y_max, mouse->last_y);
-        }
-        if (*y < (float)y_min) {
-            *y = (float)y_min;
-        }
+        *x = ConstrainMouseCoordinate(*x, mouse->last_x, x_min, x_max);
+        *y = ConstrainMouseCoordinate(*y, mouse->last_y, y_min, y_max);
     }
 }
 

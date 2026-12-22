@@ -16,6 +16,7 @@
 #include "SDL_internal.h"
 #include "events/SDL_events_c.h"
 #include "events/imKStoUCS.h"
+#include "video/SDL_sysvideo.h"
 
 #include "regression.h"
 
@@ -86,6 +87,18 @@ static void InitVideo(void)
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SKIP("no dummy video driver");
     }
+}
+
+static SDL_Window *CreateFocusedWindow(int w, int h)
+{
+    SDL_Window *window = SDL_CreateWindow("input", w, h, 0);
+    REQUIRE(window != NULL);
+    SDL_SetMouseFocus(window);
+    SDL_SetKeyboardFocus(window);
+    REQUIRE(SDL_GetMouseFocus() == window);
+    REQUIRE(SDL_GetKeyboardFocus() == window);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    return window;
 }
 
 static void keysym_without_unicode(void)
@@ -165,10 +178,62 @@ static void touch_queries_without_video(void)
     CheckUnknownTouch();
 }
 
+static void MoveMouse(SDL_Window *window, bool relative, float x, float y)
+{
+    SDL_SendMouseMotion(0, window, SDL_DEFAULT_MOUSE_ID, relative, x, y);
+}
+
+/* Compares pixels times 100. */
+#define CHECK_MOUSE_POSITION(expected_x, expected_y)   \
+    do {                                               \
+        float mouse_x, mouse_y;                        \
+        SDL_GetMouseState(&mouse_x, &mouse_y);         \
+        CHECK_INT(mouse_x * 100.0f, expected_x);       \
+        CHECK_INT(mouse_y * 100.0f, expected_y);       \
+    } while (0)
+
+static void relative_motion_after_resize(void)
+{
+    const SDL_Rect rect = { 0, 0, 100, 80 };
+    SDL_Window *window;
+
+    InitVideo();
+    window = CreateFocusedWindow(800, 600);
+    MoveMouse(window, false, 700.0f, 500.0f);
+    CHECK(SDL_SetWindowRelativeMouseMode(window, true));
+
+    /* The mouse is outside of the smaller window, and the next motion takes it to the edge */
+    CHECK(SDL_SetWindowSize(window, 640, 480));
+    MoveMouse(window, true, -20.0f, -5.0f);
+    CHECK_MOUSE_POSITION(63900, 47900);
+    MoveMouse(window, true, -20.0f, -5.0f);
+    CHECK_MOUSE_POSITION(61900, 47400);
+
+    /* The same with a rectangle for the mouse, the dummy driver has no function to set it */
+    window->mouse_rect = rect;
+    MoveMouse(window, true, -20.0f, 0.0f);
+    CHECK_MOUSE_POSITION(9900, 7900);
+    MoveMouse(window, true, 20.0f, -20.0f);
+    CHECK_MOUSE_POSITION(9900, 5900);
+    SDL_zero(window->mouse_rect);
+
+    /* A position in the last pixel can have a fraction, and it doesn't change at the edge */
+    CHECK(SDL_SetWindowRelativeMouseMode(window, false));
+    MoveMouse(window, false, 639.5f, 479.75f);
+    CHECK(SDL_SetWindowRelativeMouseMode(window, true));
+    MoveMouse(window, true, 5.0f, 5.0f);
+    CHECK_MOUSE_POSITION(63950, 47975);
+    MoveMouse(window, true, -1.0f, 0.0f);
+    CHECK_MOUSE_POSITION(63850, 47975);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
     { "touch_queries_without_video", touch_queries_without_video },
+    { "relative_motion_after_resize", relative_motion_after_resize },
     { NULL, NULL }
 };
 
