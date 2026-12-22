@@ -11,10 +11,39 @@
 */
 
 /* This only calls the functions that prepare a toast, and SDL_SYS_ShowNotification() with objects that stand in for
- * the ones of Windows. InitToastSystem() is never called, so the test doesn't change the registry and doesn't show a
+ * the ones of Windows. InitToastSystem() can't change the registry, and always fails there. So the test never shows a
  * notification.
  */
 #include "SDL_internal.h"
+
+#include "core/windows/SDL_windows.h"
+
+static int registry_calls;
+
+static LSTATUS WINAPI FakeRegSetKeyValueW(HKEY key, LPCWSTR subkey, LPCWSTR name, DWORD type, LPCVOID data, DWORD size)
+{
+    (void)key;
+    (void)subkey;
+    (void)name;
+    (void)type;
+    (void)data;
+    (void)size;
+    ++registry_calls;
+    return ERROR_ACCESS_DENIED;
+}
+
+static LSTATUS WINAPI FakeRegDeleteKeyValueW(HKEY key, LPCWSTR subkey, LPCWSTR name)
+{
+    (void)key;
+    (void)subkey;
+    (void)name;
+    return ERROR_FILE_NOT_FOUND;
+}
+
+#undef RegSetKeyValueW
+#define RegSetKeyValueW FakeRegSetKeyValueW
+#undef RegDeleteKeyValueW
+#define RegDeleteKeyValueW FakeRegDeleteKeyValueW
 
 #include "../../../src/notification/windows/SDL_windowsnotification.c"
 
@@ -835,6 +864,35 @@ static void show_error(void)
     initialization_status = WIN32_NOTIFICATIONS_UNINITIALIZED;
 }
 
+static void init_out_of_memory(void)
+{
+    bool failed = true;
+    int stopped = 0;
+    int i;
+
+    /* These allocate memory that stays */
+    SDL_SetError("Test");
+    SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING);
+
+    /* Let each allocation fail once. The function gets to the registry if it can do without that memory. */
+    for (i = 0; i < 100 && failed; ++i) {
+        registry_calls = 0;
+        allocations_until_failure = i;
+        CHECK(!InitToastSystem());
+        failed = (allocations_until_failure < 0);
+        allocations_until_failure = -1;
+        CHECK(failed || registry_calls > 0);
+        if (registry_calls == 0) {
+            ++stopped;
+        }
+        CHECK(app_reg_key == NULL && hsAppId == NULL && hsGroupId == NULL);
+        CHECK(!ro_initialized && !co_initialized);
+        initialization_status = WIN32_NOTIFICATIONS_UNINITIALIZED;
+    }
+    CHECK(stopped >= 4); /* two strings, the path of the program, and the registry key */
+    CHECK(!failed);
+}
+
 /* Clicks on a button with this ID and checks the event */
 static void click_button(const char *action_id)
 {
@@ -1027,6 +1085,7 @@ static void temporary_files(void)
 static const RegressionCase cases[] = {
     { "action_references", action_references },
     { "image_out_of_memory", image_out_of_memory },
+    { "init_out_of_memory", init_out_of_memory },
     { "long_action", long_action },
     { "long_action_id", long_action_id },
     { "long_image_path", long_image_path },

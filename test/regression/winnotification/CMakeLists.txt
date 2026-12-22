@@ -4,6 +4,7 @@ if(WIN32 AND HAVE_WINDOWS_UI_NOTIFICATIONS_H)
         CASES
             action_references
             image_out_of_memory
+            init_out_of_memory
             long_action
             long_action_id
             long_image_path

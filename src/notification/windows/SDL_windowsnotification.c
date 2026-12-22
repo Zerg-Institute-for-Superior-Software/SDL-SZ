@@ -459,6 +459,9 @@ static WCHAR *GetAppMetadata(const char *metadata_name)
         }
     } else {
         WCHAR *wszExePath = GetExePath();
+        if (!wszExePath) {
+            return NULL;
+        }
 
         for (WCHAR *c = wszExePath + SDL_wcslen(wszExePath); c >= wszExePath; --c) {
             if (*c == L'/' || *c == L'\\') {
@@ -573,6 +576,9 @@ static bool InitToastSystem()
     // Get the application ID and name.
     WCHAR *app_id = GetAppMetadata(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
     WCHAR *app_name = GetAppMetadata(SDL_PROP_APP_METADATA_NAME_STRING);
+    if (!app_id || !app_name) {
+        goto cleanup;
+    }
 
     // Create the persistent appID string.
     hr = WIN_WindowsCreateString(app_id, (UINT32)SDL_wcslen(app_id), &hsAppId);
