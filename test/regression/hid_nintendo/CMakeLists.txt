@@ -19,6 +19,7 @@ add_sdl_regression_test(hid_nintendo
         switch_held_while_opening
         switch_simple_report_held_while_opening
         switch_input_only_held_while_opening
+        pair_player_leds
         switch2_player_led_hint
         switch2_gyro_speed
         switch2_gyro_enabled_again

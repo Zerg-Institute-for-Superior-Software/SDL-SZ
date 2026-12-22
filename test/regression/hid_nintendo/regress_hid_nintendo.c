@@ -643,6 +643,38 @@ static void switch_input_only_held_while_opening(void)
 }
 
 /* ---------------------------------------------------------------------------
+ * Two Joy-Cons as one controller, in SDL_hidapi_combined.c
+ * ------------------------------------------------------------------------- */
+
+static SDL_Gamepad *OpenPair(FakeSwitch *left, FakeSwitch *right)
+{
+    SDL_Gamepad *gamepad;
+
+    FakeSwitch_Plug(left, FAKESWITCH_JOYCON_LEFT, true);
+    FakeSwitch_Plug(right, FAKESWITCH_JOYCON_RIGHT, true);
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(WaitForJoystick(FAKESWITCH_PAIR_PATH));
+    REQUIRE(gamepad != NULL);
+    return gamepad;
+}
+
+static void pair_player_leds(void)
+{
+    static const int lights[] = { 0x1, 0x3, 0x7, 0xF };
+    static FakeSwitch left, right;
+    SDL_Gamepad *gamepad = OpenPair(&left, &right);
+    int i;
+
+    CHECK(HasCapability(gamepad, SDL_PROP_GAMEPAD_CAP_PLAYER_LED_BOOLEAN));
+    for (i = SDL_arraysize(lights) - 1; i >= 0; --i) {
+        CHECK(SDL_SetGamepadPlayerIndex(gamepad, i));
+        CHECK(WaitForValue(&left.player_lights, lights[i]));
+        CHECK(WaitForValue(&right.player_lights, lights[i]));
+    }
+    SDL_CloseGamepad(gamepad);
+}
+
+/* ---------------------------------------------------------------------------
  * Nintendo Switch 2
  * ------------------------------------------------------------------------- */
 
@@ -1024,6 +1056,7 @@ static const RegressionCase cases[] = {
     { "switch_held_while_opening", switch_held_while_opening },
     { "switch_simple_report_held_while_opening", switch_simple_report_held_while_opening },
     { "switch_input_only_held_while_opening", switch_input_only_held_while_opening },
+    { "pair_player_leds", pair_player_leds },
     SWITCH2_CASE(switch2_player_led_hint),
     SWITCH2_CASE(switch2_gyro_speed),
     SWITCH2_CASE(switch2_gyro_enabled_again),
