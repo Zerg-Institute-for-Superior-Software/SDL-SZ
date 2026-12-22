@@ -48,6 +48,17 @@ static SlowBlitPixelAccess GetPixelAccessMethod(SDL_PixelFormat format)
     }
 }
 
+// Pixels may have an index that isn't in the palette, it's transparent black like in the lookup tables of the other blitters
+static SDL_Color ReadPaletteColor(const SDL_Palette *pal, Uint32 index)
+{
+    SDL_Color color = { 0, 0, 0, 0 };
+
+    if (pal && index < (Uint32)pal->ncolors) {
+        color = pal->colors[index];
+    }
+    return color;
+}
+
 /* The ONE TRUE BLITTER
  * This puppy has to handle all the unoptimized cases - yes, it's slow.
  */
@@ -62,6 +73,7 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
     Uint32 srcR = 0, srcG = 0, srcB = 0, srcA = 0;
     Uint32 dstpixel = 0;
     Uint32 dstR = 0, dstG = 0, dstB = 0, dstA = 0;
+    SDL_Color color;
     Uint64 srcy, srcx;
     Uint64 posy, posx;
     Uint64 incy, incx;
@@ -103,10 +115,11 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
             switch (src_access) {
             case SlowBlitPixelAccess_Index8:
                 srcpixel = *src;
-                srcR = src_pal->colors[srcpixel].r;
-                srcG = src_pal->colors[srcpixel].g;
-                srcB = src_pal->colors[srcpixel].b;
-                srcA = src_pal->colors[srcpixel].a;
+                color = ReadPaletteColor(src_pal, srcpixel);
+                srcR = color.r;
+                srcG = color.g;
+                srcB = color.b;
+                srcA = color.a;
                 break;
             case SlowBlitPixelAccess_RGB:
                 DISEMBLE_RGB(src, srcbpp, src_fmt, srcpixel, srcR, srcG, srcB);
@@ -157,10 +170,11 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
                 switch (dst_access) {
                 case SlowBlitPixelAccess_Index8:
                     dstpixel = *dst;
-                    dstR = dst_pal->colors[dstpixel].r;
-                    dstG = dst_pal->colors[dstpixel].g;
-                    dstB = dst_pal->colors[dstpixel].b;
-                    dstA = dst_pal->colors[dstpixel].a;
+                    color = ReadPaletteColor(dst_pal, dstpixel);
+                    dstR = color.r;
+                    dstG = color.g;
+                    dstB = color.b;
+                    dstA = color.a;
                     break;
                 case SlowBlitPixelAccess_RGB:
                     DISEMBLE_RGB(dst, dstbpp, dst_fmt, dstpixel, dstR, dstG, dstB);
@@ -429,14 +443,15 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
     Uint32 R, G, B, A;
     float fR = 0.0f, fG = 0.0f, fB = 0.0f, fA = 0.0f;
     float v[4];
+    SDL_Color color;
 
     switch (access) {
     case SlowBlitPixelAccess_Index8:
-        pixelvalue = *pixels;
-        fR = (float)pal->colors[pixelvalue].r / 255.0f;
-        fG = (float)pal->colors[pixelvalue].g / 255.0f;
-        fB = (float)pal->colors[pixelvalue].b / 255.0f;
-        fA = (float)pal->colors[pixelvalue].a / 255.0f;
+        color = ReadPaletteColor(pal, *pixels);
+        fR = (float)color.r / 255.0f;
+        fG = (float)color.g / 255.0f;
+        fB = (float)color.b / 255.0f;
+        fA = (float)color.a / 255.0f;
         break;
     case SlowBlitPixelAccess_RGB:
         DISEMBLE_RGB(pixels, fmt->bytes_per_pixel, fmt, pixelvalue, R, G, B);

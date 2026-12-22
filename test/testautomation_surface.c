@@ -5752,6 +5752,124 @@ static int SDLCALL surface_testBlitIndex8Colorkey(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Allocates more than enough for the size and fills all of it, so reads after the end of small blocks give a known value */
+static void *SDLCALL PaddedGarbageMalloc(size_t size)
+{
+    void *mem = original_malloc(size + 1024);
+    if (mem) {
+        SDL_memset(mem, 0xAA, size + 1024);
+    }
+    return mem;
+}
+
+/**
+ * Tests that pixels with an index outside of the palette are transparent black for all blits
+ */
+static int SDLCALL surface_testBlitIndexOutsidePalette(void *arg)
+{
+    static const Uint8 indices[] = { 2, 4, 200, 255 };
+    static const Uint8 dst_indices[] = { 3, 4, 200, 255 };
+    static const Uint8 dst_expected[] = { 3, 1, 1, 1 };
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA64 };
+    SDL_Surface *src, *dst, *converted;
+    SDL_Palette *palette;
+    int i, x;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(PaddedGarbageMalloc, original_calloc, original_realloc, original_free);
+    palette = SDL_CreatePalette(4);
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+    src = SDL_CreateSurface(4, 1, SDL_PIXELFORMAT_INDEX8);
+    dst = SDL_CreateSurface(8, 1, SDL_PIXELFORMAT_ARGB8888);
+    SDLTest_AssertCheck(src != NULL && dst != NULL && palette != NULL, "Verify that the surfaces and the palette were created");
+    if (src == NULL || dst == NULL || palette == NULL) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetPaletteColors, (palette, small_palette_colors, 0, 4));
+    CHECK_FUNC(SDL_SetSurfacePalette, (src, palette));
+    SDL_memcpy(src->pixels, indices, sizeof(indices));
+
+    /* The unscaled blit uses a lookup table, the scaled one reads the palette */
+    for (i = 1; i <= 2; ++i) {
+        const SDL_Rect dstrect = { 0, 0, 4 * i, 1 };
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0x12345678));
+        CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, &dstrect, SDL_SCALEMODE_NEAREST));
+        for (x = 0; x < dstrect.w; ++x) {
+            const Uint32 actual = ((const Uint32 *)dst->pixels)[x];
+            const Uint32 expected = (x < i) ? 0xFFFFFFFF : 0x00000000;
+            SDLTest_AssertCheck(actual == expected, "Scale %d, index %d in a palette with 4 colors, expected: 0x%08" SDL_PRIx32 ", got: 0x%08" SDL_PRIx32, i, indices[x / i], expected, actual);
+        }
+    }
+    SDL_DestroySurface(dst);
+
+    converted = SDL_ConvertSurface(src, SDL_PIXELFORMAT_RGBA64);
+    SDLTest_AssertCheck(converted != NULL, "Convert INDEX8 to RGBA64");
+    if (converted) {
+        const Uint16 *pixels = (const Uint16 *)converted->pixels;
+        for (x = 0; x < 4; ++x) {
+            const Uint16 expected = (x == 0) ? 0xFFFF : 0;
+            const Uint16 *actual = &pixels[x * 4];
+            SDLTest_AssertCheck(actual[0] == expected && actual[1] == expected && actual[2] == expected && actual[3] == expected,
+                                "Index %d in RGBA64, expected: all channels 0x%04x, got: 0x%04x,0x%04x,0x%04x,0x%04x", indices[x], expected, actual[0], actual[1], actual[2], actual[3]);
+        }
+        SDL_DestroySurface(converted);
+    }
+    SDL_DestroySurface(src);
+
+    /* Add black to pixels with such an index */
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        src = SDL_CreateSurface(4, 1, formats[i]);
+        dst = SDL_CreateSurface(4, 1, SDL_PIXELFORMAT_INDEX8);
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Verify that the surfaces were created");
+        if (src == NULL || dst == NULL) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_ClearSurface, (src, 0.0f, 0.0f, 0.0f, 1.0f));
+        CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_ADD));
+        CHECK_FUNC(SDL_SetSurfacePalette, (dst, palette));
+        SDL_memcpy(dst->pixels, dst_indices, sizeof(dst_indices));
+        CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+        for (x = 0; x < 4; ++x) {
+            const Uint8 actual = ((const Uint8 *)dst->pixels)[x];
+            SDLTest_AssertCheck(actual == dst_expected[x], "Add black in %s to index %d, expected: index %d, got: %d", SDL_GetPixelFormatName(formats[i]), dst_indices[x], dst_expected[x], actual);
+        }
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+    SDL_DestroyPalette(palette);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that blits which convert the colorspace don't crash if an INDEX8 surface has no palette
+ */
+static int SDLCALL surface_testBlitMissingPalette(void *arg)
+{
+    SDL_Surface *index8 = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_INDEX8);
+    SDL_Surface *linear = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_INDEX8);
+    SDL_Surface *wide = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA64);
+    bool blitted;
+
+    SDLTest_AssertCheck(index8 != NULL && linear != NULL && wide != NULL, "Verify that the surfaces were created");
+    if (index8 == NULL || linear == NULL || wide == NULL) {
+        return TEST_ABORTED;
+    }
+    CHECK_FUNC(SDL_SetSurfaceColorspace, (linear, SDL_COLORSPACE_SRGB_LINEAR));
+
+    blitted = SDL_BlitSurface(index8, NULL, linear, NULL);
+    SDLTest_AssertPass("Blit INDEX8 without palette to INDEX8 without palette and another colorspace, result: %d", blitted);
+    CHECK_FUNC(SDL_SetSurfaceBlendMode, (wide, SDL_BLENDMODE_BLEND));
+    blitted = SDL_BlitSurface(wide, NULL, index8, NULL);
+    SDLTest_AssertPass("Blend RGBA64 to INDEX8 without palette, result: %d", blitted);
+
+    SDL_DestroySurface(index8);
+    SDL_DestroySurface(linear);
+    SDL_DestroySurface(wide);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests that blending to a surface with a palette gives the nearest colors of that palette
  */
@@ -10049,6 +10167,14 @@ static const SDLTest_TestCaseReference surfaceTestBlitIndex8Colorkey = {
     surface_testBlitIndex8Colorkey, "surface_testBlitIndex8Colorkey", "Tests blitting INDEX8 surfaces with a color key.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitIndexOutsidePalette = {
+    surface_testBlitIndexOutsidePalette, "surface_testBlitIndexOutsidePalette", "Tests blitting pixels with an index outside of the palette.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference surfaceTestBlitMissingPalette = {
+    surface_testBlitMissingPalette, "surface_testBlitMissingPalette", "Tests blitting INDEX8 surfaces without a palette if the colorspace is converted.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestBlitBlendToPalette = {
     surface_testBlitBlendToPalette, "surface_testBlitBlendToPalette", "Tests blending to a surface with a palette.", TEST_ENABLED
 };
@@ -10335,6 +10461,8 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitBlendMul,
     &surfaceTestBlitColorkeyToPalette,
     &surfaceTestBlitIndex8Colorkey,
+    &surfaceTestBlitIndexOutsidePalette,
+    &surfaceTestBlitMissingPalette,
     &surfaceTestBlitBlendToPalette,
     &surfaceTestBlitBlendColorkeyToPalette,
     &surfaceTestBlitBitmap,
