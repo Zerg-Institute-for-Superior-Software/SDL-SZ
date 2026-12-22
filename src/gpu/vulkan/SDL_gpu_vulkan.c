@@ -470,6 +470,7 @@ typedef struct VulkanMemoryUsedRegion
     VkDeviceSize resourceSize;   // differs from size based on alignment
     VkDeviceSize alignment;
     Uint8 isBuffer;
+    bool movable; // The resource and its container are complete, so a defrag on any thread can use them
     union
     {
         VulkanBuffer *vulkanBuffer;
@@ -1421,6 +1422,18 @@ static void VULKAN_INTERNAL_MakeMemoryUnavailable(
     }
 }
 
+static bool VULKAN_INTERNAL_IsAllocationMovable(
+    const VulkanMemoryAllocation *allocation)
+{
+    for (Uint32 i = 0; i < allocation->usedRegionCount; i += 1) {
+        if (!allocation->usedRegions[i]->movable) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 static void VULKAN_INTERNAL_MarkAllocationsForDefrag(
     VulkanRenderer *renderer)
 {
@@ -1432,7 +1445,9 @@ static void VULKAN_INTERNAL_MarkAllocationsForDefrag(
 
         for (allocationIndex = 0; allocationIndex < currentAllocator->allocationCount; allocationIndex += 1) {
             if (currentAllocator->allocations[allocationIndex]->availableForAllocation == 1) {
-                if (currentAllocator->allocations[allocationIndex]->freeRegionCount > 1) {
+                // Nothing is added to an allocation after it was marked, so it stays movable
+                if (currentAllocator->allocations[allocationIndex]->freeRegionCount > 1 &&
+                    VULKAN_INTERNAL_IsAllocationMovable(currentAllocator->allocations[allocationIndex])) {
                     if (renderer->allocationsToDefragCount == renderer->allocationsToDefragCapacity) {
                         VulkanMemoryAllocation **allocationsToDefrag = SDL_realloc(
                             renderer->allocationsToDefrag,
@@ -1640,6 +1655,7 @@ static VulkanMemoryUsedRegion *VULKAN_INTERNAL_NewMemoryUsedRegion(
     memoryUsedRegion->resourceOffset = resourceOffset;
     memoryUsedRegion->resourceSize = resourceSize;
     memoryUsedRegion->alignment = alignment;
+    memoryUsedRegion->movable = false;
 
     allocation->usedSpace += size;
 
@@ -1686,6 +1702,15 @@ static void VULKAN_INTERNAL_RemoveMemoryUsedRegion(
 
     SDL_free(usedRegion);
 
+    SDL_UnlockMutex(renderer->allocatorLock);
+}
+
+static void VULKAN_INTERNAL_MakeMovable(
+    VulkanRenderer *renderer,
+    VulkanMemoryUsedRegion *usedRegion)
+{
+    SDL_LockMutex(renderer->allocatorLock);
+    usedRegion->movable = true;
     SDL_UnlockMutex(renderer->allocatorLock);
 }
 
@@ -4657,6 +4682,8 @@ static VulkanBufferContainer *VULKAN_INTERNAL_CreateBufferContainer(
         bufferContainer->debugName = SDL_strdup(debugName);
     }
 
+    VULKAN_INTERNAL_MakeMovable(renderer, buffer->usedRegion);
+
     return bufferContainer;
 }
 
@@ -6477,6 +6504,8 @@ static void VULKAN_INTERNAL_CycleActiveBuffer(
     container->bufferCount += 1;
 
     container->activeBuffer = buffer;
+
+    VULKAN_INTERNAL_MakeMovable(renderer, buffer->usedRegion);
 }
 
 static void VULKAN_INTERNAL_CycleActiveTexture(
@@ -6531,6 +6560,10 @@ static void VULKAN_INTERNAL_CycleActiveTexture(
         commandBuffer,
         VULKAN_TEXTURE_USAGE_MODE_UNINITIALIZED,
         texture);
+
+    // The image doesn't have its default layout until this command buffer has run
+    VULKAN_INTERNAL_TrackTextureMemory(commandBuffer, texture);
+    VULKAN_INTERNAL_MakeMovable(renderer, texture->usedRegion);
 }
 
 static VulkanBuffer *VULKAN_INTERNAL_PrepareBufferForWrite(
@@ -7517,6 +7550,8 @@ static SDL_GPUTexture *VULKAN_CreateTexture(
         }
     }
 
+    VULKAN_INTERNAL_MakeMovable(renderer, texture->usedRegion);
+
     return (SDL_GPUTexture *)container;
 }
 
@@ -7561,6 +7596,8 @@ static VulkanUniformBuffer *VULKAN_INTERNAL_CreateUniformBuffer(
     uniformBuffer->drawOffset = 0;
     uniformBuffer->writeOffset = 0;
     uniformBuffer->buffer->uniformBufferForDefrag = uniformBuffer;
+
+    VULKAN_INTERNAL_MakeMovable(renderer, uniformBuffer->buffer->usedRegion);
 
     return uniformBuffer;
 }
@@ -12545,6 +12582,8 @@ static bool VULKAN_INTERNAL_DefragmentMemory(
                 newBuffer->uniformBufferForDefrag = currentRegion->vulkanBuffer->uniformBufferForDefrag;
             }
 
+            VULKAN_INTERNAL_MakeMovable(renderer, newBuffer->usedRegion);
+
             VULKAN_INTERNAL_ReleaseBuffer(renderer, currentRegion->vulkanBuffer);
         } else if (!currentRegion->isBuffer && !currentRegion->vulkanTexture->markedForDestroy) {
             VulkanTexture *newTexture = VULKAN_INTERNAL_CreateTexture(
@@ -12632,6 +12671,8 @@ static bool VULKAN_INTERNAL_DefragmentMemory(
             if (currentRegion->vulkanTexture == currentRegion->vulkanTexture->container->activeTexture) {
                 newTexture->container->activeTexture = newTexture;
             }
+
+            VULKAN_INTERNAL_MakeMovable(renderer, newTexture->usedRegion);
 
             VULKAN_INTERNAL_ReleaseTexture(renderer, currentRegion->vulkanTexture);
         }

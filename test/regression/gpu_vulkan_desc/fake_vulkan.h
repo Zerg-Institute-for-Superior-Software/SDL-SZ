@@ -36,6 +36,9 @@ typedef struct FakeObject
     VkDeviceSize size; /* buffers, images and memory */
     void *memory;
 
+    struct FakeObject *bound_memory; /* buffers and images */
+    VkDeviceSize memory_offset;
+
     Uint32 num_attachments; /* render passes and framebuffers */
     VkImageView attachments[2 * 8 + 1];
 
@@ -63,6 +66,7 @@ static struct
     Uint32 num_devices;
     VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
+    PFN_vkVoidFunction (*get_function)(const char *name); /* returns functions to use instead of those below, or NULL */
 
     /* What the driver has seen */
     FakeObject *objects;
@@ -353,16 +357,26 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetImageMemoryRequirements(VkDevice dev
     requirements->memoryTypeBits = 1;
 }
 
+static VkResult FakeBindMemory(const char *function, VkObjectType type, Uint64 handle, VkDeviceMemory memory, VkDeviceSize offset)
+{
+    FakeObject *object = FakeFind(type, handle);
+    FakeObject *memory_object = FakeFind(VK_OBJECT_TYPE_DEVICE_MEMORY, FAKE_HANDLE(memory));
+    if (!object || !memory_object || FakeFails(function)) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    object->bound_memory = memory_object;
+    object->memory_offset = offset;
+    return VK_SUCCESS;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize offset)
 {
-    FakeFind(VK_OBJECT_TYPE_DEVICE_MEMORY, FAKE_HANDLE(memory));
-    return FakeFails("vkBindBufferMemory") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+    return FakeBindMemory("vkBindBufferMemory", VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(buffer), memory, offset);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory, VkDeviceSize offset)
 {
-    FakeFind(VK_OBJECT_TYPE_DEVICE_MEMORY, FAKE_HANDLE(memory));
-    return FakeFails("vkBindImageMemory") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+    return FakeBindMemory("vkBindImageMemory", VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(image), memory, offset);
 }
 
 /* Descriptor sets */
@@ -791,6 +805,12 @@ static const struct
 static PFN_vkVoidFunction FakeGetProcAddr(const char *name)
 {
     size_t i;
+    if (fake.get_function) {
+        PFN_vkVoidFunction function = fake.get_function(name);
+        if (function) {
+            return function;
+        }
+    }
     for (i = 0; i < SDL_arraysize(fake_functions); ++i) {
         if (SDL_strcmp(fake_functions[i].name, name) == 0) {
             return fake_functions[i].function;

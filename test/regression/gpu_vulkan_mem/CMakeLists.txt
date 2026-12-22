@@ -1,0 +1,7 @@
+add_sdl_regression_test(gpu_vulkan_mem
+    SOURCES regress_gpu_vulkan_mem.c
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../gpu_vulkan_desc"
+    CASES
+        buffers_created_during_defragmentation
+        textures_created_during_defragmentation
+)

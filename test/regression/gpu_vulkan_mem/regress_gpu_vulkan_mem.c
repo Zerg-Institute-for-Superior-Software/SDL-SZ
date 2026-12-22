@@ -1,0 +1,482 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Memory, copies and barriers in the Vulkan GPU driver */
+#include "SDL_internal.h"
+
+#include "regression.h"
+
+#include "fake_vulkan.h"
+
+#define MEBIBYTE (1024 * 1024)
+
+/* A thread that creates a resource stops at one place, until the main thread lets it go on */
+static struct
+{
+    SDL_ThreadID thread;
+    const char *where; /* a function of the driver, or one of the allocator after the resource has got its memory */
+    int skip;          /* the number of calls of this function that don't stop it */
+    FakeObject *object; /* the resource */
+    SDL_Semaphore *stopped;
+    SDL_Semaphore *go_on;
+} loader;
+
+static void StopLoader(const char *where)
+{
+    if (!loader.where || SDL_GetCurrentThreadID() != loader.thread || SDL_strcmp(where, loader.where) != 0) {
+        return;
+    }
+    if (loader.skip > 0) {
+        --loader.skip;
+        return;
+    }
+    loader.where = NULL;
+    SDL_SignalSemaphore(loader.stopped);
+    SDL_WaitSemaphore(loader.go_on);
+}
+
+static void StopLoaderAfterBinding(const char *where, VkObjectType type, Uint64 handle)
+{
+    if (loader.where && SDL_GetCurrentThreadID() == loader.thread) {
+        loader.object = FakeFind(type, handle);
+    }
+    StopLoader(where);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize offset)
+{
+    const VkResult result = fake_vkBindBufferMemory(device, buffer, memory, offset);
+    StopLoaderAfterBinding("vkBindBufferMemory", VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(buffer));
+    return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory, VkDeviceSize offset)
+{
+    const VkResult result = fake_vkBindImageMemory(device, image, memory, offset);
+    StopLoaderAfterBinding("vkBindImageMemory", VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(image));
+    return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo *info, const VkAllocationCallbacks *allocator, VkImageView *view)
+{
+    StopLoader("vkCreateImageView");
+    return fake_vkCreateImageView(device, info, allocator, view);
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer command_buffer, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, VkDependencyFlags flags, uint32_t num_memory_barriers, const VkMemoryBarrier *memory_barriers, uint32_t num_buffer_barriers, const VkBufferMemoryBarrier *buffer_barriers, uint32_t num_image_barriers, const VkImageMemoryBarrier *image_barriers)
+{
+    if (num_image_barriers == 1 && image_barriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+        StopLoader("vkCmdPipelineBarrier");
+    }
+    fake_vkCmdPipelineBarrier(command_buffer, src_stages, dst_stages, flags, num_memory_barriers, memory_barriers, num_buffer_barriers, buffer_barriers, num_image_barriers, image_barriers);
+}
+
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_buffer, VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkImageCopy *regions)
+{
+    FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(source));
+    FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
+}
+
+static PFN_vkVoidFunction GetFunction(const char *name)
+{
+    static const struct
+    {
+        const char *name;
+        PFN_vkVoidFunction function;
+    } functions[] = {
+#define TEST_FUNCTION(name) { #name, (PFN_vkVoidFunction)test_##name }
+        TEST_FUNCTION(vkBindBufferMemory),
+        TEST_FUNCTION(vkBindImageMemory),
+        TEST_FUNCTION(vkCmdCopyImage),
+        TEST_FUNCTION(vkCmdPipelineBarrier),
+        TEST_FUNCTION(vkCreateImageView),
+#undef TEST_FUNCTION
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        if (SDL_strcmp(functions[i].name, name) == 0) {
+            return functions[i].function;
+        }
+    }
+    return NULL;
+}
+
+/* An allocator whose memory isn't zero by chance */
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+
+static void *SDLCALL FillingMalloc(size_t size)
+{
+    void *memory = original_malloc(size);
+    if (memory) {
+        SDL_memset(memory, 0xBE, size);
+    }
+    if (loader.object) {
+        StopLoader("malloc");
+    }
+    return memory;
+}
+
+static void *SDLCALL StoppingCalloc(size_t count, size_t size)
+{
+    if (loader.object) {
+        StopLoader("calloc");
+    }
+    return original_calloc(count, size);
+}
+
+static void *SDLCALL StoppingRealloc(void *memory, size_t size)
+{
+    if (loader.object) {
+        StopLoader("realloc");
+    }
+    return original_realloc(memory, size);
+}
+
+static void InstallAllocator(void)
+{
+    SDL_GetOriginalMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(FillingMalloc, StoppingCalloc, StoppingRealloc, original_free));
+}
+
+static void UninstallAllocator(void)
+{
+    REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+}
+
+static SDL_GPUDevice *CreateDevice(void)
+{
+    SDL_GPUDevice *device;
+
+    FakeVulkan_Init();
+    fake.get_function = GetFunction;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    return device;
+}
+
+/* The driver must have used the API correctly, and must have destroyed everything */
+static void DestroyDevice(SDL_GPUDevice *device)
+{
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+static int CountObjects(VkObjectType type)
+{
+    const FakeObject *object;
+    int count = 0;
+    for (object = fake.objects; object; object = object->next) {
+        if (object->type == type) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+static bool ObjectExists(VkObjectType type, const FakeObject *wanted)
+{
+    const FakeObject *object;
+    for (object = fake.objects; object; object = object->next) {
+        if (object == wanted && object->type == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static SDL_GPUBuffer *CreateBuffer(SDL_GPUDevice *device, SDL_GPUBufferUsageFlags usage, Uint32 size)
+{
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUBuffer *buffer;
+
+    SDL_zero(info);
+    info.usage = usage;
+    info.size = size;
+    buffer = SDL_CreateGPUBuffer(device, &info);
+    REQUIRE(buffer != NULL);
+    return buffer;
+}
+
+static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureUsageFlags usage)
+{
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = usage;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(texture != NULL);
+    return texture;
+}
+
+static SDL_GPUCommandBuffer *AcquireCommandBuffer(SDL_GPUDevice *device)
+{
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(command_buffer != NULL);
+    return command_buffer;
+}
+
+static void SubmitEmptyCommandBuffer(SDL_GPUDevice *device)
+{
+    CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+}
+
+/* Memory for small resources comes in blocks. When the driver has to add a block, it marks the ones that have gaps, and
+ * the next submit moves the resources out of them. The first block is a special case, because it has uniform buffers. */
+typedef struct SmallBuffers
+{
+    SDL_GPUBuffer *kept[4];
+    SDL_GPUBuffer *filler[64];
+    int num_fillers;
+    const FakeObject *block; /* the last one that was added */
+} SmallBuffers;
+
+/* Returns what the driver made for the buffer */
+static const FakeObject *AddFiller(SDL_GPUDevice *device, SmallBuffers *buffers, Uint32 size)
+{
+    REQUIRE(buffers->num_fillers < SDL_arraysize(buffers->filler));
+    buffers->filler[buffers->num_fillers] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, size);
+    ++buffers->num_fillers;
+    return FakeLast(VK_OBJECT_TYPE_BUFFER);
+}
+
+static void AddBlock(SDL_GPUDevice *device, SmallBuffers *buffers, Uint32 size)
+{
+    const int blocks = CountObjects(VK_OBJECT_TYPE_DEVICE_MEMORY);
+
+    do {
+        buffers->block = AddFiller(device, buffers, size)->bound_memory;
+    } while (CountObjects(VK_OBJECT_TYPE_DEVICE_MEMORY) == blocks);
+}
+
+/* Fills the last block, apart from some gaps that are too small for a buffer of 2 MiB */
+static void LeaveGapsInBlock(SDL_GPUDevice *device, SmallBuffers *buffers)
+{
+    SDL_GPUBuffer *released[SDL_arraysize(buffers->kept)];
+    const FakeObject *buffer;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(buffers->kept); ++i) {
+        released[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, MEBIBYTE);
+        buffers->kept[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, MEBIBYTE);
+    }
+    do {
+        buffer = AddFiller(device, buffers, 2 * MEBIBYTE);
+        REQUIRE(buffer->bound_memory == buffers->block);
+    } while (buffer->memory_offset + 2 * buffer->size <= buffers->block->size);
+    for (i = 0; i < SDL_arraysize(released); ++i) {
+        SDL_ReleaseGPUBuffer(device, released[i]);
+    }
+    SubmitEmptyCommandBuffer(device);
+}
+
+static void ReleaseSmallBuffers(SDL_GPUDevice *device, SmallBuffers *buffers)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(buffers->kept); ++i) {
+        SDL_ReleaseGPUBuffer(device, buffers->kept[i]);
+    }
+    for (i = 0; i < buffers->num_fillers; ++i) {
+        SDL_ReleaseGPUBuffer(device, buffers->filler[i]);
+    }
+}
+
+#define STORAGE_BUFFER_USAGE  (SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE)
+#define STORAGE_TEXTURE_USAGE (SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE)
+
+/* A buffer or a texture */
+typedef struct Resource
+{
+    SDL_GPUBuffer *buffer;
+    SDL_GPUTexture *texture;
+} Resource;
+
+static void CreateResource(SDL_GPUDevice *device, VkObjectType type, Resource *resource)
+{
+    if (type == VK_OBJECT_TYPE_BUFFER) {
+        resource->buffer = CreateBuffer(device, STORAGE_BUFFER_USAGE, 256);
+    } else {
+        resource->texture = CreateTexture(device, STORAGE_TEXTURE_USAGE);
+    }
+}
+
+static void ReadResource(SDL_GPUCommandBuffer *command_buffer, const Resource *resource)
+{
+    SDL_GPUComputePass *compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    if (resource->buffer) {
+        SDL_BindGPUComputeStorageBuffers(compute_pass, 0, &resource->buffer, 1);
+    } else {
+        SDL_BindGPUComputeStorageTextures(compute_pass, 0, &resource->texture, 1);
+    }
+    SDL_EndGPUComputePass(compute_pass);
+}
+
+static void WriteResource(SDL_GPUCommandBuffer *command_buffer, const Resource *resource, bool cycle)
+{
+    SDL_GPUStorageBufferReadWriteBinding buffer_binding;
+    SDL_GPUStorageTextureReadWriteBinding texture_binding;
+    SDL_GPUComputePass *compute_pass;
+
+    SDL_zero(buffer_binding);
+    buffer_binding.buffer = resource->buffer;
+    buffer_binding.cycle = cycle;
+    SDL_zero(texture_binding);
+    texture_binding.texture = resource->texture;
+    texture_binding.cycle = cycle;
+    compute_pass = SDL_BeginGPUComputePass(command_buffer, &texture_binding, resource->texture ? 1 : 0, &buffer_binding, resource->buffer ? 1 : 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_EndGPUComputePass(compute_pass);
+}
+
+typedef struct LoaderTask
+{
+    SDL_GPUDevice *device;
+    VkObjectType type;
+    bool cycle;
+    Resource resource;
+} LoaderTask;
+
+static int SDLCALL RunLoader(void *userdata)
+{
+    LoaderTask *task = (LoaderTask *)userdata;
+    SDL_GPUCommandBuffer *command_buffer = NULL;
+
+    loader.thread = SDL_GetCurrentThreadID();
+    if (task->cycle) {
+        command_buffer = AcquireCommandBuffer(task->device);
+        ReadResource(command_buffer, &task->resource);
+        WriteResource(command_buffer, &task->resource, true);
+    } else {
+        CreateResource(task->device, task->type, &task->resource);
+    }
+    CHECK(loader.where == NULL);
+    loader.where = "end";
+    StopLoader("end");
+    if (command_buffer) {
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    }
+    return 0;
+}
+
+/* Creates or cycles a resource in another thread, and defragments its block of memory when it has only come to a certain place */
+static void CreateDuringDefragmentation(VkObjectType type, bool cycle, const char *where, int skip)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_Thread *thread;
+    SmallBuffers small_buffers;
+    LoaderTask task;
+
+    printf("%s %s, stop in %s\n", cycle ? "cycle" : "create", (type == VK_OBJECT_TYPE_BUFFER) ? "buffer" : "texture", where);
+    fflush(stdout);
+    InstallAllocator();
+    device = CreateDevice();
+    SDL_zero(task);
+    task.device = device;
+    task.type = type;
+    task.cycle = cycle;
+    SDL_zero(small_buffers);
+    AddBlock(device, &small_buffers, MEBIBYTE);
+    if (cycle) {
+        CreateResource(device, type, &task.resource);
+    }
+    LeaveGapsInBlock(device, &small_buffers);
+    command_buffer = AcquireCommandBuffer(device);
+
+    SDL_zero(loader);
+    loader.where = where;
+    loader.skip = skip;
+    loader.stopped = SDL_CreateSemaphore(0);
+    loader.go_on = SDL_CreateSemaphore(0);
+    thread = SDL_CreateThread(RunLoader, "loader", &task);
+    REQUIRE(loader.stopped != NULL && loader.go_on != NULL && thread != NULL);
+    SDL_WaitSemaphore(loader.stopped);
+    REQUIRE(loader.object != NULL && loader.object->type == type && loader.object->bound_memory == small_buffers.block);
+
+    /* It can't be moved while it is incomplete */
+    AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(ObjectExists(type, loader.object));
+
+    /* Then it can, unless a command buffer that isn't submitted yet writes to it */
+    SDL_SignalSemaphore(loader.go_on);
+    SDL_WaitSemaphore(loader.stopped);
+    AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+    SubmitEmptyCommandBuffer(device);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(ObjectExists(type, loader.object), cycle);
+    SDL_SignalSemaphore(loader.go_on);
+    SDL_WaitThread(thread, NULL);
+    CHECK(SDL_WaitForGPUIdle(device));
+    SubmitEmptyCommandBuffer(device);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(!ObjectExists(type, loader.object));
+
+    command_buffer = AcquireCommandBuffer(device);
+    WriteResource(command_buffer, &task.resource, false);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+
+    SDL_DestroySemaphore(loader.stopped);
+    SDL_DestroySemaphore(loader.go_on);
+    SDL_zero(loader);
+    SDL_ReleaseGPUBuffer(device, task.resource.buffer);
+    SDL_ReleaseGPUTexture(device, task.resource.texture);
+    ReleaseSmallBuffers(device, &small_buffers);
+    DestroyDevice(device);
+    UninstallAllocator();
+}
+
+static void buffers_created_during_defragmentation(void)
+{
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_BUFFER, false, "vkBindBufferMemory", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_BUFFER, false, "calloc", 0); /* the container */
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_BUFFER, false, "calloc", 1); /* the array in it */
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_BUFFER, true, "vkBindBufferMemory", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_BUFFER, true, "realloc", 0); /* the array */
+}
+
+static void textures_created_during_defragmentation(void)
+{
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, false, "vkBindImageMemory", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, false, "vkCreateImageView", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, false, "malloc", 0); /* the container */
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, false, "vkCmdPipelineBarrier", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkBindImageMemory", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkCreateImageView", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkCmdPipelineBarrier", 0);
+}
+
+static const RegressionCase cases[] = {
+    { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
+    { "textures_created_during_defragmentation", textures_created_during_defragmentation },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
