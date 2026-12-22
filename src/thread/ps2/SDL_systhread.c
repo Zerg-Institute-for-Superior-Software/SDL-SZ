@@ -31,18 +31,52 @@
 #include "../SDL_thread_c.h"
 #include <kernel.h>
 
-static void FinishThread(SDL_Thread *thread)
+typedef struct DetachedThread
+{
+    int handle;
+    int sema;
+    struct DetachedThread *next;
+} DetachedThread;
+
+// The detached threads that haven't been cleaned up
+static void *detached_threads;
+
+static void FinishThread(int handle, int sema)
 {
     ee_thread_status_t info;
     int res;
 
-    res = ReferThreadStatus(thread->handle, &info);
-    TerminateThread(thread->handle);
-    DeleteThread(thread->handle);
-    DeleteSema((int)thread->endfunc);
+    res = ReferThreadStatus(handle, &info);
+    TerminateThread(handle);
+    DeleteThread(handle);
+    DeleteSema(sema);
 
     if (res > 0) {
         SDL_free(info.stack);
+    }
+}
+
+static void AddDetachedThread(DetachedThread *detached)
+{
+    do {
+        detached->next = (DetachedThread *)SDL_GetAtomicPointer(&detached_threads);
+    } while (!SDL_CompareAndSwapAtomicPointer(&detached_threads, detached->next, detached));
+}
+
+// A thread can't free its own stack, so this is done when another one is created
+static void CleanupDetachedThreads(void)
+{
+    DetachedThread *detached = (DetachedThread *)SDL_SetAtomicPointer(&detached_threads, NULL);
+
+    while (detached) {
+        DetachedThread *next = detached->next;
+        if (PollSema(detached->sema) >= 0) {
+            FinishThread(detached->handle, detached->sema);
+            SDL_free(detached);
+        } else {
+            AddDetachedThread(detached);
+        }
+        detached = next;
     }
 }
 
@@ -68,6 +102,8 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     int sema_id;
     size_t stack_size;
     int priority = 32;
+
+    CleanupDetachedThreads();
 
     // Set priority of new thread to the same as the current thread
     // status.size = sizeof(ee_thread_t);
@@ -133,12 +169,18 @@ void SDL_SYS_WaitThread(SDL_Thread *thread)
 {
     WaitSema((int)thread->endfunc);
     ReleaseWaitThread(thread->handle);
-    FinishThread(thread);
+    FinishThread(thread->handle, (int)thread->endfunc);
 }
 
 void SDL_SYS_DetachThread(SDL_Thread *thread)
 {
-    // Do nothing.
+    DetachedThread *detached = (DetachedThread *)SDL_malloc(sizeof(*detached));
+
+    if (detached) {
+        detached->handle = thread->handle;
+        detached->sema = (int)thread->endfunc;
+        AddDetachedThread(detached);
+    }
 }
 
 bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)

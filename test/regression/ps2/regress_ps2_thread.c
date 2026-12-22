@@ -127,8 +127,10 @@ static void SDLCALL stack_free(void *memory)
 
 static void count_stacks(void)
 {
-    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
-    REQUIRE(SDL_SetMemoryFunctions(stack_malloc, real_calloc, real_realloc, stack_free));
+    if (!real_malloc) {
+        SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+        REQUIRE(SDL_SetMemoryFunctions(stack_malloc, real_calloc, real_realloc, stack_free));
+    }
 }
 
 static void failed_threads(void)
@@ -195,9 +197,72 @@ static void failed_threads(void)
     SDL_Quit();
 }
 
+/* What a detached thread used is freed when another thread is created */
+static void detached_threads_are_freed(void)
+{
+    SDL_Semaphore *semaphore = SDL_CreateSemaphore(0);
+    SDL_Thread *thread;
+    int ids[3];
+    int i;
+
+    count_stacks();
+    destructor_calls = 0;
+
+    /* More threads than can exist at the same time */
+    for (i = 0; i < 100; ++i) {
+        thread = SDL_CreateThreadWithStackSize(wait_and_finish, "worker", STACK_SIZE, semaphore);
+        REQUIRE(thread != NULL);
+        CHECK_INT(stack_count, 1);
+        CHECK_INT(FakePS2_CountThreads(), 1);
+        CHECK_INT(FakePS2_CountSemaphores(), 1);
+        ids[0] = (int)SDL_GetThreadID(thread);
+        if (i & 1) {
+            SDL_SignalSemaphore(semaphore); /* It ends before, while or after it's detached */
+        }
+        SDL_DetachThread(thread);
+        if (!(i & 1)) {
+            SDL_SignalSemaphore(semaphore);
+        }
+        FakePS2_WaitUntilDormant(ids[0]);
+        CHECK_INT(destructor_calls, i + 1);
+    }
+
+    /* But not while it's still running */
+    for (i = 0; i < (int)SDL_arraysize(ids); ++i) {
+        thread = SDL_CreateThreadWithStackSize(wait_and_finish, "worker", STACK_SIZE, semaphore);
+        REQUIRE(thread != NULL);
+        CHECK_INT(stack_count, i + 1);
+        CHECK_INT(FakePS2_CountThreads(), i + 1);
+        CHECK_INT(FakePS2_CountSemaphores(), i + 1);
+        ids[i] = (int)SDL_GetThreadID(thread);
+        SDL_DetachThread(thread);
+    }
+    for (i = 0; i < (int)SDL_arraysize(ids); ++i) {
+        SDL_SignalSemaphore(semaphore);
+    }
+    for (i = 0; i < (int)SDL_arraysize(ids); ++i) {
+        FakePS2_WaitUntilDormant(ids[i]);
+    }
+
+    thread = SDL_CreateThreadWithStackSize(wait_and_finish, "worker", STACK_SIZE, semaphore);
+    REQUIRE(thread != NULL);
+    CHECK_INT(stack_count, 1);
+    CHECK_INT(FakePS2_CountThreads(), 1);
+    CHECK_INT(FakePS2_CountSemaphores(), 1);
+    SDL_SignalSemaphore(semaphore);
+    SDL_WaitThread(thread, NULL);
+    CHECK_INT(stack_count, 0);
+    CHECK_INT(FakePS2_CountThreads(), 0);
+    CHECK_INT(FakePS2_CountSemaphores(), 0);
+
+    SDL_DestroySemaphore(semaphore);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "joined_threads", joined_threads },
     { "failed_threads", failed_threads },
+    { "detached_threads", detached_threads_are_freed },
     { NULL, NULL }
 };
 
