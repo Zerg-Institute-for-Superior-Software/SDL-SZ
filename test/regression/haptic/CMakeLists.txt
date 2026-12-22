@@ -13,5 +13,6 @@ if(SDL_HIDAPI_JOYSTICK)
             direction_without_steering
             attack_envelope
             fade_envelope
+            ramp
     )
 endif()

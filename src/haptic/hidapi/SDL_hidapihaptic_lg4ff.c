@@ -75,7 +75,7 @@ struct lg4ff_effect_state {
     Uint32 count;
 
     double direction_gain;
-    Sint32 slope;
+    Sint64 slope;
 
     bool allocated;
 };
@@ -413,7 +413,7 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
 
     state->slope = 0;
     if (effect->type == SDL_HAPTIC_RAMP && effect->ramp.length && (effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length) != 0) {
-        state->slope = ((effect->ramp.end - effect->ramp.start) << 16) / (effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length);
+        state->slope = (Sint64)(effect->ramp.end - effect->ramp.start) * 0x10000 / (Sint64)(effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length);
     }
 
     if (!test_bit(FF_EFFECT_PLAYING, &state->flags) && time_after_eq(now,
@@ -488,8 +488,7 @@ static Sint32 lg4ff_calculate_ramp(struct lg4ff_effect_state *state)
         d = level_sign * ramp->fade_level - level;
         level = level - d * t / ramp->fade_length;
     } else {
-        t = (Sint32) (state->time_playing - ramp->attack_length);
-        level = ramp->start + ((t * state->slope) >> 16);
+        level = ramp->start + (Sint32) ((Sint64)(state->time_playing - ramp->attack_length) * state->slope / 0x10000);
     }
 
     return (Sint32)(state->direction_gain * level);

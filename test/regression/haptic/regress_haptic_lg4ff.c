@@ -168,6 +168,16 @@ static void InitPeriodic(SDL_HapticEffect *effect, SDL_HapticEffectType type, Si
     effect->periodic.length = 2000;
 }
 
+static void InitRamp(SDL_HapticEffect *effect, Sint16 start, Sint16 end, Uint32 length)
+{
+    SDL_zerop(effect);
+    effect->ramp.type = SDL_HAPTIC_RAMP;
+    effect->ramp.direction.type = SDL_HAPTIC_STEERING_AXIS;
+    effect->ramp.start = start;
+    effect->ramp.end = end;
+    effect->ramp.length = length;
+}
+
 static void InitSpring(SDL_HapticEffect *effect)
 {
     SDL_zerop(effect);
@@ -429,12 +439,53 @@ static void fade_envelope(void)
     CloseWheel();
 }
 
+static void CheckRamp(int start, int end, Uint32 length)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int i;
+
+    InitRamp(&effect, (Sint16)start, (Sint16)end, length);
+    id = StartEffect(&effect, 1);
+    for (i = 0; i < 10; ++i) {
+        CHECK_FORCE_AT(length / 10 * i, start + (end - start) * i / 10);
+    }
+    CHECK_FORCE_AT(length - 1, end - (end - start) / (int)length);
+    StopEffect(id);
+}
+
+static void ramp(void)
+{
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+
+    OpenWheel();
+    CheckRamp(0, 0x6000, 2000);
+    CheckRamp(0x6000, 0, 2000);
+    CheckRamp(0, -0x6000, 2000);
+    CheckRamp(-0x7000, 0x7000, 2000);
+    CheckRamp(0x7fff, -0x8000, 2000);
+    CheckRamp(-0x8000, 0x7fff, 10);
+    CheckRamp(0x4000, -0x4000, 600000);
+
+    /* The middle stays where it is if attack and fade have the same length */
+    InitRamp(&effect, 0x6000, -0x2000, 3000);
+    effect.ramp.attack_length = effect.ramp.fade_length = 1000;
+    effect.ramp.attack_level = effect.ramp.fade_level = 0x1000;
+    id = StartEffect(&effect, 1);
+    CHECK_FORCE_AT(1500, 0x2000);
+    StopEffect(id);
+
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
     { "direction_without_steering", direction_without_steering },
     { "attack_envelope", attack_envelope },
     { "fade_envelope", fade_envelope },
+    { "ramp", ramp },
     { NULL, NULL }
 };
 
