@@ -1920,7 +1920,7 @@ static bool GIP_HandleCommandHidReport(
         }
     }
 
-    if (!bytes[2] && attachment->last_key) {
+    if (attachment->last_key && bytes[2] != attachment->last_key) {
         if (attachment->last_key == SDL_SCANCODE_CAPSLOCK) {
             attachment->capslock = !attachment->capslock;
         }
@@ -1935,7 +1935,8 @@ static bool GIP_HandleCommandHidReport(
             }
         }
         attachment->last_key = 0;
-    } else {
+    }
+    if (bytes[2]) {
         SDL_SendKeyboardKey(timestamp, attachment->keyboard, 0, bytes[2], true);
         attachment->last_key = bytes[2];
 

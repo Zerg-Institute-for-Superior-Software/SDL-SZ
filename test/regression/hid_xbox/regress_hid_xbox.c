@@ -772,6 +772,97 @@ static void gip_accessory_without_metadata(void)
     SDL_CloseJoystick(joystick);
 }
 
+/* Sends the report of a chatpad with up to two keys and appends what comes out: +key, -key and 'text' */
+static void SendChatpad(Uint8 modifiers, SDL_Scancode key1, SDL_Scancode key2, char *typed, size_t size)
+{
+    const Uint8 report[8] = { modifiers, 0, (Uint8)key1, (Uint8)key2 };
+    SDL_Event event;
+
+    SendGIP(GIP_CMD_HID_REPORT, SYSTEM | 2, report, sizeof(report));
+    while (SDL_PollEvent(&event)) {
+        if ((event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) || event.type == SDL_EVENT_KEY_UP) {
+            SDL_strlcat(typed, event.key.down ? "+" : "-", size);
+            SDL_strlcat(typed, SDL_GetScancodeName(event.key.scancode), size);
+        } else if (event.type == SDL_EVENT_TEXT_INPUT) {
+            SDL_strlcat(typed, "'", size);
+            SDL_strlcat(typed, event.text.text, size);
+            SDL_strlcat(typed, "'", size);
+        }
+    }
+}
+
+static int CountPressedKeys(void)
+{
+    int i, num_keys = 0, count = 0;
+    const bool *state = SDL_GetKeyboardState(&num_keys);
+
+    for (i = 0; i < num_keys; ++i) {
+        count += state[i];
+    }
+    return count;
+}
+
+static void gip_chatpad_rollover(void)
+{
+    const bool *state = SDL_GetKeyboardState(NULL);
+    SDL_Joystick *joystick;
+    SDL_Window *window;
+    char typed[256] = "";
+
+#ifndef SDL_VIDEO_DRIVER_DUMMY
+    SKIP("SDL was built without the dummy video driver");
+#endif
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    window = SDL_CreateWindow("chatpad", 64, 64, 0);
+    REQUIRE(window != NULL);
+    SDL_SetKeyboardFocus(window);
+    REQUIRE(SDL_StartTextInput(window));
+    joystick = OpenGIPController(&xbox_one_s);
+
+    /* One key after the other, the text comes with the release */
+    SendChatpad(0, SDL_SCANCODE_A, 0, typed, sizeof(typed));
+    CHECK(state[SDL_SCANCODE_A]);
+    SendChatpad(0, 0, 0, typed, sizeof(typed));
+    SendChatpad(0, SDL_SCANCODE_B, 0, typed, sizeof(typed));
+    SendChatpad(0, 0, 0, typed, sizeof(typed));
+    CHECK(SDL_strcmp(typed, "+A-A'a'+B-B'b'") == 0);
+    CHECK_INT(CountPressedKeys(), 0);
+
+    /* The second key goes down before the first is up */
+    typed[0] = '\0';
+    SendChatpad(0, SDL_SCANCODE_A, 0, typed, sizeof(typed));
+    SendChatpad(0, SDL_SCANCODE_A, SDL_SCANCODE_B, typed, sizeof(typed));
+    SendChatpad(0, SDL_SCANCODE_B, 0, typed, sizeof(typed));
+    CHECK(!state[SDL_SCANCODE_A]);
+    CHECK(state[SDL_SCANCODE_B]);
+    SendChatpad(0, 0, 0, typed, sizeof(typed));
+    CHECK(SDL_strcmp(typed, "+A-A'a'+B-B'b'") == 0);
+    CHECK_INT(CountPressedKeys(), 0);
+
+    /* The text belongs to the modifiers of its own key */
+    typed[0] = '\0';
+    SendChatpad(0x02, SDL_SCANCODE_A, 0, typed, sizeof(typed));
+    SendChatpad(0, SDL_SCANCODE_B, 0, typed, sizeof(typed));
+    SendChatpad(0, 0, 0, typed, sizeof(typed));
+    CHECK(SDL_strstr(typed, "'A'") != NULL);
+    CHECK(SDL_strstr(typed, "'b'") != NULL);
+    CHECK_INT(CountPressedKeys(), 0);
+
+    /* The chatpad types special characters as Alt codes, this is 0241 */
+    typed[0] = '\0';
+    SendChatpad(0x04, SDL_SCANCODE_KP_0, 0, typed, sizeof(typed));
+    SendChatpad(0x04, SDL_SCANCODE_KP_2, 0, typed, sizeof(typed));
+    SendChatpad(0x04, SDL_SCANCODE_KP_4, 0, typed, sizeof(typed));
+    SendChatpad(0x04, SDL_SCANCODE_KP_1, 0, typed, sizeof(typed));
+    SendChatpad(0, 0, 0, typed, sizeof(typed));
+    CHECK(SDL_strstr(typed, "'\xc3\xb1'") != NULL);
+    CHECK_INT(CountPressedKeys(), 0);
+
+    SDL_CloseJoystick(joystick);
+    SDL_DestroyWindow(window);
+}
+
 /* Opens a controller with the older driver for the same protocol */
 static SDL_Joystick *OpenXboxOneController(Uint16 product_id)
 {
@@ -1010,6 +1101,7 @@ static const RegressionCase cases[] = {
     { "gip_accessory_without_metadata", gip_accessory_without_metadata },
     { "xbox360_config_descriptor", xbox360_config_descriptor },
     { "xbox360_without_interfaces", xbox360_without_interfaces },
+    { "gip_chatpad_rollover", gip_chatpad_rollover },
     { NULL, NULL }
 };
 

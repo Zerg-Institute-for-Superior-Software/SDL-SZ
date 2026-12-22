@@ -30,4 +30,5 @@ add_sdl_regression_test(hid_xbox
         gip_accessory_without_metadata
         xbox360_config_descriptor
         xbox360_without_interfaces
+        gip_chatpad_rollover
 )
