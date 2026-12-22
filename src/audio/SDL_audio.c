@@ -1474,11 +1474,11 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
 
                     void *final_buf = output_buffer;
 
-                    // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to stream layout.
-                    if (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->src_chmap, device->chmap)) {
+                    // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, swizzle from device layout to standard layout here. The stream applies its own chmap on top of that.
+                    if (device->chmap && !SDL_AudioChannelMapsEqual(device->spec.channels, stream->src_chmap, device->chmap)) {
                         final_buf = device->mix_buffer;  // this is otherwise unused on recording devices, so it makes convenient scratch space here.
-                        ConvertAudio(output_size / SDL_AUDIO_FRAMESIZE(outspec), output_buffer, outspec.format, outspec.channels, NULL,
-                                     final_buf, outspec.format, outspec.channels, stream->src_chmap, NULL, 1.0f);
+                        ConvertAudio(output_size / SDL_AUDIO_FRAMESIZE(outspec), output_buffer, outspec.format, outspec.channels, device->chmap,
+                                     final_buf, outspec.format, outspec.channels, NULL, NULL, 1.0f);
                     }
 
                     /* this will hold a lock on `stream` while putting. We don't explicitly lock the streams

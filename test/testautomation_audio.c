@@ -1868,6 +1868,32 @@ static int SDLCALL audio_recordingChannelMapPostmix(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that the input channel map of a stream that is bound to a recording device is applied once
+ *
+ * \sa SDL_SetAudioStreamInputChannelMap
+ */
+static int SDLCALL audio_recordingChannelMapSwap(void *arg)
+{
+    static const int stereo[] = { 1, 0 };
+    static const int quad[] = { 2, 3, 0, 1 };
+    static const int quad_partly_muted[] = { 1, 0, -1, 3 };
+    static const SDL_AudioFormat formats[] = { SDL_AUDIO_S16, SDL_AUDIO_F32 };
+    int i;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        audio_checkRecordingChannelMap(formats[i], true, stereo, 2);
+        audio_checkRecordingChannelMap(formats[i], true, quad, 4);
+        audio_checkRecordingChannelMap(formats[i], true, quad_partly_muted, 4);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -1973,6 +1999,10 @@ static const SDLTest_TestCaseReference audioTestRecordingChannelMapPostmix = {
     audio_recordingChannelMapPostmix, "audio_recordingChannelMapPostmix", "Record with a postmix callback and an input channel map.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestRecordingChannelMapSwap = {
+    audio_recordingChannelMapSwap, "audio_recordingChannelMapSwap", "Record with an input channel map that swaps channels.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -1982,7 +2012,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest17, &audioTest18,
     &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     &audioTestOpenDeviceManyChannels, &audioTestRecordingChannelMapFloat,
-    &audioTestRecordingChannelMapPostmix,
+    &audioTestRecordingChannelMapPostmix, &audioTestRecordingChannelMapSwap,
     NULL
 };
 
