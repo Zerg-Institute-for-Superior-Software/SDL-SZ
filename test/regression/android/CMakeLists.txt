@@ -1,0 +1,20 @@
+# SDL's Android code, compiled on the host against fake headers of the Android NDK.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    return()
+endif()
+
+function(add_android_regression_test NAME)
+    add_sdl_regression_test(android/${NAME}
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/ndk"
+        ${ARGN}
+    )
+endfunction()
+
+if(SDL_SENSOR_DUMMY)
+    add_android_regression_test(sensor
+        SOURCES regress_android_sensor.c
+        CASES
+            failed_enable
+            failed_event_queue
+    )
+endif()
