@@ -38,6 +38,7 @@ if(SDL_DUMMYVIDEO)
             window_larger_than_modes
             vga_only
             format_change
+            surface_leak
     )
 endif()
 

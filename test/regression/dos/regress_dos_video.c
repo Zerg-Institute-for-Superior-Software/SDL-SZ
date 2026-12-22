@@ -452,11 +452,129 @@ static void format_change(void)
     }
 }
 
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt allocations;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *memory = real_malloc(size);
+    if (memory) {
+        SDL_AddAtomicInt(&allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *memory = real_calloc(count, size);
+    if (memory) {
+        SDL_AddAtomicInt(&allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL counting_realloc(void *memory, size_t size)
+{
+    void *result = real_realloc(memory, size);
+    if (result && !memory) {
+        SDL_AddAtomicInt(&allocations, 1);
+    }
+    return result;
+}
+
+static void SDLCALL counting_free(void *memory)
+{
+    if (memory) {
+        SDL_AddAtomicInt(&allocations, -1);
+    }
+    real_free(memory);
+}
+
+static void leak_with_new_windows(SDL_Window *unused)
+{
+    SDL_Window *window = SDL_CreateWindow("", 640, 480, 0);
+
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_GetWindowSurface(window) != NULL);
+    CHECK(SDL_UpdateWindowSurface(window));
+    SDL_DestroyWindow(window);
+}
+
+static void leak_with_new_modes(SDL_Window *window)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8 };
+    SDL_DisplayMode mode;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_zero(mode);
+        mode.w = 640;
+        mode.h = 480;
+        mode.format = formats[i];
+        CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+        CHECK_INT(card.bpp, SDL_BITSPERPIXEL(formats[i]));
+        REQUIRE(SDL_GetWindowSurface(window) != NULL);
+        CHECK(SDL_UpdateWindowSurface(window));
+    }
+}
+
+static void leak_with_same_size(SDL_Window *window)
+{
+    CHECK(SDL_SetWindowSize(window, 640, 480));
+    REQUIRE(SDL_GetWindowSurface(window) != NULL);
+    CHECK(SDL_UpdateWindowSurface(window));
+}
+
+static void surface_leak(void)
+{
+    static const struct
+    {
+        const char *name;
+        void (*run)(SDL_Window *window);
+        bool needs_window;
+    } tests[] = {
+        { "new windows", leak_with_new_windows, false },
+        { "new modes", leak_with_new_modes, true },
+        { "same size", leak_with_same_size, true },
+    };
+    int i, j, before = 0;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    init_video(true, true);
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *window = NULL;
+
+        printf("%s\n", tests[i].name);
+        if (tests[i].needs_window) {
+            window = SDL_CreateWindow("", 640, 480, 0);
+            REQUIRE(window != NULL);
+        }
+        for (j = 0; j < 20; ++j) {
+            if (j == 10) {
+                before = SDL_GetAtomicInt(&allocations);
+            }
+            tests[i].run(window);
+            SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&allocations), before);
+        if (window) {
+            SDL_DestroyWindow(window);
+        }
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "current_mode_pointer", current_mode_pointer },
     { "window_larger_than_modes", window_larger_than_modes },
     { "vga_only", vga_only },
     { "format_change", format_change },
+    { "surface_leak", surface_leak },
     { NULL, NULL }
 };
 
