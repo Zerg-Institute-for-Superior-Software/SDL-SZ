@@ -357,8 +357,93 @@ static void remove_first_submenu_entry(void)
     destroy_tray(tray);
 }
 
+/* The desktop's notification service. Every notification gets the same ID. */
+#define NOTIFICATIONS_NAME "org.freedesktop.Notifications"
+#define NOTIFICATIONS_PATH "/org/freedesktop/Notifications"
+#define NOTIFICATION_ID    7
+
+static bool handle_notification_call(DBusConnection *service, DBusMessage *call)
+{
+    const char *text = "test";
+    const dbus_uint32_t id = NOTIFICATION_ID;
+    DBusMessage *reply = dbus_message_new_method_return(call);
+    bool handled = true;
+
+    if (dbus_message_is_method_call(call, NOTIFICATIONS_NAME, "GetServerInformation")) {
+        dbus_message_append_args(reply, DBUS_TYPE_STRING, &text, DBUS_TYPE_STRING, &text, DBUS_TYPE_STRING, &text, DBUS_TYPE_STRING, &text, DBUS_TYPE_INVALID);
+    } else if (dbus_message_is_method_call(call, NOTIFICATIONS_NAME, "Notify")) {
+        dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
+    } else {
+        handled = false;
+    }
+    if (handled) {
+        dbus_connection_send(service, reply, NULL);
+    }
+    dbus_message_unref(reply);
+    return handled;
+}
+
+static void click_notification(void)
+{
+    const dbus_uint32_t id = NOTIFICATION_ID;
+    const char *action = "default";
+    DBusMessage *signal = dbus_message_new_signal(NOTIFICATIONS_PATH, NOTIFICATIONS_NAME, "ActionInvoked");
+
+    REQUIRE(signal != NULL);
+    dbus_message_append_args(signal, DBUS_TYPE_UINT32, &id, DBUS_TYPE_STRING, &action, DBUS_TYPE_INVALID);
+    SendTestServiceSignal(signal);
+}
+
+static bool wait_for_notification_event(void)
+{
+    const Uint64 timeout = SDL_GetTicks() + 5000;
+
+    while (SDL_GetTicks() < timeout) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_NOTIFICATION_ACTION_INVOKED) {
+                CHECK_INT(event.notification.which, NOTIFICATION_ID);
+                return true;
+            }
+        }
+        SDL_Delay(1);
+    }
+    return false;
+}
+
+static void notification_outlives_tray(void)
+{
+    int i;
+
+    REQUIRE(StartTestService(NOTIFICATIONS_NAME, handle_notification_call));
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    for (i = 0; i < 2; ++i) {
+        CHECK_INT(SDL_ShowNotification("Title", "Message", NULL, NULL, 0), NOTIFICATION_ID);
+        if (i > 0) {
+            SDL_DestroyTray(create_tray());
+        }
+        click_notification();
+        CHECK(wait_for_notification_event());
+    }
+    SDL_Quit();
+    StopTestService();
+}
+
+static void quit_with_tray_and_notification(void)
+{
+    REQUIRE(StartTestService(NOTIFICATIONS_NAME, handle_notification_call));
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    CHECK_INT(SDL_ShowNotification("Title", "Message", NULL, NULL, 0), NOTIFICATION_ID);
+    create_tray();
+    SDL_Quit();
+    CHECK(SDL_WasInit(0) == 0);
+    StopTestService();
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
+    { "notification_outlives_tray", notification_outlives_tray },
+    { "quit_with_tray_and_notification", quit_with_tray_and_notification },
     { NULL, NULL }
 };
 

@@ -764,7 +764,6 @@ void DestroyDriver(SDL_TrayDriver *driver)
         SDL_tray_activation_token = NULL;
     }
 
-    SDL_DBus_Quit();
     SDL_free(driver->internal);
     SDL_free(driver);
 }
@@ -1417,13 +1416,11 @@ SDL_TrayDriver *SDL_Tray_CreateDBusDriver(void)
     /* Allocate the driver struct */
     dbus_driver = SDL_malloc(sizeof(SDL_TrayDriverDBus));
     if (!dbus_driver) {
-        SDL_DBus_Quit();
         return NULL;
     }
     driver = SDL_malloc(sizeof(SDL_TrayDriver));
     if (!driver) {
         SDL_free(dbus_driver);
-        SDL_DBus_Quit();
         return NULL;
     }
 

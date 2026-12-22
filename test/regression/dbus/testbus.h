@@ -25,4 +25,15 @@ extern bool StartTestBus(void);
 /* Returns a new connection to the bus, for the program that SDL talks to. */
 extern DBusConnection *ConnectToTestBus(void);
 
+/* Handles a method call and sends the reply. Returns false if the method is unknown. */
+typedef bool (*TestServiceHandler)(DBusConnection *service, DBusMessage *call);
+
+/* Runs a service with this bus name in a thread of its own, because SDL waits for the replies to most of its calls.
+ * There can be one service at a time. */
+extern bool StartTestService(const char *name, TestServiceHandler handler);
+extern void StopTestService(void);
+
+/* Lets the service send a signal. This takes over the reference to the message. */
+extern void SendTestServiceSignal(DBusMessage *signal);
+
 #endif /* testbus_h_ */
