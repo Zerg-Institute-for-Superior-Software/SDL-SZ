@@ -10426,11 +10426,11 @@ static void VULKAN_CopyBufferToTexture(
         VULKAN_BUFFER_USAGE_MODE_COPY_SOURCE,
         srcBuffer);
 
-    VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
+    VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
         renderer,
         vulkanCommandBuffer,
         VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
-        dstSubresource->parent);
+        dstSubresource);
 
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, srcBuffer);
     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, dstSubresource->parent);

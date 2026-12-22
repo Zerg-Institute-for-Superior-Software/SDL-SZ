@@ -9,4 +9,5 @@ add_sdl_regression_test(gpu_vulkan_mem
         compute_storage_textures_bound_again
         sampled_textures_in_compute_pass
         copy_texture_to_buffer
+        copy_buffer_to_texture
 )

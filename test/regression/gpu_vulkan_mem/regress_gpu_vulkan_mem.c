@@ -147,6 +147,17 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImageToBuffer(VkCommandBuffer co
     ++num_copies;
 }
 
+static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBufferToImage(VkCommandBuffer command_buffer, VkBuffer source, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkBufferImageCopy *regions)
+{
+    Uint32 i;
+
+    TrackBufferUse(source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBufferToImage");
+    for (i = 0; i < count; ++i) {
+        TrackImageCopy(destination, &regions[i].imageSubresource, destination_layout, true, "vkCmdCopyBufferToImage");
+    }
+    ++num_copies;
+}
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdBeginRenderPass(VkCommandBuffer command_buffer, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
 {
     Uint32 i;
@@ -195,6 +206,7 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkCmdBeginRenderPass),
         TEST_FUNCTION(vkCmdBindDescriptorSets),
         TEST_FUNCTION(vkCmdCopyBuffer),
+        TEST_FUNCTION(vkCmdCopyBufferToImage),
         TEST_FUNCTION(vkCmdCopyImage),
         TEST_FUNCTION(vkCmdCopyImageToBuffer),
         TEST_FUNCTION(vkCmdDispatch),
@@ -1027,6 +1039,16 @@ static void copy_texture_to_buffer(void)
     CopyTextures(CopyTextureToBuffer);
 }
 
+static void CopyBufferToTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureRegion *region, const SDL_GPUTextureCopyInfo *data)
+{
+    SDL_CopyGPUBufferToTexture(copy_pass, data, region, false);
+}
+
+static void copy_buffer_to_texture(void)
+{
+    CopyTextures(CopyBufferToTexture);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1035,6 +1057,7 @@ static const RegressionCase cases[] = {
     { "compute_storage_textures_bound_again", compute_storage_textures_bound_again },
     { "sampled_textures_in_compute_pass", sampled_textures_in_compute_pass },
     { "copy_texture_to_buffer", copy_texture_to_buffer },
+    { "copy_buffer_to_texture", copy_buffer_to_texture },
     { NULL, NULL }
 };
 
