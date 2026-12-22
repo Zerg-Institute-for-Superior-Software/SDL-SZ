@@ -2522,6 +2522,67 @@ static void graphics_storage_read_mips(void)
     DestroyDevice(device);
 }
 
+/* The shader samples the depth of a texture that also has stencil, after it was a target */
+static void sample_depth_stencil(void)
+{
+    static const SDL_GPUTextureFormat formats[] = {
+        SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTUREFORMAT_D32_FLOAT
+    };
+    static const WGPUTextureFormat expected_formats[] = {
+        WGPUTextureFormat_Depth24Plus, WGPUTextureFormat_Depth32Float, WGPUTextureFormat_Depth32Float
+    };
+    const SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUTextureSamplerBinding binding;
+    SDL_GPUShaderCreateInfo2 shader_info;
+    SDL_GPUDepthStencilTargetInfo target_info;
+    int i;
+
+    SDL_zero(sampler_info);
+    sampler_info.min_filter = SDL_GPU_FILTER_LINEAR;
+    binding.sampler = SDL_CreateGPUSampler(device, &sampler_info);
+    REQUIRE(binding.sampler != NULL);
+    SDL_zero(shader_info);
+    shader_info.num_samplers = 1;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_GPUGraphicsPipeline *pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &shader_info);
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPURenderPass *pass;
+        const WGPUTextureViewDescriptor *view;
+
+        CHECK(SDL_GPUTextureSupportsFormat(device, formats[i], SDL_GPU_TEXTURETYPE_2D, usage));
+        binding.texture = CreateTexture(device, formats[i], usage, 4, 4);
+
+        SDL_zero(target_info);
+        target_info.texture = binding.texture;
+        target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+        target_info.store_op = SDL_GPU_STOREOP_STORE;
+        target_info.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+        target_info.stencil_store_op = SDL_GPU_STOREOP_STORE;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, NULL, 0, &target_info));
+
+        pass = BeginRenderPass(cmd, target);
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+        SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+        CHECK(GetFragmentBindings(i)->entries[0].textureView->texture == GetTexture(binding.texture));
+        view = &GetFragmentBindings(i)->entries[0].textureView->desc;
+        CHECK_INT(view->format, expected_formats[i]);
+        SDL_ReleaseGPUTexture(device, binding.texture);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    }
+
+    SDL_ReleaseGPUSampler(device, binding.sampler);
+    SDL_ReleaseGPUTexture(device, target);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -2577,6 +2638,7 @@ static const RegressionCase cases[] = {
     { "fragment_cube_face", fragment_cube_face },
     { "compute_storage_read_mips", compute_storage_read_mips },
     { "graphics_storage_read_mips", graphics_storage_read_mips },
+    { "sample_depth_stencil", sample_depth_stencil },
     { NULL, NULL }
 };
 

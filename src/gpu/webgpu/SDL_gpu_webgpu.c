@@ -637,6 +637,9 @@ static WGPUTextureSampleType WebGPUTextureFormatToSampleType(WGPUTextureFormat f
     case WGPUTextureFormat_Depth16Unorm:
     case WGPUTextureFormat_Depth24Plus:
     case WGPUTextureFormat_Depth32Float:
+    // Only the depth of these is sampled.
+    case WGPUTextureFormat_Depth24PlusStencil8:
+    case WGPUTextureFormat_Depth32FloatStencil8:
         // Note that since we moved Float32Filterable to the needed features array, we'll always assume that float32 is filterable.
         return WGPUTextureSampleType_UnfilterableFloat;
     case WGPUTextureFormat_R32Float:
@@ -3170,6 +3173,15 @@ static WebGPUTextureView *WEBGPU_INTERNAL_CreateTextureView(WebGPURenderer *rend
         desc.baseArrayLayer = 0;
         desc.mipLevelCount = mipLevelCount;
         desc.baseMipLevel = 0;
+
+        // This is the view for sampling, which can't have both depth and stencil.
+        if (format == WGPUTextureFormat_Depth24PlusStencil8) {
+            desc.aspect = WGPUTextureAspect_DepthOnly;
+            desc.format = WGPUTextureFormat_Depth24Plus;
+        } else if (format == WGPUTextureFormat_Depth32FloatStencil8) {
+            desc.aspect = WGPUTextureAspect_DepthOnly;
+            desc.format = WGPUTextureFormat_Depth32Float;
+        }
 
         if (mipLevel >= 0) {
             // A storage texture has only one mip level, and a cube is an array for it.

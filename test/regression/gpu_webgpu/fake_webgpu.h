@@ -798,6 +798,19 @@ void wgpuTextureRelease(WGPUTexture texture)
     FakeRelease(texture, FAKE_TEXTURE);
 }
 
+/* The format of a view that has only one aspect of a texture */
+static WGPUTextureFormat FakeAspectFormat(WGPUTextureFormat format, WGPUTextureAspect aspect)
+{
+    if (aspect == WGPUTextureAspect_DepthOnly && format == WGPUTextureFormat_Depth24PlusStencil8) {
+        return WGPUTextureFormat_Depth24Plus;
+    } else if (aspect == WGPUTextureAspect_DepthOnly && format == WGPUTextureFormat_Depth32FloatStencil8) {
+        return WGPUTextureFormat_Depth32Float;
+    } else if (aspect == WGPUTextureAspect_StencilOnly && FakeGetFormat(format).stencil) {
+        return WGPUTextureFormat_Stencil8;
+    }
+    return format;
+}
+
 WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureViewDescriptor *descriptor)
 {
     WGPUTextureView view = (WGPUTextureView)FakeCreate(FAKE_TEXTURE_VIEW, sizeof(*view));
@@ -809,7 +822,9 @@ WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureView
     view->texture = texture;
     view->desc = *descriptor;
 
-    FakeCheck(descriptor->format == texture->desc.format, "the view has another format than its texture");
+    FakeCheck(descriptor->format == FakeAspectFormat(texture->desc.format, descriptor->aspect), "the view has another format than its texture");
+    FakeCheck(descriptor->aspect != WGPUTextureAspect_DepthOnly || FakeGetFormat(texture->desc.format).depth, "the texture has no depth");
+    FakeCheck(descriptor->aspect != WGPUTextureAspect_StencilOnly || FakeGetFormat(texture->desc.format).stencil, "the texture has no stencil");
     FakeCheck((descriptor->usage & ~texture->desc.usage) == 0, "the view has a usage that its texture doesn't have");
     FakeCheck(descriptor->mipLevelCount >= 1 && (uint64_t)descriptor->baseMipLevel + descriptor->mipLevelCount <= texture->desc.mipLevelCount,
                "a view of mip levels %u + %u, but the texture has %u", (unsigned int)descriptor->baseMipLevel, (unsigned int)descriptor->mipLevelCount, (unsigned int)texture->desc.mipLevelCount);
@@ -1235,6 +1250,7 @@ static void FakeCheckBinding(WGPUDevice device, const WGPUBindGroupLayoutEntry *
             FakeCheck((view->usage & WGPUTextureUsage_TextureBinding) != 0, "the texture of binding %u can't be sampled", binding);
             FakeCheck(view->dimension == layout->texture.viewDimension, "the view of binding %u has the wrong dimension", binding);
             FakeCheck((texture->sampleCount > 1) == (layout->texture.multisampled != 0), "the texture of binding %u has the wrong sample count", binding);
+            FakeCheck(!FakeGetFormat(view->format).stencil, "the view of binding %u has both depth and stencil", binding);
             FakeCheck(layout->texture.sampleType != WGPUTextureSampleType_Float || FakeFormatIsFilterable(device, texture->format), "the texture of binding %u can't be filtered", binding);
         } else {
             FakeCheck((view->usage & WGPUTextureUsage_StorageBinding) != 0, "the texture of binding %u is no storage texture", binding);
@@ -1734,6 +1750,7 @@ static WGPUTextureView FakeCheckAttachment(FakePass *pass, WGPUTextureView view,
     desc = &view->desc;
     size = FakeMipSize(view->texture, desc->baseMipLevel);
     FakeCheck((desc->usage & WGPUTextureUsage_RenderAttachment) != 0, "the texture is no render attachment");
+    FakeCheck(desc->format == view->texture->desc.format, "an attachment without all aspects of its texture");
     FakeCheck(desc->mipLevelCount == 1 && desc->arrayLayerCount == 1, "an attachment with %u mip levels and %u layers", (unsigned int)desc->mipLevelCount, (unsigned int)desc->arrayLayerCount);
     if (pass->width == 0) {
         pass->width = size.width;

@@ -55,4 +55,5 @@ add_sdl_regression_test(gpu_webgpu
         fragment_cube_face
         compute_storage_read_mips
         graphics_storage_read_mips
+        sample_depth_stencil
 )
