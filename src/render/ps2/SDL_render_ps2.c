@@ -139,8 +139,13 @@ static void PS2_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event
 
 static bool PS2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
 {
-    GSTEXTURE *ps2_tex = (GSTEXTURE *)SDL_calloc(1, sizeof(GSTEXTURE));
+    GSTEXTURE *ps2_tex;
 
+    if (texture->access == SDL_TEXTUREACCESS_TARGET) {
+        return SDL_SetError("Render targets not supported by the PS2 renderer");
+    }
+
+    ps2_tex = (GSTEXTURE *)SDL_calloc(1, sizeof(GSTEXTURE));
     if (!ps2_tex) {
         return false;
     }
