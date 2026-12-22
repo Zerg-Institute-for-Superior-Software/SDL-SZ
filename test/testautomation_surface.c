@@ -8247,6 +8247,80 @@ static int SDLCALL surface_testScaleHugeSize(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests rotating surfaces without pixels, they get the same size as surfaces with pixels
+ */
+static int SDLCALL surface_testRotateNULLPixels(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_ARGB4444, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_INDEX8
+    };
+    const float angles[] = { 0.0f, 90.0f, 180.0f, -90.0f, 45.0f, -30.5f };
+    const SDL_Point empty_sizes[] = { { 0, 0 }, { 0, 5 }, { 5, 0 } };
+    SDL_Surface *surface, *reference, *rotated, *expected;
+    SDL_Palette *palette;
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        /* With and without a colorkey */
+        for (k = 0; k < 2; ++k) {
+            surface = SDL_CreateSurfaceFrom(12, 5, formats[i], NULL, 0);
+            reference = SDL_CreateSurface(12, 5, formats[i]);
+            SDLTest_AssertCheck(surface != NULL && reference != NULL, "Create %s surfaces", name);
+            if (surface && reference) {
+                if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+                    palette = SDL_CreateSurfacePalette(reference);
+                    DitherPalette(palette);
+                    CHECK_FUNC(SDL_SetSurfacePalette, (surface, palette));
+                }
+                if (k) {
+                    CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 3));
+                    CHECK_FUNC(SDL_SetSurfaceColorKey, (reference, true, 3));
+                }
+                for (j = 0; j < SDL_arraysize(angles); ++j) {
+                    rotated = SDL_RotateSurface(surface, angles[j]);
+                    expected = SDL_RotateSurface(reference, angles[j]);
+                    SDLTest_AssertCheck(rotated != NULL && expected != NULL, "SDL_RotateSurface(%s, %g)%s", name, angles[j], k ? " with a colorkey" : "");
+                    if (rotated && expected) {
+                        SDLTest_AssertCheck(rotated->w == expected->w && rotated->h == expected->h && rotated->format == formats[i] && !rotated->pixels,
+                                            "Expected: %dx%d %s without pixels, got: %dx%d %s %s pixels", expected->w, expected->h, name,
+                                            rotated->w, rotated->h, SDL_GetPixelFormatName(rotated->format), rotated->pixels ? "with" : "without");
+                        SDLTest_AssertCheck(SDL_GetSurfacePalette(rotated) == SDL_GetSurfacePalette(surface), "The palette has to stay the same");
+                        SDLTest_AssertCheck(SDL_SurfaceHasColorKey(rotated) == (k != 0), "Colorkey, expected: %d, got: %d", k, SDL_SurfaceHasColorKey(rotated));
+                    }
+                    SDL_DestroySurface(rotated);
+                    SDL_DestroySurface(expected);
+                }
+            }
+            SDL_DestroySurface(surface);
+            SDL_DestroySurface(reference);
+        }
+    }
+
+    /* Empty surfaces have no pixels either, but they can get a size and then they need pixels */
+    for (i = 0; i < SDL_arraysize(empty_sizes); ++i) {
+        surface = SDL_CreateSurface(empty_sizes[i].x, empty_sizes[i].y, SDL_PIXELFORMAT_ARGB8888);
+        reference = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_ARGB8888);
+        SDLTest_AssertCheck(surface != NULL && reference != NULL, "Create a %dx%d surface", empty_sizes[i].x, empty_sizes[i].y);
+        if (surface && reference) {
+            rotated = SDL_RotateSurface(surface, 45.0f);
+            SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface(%dx%d, 45)", empty_sizes[i].x, empty_sizes[i].y);
+            if (rotated) {
+                SDLTest_AssertCheck(rotated->pixels || rotated->w == 0 || rotated->h == 0, "Expected pixels for a size of %dx%d", rotated->w, rotated->h);
+                CHECK_FUNC(SDL_BlitSurface, (rotated, NULL, reference, NULL));
+                SDL_DestroySurface(rotated);
+            }
+        }
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(reference);
+    }
+
+    return TEST_COMPLETED;
+}
+
 #define GENERATE_SHIFTS
 
 static Uint32 Calculate(int v, int bits, int vmax, int shift)
@@ -8748,6 +8822,10 @@ static const SDLTest_TestCaseReference surfaceTestScaleHugeSize = {
     surface_testScaleHugeSize, "surface_testScaleHugeSize", "Test linear scaling with huge sizes.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateNULLPixels = {
+    surface_testRotateNULLPixels, "surface_testRotateNULLPixels", "Test rotating surfaces without pixels.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTest16BitTo32Bit = {
     surface_test16BitTo32Bit, "surface_test16BitTo32Bit", "Test conversion from 16-bit to 32-bit pixels.", TEST_ENABLED
 };
@@ -8856,6 +8934,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestScaleColorkey,
     &surfaceTestScaleNULLPixels,
     &surfaceTestScaleHugeSize,
+    &surfaceTestRotateNULLPixels,
     &surfaceTest16BitTo32Bit,
     NULL
 };

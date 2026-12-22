@@ -2392,9 +2392,20 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
     SDL_FPoint center = { surface->w * 0.5f, surface->h * 0.5f };
     SDLgfx_rotozoomSurfaceSizeTrig(surface->w, surface->h, angle, &center, &rect_dest, &cangle, &sangle);
 
-    // This function requires a 32-bit surface or 8-bit surface with a colorkey
-    if ((SDL_BITSPERPIXEL(surface->format) == 32 && SDL_PIXELLAYOUT(surface->format) == SDL_PACKEDLAYOUT_8888) ||
-        (surface->format == SDL_PIXELFORMAT_INDEX8 && SDL_SurfaceHasColorKey(surface))) {
+    if (surface->w > 0 && surface->h > 0 && !surface->pixels && !SDL_MUSTLOCK(surface)) {
+        // There's nothing to rotate, but the new surface has another size
+        rotated = SDL_CreateSurfaceFrom(rect_dest.w, rect_dest.h, surface->format, NULL, 0);
+        if (rotated) {
+            SDL_BlendMode blend_mode = SDL_BLENDMODE_NONE;
+            SDL_GetSurfaceBlendMode(surface, &blend_mode);
+            SDL_SetSurfaceBlendMode(rotated, blend_mode);
+            SDL_SetSurfacePalette(rotated, surface->palette);
+            SDL_SetSurfaceColorspace(rotated, surface->colorspace);
+            SDL_SetSurfaceColorKey(rotated, SDL_SurfaceHasColorKey(surface), surface->map.info.colorkey);
+        }
+    } else if ((SDL_BITSPERPIXEL(surface->format) == 32 && SDL_PIXELLAYOUT(surface->format) == SDL_PACKEDLAYOUT_8888) ||
+               (surface->format == SDL_PIXELFORMAT_INDEX8 && SDL_SurfaceHasColorKey(surface))) {
+        // This function requires a 32-bit surface or 8-bit surface with a colorkey
         rotated = SDLgfx_rotateSurface(surface, angle, 1, 0, 0, &rect_dest, cangle, sangle, &center);
     } else {
         SDL_Surface *convert = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
