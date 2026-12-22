@@ -55,6 +55,8 @@ static SDL_AtomicU32 SDL_last_properties_id;
 static SDL_AtomicU32 SDL_global_properties;
 
 
+// The cleanup function might change the group that the property is in, so when replacing the contents
+//  of a property, store the new ones first and then call this with a copy of the old ones.
 static void SDL_FreePropertyContents(SDL_Property *property, bool cleanup)
 {
     switch (property->type) {
@@ -381,12 +383,13 @@ bool SDL_SetPointerPropertyWithCleanup(SDL_PropertiesID props, const char *name,
                     existing->userdata == userdata) {
                     // The value is already set
                 } else {
-                    SDL_FreePropertyContents(existing, true);
-
+                    SDL_Property old = *existing;
+                    SDL_zerop(existing);
                     existing->type = SDL_PROPERTY_TYPE_POINTER;
                     existing->value.pointer_value = value;
                     existing->cleanup = cleanup;
                     existing->userdata = userdata;
+                    SDL_FreePropertyContents(&old, true);
                 }
             } else {
                 char *key = SDL_strdup(name);
@@ -458,9 +461,11 @@ bool SDL_SetStringProperty(SDL_PropertiesID props, const char *name, const char 
                 } else {
                     char *string = SDL_strdup(value);
                     if (string) {
-                        SDL_FreePropertyContents(existing, true);
+                        SDL_Property old = *existing;
+                        SDL_zerop(existing);
                         existing->type = SDL_PROPERTY_TYPE_STRING;
                         existing->value.string_value = string;
+                        SDL_FreePropertyContents(&old, true);
                     } else {
                         result = false;
                     }
@@ -501,11 +506,15 @@ bool SDL_SetNumberProperty(SDL_PropertiesID props, const char *name, Sint64 valu
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type != SDL_PROPERTY_TYPE_NUMBER) {
-                SDL_FreePropertyContents(existing, true);
+            if (existing->type == SDL_PROPERTY_TYPE_NUMBER) {
+                existing->value.number_value = value;
+            } else {
+                SDL_Property old = *existing;
+                SDL_zerop(existing);
                 existing->type = SDL_PROPERTY_TYPE_NUMBER;
+                existing->value.number_value = value;
+                SDL_FreePropertyContents(&old, true);
             }
-            existing->value.number_value = value;
         } else {
             char *key = SDL_strdup(name);
             SDL_Property *property = (SDL_Property *)SDL_calloc(1, sizeof(*property));
@@ -534,11 +543,15 @@ bool SDL_SetFloatProperty(SDL_PropertiesID props, const char *name, float value)
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type != SDL_PROPERTY_TYPE_FLOAT) {
-                SDL_FreePropertyContents(existing, true);
+            if (existing->type == SDL_PROPERTY_TYPE_FLOAT) {
+                existing->value.float_value = value;
+            } else {
+                SDL_Property old = *existing;
+                SDL_zerop(existing);
                 existing->type = SDL_PROPERTY_TYPE_FLOAT;
+                existing->value.float_value = value;
+                SDL_FreePropertyContents(&old, true);
             }
-            existing->value.float_value = value;
         } else {
             char *key = SDL_strdup(name);
             SDL_Property *property = (SDL_Property *)SDL_calloc(1, sizeof(*property));
@@ -567,11 +580,15 @@ bool SDL_SetBooleanProperty(SDL_PropertiesID props, const char *name, bool value
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type != SDL_PROPERTY_TYPE_BOOLEAN) {
-                SDL_FreePropertyContents(existing, true);
+            if (existing->type == SDL_PROPERTY_TYPE_BOOLEAN) {
+                existing->value.boolean_value = value;
+            } else {
+                SDL_Property old = *existing;
+                SDL_zerop(existing);
                 existing->type = SDL_PROPERTY_TYPE_BOOLEAN;
+                existing->value.boolean_value = value;
+                SDL_FreePropertyContents(&old, true);
             }
-            existing->value.boolean_value = value;
         } else {
             char *key = SDL_strdup(name);
             SDL_Property *property = (SDL_Property *)SDL_calloc(1, sizeof(*property));
@@ -910,8 +927,9 @@ void SDL_DestroyProperties(SDL_PropertiesID props)
         //  which isn't allowed with rwlocks. So manually look it up and remove/free it.
         SDL_Properties *properties = NULL;
         if (SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties)) {
-            SDL_FreeProperties(properties);
+            // Remove it first, so the cleanup functions can't change the group while it's being freed.
             SDL_RemoveFromHashTable(SDL_properties, (const void *)(uintptr_t)props);
+            SDL_FreeProperties(properties);
         }
     }
 }

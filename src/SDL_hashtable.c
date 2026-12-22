@@ -219,10 +219,8 @@ static void delete_item(SDL_HashTable *ht, SDL_HashItem *item)
 {
     const Uint32 hash_mask = ht->hash_mask;
     SDL_HashItem *table = ht->table;
-
-    if (ht->destroy) {
-        ht->destroy(ht->userdata, item->key, item->value);
-    }
+    const void *key = item->key;
+    const void *value = item->value;
 
     SDL_assert(ht->num_occupied_slots > 0);
     ht->num_occupied_slots--;
@@ -235,13 +233,18 @@ static void delete_item(SDL_HashTable *ht, SDL_HashItem *item)
 
         if (next_item->probe_len < 1) {
             SDL_zerop(item);
-            return;
+            break;
         }
 
         *item = *next_item;
         item->probe_len -= 1;
         SDL_assert(item->probe_len < ht->max_probe_len);
         item = next_item;
+    }
+
+    // This might change the table, so it has to be last.
+    if (ht->destroy) {
+        ht->destroy(ht->userdata, key, value);
     }
 }
 
@@ -305,11 +308,21 @@ bool SDL_InsertIntoHashTable(SDL_HashTable *table, const void *key, const void *
     bool do_insert = true;
 
     if (item) {
+        do_insert = false;
         if (replace) {
-            delete_item(table, item);
+            const void *old_key = item->key;
+            const void *old_value = item->value;
+
+            item->key = key;
+            item->value = value;
+            result = true;
+
+            // This might change the table, so it has to be last.
+            if (table->destroy) {
+                table->destroy(table->userdata, old_key, old_value);
+            }
         } else {
             SDL_SetError("key already exists and replace is disabled");
-            do_insert = false;
         }
     }
 

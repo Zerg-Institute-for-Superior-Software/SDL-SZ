@@ -354,6 +354,187 @@ static int SDLCALL properties_testCleanup(void *arg)
 }
 
 /**
+ * Test cleanup callbacks that change the group that their property is in
+ */
+#define MAX_CLEANUP_NUMBERS 16
+
+struct cleanup_group
+{
+    SDL_PropertiesID props;
+    int cleanup_calls;
+    int released_calls;
+    int seen[MAX_CLEANUP_NUMBERS];
+    int seen_other;
+};
+static void SDLCALL cleanup_released(void *userdata, void *value)
+{
+    struct cleanup_group *group = (struct cleanup_group *)userdata;
+    ++group->released_calls;
+}
+static void SDLCALL cleanup_and_set_property(void *userdata, void *value)
+{
+    struct cleanup_group *group = (struct cleanup_group *)userdata;
+    ++group->cleanup_calls;
+    SDL_SetPointerPropertyWithCleanup(group->props, "released", value, cleanup_released, group);
+}
+static void SDLCALL cleanup_and_clear_property(void *userdata, void *value)
+{
+    struct cleanup_group *group = (struct cleanup_group *)userdata;
+    if (++group->cleanup_calls == 1) {
+        SDL_ClearProperty(group->props, "object");
+    }
+}
+static void create_cleanup_group(struct cleanup_group *group, int numbers, SDL_CleanupPropertyCallback callback)
+{
+    char name[16];
+    int i;
+
+    SDL_zerop(group);
+    group->props = SDL_CreateProperties();
+    SDL_SetPointerPropertyWithCleanup(group->props, "object", group, callback, group);
+    for (i = 0; i < numbers; ++i) {
+        SDL_snprintf(name, sizeof(name), "number%d", i);
+        SDL_SetNumberProperty(group->props, name, i);
+    }
+}
+static void SDLCALL enumerate_cleanup_group(void *userdata, SDL_PropertiesID props, const char *name)
+{
+    struct cleanup_group *group = (struct cleanup_group *)userdata;
+    if (SDL_strncmp(name, "number", 6) == 0) {
+        const int i = SDL_atoi(name + 6);
+        if (i >= 0 && i < MAX_CLEANUP_NUMBERS && SDL_GetNumberProperty(props, name, -1) == i) {
+            ++group->seen[i];
+            return;
+        }
+    }
+    ++group->seen_other;
+}
+/* Checks that the group has all of its numbers and some other properties, and nothing else */
+static bool check_cleanup_group(struct cleanup_group *group, int numbers, int others)
+{
+    bool result = (SDL_GetNumProperties(group->props) == numbers + others);
+    int i;
+
+    SDL_zeroa(group->seen);
+    group->seen_other = 0;
+    SDL_EnumerateProperties(group->props, enumerate_cleanup_group, group);
+    for (i = 0; i < MAX_CLEANUP_NUMBERS; ++i) {
+        if (group->seen[i] != ((i < numbers) ? 1 : 0)) {
+            result = false;
+        }
+    }
+    return result && (group->seen_other == others);
+}
+static int SDLCALL properties_testCleanupSetsProperty(void *arg)
+{
+    struct cleanup_group group;
+    SDL_PropertiesID src;
+    void *value;
+    int i;
+
+    /* The number of properties decides whether the new one makes the hash table grow */
+    for (i = 0; i <= MAX_CLEANUP_NUMBERS; ++i) {
+        create_cleanup_group(&group, i, cleanup_and_set_property);
+        SDL_ClearProperty(group.props, "object");
+        SDLTest_AssertPass("Call to SDL_ClearProperty() with %d other properties", i);
+        SDLTest_AssertCheck(group.cleanup_calls == 1,
+            "Verify cleanup calls, got %d, expected 1", group.cleanup_calls);
+        SDLTest_AssertCheck(!SDL_HasProperty(group.props, "object"),
+            "Verify that the property was removed");
+        value = SDL_GetPointerProperty(group.props, "released", NULL);
+        SDLTest_AssertCheck(value == &group,
+            "Verify property set by the cleanup callback, got %p, expected %p", value, (void *)&group);
+        SDLTest_AssertCheck(check_cleanup_group(&group, i, 1),
+            "Verify that no other property changed");
+        SDL_DestroyProperties(group.props);
+        SDLTest_AssertCheck(group.released_calls == 1,
+            "Verify cleanup calls for the new property, got %d, expected 1", group.released_calls);
+    }
+
+    src = SDL_CreateProperties();
+    SDL_SetNumberProperty(src, "object", 42);
+    for (i = 0; i <= MAX_CLEANUP_NUMBERS; ++i) {
+        int number;
+
+        create_cleanup_group(&group, i, cleanup_and_set_property);
+        SDL_CopyProperties(src, group.props);
+        SDLTest_AssertPass("Call to SDL_CopyProperties() with %d other properties", i);
+        SDLTest_AssertCheck(group.cleanup_calls == 1,
+            "Verify cleanup calls, got %d, expected 1", group.cleanup_calls);
+        number = (int)SDL_GetNumberProperty(group.props, "object", 0);
+        SDLTest_AssertCheck(number == 42,
+            "Verify copied property, got %d, expected 42", number);
+        value = SDL_GetPointerProperty(group.props, "released", NULL);
+        SDLTest_AssertCheck(value == &group,
+            "Verify property set by the cleanup callback, got %p, expected %p", value, (void *)&group);
+        SDLTest_AssertCheck(check_cleanup_group(&group, i, 2),
+            "Verify that no other property changed");
+        SDL_DestroyProperties(group.props);
+    }
+    SDL_DestroyProperties(src);
+
+    return TEST_COMPLETED;
+}
+static int SDLCALL properties_testCleanupDuringDestroy(void *arg)
+{
+    struct cleanup_group group;
+    int i;
+
+    for (i = 0; i <= MAX_CLEANUP_NUMBERS; ++i) {
+        create_cleanup_group(&group, i, cleanup_and_set_property);
+        SDL_DestroyProperties(group.props);
+        SDLTest_AssertPass("Call to SDL_DestroyProperties() with %d other properties", i);
+        SDLTest_AssertCheck(group.cleanup_calls == 1,
+            "Verify cleanup calls, got %d, expected 1", group.cleanup_calls);
+        /* The cleanup function is also called if setting the property fails */
+        SDLTest_AssertCheck(group.released_calls == 1,
+            "Verify cleanup calls for the property set by the callback, got %d, expected 1", group.released_calls);
+    }
+
+    return TEST_COMPLETED;
+}
+static int SDLCALL properties_testCleanupWhileReplacing(void *arg)
+{
+    static const char * const types[] = { "pointer", "string", "number", "float", "boolean" };
+    struct cleanup_group group;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        bool result = false;
+
+        create_cleanup_group(&group, 2, cleanup_and_clear_property);
+        switch (i) {
+        case 0:
+            result = SDL_SetPointerProperty(group.props, "object", &group);
+            break;
+        case 1:
+            result = SDL_SetStringProperty(group.props, "object", "value");
+            break;
+        case 2:
+            result = SDL_SetNumberProperty(group.props, "object", 1);
+            break;
+        case 3:
+            result = SDL_SetFloatProperty(group.props, "object", 1.0f);
+            break;
+        case 4:
+            result = SDL_SetBooleanProperty(group.props, "object", true);
+            break;
+        }
+        SDLTest_AssertPass("Call to replace a property that has a cleanup callback with a %s", types[i]);
+        SDLTest_AssertCheck(result, "Verify result, got %d, expected 1", result);
+        SDLTest_AssertCheck(group.cleanup_calls == 1,
+            "Verify cleanup calls, got %d, expected 1", group.cleanup_calls);
+        SDLTest_AssertCheck(check_cleanup_group(&group, 2, SDL_HasProperty(group.props, "object") ? 1 : 0),
+            "Verify that no other property changed");
+        SDL_DestroyProperties(group.props);
+        SDLTest_AssertCheck(group.cleanup_calls == 1,
+            "Verify cleanup calls after destroying the group, got %d, expected 1", group.cleanup_calls);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Test locking functionality
  */
 struct properties_thread_data
@@ -443,6 +624,18 @@ static const SDLTest_TestCaseReference propertiesTestCleanup = {
     properties_testCleanup, "properties_testCleanup", "Test property cleanup functionality", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference propertiesTestCleanupSetsProperty = {
+    properties_testCleanupSetsProperty, "properties_testCleanupSetsProperty", "Test a cleanup callback that sets a property in the same group", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference propertiesTestCleanupDuringDestroy = {
+    properties_testCleanupDuringDestroy, "properties_testCleanupDuringDestroy", "Test a cleanup callback that sets a property while its group is destroyed", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference propertiesTestCleanupWhileReplacing = {
+    properties_testCleanupWhileReplacing, "properties_testCleanupWhileReplacing", "Test a cleanup callback that clears the property that is being replaced", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference propertiesTestLocking = {
     properties_testLocking, "properties_testLocking", "Test property locking functionality", TEST_ENABLED
 };
@@ -453,6 +646,9 @@ static const SDLTest_TestCaseReference *propertiesTests[] = {
     &propertiesTestCopy,
     &propertiesTestCopyCachedString,
     &propertiesTestCleanup,
+    &propertiesTestCleanupSetsProperty,
+    &propertiesTestCleanupDuringDestroy,
+    &propertiesTestCleanupWhileReplacing,
     &propertiesTestLocking,
     NULL
 };
