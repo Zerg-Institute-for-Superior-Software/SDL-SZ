@@ -41,6 +41,28 @@ static bool SDL_CanLinearStretchFormat(SDL_PixelFormat format)
     return false;
 }
 
+// Check whether a part of a YUV surface can be written like a smaller image with the same pitch
+static bool SDL_CanWriteYUVRect(const SDL_Surface *surface, const SDL_Rect *rect)
+{
+    switch (surface->format) {
+    case SDL_PIXELFORMAT_YUY2:
+    case SDL_PIXELFORMAT_UYVY:
+    case SDL_PIXELFORMAT_YVYU:
+        // U and V are swapped if this begins with the second pixel of a pair
+        return (rect->x & 1) == 0;
+    case SDL_PIXELFORMAT_NV12:
+    case SDL_PIXELFORMAT_NV21:
+    case SDL_PIXELFORMAT_P010:
+        // The color plane has the same number of bytes per pixel, and is found using the height
+        return (rect->x & 1) == 0 && rect->h == surface->h;
+    case SDL_PIXELFORMAT_I444:
+    case SDL_PIXELFORMAT_I4FL:
+        return rect->h == surface->h;
+    default:
+        return rect->x == 0 && rect->h == surface->h;
+    }
+}
+
 bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst, const SDL_Rect *dstrect, SDL_ScaleMode scaleMode)
 {
     bool result;
@@ -93,6 +115,10 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
     }
     CHECK_PARAM(!dst->pixels && !SDL_MUSTLOCK(dst)) {
         return SDL_InvalidParamError("dst");
+    }
+
+    if (SDL_ISPIXELFORMAT_FOURCC(dst->format) && !SDL_CanWriteYUVRect(dst, dstrect)) {
+        return SDL_SetError("Can't stretch to this part of a YUV surface");
     }
 
     if (srcrect->w > SDL_MAX_UINT16 || srcrect->h > SDL_MAX_UINT16 ||

@@ -10510,6 +10510,128 @@ static int SDLCALL surface_testStretchNULLPixels(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests SDL_StretchSurface() to a part of a YUV surface, this can fail, but it must not change other pixels
+ */
+static int SDLCALL surface_testStretchToPartOfYUV(void *arg)
+{
+    enum
+    {
+        PACKED = 1,
+        SEMI_PLANAR = 2,
+        PLANAR = 4,
+        PLANAR_444 = 8,
+        ALL = PACKED | SEMI_PLANAR | PLANAR | PLANAR_444
+    };
+    const struct {
+        SDL_PixelFormat format;
+        int type;
+    } formats[] = {
+        { SDL_PIXELFORMAT_YUY2, PACKED },
+        { SDL_PIXELFORMAT_UYVY, PACKED },
+        { SDL_PIXELFORMAT_YVYU, PACKED },
+        { SDL_PIXELFORMAT_NV12, SEMI_PLANAR },
+        { SDL_PIXELFORMAT_NV21, SEMI_PLANAR },
+        { SDL_PIXELFORMAT_P010, SEMI_PLANAR },
+        { SDL_PIXELFORMAT_YV12, PLANAR },
+        { SDL_PIXELFORMAT_IYUV, PLANAR },
+        { SDL_PIXELFORMAT_I444, PLANAR_444 },
+    };
+    const struct {
+        int w;
+        SDL_Rect rect;
+        int must_work;
+    } tests[] = {
+        { 64, { 0, 0, 64, 64 }, ALL },
+        { 63, { 0, 0, 63, 64 }, ALL },
+        { 64, { 0, 0, 32, 64 }, ALL },
+        { 64, { 32, 0, 32, 64 }, PACKED | SEMI_PLANAR | PLANAR_444 },
+        { 63, { 32, 0, 31, 64 }, PACKED | SEMI_PLANAR | PLANAR_444 },
+        { 64, { 0, 0, 32, 32 }, PACKED },
+        { 64, { 0, 32, 64, 32 }, PACKED },
+        { 64, { 16, 16, 32, 32 }, PACKED },
+        { 64, { 16, 15, 32, 33 }, PACKED },
+        /* The last column shares its color with a pixel outside of the rectangle */
+        { 64, { 0, 0, 31, 64 }, ALL },
+        { 64, { 16, 0, 31, 64 }, PACKED | SEMI_PLANAR | PLANAR_444 },
+        { 64, { 16, 16, 31, 32 }, PACKED },
+        { 64, { 33, 0, 31, 64 }, PLANAR_444 },
+        { 64, { 17, 16, 32, 32 }, 0 },
+        { 64, { 17, 16, 31, 32 }, 0 },
+    };
+    SDL_Surface *red, *blue;
+    int i, j, x, y;
+
+    red = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_XRGB8888);
+    blue = SDL_CreateSurface(16, 16, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(red != NULL && blue != NULL, "SDL_CreateSurface()");
+    CHECK_FUNC(SDL_FillSurfaceRect, (red, NULL, 0xFFFF0000));
+    CHECK_FUNC(SDL_FillSurfaceRect, (blue, NULL, 0xFF0000FF));
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i].format);
+
+        for (j = 0; j < SDL_arraysize(tests); ++j) {
+            const SDL_Rect *rect = &tests[j].rect;
+            const int shared_column = ((rect->w & 1) && formats[i].type != PLANAR_444) ? rect->x + rect->w : -1;
+            SDL_Surface *dst = SDL_CreateSurface(tests[j].w, 64, formats[i].format);
+            SDL_Surface *before, *after;
+            bool ok;
+
+            SDLTest_AssertCheck(dst != NULL, "Create a %dx64 %s surface", tests[j].w, name);
+            if (!dst) {
+                continue;
+            }
+            if (formats[i].format == SDL_PIXELFORMAT_P010) {
+                CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, SDL_COLORSPACE_BT2020_FULL));
+            }
+            CHECK_FUNC(SDL_StretchSurface, (blue, NULL, dst, NULL, SDL_SCALEMODE_NEAREST));
+            before = SDL_ConvertSurface(dst, SDL_PIXELFORMAT_XRGB8888);
+
+            ok = SDL_StretchSurface(red, NULL, dst, rect, SDL_SCALEMODE_NEAREST);
+            if (tests[j].must_work & formats[i].type) {
+                SDLTest_AssertCheck(ok, "Stretch to %d,%d,%dx%d of the %s surface, expected: true, got: %s", rect->x, rect->y, rect->w, rect->h, name, ok ? "true" : SDL_GetError());
+            } else {
+                SDLTest_AssertPass("Stretch to %d,%d,%dx%d of the %s surface, got: %s", rect->x, rect->y, rect->w, rect->h, name, ok ? "true" : SDL_GetError());
+            }
+
+            after = SDL_ConvertSurface(dst, SDL_PIXELFORMAT_XRGB8888);
+            SDLTest_AssertCheck(before != NULL && after != NULL, "SDL_ConvertSurface()");
+            if (before && after) {
+                int wrong_inside = 0, wrong_outside = 0;
+
+                for (y = 0; y < 64; ++y) {
+                    for (x = 0; x < tests[j].w; ++x) {
+                        const SDL_Point point = { x, y };
+                        const Uint32 old_pixel = ((Uint32 *)((Uint8 *)before->pixels + y * before->pitch))[x] & 0xFFFFFF;
+                        const Uint32 pixel = ((Uint32 *)((Uint8 *)after->pixels + y * after->pitch))[x] & 0xFFFFFF;
+                        if (ok && SDL_PointInRect(&point, rect)) {
+                            if ((pixel >> 16) < 0xE0 || ((pixel >> 8) & 0xFF) > 0x20 || (pixel & 0xFF) > 0x20) {
+                                ++wrong_inside;
+                            }
+                        } else if (!ok || x != shared_column || y < rect->y || y >= rect->y + rect->h) {
+                            if (pixel != old_pixel) {
+                                ++wrong_outside;
+                            }
+                        }
+                    }
+                }
+                SDLTest_AssertCheck((*(Uint32 *)before->pixels & 0xFF) >= 0xE0, "First pixel should be blue before the stretch, got: 0x%.8" SDL_PRIx32, *(Uint32 *)before->pixels);
+                SDLTest_AssertCheck(wrong_inside == 0, "Pixels inside of the rectangle that are not red, expected: 0, got: %d", wrong_inside);
+                SDLTest_AssertCheck(wrong_outside == 0, "Other pixels that changed, expected: 0, got: %d", wrong_outside);
+            }
+            SDL_DestroySurface(before);
+            SDL_DestroySurface(after);
+            SDL_DestroySurface(dst);
+        }
+    }
+
+    SDL_DestroySurface(red);
+    SDL_DestroySurface(blue);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -12544,6 +12666,10 @@ static const SDLTest_TestCaseReference surfaceTestStretchNULLPixels = {
     surface_testStretchNULLPixels, "surface_testStretchNULLPixels", "Test stretching surfaces without pixels.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestStretchToPartOfYUV = {
+    surface_testStretchToPartOfYUV, "surface_testStretchToPartOfYUV", "Test stretching to a part of a YUV surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -12760,6 +12886,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestStretchBitmap,
     &surfaceTestStretchRects,
     &surfaceTestStretchNULLPixels,
+    &surfaceTestStretchToPartOfYUV,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,
