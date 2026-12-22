@@ -4,4 +4,6 @@ add_sdl_regression_test(hints
         reset_all_updates_value_first
         reset_all_callback_removes_next
         reset_all_callback_sets_hint
+        quit_in_callback
+        reset_all_quit_in_callback
 )

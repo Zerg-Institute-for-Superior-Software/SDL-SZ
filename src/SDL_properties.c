@@ -385,7 +385,7 @@ void SDL_UnlockProperties(SDL_PropertiesID props)
 {
     SDL_Properties *properties = NULL;
 
-    if (!props) {
+    if (!props || !SDL_properties) {
         return;
     }
 
@@ -924,6 +924,12 @@ bool SDL_EnumerateProperties(SDL_PropertiesID props, SDL_EnumeratePropertiesCall
             for (const char *name = names; name < names + size; name += SDL_strlen(name) + 1) {
                 if (SDL_FindInHashTable(properties->props, name, NULL)) {
                     callback(userdata, props, name);
+
+                    // SDL_ResetHints() calls hint callbacks here, and one of them might have called SDL_Quit()
+                    if (!SDL_properties || !SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, NULL)) {
+                        SDL_free(names);
+                        return true;
+                    }
                 }
             }
             SDL_free(names);

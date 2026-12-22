@@ -148,10 +148,65 @@ static void reset_all_callback_sets_hint(void)
     SDL_Quit();
 }
 
+static void SDLCALL QuitSDL(void *userdata, const char *name, const char *old_value, const char *new_value)
+{
+    int *calls = (int *)userdata;
+    ++*calls;
+    if (!SameValue(old_value, new_value)) {
+        SDL_Quit();
+        OverwriteFreedMemory();
+    }
+}
+
+static void quit_in_callback(void)
+{
+    int calls[3];
+
+    REQUIRE(SDL_SetHint(HintName(0), "1"));
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(SDL_AddHintCallback(HintName(0), QuitSDL, &calls[i]));
+    }
+    SDL_zeroa(calls);
+
+    /* The newest callback is called first, and SDL_Quit() removes the others */
+    CHECK(SDL_SetHint(HintName(0), "2"));
+    CHECK_INT(calls[2], 1);
+    CHECK_INT(calls[1], 0);
+    CHECK_INT(calls[0], 0);
+    CHECK(SDL_GetHint(HintName(0)) == NULL);
+
+    /* The hints can be used again */
+    CHECK(SDL_SetHint(HintName(0), "3"));
+    CHECK(SameValue(SDL_GetHint(HintName(0)), "3"));
+    SDL_Quit();
+}
+
+static void reset_all_quit_in_callback(void)
+{
+    int calls[NUM_HINTS];
+    int total = 0;
+
+    for (int i = 0; i < NUM_HINTS; ++i) {
+        REQUIRE(SDL_SetHint(HintName(i), "1"));
+        REQUIRE(SDL_AddHintCallback(HintName(i), QuitSDL, &calls[i]));
+    }
+    SDL_zeroa(calls);
+
+    SDL_ResetHints();
+    for (int i = 0; i < NUM_HINTS; ++i) {
+        total += calls[i];
+        CHECK(SDL_GetHint(HintName(i)) == NULL);
+    }
+    CHECK_INT(total, 1);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "reset_all_updates_value_first", reset_all_updates_value_first },
     { "reset_all_callback_removes_next", reset_all_callback_removes_next },
     { "reset_all_callback_sets_hint", reset_all_callback_sets_hint },
+    { "quit_in_callback", quit_in_callback },
+    { "reset_all_quit_in_callback", reset_all_quit_in_callback },
     { NULL, NULL }
 };
 

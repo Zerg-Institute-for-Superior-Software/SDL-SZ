@@ -38,6 +38,7 @@ typedef struct SDL_HintIterator
 {
     SDL_HintWatch *next;
     struct SDL_HintIterator *outer;
+    bool hint_destroyed;
 } SDL_HintIterator;
 
 typedef struct SDL_Hint
@@ -93,6 +94,13 @@ SDL_PropertiesID SDL_LockHints(void)
 static void SDLCALL CleanupHintProperty(void *userdata, void *value)
 {
     SDL_Hint *hint = (SDL_Hint *) value;
+
+    // If a callback of this hint has called SDL_Quit(), end the loops that are still running
+    for (SDL_HintIterator *iterator = hint->iterators; iterator; iterator = iterator->outer) {
+        iterator->next = NULL;
+        iterator->hint_destroyed = true;
+    }
+
     SDL_free(hint->value);
 
     SDL_HintWatch *entry = hint->callbacks;
@@ -110,6 +118,7 @@ static void CallHintCallbacks(SDL_Hint *hint, const char *name, const char *old_
 
     iterator.next = hint->callbacks;
     iterator.outer = hint->iterators;
+    iterator.hint_destroyed = false;
     hint->iterators = &iterator;
     while (iterator.next) {
         // Move on before the call, SDL_RemoveHintCallback() updates the iterator if the next entry is deleted
@@ -117,7 +126,9 @@ static void CallHintCallbacks(SDL_Hint *hint, const char *name, const char *old_
         iterator.next = entry->next;
         entry->callback(entry->userdata, name, old_value, new_value);
     }
-    hint->iterators = iterator.outer;
+    if (!iterator.hint_destroyed) {
+        hint->iterators = iterator.outer;
+    }
 }
 
 static const char *GetHintEnvironmentVariable(const char *name)
