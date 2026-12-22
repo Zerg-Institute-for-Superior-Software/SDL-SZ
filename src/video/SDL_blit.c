@@ -218,8 +218,8 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
     map->info.dst_pal = dst->palette;
 
 #ifdef SDL_HAVE_RLE
-    // See if we can do RLE acceleration
-    if (map->info.flags & SDL_COPY_RLE_DESIRED) {
+    // See if we can do RLE acceleration, which doesn't convert between colorspaces
+    if ((map->info.flags & SDL_COPY_RLE_DESIRED) && src_colorspace == dst_colorspace) {
         if (SDL_RLESurface(surface)) {
             return true;
         }

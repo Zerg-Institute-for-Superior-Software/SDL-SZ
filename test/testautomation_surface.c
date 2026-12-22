@@ -5279,6 +5279,59 @@ static int SDLCALL surface_testRLEDestinationAlpha(void *arg)
 }
 
 /**
+ * Tests blits to another colorspace, with and without RLE
+ */
+static int SDLCALL surface_testRLEColorspace(void *arg)
+{
+    const struct
+    {
+        SDL_PixelFormat src_format;
+        SDL_PixelFormat dst_format;
+        bool colorkey;
+    } tests[] = {
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, false },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888, false },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_XRGB8888, true },
+        { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB24, true }
+    };
+    const SDL_Color background = { 0x00, 0x00, 0x00, 0xFF };
+    const SDL_Color image[3] = {
+        { 128, 128, 128, 0xFF }, { 188, 0, 255, 0xFF }, { 64, 188, 128, 0xFF }
+    };
+    /* The same colors in the linear colorspace: ((value / 255 + 0.055) / 1.055) ^ 2.4 * 255 */
+    const SDL_Color linear[3] = {
+        { 55, 55, 55, 0xFF }, { 128, 0, 255, 0xFF }, { 13, 128, 55, 0xFF }
+    };
+    int i, x;
+
+    for (i = 0; i < SDL_arraysize(tests) * 2; ++i) {
+        const int test = i / 2;
+        const bool convert = (i % 2) != 0;
+        SDL_Surface *src = SDL_CreateSurface(SDL_arraysize(image), 1, tests[test].src_format);
+        SDL_Surface *dst = SDL_CreateSurface(SDL_arraysize(image), 1, tests[test].dst_format);
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create a %s surface and a %s surface", SDL_GetPixelFormatName(tests[test].src_format), SDL_GetPixelFormatName(tests[test].dst_format));
+        if (!src || !dst) {
+            return TEST_ABORTED;
+        }
+        for (x = 0; x < SDL_arraysize(image); ++x) {
+            CHECK_FUNC(SDL_WriteSurfacePixel, (src, x, 0, image[x].r, image[x].g, image[x].b, image[x].a));
+        }
+        if (tests[test].colorkey) {
+            /* This color isn't used in the image */
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, SDL_MapSurfaceRGB(src, 0xFF, 0x00, 0x00)));
+        } else {
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_BLEND));
+        }
+        CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, convert ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB));
+        CheckBlitWithRLE(src, dst, background, convert ? linear : image, 1, convert ? "sRGB to linear" : "sRGB to sRGB");
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
  * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
  */
@@ -6082,6 +6135,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEDestinationAlpha = {
     surface_testRLEDestinationAlpha, "surface_testRLEDestinationAlpha", "Test the destination alpha of blended RLE surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEColorspace = {
+    surface_testRLEColorspace, "surface_testRLEColorspace", "Test blitting RLE surfaces to another colorspace.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
     surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
 };
@@ -6179,6 +6236,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRLEAlphaModNone,
     &surfaceTestRLEAlphaMod8Bit,
     &surfaceTestRLEDestinationAlpha,
+    &surfaceTestRLEColorspace,
     &surfaceTestFlipLargePitch,
     &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,
