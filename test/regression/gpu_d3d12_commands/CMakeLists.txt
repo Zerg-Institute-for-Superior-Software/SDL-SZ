@@ -20,4 +20,7 @@ add_sdl_regression_test(gpu_d3d12_commands
         formats_for_simultaneous_read_write
         resize_window_with_unfinished_frame
         resize_window_with_swapchain_error
+        change_swapchain_with_unfinished_frame
+        change_swapchain_with_error
+        change_frames_in_flight_with_error
 )

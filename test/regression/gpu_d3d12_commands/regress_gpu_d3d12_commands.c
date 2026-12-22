@@ -58,6 +58,22 @@ static HRESULT CheckFeatureSupport(ID3D12Device *device, D3D12_FEATURE feature, 
 #undef ID3D12Device_CheckFeatureSupport
 #define ID3D12Device_CheckFeatureSupport(device, feature, data, size) CheckFeatureSupport(device, feature, data, size)
 
+/* Returned instead of creating a swapchain for this window */
+static HRESULT create_swapchain_error = S_OK;
+static HWND create_swapchain_error_window;
+
+static HRESULT CreateSwapChainForHwnd(IDXGIFactory4 *factory, IUnknown *queue, HWND window, const DXGI_SWAP_CHAIN_DESC1 *desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fullscreen_desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
+{
+    if (FAILED(create_swapchain_error) && window == create_swapchain_error_window) {
+        return create_swapchain_error;
+    }
+    return IDXGIFactory4_CreateSwapChainForHwnd(factory, queue, window, desc, fullscreen_desc, output, swapchain);
+}
+
+#undef IDXGIFactory4_CreateSwapChainForHwnd
+#define IDXGIFactory4_CreateSwapChainForHwnd(factory, queue, window, desc, fullscreen_desc, output, swapchain) \
+    CreateSwapChainForHwnd(factory, queue, window, desc, fullscreen_desc, output, swapchain)
+
 /* Returned instead of resizing a swapchain */
 static HRESULT resize_buffers_error = S_OK;
 
@@ -1113,9 +1129,14 @@ static SDL_Window *CreateClaimedWindow(SDL_GPUDevice *device, int width, int hei
     return window;
 }
 
+static HWND GetNativeWindow(SDL_Window *window)
+{
+    return (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+}
+
 static void DestroyClaimedWindow(SDL_GPUDevice *device, SDL_Window *window)
 {
-    HWND native_window = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    HWND native_window = GetNativeWindow(window);
 
     SDL_ReleaseWindowFromGPUDevice(device, window);
     SDL_DestroyWindow(window);
@@ -1208,6 +1229,109 @@ static void resize_window_with_swapchain_error(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* The swapchain can't be replaced while one of its textures is used. */
+static void change_swapchain_with_unfinished_frame(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *unfinished;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+
+    unfinished = DrawFrame(device, window, 64, 48);
+    SDL_ClearError();
+    CHECK(!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+    CHECK(*SDL_GetError() != '\0');
+    CHECK(SDL_SubmitGPUCommandBuffer(unfinished));
+    CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+
+    unfinished = DrawFrame(device, window, 64, 48);
+    SDL_ClearError();
+    CHECK(!SDL_SetGPUAllowedFramesInFlight(device, 3));
+    CHECK(*SDL_GetError() != '\0');
+    CHECK(SDL_SubmitGPUCommandBuffer(unfinished));
+    CHECK(SDL_SetGPUAllowedFramesInFlight(device, 3));
+
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
+static bool SetVSync(SDL_GPUDevice *device, SDL_Window *window, bool enabled)
+{
+    return SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, enabled ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE);
+}
+
+static void change_swapchain_with_error(void)
+{
+    static HRESULT *const errors[] = { &create_swapchain_error, &second_buffer_error };
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUTextureFormat format;
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    for (i = 0; i < SDL_arraysize(errors); ++i) {
+        window = CreateClaimedWindow(device, 64, 48);
+        create_swapchain_error_window = GetNativeWindow(window);
+        CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+        format = SDL_GetGPUSwapchainTextureFormat(device, window);
+
+        *errors[i] = E_OUTOFMEMORY;
+        CHECK(!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR, SDL_GPU_PRESENTMODE_VSYNC));
+        CheckFailedFrame(device, window);
+        CHECK(!SDL_WindowSupportsGPUSwapchainComposition(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084));
+        *errors[i] = S_OK;
+        CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+        CHECK_INT(SDL_GetGPUSwapchainTextureFormat(device, window), format);
+        CHECK(SetVSync(device, window, false));
+        CHECK(SetVSync(device, window, true));
+        CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+
+        /* The window can also be released after an error. */
+        *errors[i] = E_OUTOFMEMORY;
+        CHECK(!SetVSync(device, window, false));
+        *errors[i] = S_OK;
+        DestroyClaimedWindow(device, window);
+    }
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
+static void change_frames_in_flight_with_error(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *windows[3];
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    for (i = 0; i < SDL_arraysize(windows); ++i) {
+        windows[i] = CreateClaimedWindow(device, 64, 48);
+    }
+
+    create_swapchain_error_window = GetNativeWindow(windows[1]);
+    create_swapchain_error = E_OUTOFMEMORY;
+    CHECK(!SDL_SetGPUAllowedFramesInFlight(device, 3));
+    CHECK(D3D12_INTERNAL_FetchWindowData(windows[0])->swapchain != NULL);
+    CHECK(D3D12_INTERNAL_FetchWindowData(windows[2])->swapchain != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, windows[0], 64, 48)));
+    CheckFailedFrame(device, windows[1]);
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, windows[2], 64, 48)));
+    create_swapchain_error = S_OK;
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, windows[1], 64, 48)));
+
+    for (i = 0; i < SDL_arraysize(windows); ++i) {
+        DestroyClaimedWindow(device, windows[i]);
+    }
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1224,6 +1348,9 @@ static const RegressionCase cases[] = {
     { "formats_for_simultaneous_read_write", formats_for_simultaneous_read_write },
     { "resize_window_with_unfinished_frame", resize_window_with_unfinished_frame },
     { "resize_window_with_swapchain_error", resize_window_with_swapchain_error },
+    { "change_swapchain_with_unfinished_frame", change_swapchain_with_unfinished_frame },
+    { "change_swapchain_with_error", change_swapchain_with_error },
+    { "change_frames_in_flight_with_error", change_frames_in_flight_with_error },
     { NULL, NULL }
 };
 

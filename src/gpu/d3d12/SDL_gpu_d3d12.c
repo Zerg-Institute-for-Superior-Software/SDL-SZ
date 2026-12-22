@@ -894,6 +894,7 @@ typedef struct D3D12WindowData
     Uint32 width;
     Uint32 height;
     bool needsSwapchainRecreate;
+    Uint32 acquiredTextureCount; // Acquired by command buffers that weren't submitted yet
 } D3D12WindowData;
 
 typedef struct D3D12PresentData
@@ -7804,6 +7805,10 @@ static bool D3D12_SupportsSwapchainComposition(
 
     // Assume that SDR and scRGB will be supported by the compositor
     if (swapchainComposition == SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084) {
+        if (windowData->swapchain == NULL) {
+            SET_STRING_ERROR_AND_RETURN("The window's swapchain could not be recreated!", false);
+        }
+
         IDXGISwapChain3_CheckColorSpaceSupport(
             windowData->swapchain,
             SwapchainCompositionToColorSpace[swapchainComposition],
@@ -8089,10 +8094,25 @@ static void D3D12_INTERNAL_ReleaseSwapchainTextures(
     }
 }
 
+static bool D3D12_INTERNAL_CreateSwapchain(
+    D3D12Renderer *renderer,
+    D3D12WindowData *windowData,
+    SDL_GPUSwapchainComposition swapchainComposition,
+    SDL_GPUPresentMode presentMode);
+
 static bool D3D12_INTERNAL_ResizeSwapchain(
     D3D12Renderer *renderer,
     D3D12WindowData *windowData)
 {
+    // There is nothing to resize if an earlier attempt to recreate the swapchain failed
+    if (windowData->swapchain == NULL) {
+        return D3D12_INTERNAL_CreateSwapchain(
+            renderer,
+            windowData,
+            windowData->swapchainComposition,
+            windowData->present_mode);
+    }
+
     // Wait so we don't release in-flight views
     D3D12_Wait((SDL_GPURenderer *)renderer);
 
@@ -8141,8 +8161,11 @@ static void D3D12_INTERNAL_DestroySwapchain(
     // Release views and clean up
     D3D12_INTERNAL_ReleaseSwapchainTextures(windowData);
 
-    IDXGISwapChain_Release(windowData->swapchain);
-    windowData->swapchain = NULL;
+    if (windowData->swapchain != NULL) {
+        IDXGISwapChain_Release(windowData->swapchain);
+        windowData->swapchain = NULL;
+    }
+    windowData->needsSwapchainRecreate = true;
 }
 
 static bool D3D12_INTERNAL_CreateSwapchain(
@@ -8273,9 +8296,6 @@ static bool D3D12_INTERNAL_CreateSwapchain(
 
     // Initialize the swapchain data
     windowData->swapchain = swapchain3;
-    windowData->present_mode = presentMode;
-    windowData->swapchainComposition = swapchainComposition;
-    windowData->swapchainColorSpace = SwapchainCompositionToColorSpace[swapchainComposition];
     windowData->frameCounter = 0;
     windowData->width = swapchainDesc.Width;
     windowData->height = swapchainDesc.Height;
@@ -8307,11 +8327,15 @@ static bool D3D12_INTERNAL_CreateSwapchain(
                 swapchainComposition,
                 i,
                 &windowData->textureContainers[i])) {
-            IDXGISwapChain3_Release(swapchain3);
+            D3D12_INTERNAL_DestroySwapchain(renderer, windowData);
             return false;
         }
     }
 
+    windowData->present_mode = presentMode;
+    windowData->swapchainComposition = swapchainComposition;
+    windowData->swapchainColorSpace = SwapchainCompositionToColorSpace[swapchainComposition];
+    windowData->needsSwapchainRecreate = false;
     return true;
 }
 #endif
@@ -8432,6 +8456,10 @@ static bool D3D12_SetSwapchainParameters(
     if (
         swapchainComposition != windowData->swapchainComposition ||
         presentMode != windowData->present_mode) {
+        if (windowData->acquiredTextureCount > 0) {
+            SET_STRING_ERROR_AND_RETURN("Cannot set swapchain parameters before the acquired swapchain texture is submitted!", false);
+        }
+
         D3D12_Wait(driverData);
 
         // Recreate the swapchain
@@ -8454,6 +8482,13 @@ static bool D3D12_SetAllowedFramesInFlight(
     Uint32 allowedFramesInFlight)
 {
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    bool result = true;
+
+    for (Uint32 i = 0; i < renderer->claimedWindowCount; i += 1) {
+        if (renderer->claimedWindows[i]->acquiredTextureCount > 0) {
+            SET_STRING_ERROR_AND_RETURN("Cannot set allowed frames in flight before the acquired swapchain texture is submitted!", false);
+        }
+    }
 
     if (!D3D12_Wait(driverData)) {
         return false;
@@ -8478,7 +8513,7 @@ static bool D3D12_SetAllowedFramesInFlight(
             windowData,
             windowData->swapchainComposition,
             windowData->present_mode)) {
-            return false;
+            result = false;
         }
     }
 
@@ -8496,7 +8531,7 @@ static bool D3D12_SetAllowedFramesInFlight(
     }
 #endif
 
-    return true;
+    return result;
 }
 
 static SDL_GPUTextureFormat D3D12_GetSwapchainTextureFormat(
@@ -8902,6 +8937,7 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
     d3d12CommandBuffer->presentDatas[d3d12CommandBuffer->presentDataCount].windowData = windowData;
     d3d12CommandBuffer->presentDatas[d3d12CommandBuffer->presentDataCount].swapchainImageIndex = swapchainIndex;
     d3d12CommandBuffer->presentDataCount += 1;
+    windowData->acquiredTextureCount += 1;
 
     // Set up resource barrier
     D3D12_RESOURCE_BARRIER barrierDesc;
@@ -9349,6 +9385,7 @@ static bool D3D12_INTERNAL_Submit(
         ID3D12Resource_Release(windowData->textureContainers[presentData->swapchainImageIndex].activeTexture->resource);
 #endif
 
+        windowData->acquiredTextureCount -= 1;
         windowData->inFlightFences[windowData->frameCounter] = (SDL_GPUFence *)d3d12CommandBuffer->inFlightFence;
         (void)SDL_AtomicIncRef(&d3d12CommandBuffer->inFlightFence->referenceCount);
 
