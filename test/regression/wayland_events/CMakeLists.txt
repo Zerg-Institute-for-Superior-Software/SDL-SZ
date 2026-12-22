@@ -41,6 +41,7 @@ add_sdl_regression_test(wayland_events
         output_mode_change_in_exclusive_fullscreen
         mouse_rect_after_other_constraint
         touch_coordinates
+        touch_without_memory
         cancel_touch_on_border
         destroy_window_during_border_touch
 )

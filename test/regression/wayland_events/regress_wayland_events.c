@@ -18,6 +18,7 @@
 
 #include "compositor.h"
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 /* Optional protocols, compiled into SDL */
 extern const struct wl_interface wl_data_device_manager_interface;
@@ -1642,6 +1643,40 @@ static void touch_coordinates(void)
     stop_video();
 }
 
+/* If SDL runs out of memory, a touch can get lost, but the next one works. */
+static void touch_without_memory(void)
+{
+    SDL_TouchFingerEvent finger;
+    SDL_Window *window;
+    int num_touches = 0;
+    bool failed;
+
+    AddSeat("seat0", SEAT_TOUCH, 8);
+    start_video();
+    window = create_window(320, 240);
+
+    do {
+        FailAllocation(num_touches);
+        touch_down(window, 10.0, 10.0);
+        failed = RestoreAllocations();
+        touch_up();
+        CHECK(SDL_GetMouseFocus() == NULL);
+        SDL_FlushEvents(SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED);
+
+        touch_down(window, 20.0, 20.0);
+        CHECK(take_finger_event(SDL_EVENT_FINGER_DOWN, &finger));
+        CHECK(SDL_GetMouseFocus() == window);
+        touch_up();
+        CHECK(take_finger_event(SDL_EVENT_FINGER_UP, &finger));
+        CHECK(SDL_GetMouseFocus() == NULL);
+        ++num_touches;
+    } while (failed && num_touches < 100);
+    CHECK(num_touches > 1);
+    CHECK(!failed);
+
+    stop_video();
+}
+
 /* Touches in the space around a window aren't for the window, but SDL keeps track of them. */
 static void touch_on_border(bool destroy)
 {
@@ -1815,6 +1850,7 @@ static const RegressionCase cases[] = {
     { "output_mode_change_in_exclusive_fullscreen", output_mode_change_in_exclusive_fullscreen },
     { "mouse_rect_after_other_constraint", mouse_rect_after_other_constraint },
     { "touch_coordinates", touch_coordinates },
+    { "touch_without_memory", touch_without_memory },
     { "cancel_touch_on_border", cancel_touch_on_border },
     { "destroy_window_during_border_touch", destroy_window_during_border_touch },
     { NULL, NULL }

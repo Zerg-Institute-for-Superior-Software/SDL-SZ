@@ -116,17 +116,20 @@ typedef struct
     struct wl_list link;
 } SDL_WaylandTouchPoint;
 
-static void AddTouch(Wayland_Seat *seat, SDL_TouchID id, wl_fixed_t fx, wl_fixed_t fy, struct wl_surface *surface)
+static bool AddTouch(Wayland_Seat *seat, SDL_TouchID id, wl_fixed_t fx, wl_fixed_t fy, struct wl_surface *surface)
 {
-    SDL_WaylandTouchPoint *tp = SDL_malloc(sizeof(SDL_WaylandTouchPoint));
+    SDL_WaylandTouchPoint *tp = SDL_calloc(1, sizeof(SDL_WaylandTouchPoint));
+    if (!tp) {
+        return false;
+    }
 
-    SDL_zerop(tp);
     tp->id = id;
     tp->fx = fx;
     tp->fy = fy;
     tp->surface = surface;
 
     WAYLAND_wl_list_insert(&seat->touch.points, &tp->link);
+    return true;
 }
 
 static float NormalizeTouchCoordinate(wl_fixed_t position, int size)
@@ -1518,7 +1521,9 @@ static void touch_handler_down(void *data, struct wl_touch *touch, uint32_t seri
         return;
     }
 
-    AddTouch(seat, id, fx, fy, surface);
+    if (!AddTouch(seat, id, fx, fy, surface)) {
+        return; // The other events of this touch would be ignored, so it must not start.
+    }
     Wayland_UpdateImplicitGrabSerial(seat, serial);
     window_data = Wayland_GetWindowDataForOwnedSurface(surface);
 
