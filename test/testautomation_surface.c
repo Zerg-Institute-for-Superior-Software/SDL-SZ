@@ -1899,6 +1899,78 @@ static int SDLCALL surface_testConvertColorProperties(void *arg)
 }
 
 /**
+ * Tests that a clipped scaled blit doesn't change the source, and draws the right part of it
+ */
+static int SDLCALL surface_testBlitScaledClippedRLE(void *arg)
+{
+    const Uint32 image[8] = {
+        0x111111, 0x222222, 0x333333, 0x444444,
+        0x555555, 0x666666, 0x777777, 0xFF00FF
+    };
+    const Uint32 key = 0xFF00FF;
+    const Uint32 background = 0xABCDEF;
+    const SDL_Rect srcrect = { 1, 1, 2, 1 };
+    const SDL_Rect dstrect = { -2, 1, 4, 2 };
+    Uint32 pixels[8];
+    SDL_Surface *src, *dst;
+    int i, x, y;
+
+    dst = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_XRGB8888);
+    SDLTest_AssertCheck(dst != NULL, "SDL_CreateSurface()");
+    if (!dst) {
+        return TEST_ABORTED;
+    }
+
+    /* Without RLE, with RLE, and with RLE and pixels that belong to the application */
+    for (i = 0; i < 3; ++i) {
+        const char *name = (i == 0) ? "no RLE" : (i == 1) ? "RLE" : "RLE and preallocated pixels";
+
+        if (i == 2) {
+            src = SDL_CreateSurfaceFrom(4, 2, SDL_PIXELFORMAT_XRGB8888, pixels, 4 * (int)sizeof(pixels[0]));
+        } else {
+            src = SDL_CreateSurface(4, 2, SDL_PIXELFORMAT_XRGB8888);
+        }
+        SDLTest_AssertCheck(src != NULL, "Create a surface with %s", name);
+        if (!src) {
+            continue;
+        }
+        SDL_memcpy(src->pixels, image, sizeof(image));
+        CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, key));
+        CHECK_FUNC(SDL_SetSurfaceRLE, (src, (i > 0)));
+
+        /* This is when the surface is encoded */
+        CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+
+        /* Only the right half of the scaled image is visible */
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+        CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &srcrect, dst, &dstrect, SDL_SCALEMODE_NEAREST));
+        for (y = 0; y < dst->h; ++y) {
+            for (x = 0; x < dst->w; ++x) {
+                const Uint32 expected = (x < 2 && (y == 1 || y == 2)) ? image[4 + 2] : background;
+                const Uint32 actual = ((Uint32 *)((Uint8 *)dst->pixels + y * dst->pitch))[x] & 0xFFFFFF;
+                SDLTest_AssertCheck(actual == expected, "Scaled blit with %s, pixel %d,%d, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32, name, x, y, expected, actual);
+            }
+        }
+
+        /* The source still has all of its pixels */
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, background));
+        CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+        for (x = 0; x < SDL_arraysize(image); ++x) {
+            const Uint32 expected = (image[x] == key) ? background : image[x];
+            const Uint32 actual = ((Uint32 *)((Uint8 *)dst->pixels + (x / 4) * dst->pitch))[x % 4] & 0xFFFFFF;
+            SDLTest_AssertCheck(actual == expected, "Blit after the scaled blit with %s, pixel %d,%d, expected: 0x%.6" SDL_PRIx32 ", got: 0x%.6" SDL_PRIx32, name, x % 4, x / 4, expected, actual);
+        }
+        CHECK_FUNC(SDL_LockSurface, (src));
+        SDLTest_AssertCheck(src->pixels && SDL_memcmp(src->pixels, image, sizeof(image)) == 0, "The source pixels should not change");
+        SDL_UnlockSurface(src);
+        SDL_DestroySurface(src);
+    }
+    SDL_DestroySurface(dst);
+
+    return TEST_COMPLETED;
+}
+
+/**
  *  Tests tiled blitting from surfaces and rectangles without any pixels.
  */
 static int SDLCALL surface_testBlitTiledEmptySource(void *arg)
@@ -10732,6 +10804,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitTiled = {
     surface_testBlitTiled, "surface_testBlitTiled", "Tests tiled blitting.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitScaledClippedRLE = {
+    surface_testBlitScaledClippedRLE, "surface_testBlitScaledClippedRLE", "Tests clipped scaled blitting from an RLE encoded surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertColorkeyOutsidePalette = {
     surface_testConvertColorkeyOutsidePalette, "surface_testConvertColorkeyOutsidePalette", "Tests converting a surface with a colorkey outside of its palette.", TEST_ENABLED
 };
@@ -11184,6 +11260,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitZeroSource,
     &surfaceTestBlit,
     &surfaceTestBlitTiled,
+    &surfaceTestBlitScaledClippedRLE,
     &surfaceTestBlitTiledEmptySource,
     &surfaceTestBlitTiledSmallRemainder,
     &surfaceTestBlit9Grid,

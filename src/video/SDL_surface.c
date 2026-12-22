@@ -1201,6 +1201,15 @@ static bool SDL_BlitSurfaceClippedScaled(SDL_Surface *src, const SDL_Rect *srcre
 {
     // We need to scale first, then blit into dst because we're clipping in the destination surface pixel coordinates
     bool result;
+
+    if (SDL_MUSTLOCK(src)) {
+        // Locking restores the pixels of an RLE encoded surface, but the scaled blit doesn't accept locked surfaces
+        if (!SDL_LockSurface(src)) {
+            return false;
+        }
+        SDL_UnlockSurface(src);
+    }
+
     int saved_w = src->w;
     int saved_h = src->h;
     void *saved_pixels = src->pixels;
