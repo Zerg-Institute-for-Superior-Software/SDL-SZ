@@ -211,10 +211,77 @@ static void connected_lines(void)
     SDL_Quit();
 }
 
+/* Draws all colors through a color mod. Pixels of ARGB4444 textures are either drawn or not. */
+static void check_color_mod(SDL_PixelFormat format, float r, float g, float b, SDL_FlipMode flip)
+{
+    static Uint16 pixels[16 * 16];
+    static const Uint16 background = 0x0369;
+    const SDL_FRect dstrect = { 40.0f, 50.0f, 16.0f, 16.0f };
+    const float mod[3] = { r, g, b };
+    SDL_Texture *texture = SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    int wrong = 0;
+    int i, j;
+
+    printf("%s, color mod %g %g %g, flip %d\n", SDL_GetPixelFormatName(format), r, g, b, (int)flip);
+    REQUIRE(texture != NULL);
+    for (i = 0; i < (int)SDL_arraysize(pixels); ++i) {
+        const int alpha = (format == SDL_PIXELFORMAT_ARGB4444 && i % 5 == 0) ? 0 : 15;
+        pixels[i] = (Uint16)((alpha << 12) | ((i & 15) << 8) | ((i >> 4) << 4) | ((i * 7) & 15));
+    }
+    CHECK(SDL_UpdateTexture(texture, NULL, pixels, 16 * sizeof(Uint16)));
+    CHECK(SDL_SetTextureColorModFloat(texture, r, g, b));
+    CHECK(SDL_SetRenderDrawColor(renderer, 0x33, 0x66, 0x99, SDL_ALPHA_OPAQUE));
+    CHECK(SDL_RenderClear(renderer));
+    CHECK(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrect, 0.0, NULL, flip));
+    CHECK(SDL_FlushRenderer(renderer));
+
+    for (i = 0; i < (int)SDL_arraysize(pixels); ++i) {
+        const int x = (flip == SDL_FLIP_HORIZONTAL) ? 15 - (i & 15) : (i & 15);
+        const Uint16 pixel = *gRenderer->GetCurrentBitmap()->FakePixel(40 + x, 50 + (i >> 4));
+        bool good = true;
+
+        if (pixels[i] & 0xF000) {
+            for (j = 0; j < 3; ++j) {
+                const float want = SDL_min(((pixels[i] >> (8 - j * 4)) & 15) * mod[j], 15.0f);
+                const int value = (pixel >> (8 - j * 4)) & 15;
+                good = good && (value > want - 1.0f) && (value < want + 1.0f);
+            }
+        } else {
+            good = (pixel == background);
+        }
+        if (!good && wrong++ == 0) {
+            printf("0x%04x is drawn as 0x%04x\n", pixels[i], pixel);
+        }
+    }
+    CHECK_INT(wrong, 0);
+    SDL_DestroyTexture(texture);
+}
+
+static void color_mod(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB4444, SDL_PIXELFORMAT_ARGB4444 };
+    static const SDL_FlipMode flips[] = { SDL_FLIP_NONE, SDL_FLIP_HORIZONTAL };
+    int i, j;
+
+    create_renderer();
+    for (i = 0; i < (int)SDL_arraysize(formats); ++i) {
+        for (j = 0; j < (int)SDL_arraysize(flips); ++j) {
+            check_color_mod(formats[i], 1.0f, 1.0f, 1.0f, flips[j]);
+            check_color_mod(formats[i], 1.0f, 0.0f, 0.0f, flips[j]);
+            check_color_mod(formats[i], 0.0f, 1.0f, 0.0f, flips[j]);
+            check_color_mod(formats[i], 0.0f, 0.0f, 1.0f, flips[j]);
+            check_color_mod(formats[i], 0.5f, 0.75f, 0.25f, flips[j]);
+            check_color_mod(formats[i], 2.0f, 4.0f, 3.0f, flips[j]);
+        }
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "fill_rects_in_viewport", fill_rects_in_viewport },
     { "read_pixels", read_pixels },
     { "connected_lines", connected_lines },
+    { "color_mod", color_mod },
     { NULL, NULL }
 };
 

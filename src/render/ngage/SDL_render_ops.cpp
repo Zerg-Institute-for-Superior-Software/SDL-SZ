@@ -53,13 +53,14 @@ void ApplyColorMod(void *dest, void *source, int pitch, int width, int height, S
         for (int x = 0; x < width; ++x) {
             int idx = row_offset + x;
             TUint16 pixel = src_pixels[idx];
-            TUint8 r = (pixel & 0xF800) >> 8;
-            TUint8 g = (pixel & 0x07E0) >> 3;
-            TUint8 b = (pixel & 0x001F) << 3;
-            r = FixMul(r, rf);
-            g = FixMul(g, gf);
-            b = FixMul(b, bf);
-            dst_pixels[idx] = (r << 8) | (g << 3) | (b >> 3);
+            TFixed r = FixMul((pixel & 0x0F00) >> 8, rf);
+            TFixed g = FixMul((pixel & 0x00F0) >> 4, gf);
+            TFixed b = FixMul(pixel & 0x000F, bf);
+            r = SDL_clamp(r, 0, 0x0F);
+            g = SDL_clamp(g, 0, 0x0F);
+            b = SDL_clamp(b, 0, 0x0F);
+            // Keep the alpha bits, BlitWithAlphaKey() needs them.
+            dst_pixels[idx] = (TUint16)((pixel & 0xF000) | (r << 8) | (g << 4) | b);
         }
     }
 }
