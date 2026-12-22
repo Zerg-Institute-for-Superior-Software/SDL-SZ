@@ -662,7 +662,7 @@ static SDL_NotificationID ShowCoreNotification(SDL_DBusContext *dbus, SDL_Proper
 
     // Body
     tmpstr = message ? message : "";
-    if (!dbus->message_iter_append_basic(&iter, DBUS_TYPE_STRING, &message)) {
+    if (!dbus->message_iter_append_basic(&iter, DBUS_TYPE_STRING, &tmpstr)) {
         goto failure;
     }
 
@@ -1331,7 +1331,7 @@ static SDL_NotificationID ShowPortalNotification(SDL_DBusContext *dbus, SDL_Prop
     if (!AppendStringOption(dbus, &array, "title", title)) {
         goto failure;
     }
-    if (!AppendStringOption(dbus, &array, "body", message)) {
+    if (message && !AppendStringOption(dbus, &array, "body", message)) {
         goto failure;
     }
     if (!AppendStringOption(dbus, &array, "default-action", "default")) {

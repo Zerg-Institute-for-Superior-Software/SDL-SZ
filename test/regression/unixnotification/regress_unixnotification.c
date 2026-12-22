@@ -33,6 +33,9 @@ typedef struct Request
 {
     int count;
     char id[64]; /* the ID that the portal got */
+    char title[64];
+    bool has_body;
+    char body[64];
 } Request;
 
 static Request request;
@@ -54,14 +57,51 @@ static DBusMessage *new_reply(DBusMessage *call)
     return dbus_message_new_method_return(call);
 }
 
+static bool handle_core_call(DBusConnection *service, DBusMessage *call)
+{
+    static const char *name = "test";
+    static dbus_uint32_t last_id = 0;
+    DBusMessageIter iter;
+    DBusMessage *reply;
+
+    if (dbus_message_is_method_call(call, NOTIFICATION_CORE_INTERFACE, "GetServerInformation")) {
+        reply = dbus_message_new_method_return(call);
+        dbus_message_append_args(reply, DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
+    } else if (dbus_message_is_method_call(call, NOTIFICATION_CORE_INTERFACE, "Notify")) {
+        dbus_uint32_t id;
+
+        REQUIRE(SDL_strcmp(dbus_message_get_signature(call), "susssasa{sv}i") == 0);
+        ++request.count;
+        dbus_message_iter_init(call, &iter); /* the name of the application */
+        dbus_message_iter_next(&iter);
+        dbus_message_iter_get_basic(&iter, &id);
+        dbus_message_iter_next(&iter); /* the icon */
+        dbus_message_iter_next(&iter);
+        copy_string(&iter, request.title, sizeof(request.title));
+        dbus_message_iter_next(&iter);
+        request.has_body = true;
+        copy_string(&iter, request.body, sizeof(request.body));
+
+        reply = new_reply(call);
+        if (!id) {
+            id = ++last_id;
+        }
+        dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
+    } else {
+        return false;
+    }
+    dbus_connection_send(service, reply, NULL);
+    dbus_message_unref(reply);
+    return true;
+}
+
 static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
 {
-    DBusMessageIter iter;
+    DBusMessageIter iter, value;
     DBusMessage *reply;
 
     if (dbus_message_is_method_call(call, DBUS_INTERFACE_PROPERTIES, "Get")) {
         const dbus_uint32_t version = 1;
-        DBusMessageIter value;
 
         reply = dbus_message_new_method_return(call);
         dbus_message_iter_init_append(reply, &iter);
@@ -73,6 +113,13 @@ static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
         ++request.count;
         dbus_message_iter_init(call, &iter);
         copy_string(&iter, request.id, sizeof(request.id));
+        dbus_message_iter_next(&iter);
+        REQUIRE(FindDictValue(&iter, "title", &value));
+        copy_string(&value, request.title, sizeof(request.title));
+        request.has_body = FindDictValue(&iter, "body", &value);
+        if (request.has_body) {
+            copy_string(&value, request.body, sizeof(request.body));
+        }
         reply = new_reply(call);
     } else {
         return false;
@@ -96,6 +143,40 @@ static void stop(void)
     StopTestService();
 }
 
+/* The message is optional */
+static void core_without_message(void)
+{
+    start(NOTIFICATION_CORE_NODE, handle_core_call);
+
+    CHECK(SDL_ShowNotification("Title", "Message", NULL, NULL, 0) != 0);
+    CHECK(SDL_strcmp(request.title, "Title") == 0);
+    CHECK(SDL_strcmp(request.body, "Message") == 0);
+
+    CHECK(SDL_ShowNotification("Only a title", NULL, NULL, NULL, 0) != 0);
+    CHECK_INT(request.count, 2);
+    CHECK(SDL_strcmp(request.title, "Only a title") == 0);
+    CHECK(SDL_strcmp(request.body, "") == 0);
+
+    stop();
+}
+
+static void portal_without_message(void)
+{
+    start(NOTIFICATION_PORTAL_NODE, handle_portal_call);
+
+    CHECK(SDL_ShowNotification("Title", "Message", NULL, NULL, 0) != 0);
+    CHECK(SDL_strcmp(request.title, "Title") == 0);
+    CHECK(request.has_body);
+    CHECK(SDL_strcmp(request.body, "Message") == 0);
+
+    CHECK(SDL_ShowNotification("Only a title", NULL, NULL, NULL, 0) != 0);
+    CHECK_INT(request.count, 2);
+    CHECK(SDL_strcmp(request.title, "Only a title") == 0);
+    CHECK(!request.has_body);
+
+    stop();
+}
+
 static void portal_refuses(void)
 {
     start(NOTIFICATION_PORTAL_NODE, handle_portal_call);
@@ -115,6 +196,8 @@ static void portal_refuses(void)
 }
 
 static const RegressionCase cases[] = {
+    { "core_without_message", core_without_message },
+    { "portal_without_message", portal_without_message },
     { "portal_refuses", portal_refuses },
     { NULL, NULL }
 };

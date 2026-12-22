@@ -55,4 +55,23 @@ static void HookDBus(void)
     test_dbus->message_unref = CountMessageUnref;
 }
 
+/* Looks for an entry of a dictionary with the type a{sv} and enters its value. */
+static bool FindDictValue(DBusMessageIter *dict, const char *key, DBusMessageIter *value)
+{
+    DBusMessageIter entries, entry;
+    const char *name;
+
+    REQUIRE(dbus_message_iter_get_arg_type(dict) == DBUS_TYPE_ARRAY);
+    for (dbus_message_iter_recurse(dict, &entries); dbus_message_iter_get_arg_type(&entries) == DBUS_TYPE_DICT_ENTRY; dbus_message_iter_next(&entries)) {
+        dbus_message_iter_recurse(&entries, &entry);
+        dbus_message_iter_get_basic(&entry, &name);
+        if (SDL_strcmp(name, key) == 0) {
+            dbus_message_iter_next(&entry);
+            dbus_message_iter_recurse(&entry, value);
+            return true;
+        }
+    }
+    return false;
+}
+
 #endif /* dbustest_h_ */

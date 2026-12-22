@@ -15,5 +15,7 @@ add_sdl_regression_test(unixnotification
     LIBRARIES PkgConfig::PkgDBus
     DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../dbus"
     CASES
+        core_without_message
+        portal_without_message
         portal_refuses
 )
