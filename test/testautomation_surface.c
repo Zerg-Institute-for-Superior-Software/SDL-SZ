@@ -3717,6 +3717,126 @@ static int SDLCALL surface_testFlipYUV(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helpers for surfaces with 3 rows, the last one starts 2 GB after the first one.
+ * Only a few bytes of each row are used, so this normally doesn't need that much physical memory.
+ */
+#define LARGE_PITCH      0x40000000
+#define LARGE_PITCH_ROWS 3
+
+static Uint8 *AllocateLargePitchPixels(void)
+{
+    if (sizeof(void *) < 8) {
+        SDLTest_Log("The address space is too small");
+        return NULL;
+    }
+
+    Uint8 *pixels = (Uint8 *)SDL_malloc((size_t)(LARGE_PITCH_ROWS - 1) * LARGE_PITCH + 16);
+    if (!pixels) {
+        SDLTest_Log("Can't allocate the pixels: %s", SDL_GetError());
+    }
+    return pixels;
+}
+
+static Uint8 *GetLargePitchRow(Uint8 *pixels, int row)
+{
+    return pixels + (size_t)row * LARGE_PITCH;
+}
+
+/**
+ * Tests flipping a surface with more than 2 GB between the first and the last row
+ */
+static int SDLCALL surface_testFlipLargePitch(void *arg)
+{
+    SDL_Surface *surface;
+    Uint8 *pixels = AllocateLargePitchPixels();
+    int i;
+
+    if (!pixels) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < LARGE_PITCH_ROWS; ++i) {
+        *(Uint32 *)GetLargePitchRow(pixels, i) = 0xFF000000 + i;
+    }
+
+    surface = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, SDL_PIXELFORMAT_ARGB8888, pixels, LARGE_PITCH);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom()");
+    CHECK_FUNC(SDL_FlipSurface, (surface, SDL_FLIP_VERTICAL));
+    SDL_DestroySurface(surface);
+
+    for (i = 0; i < LARGE_PITCH_ROWS; ++i) {
+        const Uint32 expected = 0xFF000000 + (LARGE_PITCH_ROWS - 1 - i);
+        const Uint32 actual = *(Uint32 *)GetLargePitchRow(pixels, i);
+        SDLTest_AssertCheck(actual == expected, "Row %d, expected: 0x%.8" SDL_PRIx32 ", got: 0x%.8" SDL_PRIx32, i, expected, actual);
+    }
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests accessing pixels that are more than 2 GB after the start of the surface
+ */
+static int SDLCALL surface_testPixelAccessLargePitch(void *arg)
+{
+    const SDL_PixelFormat bitmap_formats[] = {
+        SDL_PIXELFORMAT_INDEX1LSB, SDL_PIXELFORMAT_INDEX1MSB, SDL_PIXELFORMAT_INDEX2LSB, SDL_PIXELFORMAT_INDEX2MSB,
+        SDL_PIXELFORMAT_INDEX4LSB, SDL_PIXELFORMAT_INDEX4MSB
+    };
+    const SDL_Color red = { 0xff, 0x00, 0x00, 0xff };
+    const int last = LARGE_PITCH_ROWS - 1;
+    SDL_Surface *surface;
+    SDL_Palette *palette;
+    Uint8 *pixels = AllocateLargePitchPixels();
+    Uint8 r, g, b, a;
+    float fr, fg, fb, fa;
+    int i;
+
+    if (!pixels) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < LARGE_PITCH_ROWS; ++i) {
+        SDL_memset(GetLargePitchRow(pixels, i), 0, 16);
+    }
+
+    surface = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, SDL_PIXELFORMAT_ARGB8888, pixels, LARGE_PITCH);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom()");
+    CHECK_FUNC(SDL_WriteSurfacePixel, (surface, 0, last, 0x11, 0x22, 0x33, 0x44));
+    SDLTest_AssertCheck(*(Uint32 *)GetLargePitchRow(pixels, last) == 0x44112233, "Written pixel, expected: 0x44112233, got: 0x%.8" SDL_PRIx32, *(Uint32 *)GetLargePitchRow(pixels, last));
+    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 0, last, &r, &g, &b, &a));
+    SDLTest_AssertCheck(r == 0x11 && g == 0x22 && b == 0x33 && a == 0x44, "Read pixel, expected: 0x11,0x22,0x33,0x44, got: 0x%x,0x%x,0x%x,0x%x", r, g, b, a);
+    SDL_DestroySurface(surface);
+
+    surface = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, SDL_PIXELFORMAT_RGBA128_FLOAT, pixels, LARGE_PITCH);
+    SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom()");
+    CHECK_FUNC(SDL_WriteSurfacePixelFloat, (surface, 0, last, 0.25f, 0.5f, 0.75f, 1.0f));
+    SDLTest_AssertCheck(((float *)GetLargePitchRow(pixels, last))[1] == 0.5f, "Written green, expected: 0.5, got: %g", ((float *)GetLargePitchRow(pixels, last))[1]);
+    CHECK_FUNC(SDL_ReadSurfacePixelFloat, (surface, 0, last, &fr, &fg, &fb, &fa));
+    SDLTest_AssertCheck(fr == 0.25f && fg == 0.5f && fb == 0.75f && fa == 1.0f, "Read pixel, expected: 0.25,0.5,0.75,1, got: %g,%g,%g,%g", fr, fg, fb, fa);
+    SDL_DestroySurface(surface);
+
+    /* The last row has the color 0, the others don't */
+    for (i = 0; i < LARGE_PITCH_ROWS; ++i) {
+        SDL_memset(GetLargePitchRow(pixels, i), (i == last) ? 0x00 : 0xFF, 16);
+    }
+    for (i = 0; i < SDL_arraysize(bitmap_formats); ++i) {
+        surface = SDL_CreateSurfaceFrom(1, LARGE_PITCH_ROWS, bitmap_formats[i], pixels, LARGE_PITCH);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurfaceFrom()");
+        palette = SDL_CreateSurfacePalette(surface);
+        SDLTest_AssertCheck(palette != NULL, "SDL_CreateSurfacePalette()");
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, &red, 0, 1));
+        CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 0, last, &r, &g, &b, &a));
+        SDLTest_AssertCheck(r == 0xff && g == 0x00 && b == 0x00 && a == 0xff, "Read %s pixel, expected: 0xff,0x00,0x00,0xff, got: 0x%x,0x%x,0x%x,0x%x", SDL_GetPixelFormatName(bitmap_formats[i]), r, g, b, a);
+        SDL_DestroySurface(surface);
+    }
+
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testPalette(void *arg)
 {
     SDL_Surface *source, *surface, *output;
@@ -4325,6 +4445,14 @@ static const SDLTest_TestCaseReference surfaceTestFlipYUV = {
     surface_testFlipYUV, "surface_testFlipYUV", "Test flipping YUV surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFlipLargePitch = {
+    surface_testFlipLargePitch, "surface_testFlipLargePitch", "Test flipping a surface with more than 2 GB between the rows.", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference surfaceTestPixelAccessLargePitch = {
+    surface_testPixelAccessLargePitch, "surface_testPixelAccessLargePitch", "Test accessing pixels more than 2 GB after the start of a surface.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPalette = {
     surface_testPalette, "surface_testPalette", "Test surface palette operations.", TEST_ENABLED
 };
@@ -4395,6 +4523,8 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestFlip,
     &surfaceTestFlipView,
     &surfaceTestFlipYUV,
+    &surfaceTestFlipLargePitch,
+    &surfaceTestPixelAccessLargePitch,
     &surfaceTestPalette,
     &surfaceTestPalettization,
     &surfaceTestClearSurface,

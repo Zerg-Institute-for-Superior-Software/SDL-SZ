@@ -1894,7 +1894,7 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
     }
 
     a = (Uint8 *)surface->pixels;
-    b = a + (surface->h - 1) * surface->pitch;
+    b = a + (size_t)(surface->h - 1) * surface->pitch;
     tmp = SDL_small_alloc(Uint8, length, &isstack);
     if (!tmp) {
         return false;
@@ -3120,37 +3120,37 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
     if (bytes_per_pixel == 0) {
         switch (surface->format) {
         case SDL_PIXELFORMAT_INDEX4MSB:
-            p = (Uint8 *)surface->pixels + y * surface->pitch + x / 2;
+            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 2;
             shift = 4 * (1 - (x & 0x1));
             mask = 0xf << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX4LSB:
-            p = (Uint8 *)surface->pixels + y * surface->pitch + x / 2;
+            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 2;
             shift = 4 * (x & 0x1);
             mask = 0xf << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX2MSB:
-            p = (Uint8 *)surface->pixels + y * surface->pitch + x / 4;
+            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 4;
             shift = 2 * (3 - (x & 0x3));
             mask = 0x3 << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX2LSB:
-            p = (Uint8 *)surface->pixels + y * surface->pitch + x / 4;
+            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 4;
             shift = 2 * (x & 0x3);
             mask = 0x3 << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX1MSB:
-            p = (Uint8 *)surface->pixels + y * surface->pitch + x / 8;
+            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 8;
             shift = 7 - (x & 0x7);
             mask = 0x1 << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX1LSB:
-            p = (Uint8 *)surface->pixels + y * surface->pitch + x / 8;
+            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 8;
             shift = x & 0x7;
             mask = 0x1 << shift;
             bytes_per_pixel = 1;
@@ -3162,7 +3162,7 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
             return SDL_SetError("Unsupported format with 0 bpp");
         }
     } else {
-        p = (Uint8 *)surface->pixels + y * surface->pitch + x * bytes_per_pixel;
+        p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * bytes_per_pixel;
     }
 
     if (bytes_per_pixel > 0 && bytes_per_pixel <= sizeof(pixel) &&
@@ -3275,7 +3275,7 @@ bool SDL_ReadSurfacePixelFloat(SDL_Surface *surface, int x, int y, float *r, flo
             }
         }
 
-        p = (Uint8 *)surface->pixels + y * surface->pitch + x * SDL_BYTESPERPIXEL(surface->format);
+        p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * SDL_BYTESPERPIXEL(surface->format);
 
         if (surface->format == SDL_PIXELFORMAT_RGBA128_FLOAT) {
             SDL_memcpy(rgba, p, sizeof(rgba));
@@ -3330,7 +3330,7 @@ bool SDL_WriteSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 r, Uint8 g,
         }
     }
 
-    p = (Uint8 *)surface->pixels + y * surface->pitch + x * bytes_per_pixel;
+    p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * bytes_per_pixel;
 
     if (bytes_per_pixel <= sizeof(pixel) && !SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         pixel = SDL_MapRGBA(surface->fmt, surface->palette, r, g, b, a);
@@ -3398,7 +3398,7 @@ bool SDL_WriteSurfacePixelFloat(SDL_Surface *surface, int x, int y, float r, flo
             }
         }
 
-        p = (Uint8 *)surface->pixels + y * surface->pitch + x * SDL_BYTESPERPIXEL(surface->format);
+        p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * SDL_BYTESPERPIXEL(surface->format);
 
         rgba[0] = r;
         rgba[1] = g;
