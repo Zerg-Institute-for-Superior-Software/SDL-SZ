@@ -36,6 +36,7 @@ add_sdl_regression_test(dbus/tray
         label_of_separator
         label_from_old_label
         insert_entry_out_of_memory
+        create_tray_out_of_memory
 )
 
 add_sdl_regression_test(dbus/portal

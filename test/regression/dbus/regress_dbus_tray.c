@@ -1267,6 +1267,31 @@ static void insert_entry_out_of_memory(void)
     destroy_tray(tray);
 }
 
+static void create_tray_out_of_memory(void)
+{
+    SDL_Tray *other_tray = create_tray();
+    bool failed = true;
+    int i;
+
+    allocate_error_messages();
+    for (i = 0; failed; ++i) {
+        const int blocks = allocated_blocks;
+        SDL_Tray *tray;
+
+        FailAllocation(i);
+        tray = SDL_CreateTray(NULL, "Test");
+        failed = RestoreAllocations();
+
+        /* A tray without its tooltip is fine, but there must be one if nothing failed */
+        CHECK(tray || failed);
+        SDL_DestroyTray(tray);
+        CHECK_INT(allocated_blocks, blocks);
+    }
+    CHECK(i > 1);
+
+    destroy_tray(other_tray);
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1290,6 +1315,7 @@ static const RegressionCase cases[] = {
     { "label_of_separator", label_of_separator },
     { "label_from_old_label", label_from_old_label },
     { "insert_entry_out_of_memory", insert_entry_out_of_memory },
+    { "create_tray_out_of_memory", create_tray_out_of_memory },
     { NULL, NULL }
 };
 
