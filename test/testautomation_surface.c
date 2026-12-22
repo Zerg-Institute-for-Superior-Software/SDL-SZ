@@ -11030,6 +11030,43 @@ static int SDLCALL surface_testRotateColorspace(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that the clipping rectangle of a rotated surface isn't larger than the surface
+ */
+static int SDLCALL surface_testRotateClipRect(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_INDEX8 };
+    const float angles[] = { 0.0f, 45.0f, 90.0f };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *surface = SDL_CreateSurface(20, 10, formats[i]);
+
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+        if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+            DitherPalette(SDL_CreateSurfacePalette(surface));
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 1));
+        }
+
+        for (j = 0; j < SDL_arraysize(angles); ++j) {
+            SDL_Surface *rotated = SDL_RotateSurface(surface, angles[j]);
+
+            SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface()");
+            if (rotated) {
+                SDL_Rect clip = { 0, 0, 0, 0 };
+
+                CHECK_FUNC(SDL_GetSurfaceClipRect, (rotated, &clip));
+                SDLTest_AssertCheck(clip.x == 0 && clip.y == 0 && clip.w == rotated->w && clip.h == rotated->h, "Rotate %s by %g degrees, expected clipping rectangle: 0,0,%dx%d, got: %d,%d,%dx%d",
+                                    SDL_GetPixelFormatName(formats[i]), angles[j], rotated->w, rotated->h, clip.x, clip.y, clip.w, clip.h);
+                SDL_DestroySurface(rotated);
+            }
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -13092,6 +13129,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateColorspace = {
     surface_testRotateColorspace, "surface_testRotateColorspace", "Test the colorspace of rotated surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateClipRect = {
+    surface_testRotateClipRect, "surface_testRotateClipRect", "Test the clipping rectangle of rotated surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -13315,6 +13356,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestReleaseSharedPalette,
     &surfaceTestRotateLine,
     &surfaceTestRotateColorspace,
+    &surfaceTestRotateClipRect,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,
