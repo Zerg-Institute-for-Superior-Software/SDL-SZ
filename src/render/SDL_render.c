@@ -5926,7 +5926,22 @@ static void SDL_RenderApplyWindowShape(SDL_Renderer *renderer)
     }
 
     if (renderer->shape_texture) {
+        // The shape is for the whole window, whatever part of it the application is drawing to
+        SDL_RenderViewState *view = &renderer->main_view;
+        const SDL_RenderViewState saved_view = *view;
+
+        view->viewport.x = view->viewport.y = 0.0f;
+        view->viewport.w = view->viewport.h = -1.0f;
+        view->clipping_enabled = false;
+        view->scale.x = view->scale.y = 1.0f;
+        view->logical_presentation_mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+        UpdateLogicalPresentation(renderer, view);
+
         SDL_RenderTexture(renderer, renderer->shape_texture, NULL, NULL);
+
+        *view = saved_view;
+        QueueCmdSetViewport(renderer);
+        QueueCmdSetClipRect(renderer);
     }
 }
 

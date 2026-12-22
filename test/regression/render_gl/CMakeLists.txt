@@ -34,4 +34,5 @@ add_sdl_regression_test(render_gl
         untextured_draw_after_update
         draw_after_failed_target
         destroy_indexed_texture_after_draw
+        window_shape_with_viewport
 )

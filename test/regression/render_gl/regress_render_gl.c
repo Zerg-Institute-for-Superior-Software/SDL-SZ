@@ -1674,6 +1674,109 @@ static void destroy_indexed_texture_after_draw(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckDestroyedIndexedTexture);
 }
 
+static void ResetViewState(SDL_Renderer *renderer)
+{
+    REQUIRE(SDL_SetRenderViewport(renderer, NULL));
+    REQUIRE(SDL_SetRenderClipRect(renderer, NULL));
+    REQUIRE(SDL_SetRenderScale(renderer, 1.0f, 1.0f));
+    REQUIRE(SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED));
+}
+
+static void CheckWindowShape(void)
+{
+    const SDL_Rect left = { 0, 0, OUTPUT_SIZE / 2, OUTPUT_SIZE };
+    const SDL_Rect corner = { 0, 0, 16, 16 };
+    SDL_Surface *shape = SDL_CreateSurface(OUTPUT_SIZE, OUTPUT_SIZE, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Window *window = SDL_CreateWindow("regress_render_gl", OUTPUT_SIZE, OUTPUT_SIZE, SDL_WINDOW_TRANSPARENT);
+    SDL_Renderer *renderer;
+    int i;
+
+    /* Only the left half is a part of the window */
+    REQUIRE(shape != NULL);
+    REQUIRE(SDL_FillSurfaceRect(shape, NULL, 0));
+    REQUIRE(SDL_FillSurfaceRect(shape, &left, 0xffffffff));
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_SetWindowShape(window, shape));
+    renderer = SDL_CreateRenderer(window, driver);
+    REQUIRE(renderer != NULL);
+
+    for (i = 0; i < 6; ++i) {
+        int logical_w = 0, logical_h = 0;
+        float scale_x = 0.0f, scale_y = 0.0f;
+        SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+        SDL_Rect rect;
+
+        printf("%s: state %d\n", driver, i);
+        ResetViewState(renderer);
+        Clear(renderer, 0xff0000);
+        switch (i) {
+        case 1:
+            REQUIRE(SDL_SetRenderViewport(renderer, &corner));
+            break;
+        case 2:
+            REQUIRE(SDL_SetRenderClipRect(renderer, &corner));
+            break;
+        case 3:
+            REQUIRE(SDL_SetRenderScale(renderer, 0.5f, 0.5f));
+            break;
+        case 4:
+            REQUIRE(SDL_SetRenderLogicalPresentation(renderer, 64, 32, SDL_LOGICAL_PRESENTATION_LETTERBOX));
+            break;
+        case 5:
+            REQUIRE(SDL_SetRenderLogicalPresentation(renderer, 16, 16, SDL_LOGICAL_PRESENTATION_STRETCH));
+            REQUIRE(SDL_SetRenderViewport(renderer, &corner));
+            REQUIRE(SDL_SetRenderClipRect(renderer, &corner));
+            break;
+        default:
+            break;
+        }
+        REQUIRE(SDL_RenderPresent(renderer));
+
+        /* The application still has the state that it has set */
+        CHECK(SDL_RenderViewportSet(renderer) == (i == 1 || i == 5));
+        CHECK(SDL_RenderClipEnabled(renderer) == (i == 2 || i == 5));
+        REQUIRE(SDL_GetRenderScale(renderer, &scale_x, &scale_y));
+        CHECK(scale_x == ((i == 3) ? 0.5f : 1.0f) && scale_y == scale_x);
+        REQUIRE(SDL_GetRenderLogicalPresentation(renderer, &logical_w, &logical_h, &mode));
+        CHECK_INT(logical_w, (i == 4) ? 64 : (i == 5) ? 16 : 0);
+        CHECK_INT(logical_h, (i == 4) ? 32 : (i == 5) ? 16 : 0);
+        if (i == 1 || i == 5) {
+            REQUIRE(SDL_GetRenderViewport(renderer, &rect));
+            CHECK(SDL_RectsEqual(&rect, &corner));
+        }
+
+        ResetViewState(renderer);
+        CHECK_PIXEL(renderer, 4, 4, 0xff0000);
+        CHECK_PIXEL(renderer, 28, 60, 0xff0000);
+        CHECK_PIXEL(renderer, 36, 4, 0x000000);
+        CHECK_PIXEL(renderer, 36, 60, 0x000000);
+        CHECK_PIXEL(renderer, 60, 4, 0x000000);
+        CHECK_PIXEL(renderer, 60, 60, 0x000000);
+    }
+
+    /* Drawing after that uses the state of the application */
+    Clear(renderer, 0xff0000);
+    REQUIRE(SDL_SetRenderViewport(renderer, &corner));
+    REQUIRE(SDL_RenderPresent(renderer));
+    Clear(renderer, 0x0000ff);
+    Fill(renderer, 0x00ff00);
+    REQUIRE(SDL_SetRenderViewport(renderer, NULL));
+    CHECK_PIXEL(renderer, 4, 4, 0x00ff00);
+    CHECK_PIXEL(renderer, 20, 4, 0x0000ff);
+    CHECK_PIXEL(renderer, 4, 20, 0x0000ff);
+
+    SDL_DestroySurface(shape);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+}
+
+/* The shape was drawn with the viewport, clip rectangle and logical size of the application */
+static void window_shape_with_viewport(void)
+{
+    /* The software renderer doesn't support the blend mode for this */
+    RunWithDrivers(ALL_GL, CheckWindowShape);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1700,6 +1803,7 @@ int main(int argc, char *argv[])
         { "untextured_draw_after_update", untextured_draw_after_update },
         { "draw_after_failed_target", draw_after_failed_target },
         { "destroy_indexed_texture_after_draw", destroy_indexed_texture_after_draw },
+        { "window_shape_with_viewport", window_shape_with_viewport },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
