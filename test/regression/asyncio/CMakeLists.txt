@@ -8,6 +8,7 @@ add_sdl_regression_test(asyncio/frontend
 add_sdl_regression_test(asyncio/generic
     SOURCES regress_asyncio_generic.c
     CASES
+        results_in_order
         size_during_write
 )
 

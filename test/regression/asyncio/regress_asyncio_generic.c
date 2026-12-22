@@ -170,7 +170,82 @@ static void size_during_write(void)
     SDL_Quit();
 }
 
+static int GetNumFinishedTasks(SDL_AsyncIOQueue *queue)
+{
+    GenericAsyncIOQueueData *data = (GenericAsyncIOQueueData *)queue->userdata;
+    SDL_AsyncIOTask *task;
+    int count = 0;
+    SDL_LockMutex(data->lock);
+    for (task = LINKED_LIST_START(data->completed_tasks, queue); task; task = LINKED_LIST_NEXT(task, queue)) {
+        ++count;
+    }
+    SDL_UnlockMutex(data->lock);
+    return count;
+}
+
+/* Reads from the file and waits until this is finished, but doesn't collect the result */
+static void FinishRead(SDL_AsyncIO *file, SDL_AsyncIOQueue *queue, int id)
+{
+    static char buffer[4];
+    const int count = GetNumFinishedTasks(queue);
+    REQUIRE(SDL_ReadAsyncIO(file, buffer, 0, sizeof(buffer), queue, (void *)(intptr_t)id));
+    while (GetNumFinishedTasks(queue) == count) {
+        SDL_DelayNS(1000);
+    }
+}
+
+static void CheckNextResult(SDL_AsyncIOQueue *queue, int id)
+{
+    SDL_AsyncIOOutcome outcome;
+    SDL_zero(outcome);
+    /* Both functions get the same results */
+    if (id % 2) {
+        CHECK(SDL_GetAsyncIOResult(queue, &outcome));
+    } else {
+        CHECK(SDL_WaitAsyncIOResult(queue, &outcome, 10000));
+    }
+    CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_READ);
+    CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+    CHECK_INT((intptr_t)outcome.userdata, id);
+}
+
+/* Finished tasks "will be reported in order of completion" */
+static void results_in_order(void)
+{
+    SDL_AsyncIOQueue *queue = SDL_CreateAsyncIOQueue();
+    SDL_AsyncIO *file = SDL_AsyncIOFromFile("file", "r");
+    SDL_AsyncIOOutcome outcome;
+    int i;
+
+    REQUIRE(queue && file);
+    memory_file.size = 32;
+
+    for (i = 1; i <= 6; ++i) {
+        FinishRead(file, queue, i);
+    }
+    for (i = 1; i <= 4; ++i) {
+        CheckNextResult(queue, i);
+    }
+
+    /* More tasks finish while there are some left, and when there are none */
+    FinishRead(file, queue, 7);
+    FinishRead(file, queue, 8);
+    for (i = 5; i <= 8; ++i) {
+        CheckNextResult(queue, i);
+    }
+    CHECK(!SDL_GetAsyncIOResult(queue, &outcome));
+    FinishRead(file, queue, 9);
+    FinishRead(file, queue, 10);
+    CheckNextResult(queue, 9);
+    CheckNextResult(queue, 10);
+    CHECK(!SDL_GetAsyncIOResult(queue, &outcome));
+
+    CloseAndDestroy(file, queue);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
+    { "results_in_order", results_in_order },
     { "size_during_write", size_during_write },
     { NULL, NULL }
 };
