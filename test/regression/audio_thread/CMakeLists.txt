@@ -3,4 +3,5 @@ add_sdl_regression_test(audio_thread
     DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1
     CASES
         recording_gain
+        recording_shared_device
 )

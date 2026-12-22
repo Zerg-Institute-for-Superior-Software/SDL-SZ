@@ -1628,6 +1628,74 @@ static int SDLCALL audio_postmixAfterReopen(void *arg)
     return TEST_COMPLETED;
 }
 
+static void SDLCALL audio_storeTotalAmount(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    SDL_SetAtomicInt((SDL_AtomicInt *)userdata, total_amount);
+}
+
+/**
+ * Check that a postmix callback on a recording device doesn't affect others that use the same hardware
+ *
+ * \sa SDL_OpenAudioDevice
+ * \sa SDL_SetAudioPostmixCallback
+ */
+static int SDLCALL audio_recordingSharedDevice(void *arg)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioDeviceID devices[2] = { 0, 0 };
+    SDL_AudioStream *streams[2] = { NULL, NULL };
+    SDL_AtomicInt amounts[2];
+    SDL_AtomicInt calls;
+    SDL_AudioSpec device_spec;
+    int sample_frames = 0;
+    int num_postmix;
+    int expected;
+    int i;
+    bool result;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    SDL_zero(amounts);
+    SDL_zero(calls);
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        devices[i] = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec);
+        SDLTest_AssertCheck(devices[i] != 0, "Open recording device #%d: %s", i, devices[i] ? "ok" : SDL_GetError());
+        streams[i] = SDL_CreateAudioStream(&spec, &spec);
+        SDL_SetAudioStreamPutCallback(streams[i], audio_storeTotalAmount, &amounts[i]);
+        result = SDL_BindAudioStream(devices[i], streams[i]);
+        SDLTest_AssertCheck(result == true, "SDL_BindAudioStream() should succeed");
+    }
+
+    result = SDL_GetAudioDeviceFormat(devices[0], &device_spec, &sample_frames);
+    SDLTest_AssertCheck(result == true, "SDL_GetAudioDeviceFormat() should succeed");
+    expected = sample_frames * SDL_AUDIO_FRAMESIZE(spec);
+
+    for (num_postmix = 0; num_postmix <= SDL_arraysize(devices); ++num_postmix) {
+        if (num_postmix > 0) {
+            /* start with the newer device */
+            result = SDL_SetAudioPostmixCallback(devices[SDL_arraysize(devices) - num_postmix], audio_countingPostmix, &calls);
+            SDLTest_AssertCheck(result == true, "SDL_SetAudioPostmixCallback() should succeed");
+        }
+        for (i = 0; i < SDL_arraysize(devices); ++i) {
+            int amount;
+            result = audio_waitForCallback(&amounts[i]);
+            SDLTest_AssertCheck(result == true, "Stream #%d should get data", i);
+            amount = SDL_GetAtomicInt(&amounts[i]);
+            SDLTest_AssertCheck(amount == expected, "Stream #%d should get %d bytes per buffer with %d postmix callbacks, got %d", i, expected, num_postmix, amount);
+        }
+    }
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        SDL_CloseAudioDevice(devices[i]);
+        SDL_DestroyAudioStream(streams[i]);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -1717,6 +1785,10 @@ static const SDLTest_TestCaseReference audioTestPostmixAfterReopen = {
     audio_postmixAfterReopen, "audio_postmixAfterReopen", "Reopen a device with a better format while it has a postmix callback.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestRecordingSharedDevice = {
+    audio_recordingSharedDevice, "audio_recordingSharedDevice", "Record with two logical devices, with and without postmix callbacks.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -1724,7 +1796,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest7, &audioTest8, &audioTest9, &audioTest10, &audioTest11,
     &audioTest12, &audioTest13, &audioTest14, &audioTest15, &audioTest16,
     &audioTest17, &audioTest18,
-    &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen,
+    &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen, &audioTestRecordingSharedDevice,
     NULL
 };
 

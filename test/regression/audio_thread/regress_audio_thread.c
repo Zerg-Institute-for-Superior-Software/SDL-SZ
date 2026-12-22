@@ -26,7 +26,7 @@ static SDL_AudioDevice *recording_devices[2];
 /* The hardware records the same buffer every time, with a different value in every channel */
 static int RecordedSample(int frame, int channel)
 {
-    return (channel + 1) * 2000 + (frame % 500) * 2;
+    return (channel + 1) * 2000 + (frame % 500) * 4;
 }
 
 static bool FAKE_OpenDevice(SDL_AudioDevice *device)
@@ -140,8 +140,43 @@ static void recording_gain(void)
     }
 }
 
+static void recording_shared_device(void)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioDeviceID ids[3];
+    SDL_AudioStream *streams[3];
+    int i;
+
+    StartAudio();
+    for (i = 0; i < 3; i++) {
+        ids[i] = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec);
+        streams[i] = SDL_CreateAudioStream(&spec, &spec);
+        REQUIRE(ids[i] && streams[i] && SDL_BindAudioStream(ids[i], streams[i]));
+    }
+
+    /* the thread handles the newest device first */
+    CHECK(SDL_SetAudioDeviceGain(ids[2], 0.5f));
+    SDL_RecordingAudioThreadIterate(recording_devices[0]);
+    CheckRecording(streams[2], 2, 0.5f);
+    CheckRecording(streams[1], 2, 1.0f);
+    CheckRecording(streams[0], 2, 1.0f);
+
+    CHECK(SDL_SetAudioDeviceGain(ids[1], 0.25f));
+    SDL_RecordingAudioThreadIterate(recording_devices[0]);
+    CheckRecording(streams[2], 2, 0.5f);
+    CheckRecording(streams[1], 2, 0.25f);
+    CheckRecording(streams[0], 2, 1.0f);
+
+    for (i = 0; i < 3; i++) {
+        SDL_CloseAudioDevice(ids[i]);
+        SDL_DestroyAudioStream(streams[i]);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recording_gain", recording_gain },
+    { "recording_shared_device", recording_shared_device },
     { NULL, NULL }
 };
 
