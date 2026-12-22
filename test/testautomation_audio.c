@@ -1550,6 +1550,84 @@ static int SDLCALL audio_recordingDeviceGain(void *arg)
     return TEST_COMPLETED;
 }
 
+static void SDLCALL audio_countingPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    SDL_AddAtomicInt((SDL_AtomicInt *)userdata, 1);
+}
+
+/**
+ * Waits until the audio thread has called the callback that increments `counter`.
+ */
+static bool audio_waitForCallback(SDL_AtomicInt *counter)
+{
+    const Uint64 timeout = SDL_GetTicks() + 10000;
+
+    SDL_SetAtomicInt(counter, 0);
+    while (SDL_GetAtomicInt(counter) == 0) {
+        if (SDL_GetTicks() >= timeout) {
+            return false;
+        }
+        SDL_Delay(1);
+    }
+    return true;
+}
+
+/**
+ * Check that a postmix callback survives when a second user needs a better format from the same device
+ *
+ * \sa SDL_SetAudioPostmixCallback
+ * \sa SDL_OpenAudioDevice
+ */
+static int SDLCALL audio_postmixAfterReopen(void *arg)
+{
+    static const SDL_AudioDeviceID devices[] = { SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_DEVICE_DEFAULT_RECORDING };
+    int i;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        const char *type = (devices[i] == SDL_AUDIO_DEVICE_DEFAULT_RECORDING) ? "recording" : "playback";
+        const SDL_AudioSpec low = { SDL_AUDIO_S16, 2, 22050 };
+        SDL_AudioDeviceID first, without_postmix, second;
+        SDL_AtomicInt calls;
+        SDL_AudioSpec spec;
+        int freq;
+        bool result;
+
+        SDL_SetAtomicInt(&calls, 0);
+        SDL_zero(spec);
+
+        first = SDL_OpenAudioDevice(devices[i], &low);
+        SDLTest_AssertCheck(first != 0, "Open the %s device: %s", type, first ? "ok" : SDL_GetError());
+        result = SDL_SetAudioPostmixCallback(first, audio_countingPostmix, &calls);
+        SDLTest_AssertCheck(result == true, "SDL_SetAudioPostmixCallback() should succeed");
+        result = audio_waitForCallback(&calls);
+        SDLTest_AssertCheck(result == true, "The postmix callback should run");
+        without_postmix = SDL_OpenAudioDevice(devices[i], &low);
+        SDLTest_AssertCheck(without_postmix != 0, "Open the %s device again: %s", type, without_postmix ? "ok" : SDL_GetError());
+
+        /* the test program may have the playback device open already, so take the format that it has */
+        result = SDL_GetAudioDeviceFormat(first, &spec, NULL);
+        SDLTest_AssertCheck(result == true, "SDL_GetAudioDeviceFormat() should succeed");
+        freq = spec.freq + 1000;
+        spec.freq = freq;
+        second = SDL_OpenAudioDevice(devices[i], &spec);
+        SDLTest_AssertCheck(second != 0, "Open the %s device at %d Hz: %s", type, freq, second ? "ok" : SDL_GetError());
+        SDL_GetAudioDeviceFormat(first, &spec, NULL);
+        SDLTest_AssertCheck(spec.freq == freq, "The device should now run at %d Hz, got %d Hz", freq, spec.freq);
+        result = audio_waitForCallback(&calls);
+        SDLTest_AssertCheck(result == true, "The postmix callback should still run");
+
+        SDL_CloseAudioDevice(second);
+        SDL_CloseAudioDevice(without_postmix);
+        SDL_CloseAudioDevice(first);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test Case References ================== */
 
 /* Audio test cases */
@@ -1635,6 +1713,10 @@ static const SDLTest_TestCaseReference audioTestRecordingDeviceGain = {
     audio_recordingDeviceGain, "audio_recordingDeviceGain", "Record with a gain on the device.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestPostmixAfterReopen = {
+    audio_postmixAfterReopen, "audio_postmixAfterReopen", "Reopen a device with a better format while it has a postmix callback.", TEST_ENABLED
+};
+
 /* Sequence of Audio test cases */
 static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestGetAudioFormatName,
@@ -1642,7 +1724,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTest7, &audioTest8, &audioTest9, &audioTest10, &audioTest11,
     &audioTest12, &audioTest13, &audioTest14, &audioTest15, &audioTest16,
     &audioTest17, &audioTest18,
-    &audioTestRecordingDeviceGain,
+    &audioTestRecordingDeviceGain, &audioTestPostmixAfterReopen,
     NULL
 };
 

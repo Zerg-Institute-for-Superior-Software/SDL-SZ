@@ -1988,7 +1988,11 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
     }
 
     // recording also goes through this buffer when a logical device has a gain, which can be set at any time.
-    if (device->recording) {
+    bool needs_postmix_buffer = device->recording;
+    for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev && !needs_postmix_buffer; logdev = logdev->next) {
+        needs_postmix_buffer = (logdev->postmix != NULL);  // when reopening, there can be postmix callbacks already.
+    }
+    if (needs_postmix_buffer) {
         device->postmix_buffer = (float *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
         if (!device->postmix_buffer) {
             SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
