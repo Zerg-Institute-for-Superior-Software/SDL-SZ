@@ -22,5 +22,6 @@ if(SDL_JOYSTICK)
         CASES
             axis_without_range
             axis_ranges
+            hat_switch
     )
 endif()

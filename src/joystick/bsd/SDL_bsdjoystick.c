@@ -662,8 +662,7 @@ static void BSD_JoystickUpdate(SDL_Joystick *joy)
                     } else if (usage == HUG_HAT_SWITCH) {
                         v = (Sint32)hid_get_data(REP_BUF_DATA(rep), &hitem);
                         SDL_SendJoystickHat(timestamp, joy, 0,
-                                               hatval_to_sdl(v) -
-                                                   hitem.logical_minimum);
+                                               hatval_to_sdl(v - hitem.logical_minimum));
                     }
 #ifdef SDL_PLATFORM_OPENBSD
                     /* here D-pad directions are reported like separate buttons.

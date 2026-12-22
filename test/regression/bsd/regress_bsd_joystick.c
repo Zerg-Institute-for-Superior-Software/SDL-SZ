@@ -240,9 +240,46 @@ static void axis_ranges(void)
     }
 }
 
+/* The lowest value is up, and the next ones go around clockwise. All values outside of the range are the center. */
+static void hat_switch(void)
+{
+    static const Uint8 directions[] = {
+        SDL_HAT_UP, SDL_HAT_RIGHTUP, SDL_HAT_RIGHT, SDL_HAT_RIGHTDOWN,
+        SDL_HAT_DOWN, SDL_HAT_LEFTDOWN, SDL_HAT_LEFT, SDL_HAT_LEFTUP
+    };
+    Sint32 minimum;
+    Sint32 value;
+
+    for (minimum = 0; minimum <= 1; ++minimum) {
+        const Sint32 maximum = minimum + (Sint32)SDL_arraysize(directions) - 1;
+        SDL_Joystick *joystick;
+
+        printf("range %d to %d\n", (int)minimum, (int)maximum);
+        add_item(HUP_GENERIC_DESKTOP, HUG_X, 0, 255);
+        add_item(HUP_GENERIC_DESKTOP, HUG_HAT_SWITCH, minimum, maximum);
+        add_item(HUP_GENERIC_DESKTOP, HUG_Y, 0, 255);
+        joystick = open_joystick();
+        CHECK_INT(SDL_GetNumJoystickHats(joystick), 1);
+        for (value = minimum; value <= maximum; ++value) {
+            send_report((const Sint32[]){ 128, value, 128 });
+            CHECK_INT(SDL_GetJoystickHat(joystick, 0), directions[value - minimum]);
+        }
+        for (value = 0; value <= 15; ++value) {
+            if (value < minimum || value > maximum) {
+                send_report((const Sint32[]){ 128, minimum, 128 });
+                CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_UP);
+                send_report((const Sint32[]){ 128, value, 128 });
+                CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+            }
+        }
+        close_joystick(joystick);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "axis_without_range", axis_without_range },
     { "axis_ranges", axis_ranges },
+    { "hat_switch", hat_switch },
     { NULL, NULL }
 };
 
