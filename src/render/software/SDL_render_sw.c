@@ -619,6 +619,15 @@ static int GetGeometryPosition(float pos)
     return SDL_MIN_SINT32;
 }
 
+/* Convert a texture coordinate to a texel. A coordinate that was calculated as "texel / size" can come out
+ * slightly below the texel again, that must not select the previous one. */
+static int GetGeometryTexel(float coord, int size)
+{
+    const float texel = coord * size;
+    const float nearest = SDL_roundf(texel);
+    return (int)((SDL_fabsf(texel - nearest) < (1.0f / 64.0f)) ? nearest : SDL_floorf(texel));
+}
+
 static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                             const float *xy, int xy_stride, const SDL_FColor *color, int color_stride, const float *uv, int uv_stride,
                             int num_vertices, const void *indices, int num_indices, int size_indices,
@@ -660,8 +669,8 @@ static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL
 
             uv_ = (float *)((char *)uv + j * uv_stride);
 
-            ptr->src.x = (int)(uv_[0] * texture->w);
-            ptr->src.y = (int)(uv_[1] * texture->h);
+            ptr->src.x = GetGeometryTexel(uv_[0], texture->w);
+            ptr->src.y = GetGeometryTexel(uv_[1], texture->h);
 
             ptr->dst.x = GetGeometryPosition(xy_[0] * scale_x);
             ptr->dst.y = GetGeometryPosition(xy_[1] * scale_y);

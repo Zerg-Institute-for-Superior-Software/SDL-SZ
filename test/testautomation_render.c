@@ -5236,6 +5236,105 @@ static int SDLCALL render_testReadPixelsPalette(void *arg)
 }
 
 /**
+ * Helper: Draw one triangle with texture coordinates that are given in texels
+ */
+static void drawTexelTriangle(SDL_Renderer *target, SDL_Texture *texture, float x, float y, float size)
+{
+    SDL_Vertex vertices[3];
+    int i;
+
+    SDL_zeroa(vertices);
+    for (i = 0; i < SDL_arraysize(vertices); ++i) {
+        const float right = (i == 1) ? 1.0f : 0.0f;
+        const float bottom = (i == 2) ? 1.0f : 0.0f;
+        vertices[i].position.x = 16.0f * right;
+        vertices[i].position.y = 16.0f * bottom;
+        vertices[i].tex_coord.x = (x + size * right) / texture->w;
+        vertices[i].tex_coord.y = (y + size * bottom) / texture->h;
+        vertices[i].color.r = vertices[i].color.g = vertices[i].color.b = vertices[i].color.a = 1.0f;
+    }
+    CHECK_FUNC(SDL_RenderClear, (target))
+    CHECK_FUNC(SDL_RenderGeometry, (target, texture, vertices, 3, NULL, 0))
+    CHECK_FUNC(SDL_FlushRenderer, (target))
+}
+
+/**
+ * Tests that triangles start with the texel that their texture coordinates select
+ */
+static int SDLCALL render_testTriangleTexelEdges(void *arg)
+{
+    const int max_size = 64;
+    const float offsets[] = { 0.5f, 1.25f, 2.75f, 3.5f };
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(16, 16, &surface);
+    SDL_Texture *texture;
+    int size, i, x, y;
+    int wrong = 0;
+    int total = 0;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    /* Tiles of a single texel, in textures where every column and row has its own color */
+    for (size = 1; size <= max_size; ++size) {
+        SDL_Surface *image = SDL_CreateSurface(size, size, RENDER_COMPARE_FORMAT);
+        if (!image) {
+            SDLTest_AssertCheck(false, "Verify SDL_CreateSurface() result");
+            break;
+        }
+        for (y = 0; y < size; ++y) {
+            for (x = 0; x < size; ++x) {
+                SDL_WriteSurfacePixel(image, x, y, (Uint8)(x * 3), (Uint8)(y * 3), 255, 255);
+            }
+        }
+        texture = SDL_CreateTextureFromSurface(software, image);
+        SDL_DestroySurface(image);
+        if (!texture) {
+            SDLTest_AssertCheck(false, "Verify SDL_CreateTextureFromSurface() result");
+            break;
+        }
+        for (i = 0; i < size; ++i) {
+            const int row = size - 1 - i;
+            const Uint32 color = ((Uint32)(i * 3) << 16) | ((Uint32)(row * 3) << 8) | 255;
+            drawTexelTriangle(software, texture, (float)i, (float)row, 1.0f);
+            /* Everything that isn't black has to be the selected texel */
+            if (countPixels(surface, 0, 0, 1, 1, color) != 1 ||
+                countPixels(surface, 0, 0, 16, 16, color) + countPixels(surface, 0, 0, 16, 16, 0x000000) != 16 * 16) {
+                ++wrong;
+            }
+            ++total;
+        }
+        SDL_DestroyTexture(texture);
+    }
+    SDLTest_AssertCheck(wrong == 0, "Validate triangles with a single texel, expected: 0 of %d are wrong, got: %d", total, wrong);
+
+    /* A repeated texture looks the same if it's moved by its own size, also with parts of texels */
+    texture = createGridTexture(software);
+    CHECK_FUNC(SDL_SetRenderTextureAddressMode, (software, SDL_TEXTURE_ADDRESS_WRAP, SDL_TEXTURE_ADDRESS_WRAP))
+    for (i = 0; i < SDL_arraysize(offsets); ++i) {
+        SDL_Surface *expected;
+
+        drawTexelTriangle(software, texture, offsets[i], offsets[i], 4.0f);
+        expected = SDL_DuplicateSurface(surface);
+        SDLTest_AssertCheck(expected != NULL, "Verify SDL_DuplicateSurface() result");
+        if (!expected) {
+            break;
+        }
+        SDLTest_AssertCheck(countPixels(expected, 0, 0, 1, 1, getGridColor((int)offsets[i], (int)offsets[i])) == 1, "Validate the first texel at %.2f", offsets[i]);
+        drawTexelTriangle(software, texture, offsets[i] - 4.0f, offsets[i] - 4.0f, 4.0f);
+        SDLTest_AssertCheck(samePixels(expected, surface), "Validate that a repeated texture is the same at %.2f and %.2f", offsets[i], offsets[i] - 4.0f);
+        SDL_DestroySurface(expected);
+    }
+
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests software renderer functionality
  */
 static int SDLCALL render_testSoftware(void *arg)
@@ -5508,6 +5607,10 @@ static const SDLTest_TestCaseReference renderTestReadPixelsPalette = {
     render_testReadPixelsPalette, "render_testReadPixelsPalette", "Tests SDL_RenderReadPixels with a palette", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestTriangleTexelEdges = {
+    render_testTriangleTexelEdges, "render_testTriangleTexelEdges", "Tests that triangles start with the right texel", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -5568,6 +5671,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestBlendSinglePixelLines,
     &renderTestRotatedViewportOffset,
     &renderTestReadPixelsPalette,
+    &renderTestTriangleTexelEdges,
     &renderTestSoftware,
     NULL
 };
