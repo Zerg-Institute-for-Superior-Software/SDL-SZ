@@ -20,6 +20,7 @@
 #include "regression.h"
 
 /* Optional protocols, compiled into SDL */
+extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface zwp_pointer_gestures_v1_interface;
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -111,6 +112,7 @@ static void start_video(void)
         printf("SDL_Init: %s\n", SDL_GetError());
         REQUIRE(!"SDL_Init() failed");
     }
+    settle();
 }
 
 static void stop_video(void)
@@ -305,9 +307,125 @@ static void destroy_window_during_gesture(void)
     stop_video();
 }
 
+static int set_cursor_requests;
+
+static void count_set_cursor(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(request, "set_cursor") == 0) {
+        ++set_cursor_requests;
+    }
+}
+
+/* A window that the application gives a role itself. SDL doesn't wait for the compositor when it destroys one. */
+static SDL_Window *create_custom_window(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Window *window;
+
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_WAYLAND_SURFACE_ROLE_CUSTOM_BOOLEAN, true);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 320);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 240);
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(window != NULL);
+    settle();
+    return window;
+}
+
+/* Maximizes the only window, which isn't resizable. SDL puts a second surface behind it to fill the space around it. */
+static struct wl_resource *show_border(void)
+{
+    struct wl_array states;
+    struct wl_resource *border;
+    int surfaces;
+
+    LockCompositor();
+    surfaces = CountObjects("wl_surface");
+    wl_array_init(&states);
+    *(uint32_t *)wl_array_add(&states, sizeof(uint32_t)) = 1; /* maximized */
+    *(uint32_t *)wl_array_add(&states, sizeof(uint32_t)) = 4; /* activated */
+    SendEvent(FindObject("xdg_toplevel", 0), "configure", 640, 480, &states);
+    SendEvent(FindObject("xdg_surface", 0), "configure", NextSerial());
+    wl_array_release(&states);
+    UnlockCompositor();
+    settle();
+
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_surface"), surfaces + 1);
+    border = FindObject("wl_surface", surfaces);
+    UnlockCompositor();
+    return border;
+}
+
+static void destroy_window_before_frame(void)
+{
+    SDL_Window *window;
+    struct wl_resource *pointer, *border;
+
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    LockCompositor();
+    pointer = FindObject("wl_pointer", 0);
+    SetRequestHook(count_set_cursor);
+    UnlockCompositor();
+
+    /* The pointer enters a window, and the end of the frame arrives later */
+    window = create_custom_window();
+    LockCompositor();
+    SendEvent(pointer, "enter", NextSerial(), get_surface(window), 10.0, 10.0);
+    UnlockCompositor();
+    settle();
+    CHECK(SDL_GetMouseFocus() == NULL);
+    LockCompositor();
+    SendEvent(pointer, "frame");
+    UnlockCompositor();
+    settle();
+    CHECK(SDL_GetMouseFocus() == window);
+    CHECK(set_cursor_requests > 0);
+    SDL_DestroyWindow(window);
+    settle();
+    CHECK(SDL_GetMouseFocus() == NULL);
+
+    /* The window is destroyed in between, so there is nothing left to enter */
+    window = create_custom_window();
+    LockCompositor();
+    set_cursor_requests = 0;
+    SendEvent(pointer, "enter", NextSerial(), get_surface(window), 10.0, 10.0);
+    UnlockCompositor();
+    settle();
+    SDL_DestroyWindow(window);
+    LockCompositor();
+    SendEvent(pointer, "frame");
+    UnlockCompositor();
+    SDL_PumpEvents(); /* Right away, before the memory of the surface is used again */
+    settle();
+    CHECK(SDL_GetMouseFocus() == NULL);
+    CHECK_INT(set_cursor_requests, 0);
+
+    /* The same with the space around the window */
+    window = create_window(320, 240);
+    border = show_border();
+    LockCompositor();
+    set_cursor_requests = 0;
+    SendEvent(pointer, "enter", NextSerial(), border, 5.0, 5.0);
+    UnlockCompositor();
+    settle();
+    SDL_DestroyWindow(window);
+    LockCompositor();
+    SendEvent(pointer, "frame");
+    UnlockCompositor();
+    SDL_PumpEvents();
+    settle();
+    CHECK_INT(set_cursor_requests, 0);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
+    { "destroy_window_before_frame", destroy_window_before_frame },
     { NULL, NULL }
 };
 

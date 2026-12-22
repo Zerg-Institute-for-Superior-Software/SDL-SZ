@@ -3238,6 +3238,16 @@ void Wayland_RemoveWindowReferencesFromSeats(SDL_VideoData *display, SDL_WindowD
             seat->pointer.pending_frame.leave_surface = NULL;
         }
 
+        // The end of the current pointer frame may arrive after the surfaces are destroyed.
+        if (seat->pointer.pending_frame.enter_surface == window->surface ||
+            seat->pointer.pending_frame.enter_surface == window->mask.surface) {
+            seat->pointer.pending_frame.enter_surface = NULL;
+        }
+        if (seat->pointer.pending_frame.leave_surface == window->surface ||
+            seat->pointer.pending_frame.leave_surface == window->mask.surface) {
+            seat->pointer.pending_frame.leave_surface = NULL;
+        }
+
         if (seat->pointer.gesture_focus == window) {
             EndPointerGesture(seat);
         }
