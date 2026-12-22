@@ -36,6 +36,8 @@ static TTime UnixEpoch();
 void SDL_GetSystemTimeLocalePreferences(SDL_DateFormat *df, SDL_TimeFormat *tf)
 {
     TLanguage language = User::Language();
+    SDL_DateFormat date_format;
+    SDL_TimeFormat time_format;
 
     switch (language) {
     case ELangFrench:
@@ -128,8 +130,8 @@ void SDL_GetSystemTimeLocalePreferences(SDL_DateFormat *df, SDL_TimeFormat *tf)
     case ELangVietnamese:
     case ELangWelsh:
     case ELangZulu:
-        *df = SDL_DATE_FORMAT_DDMMYYYY;
-        *tf = SDL_TIME_FORMAT_24HR;
+        date_format = SDL_DATE_FORMAT_DDMMYYYY;
+        time_format = SDL_TIME_FORMAT_24HR;
         break;
     case ELangAmerican:
     case ELangCanadianEnglish:
@@ -138,15 +140,22 @@ void SDL_GetSystemTimeLocalePreferences(SDL_DateFormat *df, SDL_TimeFormat *tf)
     case ELangAustralian:
     case ELangNewZealand:
     case ELangCanadianFrench:
-        *df = SDL_DATE_FORMAT_MMDDYYYY;
-        *tf = SDL_TIME_FORMAT_12HR;
+        date_format = SDL_DATE_FORMAT_MMDDYYYY;
+        time_format = SDL_TIME_FORMAT_12HR;
         break;
     case ELangEnglish:
     case ELangOther:
     default:
-        *df = SDL_DATE_FORMAT_DDMMYYYY;
-        *tf = SDL_TIME_FORMAT_24HR;
+        date_format = SDL_DATE_FORMAT_DDMMYYYY;
+        time_format = SDL_TIME_FORMAT_24HR;
         break;
+    }
+
+    if (df) {
+        *df = date_format;
+    }
+    if (tf) {
+        *tf = time_format;
     }
 }
 

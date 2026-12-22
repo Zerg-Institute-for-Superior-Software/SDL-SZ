@@ -68,3 +68,12 @@ if(SDL_RENDER AND SDL_DUMMYAUDIO)
     )
     target_compile_options(regress_ngage_main PRIVATE -Wno-unused-private-field -Wno-write-strings)
 endif()
+
+add_ngage_regression_test(time
+    SOURCES
+        regress_ngage_time.cpp
+        "${SDL3_SOURCE_DIR}/src/time/ngage/SDL_systime.cpp"
+    DEFINITIONS SDL_TIME_NGAGE=1
+    CASES
+        locale_preferences
+)

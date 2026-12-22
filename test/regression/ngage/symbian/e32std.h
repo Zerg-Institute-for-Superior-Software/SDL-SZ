@@ -28,6 +28,7 @@ typedef unsigned int TUint;
 typedef int TBool;
 typedef Uint8 TUint8;
 typedef Uint16 TUint16;
+typedef Sint32 TInt32;
 typedef Uint32 TUint32;
 
 #define EFalse 0
@@ -138,13 +139,44 @@ inline void operator delete(void *aMemory, TLeave)
     ::operator delete(aMemory);
 }
 
-/* Time */
+enum TLanguage
+{
+    ELangFrench, ELangSwissFrench, ELangBelgianFrench, ELangInternationalFrench, ELangGerman,
+    ELangSwissGerman, ELangAustrian, ELangSpanish, ELangInternationalSpanish,
+    ELangLatinAmericanSpanish, ELangItalian, ELangSwissItalian, ELangSwedish, ELangFinlandSwedish,
+    ELangDanish, ELangNorwegian, ELangNorwegianNynorsk, ELangFinnish, ELangPortuguese,
+    ELangBrazilianPortuguese, ELangTurkish, ELangCyprusTurkish, ELangIcelandic, ELangRussian,
+    ELangHungarian, ELangDutch, ELangBelgianFlemish, ELangCzech, ELangSlovak, ELangPolish,
+    ELangSlovenian, ELangTaiwanChinese, ELangHongKongChinese, ELangPrcChinese, ELangJapanese,
+    ELangThai, ELangAfrikaans, ELangAlbanian, ELangAmharic, ELangArabic, ELangArmenian,
+    ELangAzerbaijani, ELangBelarussian, ELangBengali, ELangBulgarian, ELangBurmese, ELangCatalan,
+    ELangCroatian, ELangEstonian, ELangFarsi, ELangScotsGaelic, ELangGeorgian, ELangGreek,
+    ELangCyprusGreek, ELangGujarati, ELangHebrew, ELangHindi, ELangIndonesian, ELangIrish,
+    ELangKannada, ELangKazakh, ELangKhmer, ELangKorean, ELangLao, ELangLatvian, ELangLithuanian,
+    ELangMacedonian, ELangMalay, ELangMalayalam, ELangMarathi, ELangMoldavian, ELangMongolian,
+    ELangPunjabi, ELangRomanian, ELangSerbian, ELangSinhalese, ELangSomali, ELangSwahili,
+    ELangTajik, ELangTamil, ELangTelugu, ELangTibetan, ELangTigrinya, ELangTurkmen, ELangUkrainian,
+    ELangUrdu, ELangUzbek, ELangVietnamese, ELangWelsh, ELangZulu, ELangAmerican,
+    ELangCanadianEnglish, ELangInternationalEnglish, ELangSouthAfricanEnglish, ELangAustralian,
+    ELangNewZealand, ELangCanadianFrench, ELangEnglish, ELangOther
+};
+
+/* Time. These tests don't need a clock or a calendar. */
 
 class TInt64
 {
 public:
     TInt64(TInt aValue = 0) : iValue(aValue) {}
     TInt64(TUint aValue) : iValue(aValue) {}
+    TInt64(TInt aHigh, TUint aLow) : iValue((Sint64)(((Uint64)(TUint)aHigh << 32) | aLow)) {}
+    TInt High() const { return (TInt)(iValue >> 32); }
+    TUint Low() const { return (TUint)iValue; }
+    TInt64 operator*(TInt aFactor) const
+    {
+        TInt64 result;
+        result.iValue = iValue * aFactor;
+        return result;
+    }
     bool operator>=(const TInt64 &aOther) const { return iValue >= aOther.iValue; }
 
     Sint64 iValue;
@@ -158,10 +190,27 @@ public:
     TInt64 iInterval;
 };
 
+class TDateTime
+{
+public:
+    TInt Year() const { return 0; }
+    TInt Month() const { return 0; }
+    TInt Day() const { return 0; }
+    TInt Hour() const { return 0; }
+    TInt Minute() const { return 0; }
+    TInt Second() const { return 0; }
+};
+
 class TTime
 {
 public:
+    TTime() {}
+    TTime(const TInt64 &aTime) {}
+    TInt Set(const TPtrC &aTime) { return KErrNone; }
     void HomeTime() {}
+    void UniversalTime() {}
+    TDateTime DateTime() const { return TDateTime(); }
+    TInt DayNoInWeek() const { return 0; }
     TTimeIntervalMicroSeconds MicroSecondsFrom(TTime aTime) const { return TTimeIntervalMicroSeconds(); }
 };
 
@@ -281,6 +330,7 @@ class RHeap
 class User
 {
 public:
+    static TLanguage Language(); /* defined by the test */
     static RHeap *ChunkHeap(const TPtrC *aName, TInt aMinLength, TInt aMaxLength, TInt aGrowBy) { return new RHeap; }
     static RHeap *SwitchHeap(RHeap *aHeap)
     {
