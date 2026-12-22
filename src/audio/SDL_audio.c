@@ -1816,11 +1816,12 @@ SDL_PropertiesID SDL_GetAudioDeviceProperties(SDL_AudioDeviceID devid)
 //  so the device thread can terminate but also not have two things
 //  race to close or open the device while the lock is unprotected.
 // you hold the lock when calling this, it will release the lock and
-//  wait while the shutdown flag is set.
+//  wait while the shutdown flag is set, or PostOpenDevice is running.
 // BE CAREFUL WITH THIS.
 static void SerializePhysicalDeviceClose(SDL_AudioDevice *device)
 {
-    while (SDL_GetAtomicInt(&device->shutdown)) {
+    // `processing` means that this is an audio callback. It can't wait for PostOpenDevice, because it keeps the device locked.
+    while (SDL_GetAtomicInt(&device->shutdown) || (device->post_opening && !device->processing)) {
         SDL_WaitCondition(device->close_cond, device->lock);
     }
 }
@@ -1879,7 +1880,7 @@ static void CloseUnusedPhysicalAudioDevice(SDL_AudioDevice *device)
         SerializePhysicalDeviceClose(device);  // another thread might be reopening the device, and it adds a new logical device before we get the lock back.
     }
 
-    if (!device->logical_devices) {
+    if (!device->logical_devices && !device->post_opening) {  // (if this is an audio callback, the other thread might still be busy, but it will use or close the device.)
         ClosePhysicalAudioDevice(device);
     }
 }
@@ -1967,11 +1968,9 @@ char *SDL_GetAudioThreadName(SDL_AudioDevice *device, char *buf, size_t buflen)
 }
 
 
-// this expects the device lock to be held.
-static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec *inspec, bool *need_postopen)
+// this expects the device lock to be held, but releases it while PostOpenDevice runs. The caller needs a reference to the device.
+static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec *inspec)
 {
-    *need_postopen = false;
-
     SerializePhysicalDeviceClose(device);  // make sure another thread that's closing didn't release the lock to let the device thread join...
 
     // Just pretend to open a zombie device. It can still collect logical devices on a default device under the assumption they will all migrate when the default device is officially changed.
@@ -2009,9 +2008,9 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
 
         SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: attempt to reopen %s device '%s' at higher spec! (%s,%d,%d => %s,%d,%d)", devtypestr, device->name, GetShortAudioFormatName(current.format), current.channels, current.freq, GetShortAudioFormatName(spec.format), spec.channels, spec.freq);
         ClosePhysicalAudioDevice(device);
-        if (!OpenPhysicalAudioDevice(device, &spec, need_postopen)) {
+        if (!OpenPhysicalAudioDevice(device, &spec)) {
             // no good, try to go back to our original spec...
-            if (!OpenPhysicalAudioDevice(device, &current, need_postopen)) {
+            if (!OpenPhysicalAudioDevice(device, &current)) {
                 // okay, _now_ we're in trouble. Report the device as disconnected, since we've just broken all the existing logical devices. :(
                 // !!! FIXME: the logical devices need a thread to run the zombie implementation.
                 SDL_AudioDeviceDisconnected(device);
@@ -2060,8 +2059,6 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         return SDL_SetError("Audio device has an unsupported number of channels (%d)", channels);
     }
 
-    *need_postopen = true;  // definitely ran OpenDevice, so we'll need PostOpenDevice.
-
     SDL_UpdatedAudioDeviceFormat(device);  // in case the backend changed things and forgot to call this.
     UpdateAudioWorkBufferSize(device);
 
@@ -2109,6 +2106,23 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         }
     }
 
+    // if we're reopening, the audio thread might use the streams that are bound already as soon as we drop the lock.
+    UpdateAudioStreamFormatsPhysical(device);
+
+    // drop the lock to do PostOpenDevice. SerializePhysicalDeviceClose makes other threads wait if they want to close or open the device now.
+    device->post_opening = true;
+    SDL_UnlockMutex(device->lock);
+    const bool post_opened = current_audio.impl.PostOpenDevice(device);
+    SDL_LockMutex(device->lock);
+    device->post_opening = false;
+    SDL_BroadcastCondition(device->close_cond);  // release anyone waiting in SerializePhysicalDeviceClose; they'll still block until we release device->lock, though.
+
+    if (!post_opened) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: post-open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
+        ClosePhysicalAudioDevice(device);  // clean up anything the backend left half-initialized.
+        return false;
+    }
+
     SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: attempt to open %s device '%s' succeeded! Opened at spec (%s,%d,%d)", devtypestr, device->name, GetShortAudioFormatName(device->spec.format), device->spec.channels, device->spec.freq);
 
     return true;
@@ -2135,7 +2149,6 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
     }
 
     SDL_AudioDeviceID result = 0;
-    bool need_postopen = false;
 
     if (device) {
         SDL_LogicalAudioDevice *logdev = NULL;
@@ -2144,8 +2157,12 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
             SDL_SetError("Device was already lost and can't accept new opens");
         } else if ((logdev = (SDL_LogicalAudioDevice *) SDL_calloc(1, sizeof (SDL_LogicalAudioDevice))) == NULL) {
             // SDL_calloc already called SDL_OutOfMemory
-        } else if (!OpenPhysicalAudioDevice(device, spec, &need_postopen)) {  // if this is the first thing using this physical device, open at the OS level if necessary...
+        } else if (!OpenPhysicalAudioDevice(device, spec)) {  // if this is the first thing using this physical device, open at the OS level if necessary...
             SDL_free(logdev);
+        } else if (!wants_default && SDL_GetAtomicInt(&device->zombie)) {  // check again, opening the device released the lock.
+            SDL_SetError("Device was already lost and can't accept new opens");
+            SDL_free(logdev);
+            CloseUnusedPhysicalAudioDevice(device);
         } else {
             SDL_SetAtomicInt(&logdev->paused, 0);
             logdev->instance_id = AssignAudioDeviceInstanceId(device->recording, /*islogical=*/true);
@@ -2153,7 +2170,6 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
             logdev->gain = 1.0f;
             logdev->opened_as_default = wants_default;
 
-            // this has to be in the hash before PostOpenDevice, or SDL_CloseAudioDevice won't find it if that fails.
             SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
             const bool inserted = SDL_InsertIntoHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) logdev->instance_id, logdev, false);
             SDL_UnlockRWLock(current_audio.subsystem_rwlock);
@@ -2173,15 +2189,6 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
             }
         }
         ReleaseAudioDevice(device);
-
-        if (result && need_postopen) {
-            if (!current_audio.impl.PostOpenDevice(device)) {
-                const char *devtypestr = device->recording ? "recording" : "playback";
-                SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: post-open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
-                SDL_CloseAudioDevice(result);
-                result = 0;
-            }
-        }
     }
 
     return result;
@@ -2677,6 +2684,8 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
 
         SDL_assert(current_default_device->recording == recording);
 
+        SerializePhysicalDeviceClose(current_default_device);  // if another thread is opening it right now, its new logical device has to migrate, too.
+
         // See if we have to open the new physical device, and if so, find the best audiospec for it.
         SDL_AudioSpec spec;
         bool needs_migration = false;
@@ -2702,20 +2711,8 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
 
         if (needs_migration) {
             // New default physical device not been opened yet? Open at the OS level...
-            bool need_postopen = false;
-            if (!OpenPhysicalAudioDevice(new_default_device, &spec, &need_postopen)) {
+            if (!OpenPhysicalAudioDevice(new_default_device, &spec)) {
                 needs_migration = false;  // uhoh, just leave everything on the old default, nothing to be done.
-            } else if (need_postopen) {
-                // drop the lock to do PostOpenDevice. This feels risky, but we don't want to migrate things if this fails.
-                ReleaseAudioDevice(new_default_device);
-                const bool opened = current_audio.impl.PostOpenDevice(new_default_device);
-                ObtainPhysicalAudioDeviceObj(new_default_device);
-                if (!opened) {
-                    const char *devtypestr = new_default_device->recording ? "recording" : "playback";
-                    SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: post-open of new default %s device '%s' failed: %s", devtypestr, new_default_device->name, SDL_GetError());
-                    ClosePhysicalAudioDevice(new_default_device);  // clean up anything the backend left half-initialized.
-                    needs_migration = false;  // uhoh, just leave everything on the old default, nothing to be done.
-                }
             }
         }
 

@@ -13,4 +13,8 @@ add_sdl_regression_test(audio_device
         unplug_during_lookup
         keep_streams_over_quit
         leave_device_during_reopen
+        default_change_during_post_open
+        unplug_during_post_open
+        use_in_callback_during_post_open
+        reopen_post_open_fails
 )

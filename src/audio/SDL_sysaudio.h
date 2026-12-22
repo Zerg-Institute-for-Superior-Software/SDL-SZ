@@ -375,6 +375,9 @@ struct SDL_AudioDevice
     // true if this physical device is currently opened by the backend.
     bool currently_opened;
 
+    // true while the backend's PostOpenDevice runs without the device lock. The device can't be closed during that time.
+    bool post_opening;
+
     // Properties!
     SDL_PropertiesID props;
 

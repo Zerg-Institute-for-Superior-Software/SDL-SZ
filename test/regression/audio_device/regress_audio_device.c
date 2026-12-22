@@ -102,6 +102,8 @@ static struct
     int num_started;  /* how many devices were opened completely, since the start of the test */
     int num_destroyed;  /* how many devices SDL doesn't know anymore, since the start of the test */
     bool post_open_fails;
+    int failing_freq;  /* it doesn't start with this sample rate */
+    void (*on_next_post_open)(void);  /* called once while a device is being started */
     void (*on_next_close)(void);  /* called once while a device is being closed */
 } hardware;
 
@@ -121,7 +123,14 @@ static bool FAKE_OpenDevice(SDL_AudioDevice *device)
 
 static bool FAKE_PostOpenDevice(SDL_AudioDevice *device)
 {
-    if (hardware.post_open_fails) {
+    void (*callback)(void) = hardware.on_next_post_open;
+
+    if (callback) {
+        hardware.on_next_post_open = NULL;
+        callback();
+    }
+    REQUIRE(device->hidden != NULL);  /* it must stay open until this is done */
+    if (hardware.post_open_fails || device->spec.freq == hardware.failing_freq) {
         return SDL_SetError("The fake hardware doesn't start");
     }
     hardware.num_started++;
@@ -712,6 +721,11 @@ static void UnplugHeadphones(void)
     CHECK_INT(hardware.num_destroyed, 0);  /* the thread that has just found the device still uses it */
 }
 
+static void UnplugSpeakers(void)
+{
+    SDL_AudioDeviceDisconnected(speakers);
+}
+
 static bool looked_up_headphones;
 
 /* Looks the headphones up when nothing uses them anymore, but they are still in the list. */
@@ -857,6 +871,197 @@ static void leave_device_during_reopen(void)
     }
 }
 
+/* The default device changes while another thread waits for the old one to start. */
+static void default_change_during_post_open(void)
+{
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        StartAudio();
+        hardware.on_next_post_open = ChangeDefaultInHelper;
+        hardware.post_open_fails = (i == 1);
+        playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        CHECK(hardware.on_next_post_open == NULL);
+        FinishWaitingHelper(&second_helper);
+
+        if (hardware.post_open_fails) {
+            CHECK_INT(playback_id, 0);
+            CHECK(headphones->hidden == NULL);
+            hardware.post_open_fails = false;
+            playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+        }
+        CHECK(playback_id != 0);
+        CheckHardware(playback_id, headphones);
+        CHECK(speakers->hidden == NULL);
+        CHECK_INT(hardware.num_open, 1);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(headphones));
+
+        SDL_CloseAudioDevice(playback_id);
+        CHECK_INT(hardware.num_open, 0);
+        SDL_Quit();
+    }
+}
+
+/* The hardware is unplugged while a thread waits for it to start. */
+static void unplug_during_post_open(void)
+{
+    StartAudio();
+    headphones_id = headphones->instance_id;
+    hardware.on_next_post_open = UnplugHeadphones;
+    CHECK_INT(SDL_OpenAudioDevice(headphones_id, NULL), 0);
+    CHECK(SDL_strcmp(SDL_GetError(), "Device was already lost and can't accept new opens") == 0);
+    CHECK(hardware.on_next_post_open == NULL);
+    CHECK_INT(hardware.num_open, 0);
+    CHECK_INT(hardware.num_destroyed, 1);
+    SDL_Quit();
+
+    /* the default device can be lost, then it waits for a new default */
+    StartAudio();
+    hardware.on_next_post_open = UnplugSpeakers;
+    playback_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    CHECK(playback_id != 0);
+    CHECK(hardware.on_next_post_open == NULL);
+    SDL_DefaultAudioDeviceChanged(headphones);
+    CheckHardware(playback_id, headphones);
+    CHECK_INT(hardware.num_open, 1);
+    SDL_CloseAudioDevice(playback_id);
+    CHECK_INT(hardware.num_open, 0);
+    SDL_Quit();
+}
+
+static bool close_in_callback;
+static SDL_AudioDeviceID opened_in_callback;
+
+static void SDLCALL UseSpeakersInCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    SDL_SetAudioStreamGetCallback(stream, NULL, NULL);
+    if (close_in_callback) {
+        SDL_CloseAudioDevice(playback_id);
+    } else {
+        opened_in_callback = SDL_OpenAudioDevice(speakers->instance_id, NULL);
+    }
+}
+
+static void IterateSpeakers(void)
+{
+    SDL_PlaybackAudioThreadIterate(speakers);
+}
+
+static void IterateSpeakersInHelper(void)
+{
+    Helper helper;
+
+    StartHelper(&helper, IterateSpeakers);
+    FinishHelper(&helper);
+}
+
+/* A device is opened again with a better format. While a thread waits for it to start, the audio thread runs already, and its
+   callbacks open and close logical devices. They can't wait for the other thread, because it might wait for them. */
+static void use_in_callback_during_post_open(void)
+{
+    const SDL_AudioSpec low = { SDL_AUDIO_S16, 2, 22050 };
+    const SDL_AudioSpec high = { SDL_AUDIO_S16, 2, 48000 };
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        SDL_AudioDeviceID second_id;
+        SDL_AudioSpec spec;
+
+        close_in_callback = (i == 1);
+        StartAudio();
+        playback_id = SDL_OpenAudioDevice(speakers->instance_id, &low);
+        effect = CreateStream();
+        REQUIRE(playback_id && SDL_BindAudioStream(playback_id, effect));
+        CHECK(SDL_SetAudioStreamGetCallback(effect, UseSpeakersInCallback, NULL));
+        hardware.on_next_post_open = IterateSpeakersInHelper;
+        second_id = SDL_OpenAudioDevice(speakers->instance_id, &high);
+        CHECK(second_id != 0);
+        CHECK(hardware.on_next_post_open == NULL);
+
+        CheckHardware(second_id, speakers);
+        CHECK_INT(hardware.num_open, 1);
+        CHECK(SDL_GetAudioDeviceFormat(second_id, &spec, NULL));
+        CHECK_INT(spec.freq, high.freq);
+        if (close_in_callback) {
+            CHECK(!SDL_AudioDevicePaused(playback_id) && !SDL_ResumeAudioDevice(playback_id));  /* it's gone */
+            CHECK_INT(SDL_GetAudioStreamDevice(effect), 0);
+        } else {
+            CHECK(opened_in_callback != 0);
+            CheckHardware(opened_in_callback, speakers);
+            SDL_CloseAudioDevice(opened_in_callback);
+            SDL_CloseAudioDevice(playback_id);
+        }
+        REQUIRE(IsDeviceFree(speakers));
+
+        SDL_CloseAudioDevice(second_id);
+        CHECK_INT(hardware.num_open, 0);
+        SDL_Quit();
+    }
+}
+
+static bool GotRemovedEvent(SDL_AudioDeviceID id)
+{
+    SDL_Event event;
+    bool result = false;
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED && event.adevice.which == id) {
+            result = true;
+        }
+    }
+    return result;
+}
+
+/* A second user wants a better format, but the hardware doesn't start with it. Then it has to go on with the old one. If that
+   fails too, the device is lost, and the first user has to know. */
+static void reopen_post_open_fails(void)
+{
+    const SDL_AudioSpec low = { SDL_AUDIO_S16, 2, 22050 };
+    const SDL_AudioSpec high = { SDL_AUDIO_S16, 2, 48000 };
+    static Uint8 data[256 * 1024];
+    const int available = sizeof(data);
+    SDL_AudioDeviceID second_id;
+    SDL_AudioStream *music;
+    SDL_AudioSpec spec;
+
+    StartAudio();
+    headphones_id = headphones->instance_id;
+    playback_id = SDL_OpenAudioDevice(headphones_id, &low);
+    music = CreateStream();
+    CHECK(SDL_PutAudioStreamData(music, data, sizeof(data)));
+    REQUIRE(playback_id && SDL_BindAudioStream(playback_id, music));
+
+    hardware.failing_freq = high.freq;
+    second_id = SDL_OpenAudioDevice(headphones_id, &high);
+    CHECK(second_id != 0);
+    CHECK_INT(hardware.num_open, 1);
+    CheckHardware(playback_id, headphones);
+    CHECK(SDL_GetAudioDeviceFormat(playback_id, &spec, NULL));
+    CHECK_INT(spec.freq, low.freq);
+    CHECK(SDL_GetAudioStreamFormat(music, NULL, &spec));
+    CHECK_INT(spec.freq, low.freq);
+    SDL_PlaybackAudioThreadIterate(headphones);
+    CHECK(SDL_GetAudioStreamAvailable(music) < available);
+    CHECK(!GotRemovedEvent(playback_id));
+
+    if (second_id) {
+        CheckHardware(second_id, headphones);
+        SDL_CloseAudioDevice(second_id);
+    }
+    CHECK_INT(hardware.num_open, 1);
+
+    hardware.post_open_fails = true;
+    CHECK_INT(SDL_OpenAudioDevice(headphones_id, &high), 0);
+    CHECK(SDL_strcmp(SDL_GetError(), "The fake hardware doesn't start") == 0);
+    CHECK(GotRemovedEvent(playback_id));
+    CHECK_INT(SDL_OpenAudioDevice(headphones_id, NULL), 0);
+
+    SDL_CloseAudioDevice(playback_id);
+    CHECK_INT(hardware.num_open, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_change_post_open_fails", default_change_post_open_fails },
     { "unbind_during_close", unbind_during_close },
@@ -869,6 +1074,10 @@ static const RegressionCase cases[] = {
     { "unplug_during_lookup", unplug_during_lookup },
     { "keep_streams_over_quit", keep_streams_over_quit },
     { "leave_device_during_reopen", leave_device_during_reopen },
+    { "default_change_during_post_open", default_change_during_post_open },
+    { "unplug_during_post_open", unplug_during_post_open },
+    { "use_in_callback_during_post_open", use_in_callback_during_post_open },
+    { "reopen_post_open_fails", reopen_post_open_fails },
     { NULL, NULL }
 };
 
