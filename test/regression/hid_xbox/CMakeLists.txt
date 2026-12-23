@@ -44,4 +44,5 @@ add_sdl_regression_test(hid_xbox
         xboxone_no_memory
         xboxone_stop_rumble_on_close
         xboxone_stop_bluetooth_rumble_on_close
+        gip_stop_rumble_on_close
 )

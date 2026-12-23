@@ -2744,6 +2744,8 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
     }
 }
 
+#define RUMBLE_BUSY_TIME_MS 10
+
 static void HIDAPI_DriverGIP_RumbleSent(void *userdata)
 {
     GIP_Attachment *ctx = (GIP_Attachment *)userdata;
@@ -2763,7 +2765,6 @@ static bool HIDAPI_DriverGIP_UpdateRumble(GIP_Attachment *attachment)
     }
 
     if (attachment->rumble_state == GIP_RUMBLE_STATE_BUSY) {
-        const int RUMBLE_BUSY_TIME_MS = 10;
         if (SDL_GetTicks() >= (attachment->rumble_time + RUMBLE_BUSY_TIME_MS)) {
             attachment->rumble_time = 0;
             attachment->rumble_state = GIP_RUMBLE_STATE_IDLE;
@@ -3121,6 +3122,27 @@ static bool HIDAPI_DriverGIP_UpdateDevice(SDL_HIDAPI_Device *device)
     return (num_bytes >= 0);
 }
 
+static void HIDAPI_DriverGIP_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
+{
+    GIP_Attachment *attachment = HIDAPI_DriverGIP_FindAttachment(device, joystick);
+
+    if (attachment && attachment->rumble_pending) {
+        // This is the last chance to send the current values, which usually stop the rumble
+        const Uint64 now = SDL_GetTicks();
+        const Uint64 next_rumble = attachment->rumble_time + RUMBLE_BUSY_TIME_MS;
+        if (now < next_rumble) {
+            SDL_Delay((Uint32)(next_rumble - now));
+        }
+        attachment->rumble_state = GIP_RUMBLE_STATE_IDLE;
+        HIDAPI_DriverGIP_UpdateRumble(attachment);
+
+        // HIDAPI_JoystickClose() has already waited for the rumble before this
+        for (int i = 0; i < 3 && SDL_GetAtomicInt(&device->rumble_pending) > 0; ++i) {
+            SDL_Delay(10);
+        }
+    }
+}
+
 static void HIDAPI_DriverGIP_FreeDevice(SDL_HIDAPI_Device *device)
 {
     GIP_Device *context = (GIP_Device *)device->context;
@@ -3162,6 +3184,7 @@ SDL_HIDAPI_DeviceDriver SDL_HIDAPI_DriverGIP = {
     .RumbleJoystickTriggers = HIDAPI_DriverGIP_RumbleJoystickTriggers,
     .GetJoystickCapabilities = HIDAPI_DriverGIP_GetJoystickCapabilities,
     .SetJoystickLED = HIDAPI_DriverGIP_SetJoystickLED,
+    .CloseJoystick = HIDAPI_DriverGIP_CloseJoystick,
     .FreeDevice = HIDAPI_DriverGIP_FreeDevice,
 };
 

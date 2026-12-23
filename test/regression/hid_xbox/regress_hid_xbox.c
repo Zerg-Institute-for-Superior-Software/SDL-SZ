@@ -15,10 +15,11 @@
 
 /* The GIP driver is included to give it a clock that only the test moves */
 static Uint64 fake_ticks = 1000;
+static int main_thread_ticks; /* The time that only the main thread sees, as if it had passed since a packet was sent */
 
 static Uint64 GetFakeTicks(void)
 {
-    return fake_ticks;
+    return fake_ticks + (SDL_IsMainThread() ? main_thread_ticks : 0);
 }
 
 /* The allocation of the GIP driver that fails, 1 is the next one and 0 is none */
@@ -1280,9 +1281,11 @@ static void xboxone_short_bluetooth_reports(void)
 
 /* The strength of the left trigger, right trigger, left and right motor in the last rumble packet, one byte for each */
 static SDL_AtomicInt motors;
+static SDL_AtomicInt write_time;
 
 static void ReadMotors(const Uint8 *data, int size)
 {
+    SDL_Delay(SDL_GetAtomicInt(&write_time));
     if (data[0] == GIP_CMD_DIRECT_MOTOR && size == 13) {
         SDL_SetAtomicInt(&motors, (data[6] << 24) | (data[7] << 16) | (data[8] << 8) | data[9]);
     } else if (data[0] == 0x03 && size == 9) { /* The same over Bluetooth */
@@ -1353,6 +1356,27 @@ static void xboxone_stop_bluetooth_rumble_on_close(void)
     FakeHid_SetWriteHook(ReadMotors);
     FakeHid_SetBusType(SDL_HID_API_BUS_BLUETOOTH);
     CheckRumbleStopsOnClose(OpenXboxOneController(0x02fd));
+}
+
+static void gip_stop_rumble_on_close(void)
+{
+    GIPController controller = xbox_one_s;
+    SDL_Joystick *joystick;
+
+    controller.motor_flags = GIP_MESSAGE_FLAG_DOWNSTREAM;
+    FakeHid_SetWriteHook(ReadMotors);
+    CheckRumbleStopsOnClose(OpenGIPController(&controller));
+
+    /* The controller is ready for the last packet at once, but the rumble thread still sleeps after the one before */
+    joystick = OpenGIPController(&controller);
+    StartRumble(joystick);
+    SDL_SetAtomicInt(&write_time, 5);
+    main_thread_ticks = 100;
+    SDL_CloseJoystick(joystick);
+    SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
+    CHECK_INT(SDL_GetAtomicInt(&motors), 0);
+    main_thread_ticks = 0;
+    SDL_SetAtomicInt(&write_time, 0);
 }
 
 /* Opens the first of the four buzzers of an Xbox 360 Big Button receiver */
@@ -1606,6 +1630,7 @@ static const RegressionCase cases[] = {
     { "xboxone_no_memory", xboxone_no_memory },
     { "xboxone_stop_rumble_on_close", xboxone_stop_rumble_on_close },
     { "xboxone_stop_bluetooth_rumble_on_close", xboxone_stop_bluetooth_rumble_on_close },
+    { "gip_stop_rumble_on_close", gip_stop_rumble_on_close },
     { NULL, NULL }
 };
 
