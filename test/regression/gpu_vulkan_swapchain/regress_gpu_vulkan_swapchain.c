@@ -16,6 +16,7 @@
 #include "regression.h"
 
 #include "fake_swapchain.h"
+#include "../checkedmemory.h"
 #include "../../testautomation_memory.h"
 
 typedef enum FrameResult
@@ -1236,6 +1237,131 @@ static void acquire_second_texture(void)
     SDL_Quit();
 }
 
+/* If the device is lost, nothing is in use anymore, but everything still has to be destroyed */
+static void destroy_lost_device(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *texture;
+    SDL_GPUFence *fence;
+    int i, frame, num_blocks;
+
+    InstallCheckedMemory();
+    FakeSwapchain_Init();
+    window = SDL_CreateWindow("regression", 64, 64, 0);
+    REQUIRE(window != NULL);
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+
+    /* The first device isn't lost */
+    for (i = 0; i <= 4; ++i) {
+        SDL_ClearError();
+        num_blocks = checked_memory.num_used;
+        fake_queue.device_lost = false;
+        fake_queue.busy = (i & 1) != 0;
+        device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+        REQUIRE(device != NULL);
+        REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+
+        for (frame = 0; frame < 3; ++frame) {
+            command_buffer = StartFrame(device, window, &texture);
+            ClearTexture(command_buffer, texture);
+            texture = SDL_CreateGPUTexture(device, &info);
+            REQUIRE(texture != NULL);
+            ClearTexture(command_buffer, texture);
+            SDL_ReleaseGPUTexture(device, texture);
+            fence = SDL_SubmitGPUCommandBufferAndAcquireFence(command_buffer);
+            REQUIRE(fence != NULL);
+            if (frame == 2) {
+                fake_queue.device_lost = (i > 0);
+            }
+            SDL_ReleaseGPUFence(device, fence);
+        }
+
+        if (i > 2) {
+            /* The application notices it */
+            CHECK(!SDL_WaitForGPUIdle(device));
+            CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_DEVICE_LOST") != NULL);
+            command_buffer = SDL_AcquireGPUCommandBuffer(device);
+            REQUIRE(command_buffer != NULL);
+            CHECK(!SDL_SubmitGPUCommandBuffer(command_buffer));
+            CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_DEVICE_LOST") != NULL);
+            CHECK(!SDL_WaitForGPUIdle(device));
+        }
+
+        SDL_DestroyGPUDevice(device);
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.num_errors, 0);
+        if (i > 0) {
+            CHECK_INT(checked_memory.num_used, num_blocks);
+        }
+    }
+
+    CHECK_INT(checked_memory.num_double_frees, 0);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
+/* The same if the driver also has no memory to remember the last command buffer */
+static void destroy_lost_device_out_of_memory(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *command_buffer;
+    int i, index, num_blocks = 0;
+    bool failed = true;
+
+    InstallCheckedMemory();
+    FakeSwapchain_Init();
+    window = SDL_CreateWindow("regression", 64, 64, 0);
+    REQUIRE(window != NULL);
+
+    for (index = 0; index < 100 && failed; ++index) {
+        SDL_ClearError();
+        num_blocks = checked_memory.num_used;
+        fake_queue.device_lost = false;
+        device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+        REQUIRE(device != NULL);
+        REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+
+        /* Without a swapchain texture the driver doesn't check which command buffers are finished,
+           and it has room for 16 of them at first */
+        for (i = 0; i < 16; ++i) {
+            command_buffer = SDL_AcquireGPUCommandBuffer(device);
+            REQUIRE(command_buffer != NULL);
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        }
+        command_buffer = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffer != NULL);
+        fake_queue.lost_after_submit = true;
+        FailAllocation(index);
+        SDL_SubmitGPUCommandBuffer(command_buffer);
+        failed = RestoreAllocations();
+        fake_queue.lost_after_submit = false;
+
+        SDL_DestroyGPUDevice(device);
+        CHECK(fake.objects == NULL);
+        CHECK_INT(fake.num_errors, 0);
+        if (index > 0) {
+            CHECK_INT(checked_memory.num_used, num_blocks);
+        }
+    }
+    CHECK(!failed && index > 3);
+
+    CHECK_INT(checked_memory.num_double_frees, 0);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1257,6 +1383,8 @@ static const RegressionCase cases[] = {
     { "change_swapchain_after_lost_device", change_swapchain_after_lost_device },
     { "acquire_with_unfinished_frame", acquire_with_unfinished_frame },
     { "acquire_second_texture", acquire_second_texture },
+    { "destroy_lost_device", destroy_lost_device },
+    { "destroy_lost_device_out_of_memory", destroy_lost_device_out_of_memory },
     { NULL, NULL }
 };
 

@@ -40,6 +40,7 @@ static struct
     bool minimized;          /* the surfaces have no size, like those of a minimized window with some drivers */
     bool busy;               /* submissions don't finish on their own */
     bool device_lost;        /* the queue doesn't work anymore */
+    bool lost_after_submit;  /* the device gets lost by the next submission that succeeds */
     void (*after_view_is_destroyed)(void);
 
     /* What the driver has seen */
@@ -368,12 +369,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue
         }
         fake_queue.submissions[fake_queue.num_submissions++] = fence;
     }
+    if (fake_queue.lost_after_submit) {
+        fake_queue.lost_after_submit = false;
+        fake_queue.device_lost = true;
+    }
     return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkDeviceWaitIdle(VkDevice device)
 {
     if (fake_queue.device_lost) {
+        fake_queue.num_submissions = 0; /* nothing is in use after this result */
         return VK_ERROR_DEVICE_LOST;
     }
     while (fake_queue.num_submissions > 0) {
@@ -385,12 +391,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkDeviceWaitIdle(VkDevice d
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkGetFenceStatus(VkDevice device, VkFence fence)
 {
     FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
+    if (fake_queue.device_lost) {
+        return VK_ERROR_DEVICE_LOST;
+    }
     return FakeIsPending(fence) ? VK_NOT_READY : VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 wait_all, uint64_t timeout)
 {
     Uint32 i;
+    if (fake_queue.device_lost) {
+        return VK_ERROR_DEVICE_LOST;
+    }
     for (i = 0; i < count; ++i) {
         FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
         while (FakeIsPending(fences[i])) {

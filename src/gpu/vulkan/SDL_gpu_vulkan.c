@@ -12295,7 +12295,8 @@ static bool VULKAN_Wait(
 
     result = renderer->vkDeviceWaitIdle(renderer->logicalDevice);
 
-    if (result != VK_SUCCESS) {
+    // Nothing is in use anymore if the device is lost, but everything still has to be destroyed
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         if (renderer->debugMode) {
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s %s", "vkDeviceWaitIdle", VkErrorMessages(result));
         }
@@ -12313,6 +12314,8 @@ static bool VULKAN_Wait(
 
     SDL_UnlockMutex(renderer->submitLock);
 
+    CHECK_VULKAN_ERROR_AND_RETURN(result, vkDeviceWaitIdle, false);
+
     return true;
 }
 
@@ -12328,9 +12331,12 @@ static void VULKAN_INTERNAL_ReleaseCommandBuffer(VulkanCommandBuffer *vulkanComm
         if (submittedCommandBuffers) {
             renderer->submittedCommandBuffers = submittedCommandBuffers;
             renderer->submittedCommandBufferCapacity += 1;
-        } else if (!VULKAN_Wait((SDL_GPURenderer *)renderer)) {
-            // It is too late to fail, but waiting for the other command buffers would have made room
-            return;
+        } else {
+            // It is too late to fail, but waiting for the other command buffers makes room, even if the device is lost
+            VULKAN_Wait((SDL_GPURenderer *)renderer);
+            if (renderer->submittedCommandBufferCount == renderer->submittedCommandBufferCapacity) {
+                return;
+            }
         }
     }
 
