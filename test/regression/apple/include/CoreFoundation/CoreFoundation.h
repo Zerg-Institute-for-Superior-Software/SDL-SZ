@@ -10,7 +10,8 @@
   freely.
 */
 
-/* The parts of CoreFoundation that SDL's IOKit code needs, see fake_iokit.c */
+/* The parts of CoreFoundation that SDL's code for IOKit and CoreAudio needs. See fake_iokit.c, but some tests have
+   functions of their own. */
 #ifndef fake_CoreFoundation_h_
 #define fake_CoreFoundation_h_
 
@@ -39,7 +40,10 @@ struct __CFString
 #define CFSTR(string) (&(const struct __CFString){ string })
 
 typedef UInt32 CFStringEncoding;
+#define kCFStringEncodingUTF8 0x08000100
 extern CFStringEncoding CFStringGetSystemEncoding(void);
+extern CFIndex CFStringGetLength(CFStringRef string);
+extern CFIndex CFStringGetMaximumSizeForEncoding(CFIndex length, CFStringEncoding encoding);
 extern Boolean CFStringGetCString(CFStringRef string, char *buffer, CFIndex size, CFStringEncoding encoding);
 
 typedef CFIndex CFNumberType;
@@ -48,5 +52,11 @@ extern Boolean CFNumberGetValue(CFNumberRef number, CFNumberType type, void *val
 
 extern const void *CFDictionaryGetValue(CFDictionaryRef dictionary, const void *key);
 extern void CFRelease(CFTypeRef object);
+
+typedef struct __CFRunLoop *CFRunLoopRef;
+typedef double CFTimeInterval;
+#define kCFRunLoopDefaultMode CFSTR("default")
+extern CFRunLoopRef CFRunLoopGetCurrent(void);
+extern SInt32 CFRunLoopRunInMode(CFStringRef mode, CFTimeInterval seconds, Boolean return_after_source);
 
 #endif /* fake_CoreFoundation_h_ */

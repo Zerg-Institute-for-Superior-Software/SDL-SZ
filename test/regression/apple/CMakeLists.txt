@@ -55,6 +55,21 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             no_uniform_buffer_for_data
     )
 
+    # This only needs the syntax of Objective-C
+    if(SDL_DUMMYAUDIO)
+        set_source_files_properties(regress_apple_coreaudio.m PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;objective-c")
+        add_sdl_regression_test(apple/coreaudio
+            SOURCES regress_apple_coreaudio.m
+            INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            DEFINITIONS
+                SDL_AUDIO_DRIVER_COREAUDIO=1
+                COREAUDIO_bootstrap=DUMMYAUDIO_bootstrap
+            CASES
+                channel_order_playback
+                channel_order_recording
+        )
+    endif()
+
     if(SDL_HIDAPI)
         add_apple_objc_regression_test(hidapi
             SOURCES regress_apple_hidapi.m fake_bluetooth.m

@@ -910,11 +910,14 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
             // L R C LFE Ls Rs Cs
             layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_6_1_A;
 
-            // Convert from SDL channel layout to kAudioChannelLayoutTag_MPEG_6_1_A
-            static const int swizzle_map[7] = {
+            // Convert from SDL channel layout to kAudioChannelLayoutTag_MPEG_6_1_A, or back when recording
+            static const int playback_map[7] = {
+                0, 1, 2, 3, 5, 6, 4
+            };
+            static const int recording_map[7] = {
                 0, 1, 2, 3, 6, 4, 5
             };
-            device->chmap = SDL_ChannelMapDup(swizzle_map, SDL_arraysize(swizzle_map));
+            device->chmap = SDL_ChannelMapDup(recording ? recording_map : playback_map, 7);
             if (!device->chmap) {
                 return false;
             }
@@ -928,7 +931,7 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
             // L R C LFE Ls Rs Rls Rrs
             layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_7_1_C;
 
-            // Convert from SDL channel layout to kAudioChannelLayoutTag_MPEG_7_1_C
+            // Convert from SDL channel layout to kAudioChannelLayoutTag_MPEG_7_1_C, or back when recording
             static const int swizzle_map[8] = {
                 0, 1, 2, 3, 6, 7, 4, 5
             };

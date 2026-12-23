@@ -1,0 +1,1 @@
+/* SDL uses nothing of this */
