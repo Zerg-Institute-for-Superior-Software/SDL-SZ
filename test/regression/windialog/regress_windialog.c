@@ -10,7 +10,8 @@
   freely.
 */
 
-/* The dialog object is a fake that remembers its settings and acts as if the user cancelled, so no dialog is shown.
+/* The dialog object is a fake that remembers its settings and acts as if the user cancelled or chose some files, so no
+ * dialog is shown.
  * The functions for the dialogs of older Windows versions are fakes, too. SDL uses them if it can't create the object.
  */
 #include "SDL_internal.h"
@@ -39,11 +40,18 @@ static bool use_old_dialogs;
 
 static WCHAR dialog_folder[1024];
 static WCHAR dialog_file[1024];
+static IShellItemArray *chosen_items; /* NULL if the user cancels the dialog */
+
+static IFileOpenDialogVtbl fake_open_vtbl;
+static IFileOpenDialog fake_open_dialog = { &fake_open_vtbl };
 
 static HRESULT STDMETHODCALLTYPE Fake_QueryInterface(IFileDialog2 *This, REFIID iid, void **object)
 {
-    (void)iid;
-    *object = This;
+    if (WIN_IsEqualIID(iid, &SDL_IID_IFileOpenDialog)) {
+        *object = &fake_open_dialog;
+    } else {
+        *object = This;
+    }
     return S_OK;
 }
 
@@ -57,7 +65,34 @@ static HRESULT STDMETHODCALLTYPE Fake_Show(IFileDialog2 *This, HWND owner)
 {
     (void)This;
     (void)owner;
-    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    return chosen_items ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+}
+
+static HRESULT STDMETHODCALLTYPE Fake_GetFileTypeIndex(IFileDialog2 *This, UINT *index)
+{
+    (void)This;
+    *index = 1;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Fake_GetResult(IFileDialog2 *This, IShellItem **item)
+{
+    (void)This;
+    return chosen_items->lpVtbl->GetItemAt(chosen_items, 0, item);
+}
+
+static ULONG STDMETHODCALLTYPE FakeOpen_Release(IFileOpenDialog *This)
+{
+    (void)This;
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE FakeOpen_GetResults(IFileOpenDialog *This, IShellItemArray **items)
+{
+    (void)This;
+    chosen_items->lpVtbl->AddRef(chosen_items);
+    *items = chosen_items;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE Fake_SetOptions(IFileDialog2 *This, FILEOPENDIALOGOPTIONS options)
@@ -111,6 +146,10 @@ static HRESULT WINAPI FakeCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWOR
     fake_vtbl.GetOptions = Fake_GetOptions;
     fake_vtbl.SetFolder = Fake_SetFolder;
     fake_vtbl.SetFileName = Fake_SetFileName;
+    fake_vtbl.GetFileTypeIndex = Fake_GetFileTypeIndex;
+    fake_vtbl.GetResult = Fake_GetResult;
+    fake_open_vtbl.Release = FakeOpen_Release;
+    fake_open_vtbl.GetResults = FakeOpen_GetResults;
     fake_dialog.lpVtbl = &fake_vtbl;
     *object = &fake_dialog;
     return S_OK;
@@ -352,7 +391,9 @@ static BOOL WINAPI FakeGetAnyFileNameW(LPOPENFILENAMEW dialog)
         const bool single = (SDL_wcsstr(selected_files, L"|") == NULL);
         WCHAR *c;
 
-        SDL_swprintf(dialog->lpstrFile, dialog->nMaxFile, L"%ls%ls%ls", selected_file_folder, single ? L"\\" : L"|", selected_files);
+        SDL_wcslcpy(dialog->lpstrFile, selected_file_folder, dialog->nMaxFile);
+        SDL_wcslcat(dialog->lpstrFile, single ? L"\\" : L"|", dialog->nMaxFile);
+        SDL_wcslcat(dialog->lpstrFile, selected_files, dialog->nMaxFile);
         for (c = dialog->lpstrFile; *c; ++c) {
             if (*c == L'|') {
                 *c = L'\0';
@@ -526,6 +567,72 @@ static void old_file_out_of_memory(void)
     CHECK(!failed);
 }
 
+/* Chooses files while each allocation fails once. The files are never missing without an error. */
+static void check_result_out_of_memory(bool allow_many, const char *expected)
+{
+    bool failed = true;
+    int errors = 0;
+    int i;
+
+    for (i = 1; i < 100 && failed; ++i) {
+        char results[4096] = "";
+        winArgs args;
+
+        SDL_zero(args);
+        args.callback = result_callback;
+        args.userdata = results;
+        args.allow_many = allow_many;
+        args.flags = allow_many ? OFN_ALLOWMULTISELECT : 0;
+
+        SDL_ClearError();
+        allocations_until_failure = i;
+        windows_ShowFileDialog(&args);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        if (failed && SDL_strcmp(results, "error") == 0) {
+            CHECK(*SDL_GetError() != '\0');
+            ++errors;
+        } else {
+            CHECK(SDL_strcmp(results, expected) == 0);
+            if (SDL_strcmp(results, expected) != 0) {
+                printf("allocation %d: '%s'\n", i, results);
+            }
+        }
+    }
+    CHECK(errors > 0);
+    CHECK(!failed);
+}
+
+static void result_out_of_memory(void)
+{
+    LPITEMIDLIST items[2];
+
+    use_failing_allocator();
+    REQUIRE(SUCCEEDED(CoInitialize(NULL)));
+
+    /* These don't have to be files */
+    items[0] = ILCreateFromPathW(L"C:\\Windows");
+    items[1] = ILCreateFromPathW(L"C:\\Windows\\System32");
+    REQUIRE(items[0] != NULL && items[1] != NULL);
+    REQUIRE(SUCCEEDED(SHCreateShellItemArrayFromIDLists(2, (LPCITEMIDLIST *)items, &chosen_items)));
+    check_result_out_of_memory(false, "C:\\Windows|");
+    check_result_out_of_memory(true, "C:\\Windows|C:\\Windows\\System32|");
+    chosen_items->lpVtbl->Release(chosen_items);
+    chosen_items = NULL;
+    ILFree(items[0]);
+    ILFree(items[1]);
+    CoUninitialize();
+
+    use_old_dialogs = true;
+    selected_file_folder = L"C:\\folder";
+    selected_files = L"a.txt";
+    check_result_out_of_memory(false, "C:\\folder\\a.txt|");
+    check_result_out_of_memory(true, "C:\\folder\\a.txt|");
+    selected_files = L"a.txt|b.txt";
+    check_result_out_of_memory(true, "C:\\folder\\a.txt|C:\\folder\\b.txt|");
+    selected_file_folder = NULL;
+}
+
 static const RegressionCase cases[] = {
     { "filters_out_of_memory", filters_out_of_memory },
     { "forward_slashes", forward_slashes },
@@ -534,6 +641,7 @@ static const RegressionCase cases[] = {
     { "old_file_result", old_file_result },
     { "old_folder_location", old_folder_location },
     { "old_folder_result", old_folder_result },
+    { "result_out_of_memory", result_out_of_memory },
     { NULL, NULL }
 };
 

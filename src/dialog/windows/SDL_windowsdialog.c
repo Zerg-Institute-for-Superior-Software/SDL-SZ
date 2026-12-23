@@ -674,7 +674,11 @@ bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const ch
             CHECK(pItemArray->lpVtbl->GetItemAt(pItemArray, i, &pItem));
             CHECK(pItem->lpVtbl->GetDisplayName(pItem, SIGDN_FILESYSPATH, &filePath));
 
-            *(files_ptr++) = WIN_StringToUTF8(filePath);
+            *files_ptr = WIN_StringToUTF8(filePath);
+            if (!*files_ptr) {
+                goto quit;
+            }
+            files_ptr++;
 
             CoTaskMemFree(filePath);
             filePath = NULL;
@@ -915,9 +919,13 @@ void windows_ShowFileDialog(void *ptr)
         if (!(flags & OFN_ALLOWMULTISELECT)) {
             // File is a C string stored in dialog.lpstrFile
             char *chosen_file = WIN_StringToUTF8W(dialog.lpstrFile);
-            const char *opts[2] = { chosen_file, NULL };
-            callback(userdata, opts, getFilterIndex(dialog.nFilterIndex));
-            SDL_free(chosen_file);
+            if (chosen_file) {
+                const char *opts[2] = { chosen_file, NULL };
+                callback(userdata, opts, getFilterIndex(dialog.nFilterIndex));
+                SDL_free(chosen_file);
+            } else {
+                callback(userdata, NULL, -1);
+            }
         } else {
             /* File is either a C string if the user chose a single file, else
                it's a series of strings formatted like:
