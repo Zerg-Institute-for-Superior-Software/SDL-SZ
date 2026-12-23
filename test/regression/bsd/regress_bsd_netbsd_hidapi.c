@@ -165,8 +165,49 @@ static void strings_of_unplugged_device(void)
     hid_exit();
 }
 
+static void check_open_descriptors(int num_drvctl, int num_uhid)
+{
+    int i;
+
+    CHECK_INT(system_state.num_open[0], num_drvctl);
+    for (i = 0; i < NUM_UHID; ++i) {
+        CHECK_INT(system_state.num_open[1 + i], num_uhid);
+    }
+}
+
+/* An open device only keeps its own interfaces open. FakeClose() checks that nothing is closed twice. */
+static void descriptor_leak(void)
+{
+    hid_device *device;
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        device = hid_open_path("uhidev0");
+        REQUIRE(device != NULL);
+        check_open_descriptors(0, 1);
+        hid_close(device);
+        check_open_descriptors(0, 0);
+    }
+
+    CHECK(hid_open_path("uaudio0") == NULL);
+    check_open_descriptors(0, 0);
+
+    for (i = 0; i < 1 + NUM_UHID; ++i) {
+        system_state.unavailable = FD_DRVCTL + i;
+        CHECK(hid_open_path("uhidev0") == NULL);
+        check_open_descriptors(0, 0);
+    }
+    system_state.unavailable = 0;
+
+    system_state.unplugged = true;
+    CHECK(hid_open_path("uhidev0") == NULL);
+    check_open_descriptors(0, 0);
+    hid_exit();
+}
+
 static const RegressionCase cases[] = {
     { "strings_of_unplugged_device", strings_of_unplugged_device },
+    { "descriptor_leak", descriptor_leak },
     { NULL, NULL }
 };
 

@@ -863,6 +863,8 @@ HID_API_EXPORT hid_device * HID_API_CALL hid_open_path(const char *path)
 	dev->device_info = NULL;
 	strlcpy(dev->path, path, sizeof(dev->path));
 
+	close(drvctl);
+
 	register_global_error(NULL);
 	return dev;
 
