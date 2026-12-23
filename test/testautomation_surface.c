@@ -12704,6 +12704,98 @@ static int SDLCALL surface_testPixelColorspaceIndexed(void *arg)
 }
 
 /**
+ * Tests that blits to a surface with a palette use the colorspace of the surface
+ */
+static int SDLCALL surface_testBlitToIndexedColorspace(void *arg)
+{
+    const struct
+    {
+        const char *name;
+        SDL_Colorspace colorspace;
+    } colorspaces[] = {
+        { "sRGB", SDL_COLORSPACE_SRGB }, { "linear sRGB", SDL_COLORSPACE_SRGB_LINEAR }, { "HDR10", SDL_COLORSPACE_HDR10 }
+    };
+    SDL_Color colors[256];
+    int i, x, blend;
+
+    for (i = 0; i < SDL_arraysize(colorspaces); ++i) {
+        const char *name = colorspaces[i].name;
+
+        /* With all shades of gray in the palette, an index is the same value as a component of a 32-bit surface */
+        for (blend = 0; blend < 2; ++blend) {
+            SDL_Surface *src = SDL_CreateSurface(256, 1, SDL_PIXELFORMAT_ARGB8888);
+            SDL_Surface *dst = SDL_CreateSurface(256, 1, SDL_PIXELFORMAT_INDEX8);
+            SDL_Surface *reference = SDL_CreateSurface(256, 1, SDL_PIXELFORMAT_XRGB8888);
+            int wrong = 0, first = -1;
+
+            SDLTest_AssertCheck(src && dst && reference, "Create surfaces");
+            for (x = 0; x < 256; ++x) {
+                colors[x].r = colors[x].g = colors[x].b = (Uint8)x;
+                colors[x].a = 255;
+                ((Uint32 *)src->pixels)[x] = ((blend ? 0x60u : 0xffu) << 24) | (x * 0x010101u);
+                ((Uint32 *)reference->pixels)[x] = (255 - x) * 0x010101u;
+                ((Uint8 *)dst->pixels)[x] = (Uint8)(255 - x);
+            }
+            CHECK_FUNC(SDL_SetPaletteColors, (SDL_CreateSurfacePalette(dst), colors, 0, 256));
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (dst, colorspaces[i].colorspace));
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (reference, colorspaces[i].colorspace));
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, blend ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE));
+            CHECK_FUNC(SDL_BlitSurface, (src, NULL, dst, NULL));
+            CHECK_FUNC(SDL_BlitSurface, (src, NULL, reference, NULL));
+            for (x = 0; x < 256; ++x) {
+                const int expected = ((Uint32 *)reference->pixels)[x] & 0xff;
+                if (SDL_abs(((Uint8 *)dst->pixels)[x] - expected) > 1) {
+                    ++wrong;
+                    first = (first < 0) ? x : first;
+                }
+            }
+            x = SDL_max(first, 0);
+            SDLTest_AssertCheck(wrong == 0, "%s gray values in %s, expected: 0 wrong pixels, got: %d, pixel %d is %d instead of %d", blend ? "Blended" : "Copied", name,
+                                wrong, x, ((Uint8 *)dst->pixels)[x], (int)(((Uint32 *)reference->pixels)[x] & 0xff));
+            if (colorspaces[i].colorspace == SDL_COLORSPACE_SRGB_LINEAR && !blend) {
+                /* 255 * ((188 / 255 + 0.055) / 1.055) ^ 2.4 */
+                const int gray = ((Uint8 *)dst->pixels)[188];
+                SDLTest_AssertCheck(gray == 128, "Gray value 188 in %s, expected: 128, got: %d", name, gray);
+            }
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+            SDL_DestroySurface(reference);
+        }
+
+        /* Colors of the palette don't change if they are converted to sRGB and back. In HDR10 many of them don't fit into sRGB. */
+        if (colorspaces[i].colorspace != SDL_COLORSPACE_HDR10) {
+            SDL_Surface *src = SDL_CreateSurface(125, 1, SDL_PIXELFORMAT_INDEX8);
+            SDL_Surface *converted, *indexed;
+            SDL_Palette *palette = SDL_CreateSurfacePalette(src);
+            int wrong = 0;
+
+            for (x = 0; x < 125; ++x) {
+                colors[x].r = (Uint8)((x % 5) * 60);
+                colors[x].g = (Uint8)((x / 5 % 5) * 60);
+                colors[x].b = (Uint8)((x / 25) * 60);
+                colors[x].a = 255;
+                ((Uint8 *)src->pixels)[x] = (Uint8)x;
+            }
+            CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, 125));
+            CHECK_FUNC(SDL_SetSurfaceColorspace, (src, colorspaces[i].colorspace));
+            converted = SDL_ConvertSurfaceAndColorspace(src, SDL_PIXELFORMAT_XRGB8888, NULL, SDL_COLORSPACE_SRGB, 0);
+            SDLTest_AssertCheck(converted != NULL, "SDL_ConvertSurfaceAndColorspace(SDL_PIXELFORMAT_XRGB8888)");
+            indexed = SDL_ConvertSurfaceAndColorspace(converted, SDL_PIXELFORMAT_INDEX8, palette, colorspaces[i].colorspace, 0);
+            SDLTest_AssertCheck(indexed != NULL, "SDL_ConvertSurfaceAndColorspace(SDL_PIXELFORMAT_INDEX8)");
+            for (x = 0; indexed && x < 125; ++x) {
+                wrong += (((Uint8 *)indexed->pixels)[x] != x);
+            }
+            SDLTest_AssertCheck(wrong == 0, "Colors converted from %s to sRGB and back, expected: 0 wrong pixels, got: %d", name, wrong);
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(converted);
+            SDL_DestroySurface(indexed);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests functions that access the pixels of a surface after it has been RLE encoded by a blit
  */
 static int SDLCALL surface_testRLEPixelAccess(void *arg)
@@ -14191,6 +14283,10 @@ static const SDLTest_TestCaseReference surfaceTestPixelColorspaceIndexed = {
     surface_testPixelColorspaceIndexed, "surface_testPixelColorspaceIndexed", "Test reading and writing pixels of indexed surfaces with different colorspaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitToIndexedColorspace = {
+    surface_testBlitToIndexedColorspace, "surface_testBlitToIndexedColorspace", "Test blitting to indexed surfaces with different colorspaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestRLEPixelAccess = {
     surface_testRLEPixelAccess, "surface_testRLEPixelAccess", "Test pixel access functions with RLE encoded surfaces.", TEST_ENABLED
 };
@@ -14400,6 +14496,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestDuplicateIdentical,
     &surfaceTestPixelColorspace,
     &surfaceTestPixelColorspaceIndexed,
+    &surfaceTestBlitToIndexedColorspace,
     &surfaceTestRLEPixelAccess,
     &surfaceTestLockedNULLPixels,
     &surfaceTestConvertColorkeyNULLPixels,

@@ -599,12 +599,9 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
     *outA = fA;
 }
 
-static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_PixelFormatDetails *fmt, SDL_Colorspace colorspace, float SDR_white_point,
-                            float fR, float fG, float fB, float fA)
+static void ConvertFloatPixelFromLinear(SDL_Colorspace colorspace, float SDR_white_point, float *r, float *g, float *b)
 {
-    Uint32 R, G, B, A;
-    Uint32 pixelvalue;
-    float v[4];
+    float fR = *r, fG = *g, fB = *b;
 
     // We converted to nits so src and dst are guaranteed to be linear and in the same units
     switch (SDL_COLORSPACETRANSFER(colorspace)) {
@@ -627,6 +624,20 @@ static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL
         // Unknown, leave it alone
         break;
     }
+
+    *r = fR;
+    *g = fG;
+    *b = fB;
+}
+
+static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_PixelFormatDetails *fmt, SDL_Colorspace colorspace, float SDR_white_point,
+                            float fR, float fG, float fB, float fA)
+{
+    Uint32 R, G, B, A;
+    Uint32 pixelvalue;
+    float v[4];
+
+    ConvertFloatPixelFromLinear(colorspace, SDR_white_point, &fR, &fG, &fB);
 
     switch (access) {
     case SlowBlitPixelAccess_Index8:
@@ -1008,11 +1019,13 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
             }
 
             if (dst_access == SlowBlitPixelAccess_Index8) {
-                Uint32 R = (Uint8)SDL_roundf(SDL_clamp(SDL_sRGBfromLinear(dstR), 0.0f, 1.0f) * 255.0f);
-                Uint32 G = (Uint8)SDL_roundf(SDL_clamp(SDL_sRGBfromLinear(dstG), 0.0f, 1.0f) * 255.0f);
-                Uint32 B = (Uint8)SDL_roundf(SDL_clamp(SDL_sRGBfromLinear(dstB), 0.0f, 1.0f) * 255.0f);
-                Uint32 A = (Uint8)SDL_roundf(SDL_clamp(dstA, 0.0f, 1.0f) * 255.0f);
-                Uint32 dstpixel = ((R << 24) | (G << 16) | (B << 8) | A);
+                Uint32 R, G, B, A, dstpixel;
+                ConvertFloatPixelFromLinear(dst_colorspace, dst_white_point, &dstR, &dstG, &dstB);
+                R = (Uint8)SDL_roundf(SDL_clamp(dstR, 0.0f, 1.0f) * 255.0f);
+                G = (Uint8)SDL_roundf(SDL_clamp(dstG, 0.0f, 1.0f) * 255.0f);
+                B = (Uint8)SDL_roundf(SDL_clamp(dstB, 0.0f, 1.0f) * 255.0f);
+                A = (Uint8)SDL_roundf(SDL_clamp(dstA, 0.0f, 1.0f) * 255.0f);
+                dstpixel = ((R << 24) | (G << 16) | (B << 8) | A);
                 if (dstpixel != last_pixel) {
                     last_pixel = dstpixel;
                     last_index = SDL_LookupRGBAColor(palette_map, dstpixel, dst_pal);
