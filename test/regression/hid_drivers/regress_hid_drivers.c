@@ -601,6 +601,107 @@ static void ultimate3_trigger_rumble_property(void)
     }
 }
 
+/* Whether one button is pressed, the battery has 55 percent, and everything else is released */
+static bool OnlyOneButtonIsPressed(SDL_Gamepad *gamepad)
+{
+    SDL_Joystick *joystick = SDL_GetGamepadJoystick(gamepad);
+    float gyro[3] = { 1.0f, 1.0f, 1.0f };
+    int i, percent = -1, num_buttons = 0;
+    bool result = true;
+
+    for (i = 0; i < SDL_GetNumJoystickButtons(joystick); ++i) {
+        if (SDL_GetJoystickButton(joystick, i)) {
+            ++num_buttons;
+        }
+    }
+    if (num_buttons != 1) {
+        printf("%d buttons\n", num_buttons);
+        result = false;
+    }
+    if (SDL_GetJoystickHat(joystick, 0) != SDL_HAT_CENTERED) {
+        printf("hat %d\n", SDL_GetJoystickHat(joystick, 0));
+        result = false;
+    }
+    for (i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i) {
+        if (SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)i) != 0) {
+            printf("axis %d is %d\n", i, SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)i));
+            result = false;
+        }
+    }
+    if (SDL_GetGamepadPowerInfo(gamepad, &percent) != SDL_POWERSTATE_ON_BATTERY || percent != 55) {
+        printf("battery %d, %d percent\n", (int)SDL_GetGamepadPowerInfo(gamepad, NULL), percent);
+        result = false;
+    }
+    for (i = 0; i < SDL_GetNumGamepadTouchpads(gamepad); ++i) {
+        int finger;
+
+        for (finger = 0; finger < SDL_GetNumGamepadTouchpadFingers(gamepad, i); ++finger) {
+            bool down = true;
+
+            if (!SDL_GetGamepadTouchpadFinger(gamepad, i, finger, &down, NULL, NULL, NULL) || down) {
+                printf("finger %d\n", finger);
+                result = false;
+            }
+        }
+    }
+    if (!SDL_GetGamepadSensorData(gamepad, SDL_SENSOR_GYRO, gyro, 3) || gyro[0] != 0.0f || gyro[1] != 0.0f || gyro[2] != 0.0f) {
+        printf("gyroscope %f %f %f\n", gyro[0], gyro[1], gyro[2]);
+        result = false;
+    }
+    return result;
+}
+
+/* Sends a report for which OnlyOneButtonIsPressed() is true, and then the start of it with every size except for
+ * the one that a different kind of report has. What a read leaves after the end of a report must not be used. */
+static void CheckShortReports(const Uint8 *report, int report_size, int other_size)
+{
+    SDL_Gamepad *gamepad;
+    int size;
+
+    FakeHid_SetFiller(0xff);
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(FindJoystick());
+    REQUIRE(gamepad != NULL);
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+
+    SendReport(report, report_size);
+    CHECK(OnlyOneButtonIsPressed(gamepad));
+    for (size = 1; size < report_size; ++size) {
+        if (size != other_size) {
+            SendReport(report, size);
+            if (!OnlyOneButtonIsPressed(gamepad)) {
+                printf("after a report with %d bytes\n", size);
+                CHECK(!"the rest of a short report was used");
+                break;
+            }
+        }
+    }
+    CHECK(SDL_GamepadConnected(gamepad));
+
+    SDL_CloseGamepad(gamepad);
+}
+
+/* Answers like a controller that has sensors with timestamps */
+static int Read8BitDoFeatures(Uint8 *data, int size)
+{
+    SDL_memset(&data[1], 0, size - 1);
+    data[13] = 0xaa;
+    return size;
+}
+
+static void short_reports_8bitdo(void)
+{
+    /* The D-pad released, the sticks in the middle, the triggers released, and the A button pressed */
+    Uint8 report[34] = { 0x04, 0x0f, 0x7f, 0x7f, 0x7f, 0x7f, 0, 0, 0x01 };
+
+    report[14] = 55;
+    FakeHid_Plug(0x2dc8, 0x6003, 0, 0, 0);
+    FakeHid_SetFeatureReader(Read8BitDoFeatures);
+
+    /* Old firmware has reports with 9 bytes */
+    CheckShortReports(report, sizeof(report), 9);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -613,6 +714,7 @@ static const RegressionCase cases[] = {
     { "ps5_empty_gyro_calibration", ps5_empty_gyro_calibration },
     { "sinput_single_analog_trigger", sinput_single_analog_trigger },
     { "ultimate3_trigger_rumble_property", ultimate3_trigger_rumble_property },
+    { "8bitdo_short_reports", short_reports_8bitdo },
     { NULL, NULL }
 };
 
