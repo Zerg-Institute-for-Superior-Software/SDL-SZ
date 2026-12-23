@@ -2668,8 +2668,10 @@ extern SDL_DECLSPEC void * SDLCALL SDL_memcpy(SDL_OUT_BYTECAP(len) void *dst, SD
  * \since This function is available since SDL 3.2.0.
  */
 #define SDL_copyp(dst, src)                                                                 \
-    { SDL_COMPILE_TIME_ASSERT(SDL_copyp, sizeof (*(dst)) == sizeof (*(src))); }             \
-    SDL_memcpy((dst), (src), sizeof(*(src)))
+    do {                                                                                    \
+        SDL_COMPILE_TIME_ASSERT(SDL_copyp, sizeof (*(dst)) == sizeof (*(src)));             \
+        SDL_memcpy((dst), (src), sizeof(*(src)));                                           \
+    } while (0)
 
 /**
  * Copy memory ranges that might overlap.

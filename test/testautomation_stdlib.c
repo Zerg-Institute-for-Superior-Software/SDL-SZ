@@ -1124,6 +1124,34 @@ static int SDLCALL stdlib_aligned_alloc(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Use of SDL_copyp as the body of statements without braces
+ */
+static int SDLCALL stdlib_copypStatement(void *arg)
+{
+    const SDL_Point src[3] = { { 1, 2 }, { 3, 4 }, { 5, 6 } };
+    SDL_Point dst[3];
+    int copy, i;
+
+    for (copy = 0; copy <= 1; ++copy) {
+        const int expected = copy ? 1 : 0;
+
+        SDL_zeroa(dst);
+        if (copy)
+            SDL_copyp(&dst[0], &src[0]);
+        SDLTest_AssertCheck(dst[0].x == expected, "Check SDL_copyp() after if (%d), expected: %d, got: %d", copy, expected, dst[0].x);
+    }
+
+    /* There is a third element so that a copy after the loop stays in the arrays */
+    SDL_zeroa(dst);
+    for (i = 0; i < 2; ++i)
+        SDL_copyp(&dst[i], &src[i]);
+    SDLTest_AssertCheck(SDL_memcmp(dst, src, 2 * sizeof(*dst)) == 0, "Check the elements that SDL_copyp() copied in a loop, expected: 1,2 3,4, got: %d,%d %d,%d", dst[0].x, dst[0].y, dst[1].x, dst[1].y);
+    SDLTest_AssertCheck(dst[2].x == 0 && dst[2].y == 0, "Check the element after the loop, expected: 0,0, got: %d,%d", dst[2].x, dst[2].y);
+
+    return TEST_COMPLETED;
+}
+
 typedef struct
 {
     size_t a;
@@ -1917,6 +1945,10 @@ static const SDLTest_TestCaseReference stdlibTest_aligned_alloc = {
     stdlib_aligned_alloc, "stdlib_aligned_alloc", "Call to SDL_aligned_alloc", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_copypStatement = {
+    stdlib_copypStatement, "stdlib_copypStatement", "Use of SDL_copyp as the body of statements without braces", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference stdlibTestOverflow = {
     stdlib_overflow, "stdlib_overflow", "Overflow detection", TEST_ENABLED
 };
@@ -1974,6 +2006,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_getsetenv,
     &stdlibTest_sscanf,
     &stdlibTest_aligned_alloc,
+    &stdlibTest_copypStatement,
     &stdlibTestOverflow,
     &stdlibTest_iconv,
     &stdlibTest_strpbrk,
