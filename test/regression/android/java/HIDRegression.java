@@ -1,0 +1,162 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Regression tests for the Java part of the HIDAPI code for Android. regress_android_java.py runs them. */
+
+package org.libsdl.app;
+
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
+import android.os.Handler;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+
+public class HIDRegression {
+    private static final ArrayList<String> nativeCalls = new ArrayList<>();
+    private static boolean failed;
+
+    /* The native methods of HIDDeviceManager end up here */
+    static void onNativeCall(String name, Object... arguments) {
+        System.out.println(name + Arrays.deepToString(arguments));
+        nativeCalls.add(name);
+    }
+
+    private static int countNativeCalls(String name) {
+        int count = 0;
+        for (String call : nativeCalls) {
+            if (call.equals(name)) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    private static void check(boolean condition, String what) {
+        if (!condition) {
+            System.out.println("check failed: " + what);
+            failed = true;
+        }
+    }
+
+    private static void checkEqual(Object value, Object expected, String what) {
+        check(value.equals(expected), what + " is " + value + " instead of " + expected);
+    }
+
+    private static byte[] makeReport(int id, int length) {
+        byte[] report = new byte[length];
+        report[0] = (byte)id;
+        for (int i = 1; i < length; i++) {
+            report[i] = (byte)(i * 3);
+        }
+        return report;
+    }
+
+    /* What is sent to a Triton controller, where the characteristic stands for the report ID */
+    private static byte[] withoutID(byte[] report) {
+        return Arrays.copyOfRange(report, 1, report.length);
+    }
+
+    /* The first device gets the ID 0 */
+    private static final int DEVICE = 0;
+
+    private static final String TRITON = "Steam Ctrl 1234";
+    private static final String STEAM_CONTROLLER = "SteamController";
+
+    private static BluetoothGatt gatt;
+    private static BluetoothGattCharacteristic input;
+
+    private static void addCharacteristic(String shortUUID) {
+        gatt.service.characteristics.add(new BluetoothGattCharacteristic("100F6C" + shortUUID + "-1735-4313-B402-38567131E5F3"));
+    }
+
+    /* Starts SDL's Bluetooth support when there is a controller. It connects as soon as the clock moves. */
+    private static HIDDeviceManager startBluetooth(String name) {
+        gatt = new BluetoothGatt();
+        if (name.equals(TRITON)) {
+            addCharacteristic("7A"); // Input report 0x45
+            addCharacteristic("34"); // Feature reports
+            addCharacteristic("B5"); // Output report 0x80
+            addCharacteristic("B7"); // Output report 0x82
+        } else {
+            addCharacteristic("33"); // Input reports
+            addCharacteristic("34"); // Everything else
+        }
+        input = gatt.service.characteristics.get(0);
+
+        BluetoothManager bluetooth = new BluetoothManager();
+        bluetooth.adapter.devices.add(new BluetoothDevice(name, gatt));
+        Context context = new Context();
+        context.services.put(Context.BLUETOOTH_SERVICE, bluetooth);
+
+        HIDDeviceManager manager = HIDDeviceManager.acquire(context);
+        manager.initialize(false, true);
+        gatt.connect();
+        return manager;
+    }
+
+    private static void checkWrites(byte[]... expected) {
+        checkEqual(gatt.writes.size(), expected.length, "number of writes");
+        for (int i = 0; i < Math.min(gatt.writes.size(), expected.length); i++) {
+            checkEqual(Arrays.toString(gatt.writes.get(i)), Arrays.toString(expected[i]), "write " + i);
+        }
+        gatt.writes.clear();
+    }
+
+    /* The whole report has to be sent, not all but the last byte */
+    private static void bleReportLength() {
+        HIDDeviceManager manager = startBluetooth(TRITON);
+        Handler.advance(2000);
+        checkEqual(countNativeCalls("HIDDeviceConnected"), 1, "number of connected devices");
+
+        for (int length : new int[] { 2, 4, 10 }) {
+            byte[] report = makeReport(0x82, length);
+            checkEqual(manager.writeReport(DEVICE, report, false), length, "result for an output report");
+            Handler.advance(100);
+            checkWrites(withoutID(report));
+        }
+
+        byte[] report = makeReport(1, 64);
+        checkEqual(manager.writeReport(DEVICE, report, true), 64, "result for a feature report");
+        Handler.advance(100);
+        checkWrites(withoutID(report));
+        HIDDeviceManager.release(manager);
+
+        /* The first Steam Controller gets output reports with the ID */
+        manager = startBluetooth(STEAM_CONTROLLER);
+        Handler.advance(2000);
+        gatt.writes.clear();
+
+        checkEqual(manager.writeReport(DEVICE, report, false), 64, "result for an output report");
+        Handler.advance(100);
+        checkWrites(report);
+
+        checkEqual(manager.writeReport(DEVICE, report, true), 64, "result for a feature report");
+        Handler.advance(100);
+        checkWrites(withoutID(report));
+        HIDDeviceManager.release(manager);
+    }
+
+    public static void main(String[] args) {
+        switch (args[0]) {
+            case "ble_report_length":
+                bleReportLength();
+                break;
+            default:
+                throw new IllegalArgumentException(args[0]);
+        }
+        System.exit(failed ? 1 : 0);
+    }
+}

@@ -56,6 +56,19 @@ add_android_regression_test(iostream
         open_directory
 )
 
+# The Java code. This needs a JDK, and is skipped if there is none.
+add_custom_target(regress_android_java SOURCES # There is nothing to build
+    regress_android_java.py
+    java/HIDRegression.java
+    java/android_stubs.java.in
+)
+add_sdl_regression_script(android/java
+    SCRIPT regress_android_java.py
+    TIMEOUT 120
+    CASES
+        ble_report_length
+)
+
 if(SDL_SENSOR_DUMMY)
     add_android_regression_test(sensor
         SOURCES regress_android_sensor.c
