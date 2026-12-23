@@ -28,9 +28,24 @@ static BOOL WINAPI CreateProcessWithHook(LPCWSTR application, LPWSTR cmdline, LP
                           environment, directory, startup_info, info);
 }
 
+/* Counts attempts to close something that isn't open. It could belong to another thread by then. */
+static int bad_closes;
+
+static BOOL WINAPI CloseHandleWithCheck(HANDLE handle)
+{
+    const BOOL result = CloseHandle(handle);
+
+    if (!result && handle) {
+        ++bad_closes;
+    }
+    return result;
+}
+
 #define CreateProcessW CreateProcessWithHook
+#define CloseHandle    CloseHandleWithCheck
 #include "process/windows/SDL_windowsprocess.c"
 #undef CreateProcessW
+#undef CloseHandle
 
 #include "regression.h"
 
@@ -541,6 +556,109 @@ static void out_of_memory(void)
     SDL_DestroyProperties(props);
 }
 
+static int created_processes;
+
+static void CountCreatedProcess(void)
+{
+    ++created_processes;
+}
+
+static DWORD CountHandles(void)
+{
+    DWORD count = 0;
+
+    CHECK(GetProcessHandleCount(GetCurrentProcess(), &count));
+    return count;
+}
+
+/* Checks that a process has everything that was requested, and ends it. */
+static void CheckNewProcess(SDL_Process *process)
+{
+    const SDL_PropertiesID props = SDL_GetProcessProperties(process);
+    SDL_IOStream *in = (SDL_IOStream *)SDL_GetPointerProperty(props, SDL_PROP_PROCESS_STDIN_POINTER, NULL);
+
+    CHECK_INT(bad_closes, 0);
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_PROCESS_PID_NUMBER, 0), process->internal->process_information.dwProcessId);
+    CHECK(SDL_GetPointerProperty(props, SDL_PROP_PROCESS_STDOUT_POINTER, NULL) != NULL);
+    CHECK(SDL_GetPointerProperty(props, SDL_PROP_PROCESS_STDERR_POINTER, NULL) != NULL);
+    REQUIRE(in != NULL); /* the process ends when this is closed */
+    CHECK(SDL_CloseIO(in));
+    REQUIRE(!SDL_HasProperty(props, SDL_PROP_PROCESS_STDIN_POINTER)); /* or SDL_DestroyProcess() closes it again */
+    CHECK(SDL_WaitProcess(process, true, NULL));
+    SDL_DestroyProcess(process);
+}
+
+/* Asks for a process that can't be created, with the same streams. */
+static void CheckMissingProgram(SDL_PropertiesID props)
+{
+    const char *args[] = { ".\\nonexistent\\program.exe", NULL };
+    void *previous = SDL_GetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, NULL);
+
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    CHECK(!SDL_CreateProcessWithProperties(props));
+    CHECK(SDL_strstr(SDL_GetError(), "CreateProcess") != NULL);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, previous);
+}
+
+static void streams_out_of_memory(void)
+{
+    const char *args[] = { GetChildPath(), "wait", NULL };
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+    DWORD handles;
+    int i;
+
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_APP);
+
+    /* Windows opens some handles of its own for the first process */
+    process = SDL_CreateProcessWithProperties(props);
+    REQUIRE(process != NULL);
+    CheckNewProcess(process);
+    CheckMissingProgram(props);
+    handles = CountHandles();
+
+    /* Each allocation fails once, until there are enough of them for the whole process */
+    create_process_hook = CountCreatedProcess;
+    for (i = 0;; ++i) {
+        bool failed;
+
+        SDL_ClearError();
+        created_processes = 0;
+        FailAllocation(i);
+        process = SDL_CreateProcessWithProperties(props);
+        failed = RestoreAllocations();
+
+        if (process) {
+            CheckNewProcess(process);
+        } else {
+            CHECK_INT(created_processes, 0);
+            CHECK(SDL_strstr(SDL_GetError(), "Out of memory") != NULL);
+        }
+        CHECK_INT(CountHandles(), handles);
+        CHECK_INT(bad_closes, 0);
+        if (!failed) {
+            CHECK(process != NULL);
+            break;
+        }
+    }
+    printf("%d allocations\n", i);
+    CHECK(i > 10);
+
+    /* The streams don't stay open if there is no process for them */
+    for (i = 0; i < 3; ++i) {
+        CheckMissingProgram(props);
+    }
+    CHECK_INT(CountHandles(), handles);
+    CHECK_INT(bad_closes, 0);
+
+    create_process_hook = NULL;
+    SDL_DestroyProperties(props);
+}
+
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
@@ -553,6 +671,7 @@ static const RegressionCase cases[] = {
     { "invalid_standard_handles", invalid_standard_handles },
     { "background_exit_code", background_exit_code },
     { "out_of_memory", out_of_memory },
+    { "streams_out_of_memory", streams_out_of_memory },
     { NULL, NULL }
 };
 

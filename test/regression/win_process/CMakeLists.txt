@@ -20,4 +20,5 @@ add_sdl_regression_test(win_process
         invalid_standard_handles
         background_exit_code
         out_of_memory
+        streams_out_of_memory
 )

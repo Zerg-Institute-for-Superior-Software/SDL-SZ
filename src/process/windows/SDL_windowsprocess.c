@@ -46,15 +46,22 @@ static void CleanupStream(void *userdata, void *value)
     SDL_ClearProperty(process->props, property);
 }
 
-static bool SetupStream(SDL_Process *process, HANDLE handle, const char *mode, const char *property)
+// The stream owns the handle. It is also closed if this fails.
+static bool SetupStream(SDL_Process *process, HANDLE *handle, const char *mode, const char *property)
 {
-    SDL_IOStream *io = SDL_IOFromHandle(handle, mode, true);
+    SDL_IOStream *io = SDL_IOFromHandle(*handle, mode, true);
+    *handle = INVALID_HANDLE_VALUE;
     if (!io) {
         return false;
     }
 
-    SDL_SetPointerPropertyWithCleanup(SDL_GetIOProperties(io), "SDL.internal.process", process, CleanupStream, (void *)property);
-    SDL_SetPointerProperty(process->props, property, io);
+    SDL_PropertiesID props = SDL_GetIOProperties(io);
+    if (!props ||
+        !SDL_SetPointerPropertyWithCleanup(props, "SDL.internal.process", process, CleanupStream, (void *)property) ||
+        !SDL_SetPointerProperty(process->props, property, io)) {
+        SDL_CloseIO(io);
+        return false;
+    }
     return true;
 }
 
@@ -516,31 +523,34 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         }
     }
 
+    // Set up the streams before there is a process, SDL_DestroyProcess() closes them if it can't be created
+    if (stdin_option == SDL_PROCESS_STDIO_APP) {
+        if (!SetupStream(process, &stdin_pipe[WRITE_END], "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
+            goto done;
+        }
+    }
+    if (stdout_option == SDL_PROCESS_STDIO_APP) {
+        if (!SetupStream(process, &stdout_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
+            goto done;
+        }
+    }
+    if (stderr_option == SDL_PROCESS_STDIO_APP) {
+        if (!SetupStream(process, &stderr_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
+            goto done;
+        }
+    }
+
+    // Changing the value once the ID is known can't fail
+    if (!SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, 0)) {
+        goto done;
+    }
+
     if (!CreateProcessW(NULL, createprocess_cmdline, NULL, NULL, TRUE, creation_flags, createprocess_env, createprocess_cwd, &startup_info, &data->process_information)) {
         WIN_SetError("CreateProcess");
         goto done;
     }
 
     SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, data->process_information.dwProcessId);
-
-    if (stdin_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdin_pipe[WRITE_END], "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
-            CloseHandle(stdin_pipe[WRITE_END]);
-            stdin_pipe[WRITE_END] = INVALID_HANDLE_VALUE;
-        }
-    }
-    if (stdout_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdout_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
-            CloseHandle(stdout_pipe[READ_END]);
-            stdout_pipe[READ_END] = INVALID_HANDLE_VALUE;
-        }
-    }
-    if (stderr_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stderr_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
-            CloseHandle(stderr_pipe[READ_END]);
-            stderr_pipe[READ_END] = INVALID_HANDLE_VALUE;
-        }
-    }
 
     result = true;
 
