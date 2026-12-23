@@ -380,10 +380,11 @@ static SDL_calloc_func real_calloc;
 static SDL_realloc_func real_realloc;
 static SDL_free_func real_free;
 static SDL_AtomicInt num_allocations;
+static size_t failing_size;  /* There is no memory for allocations of this size */
 
 static void *SDLCALL CountingMalloc(size_t size)
 {
-    void *mem = real_malloc(size);
+    void *mem = (size == failing_size) ? NULL : real_malloc(size);
 
     if (mem) {
         SDL_AddAtomicInt(&num_allocations, 1);
@@ -462,6 +463,45 @@ static void unplug_frees_haptic(void)
     CHECK(SDL_SetMemoryFunctions(real_malloc, real_calloc, real_realloc, real_free));
 }
 
+static void custom_effect_without_memory(void)
+{
+    static Uint16 data[1003];
+    SDL_Joystick *joystick;
+    SDL_Haptic *haptic;
+    SDL_HapticEffect effect;
+    int allocations;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    joystick = OpenWheel();
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL);
+
+    SDL_zero(effect);
+    effect.type = SDL_HAPTIC_CUSTOM;
+    effect.custom.direction.type = SDL_HAPTIC_CARTESIAN;
+    effect.custom.direction.dir[0] = 1;
+    effect.custom.length = 1000;
+    effect.custom.channels = 1;
+    effect.custom.samples = SDL_arraysize(data);
+    effect.custom.data = data;
+
+    SDL_ClearError();  /* This allocates the error buffer of the thread */
+    allocations = SDL_GetAtomicInt(&num_allocations);
+    failing_size = SDL_arraysize(data) * sizeof(LONG);
+    CHECK_INT(SDL_CreateHapticEffect(haptic, &effect), -1);
+    failing_size = 0;
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+    CHECK_INT(fake_num_effects, 0);
+    CHECK(SDL_CreateHapticEffect(haptic, &effect) >= 0);
+
+    SDL_CloseHaptic(haptic);
+    SDL_CloseJoystick(joystick);
+    SDL_Quit();
+    CHECK(SDL_SetMemoryFunctions(real_malloc, real_calloc, real_realloc, real_free));
+}
+
 static void haptic_mouse(void)
 {
     SDL_Haptic *haptic;
@@ -493,6 +533,7 @@ static const RegressionCase cases[] = {
     { "effect_repeat_interval", effect_repeat_interval },
     { "more_than_three_axes", more_than_three_axes },
     { "unplug_frees_haptic", unplug_frees_haptic },
+    { "custom_effect_without_memory", custom_effect_without_memory },
     { "haptic_mouse", haptic_mouse },
     { NULL, NULL }
 };

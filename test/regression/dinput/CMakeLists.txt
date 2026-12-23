@@ -15,5 +15,6 @@ add_sdl_regression_test(dinput
         effect_repeat_interval
         more_than_three_axes
         unplug_frees_haptic
+        custom_effect_without_memory
         haptic_mouse
 )

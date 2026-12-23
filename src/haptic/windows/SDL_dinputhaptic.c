@@ -834,6 +834,10 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
         custom->dwSamplePeriod = hap_custom->period * 1000UL;
         custom->cSamples = hap_custom->samples;
         custom->rglForceData = (LPLONG)SDL_malloc(sizeof(LONG) * custom->cSamples * custom->cChannels);
+        if (!custom->rglForceData) {
+            SDL_free(custom);
+            return false;
+        }
         for (i = 0; i < hap_custom->samples * hap_custom->channels; i++) { // Copy data.
             custom->rglForceData[i] = CCONVERT(hap_custom->data[i]);
         }
