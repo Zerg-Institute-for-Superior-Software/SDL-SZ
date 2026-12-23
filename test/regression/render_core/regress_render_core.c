@@ -14,6 +14,7 @@
  * renderer or video driver are replaced to get results that they don't have on their own.
  */
 #include "SDL_internal.h"
+#include "gpu/SDL_sysgpu.h"
 #include "render/SDL_sysrender.h"
 #include "video/SDL_sysvideo.h"
 
@@ -244,10 +245,13 @@ static void uniforms_without_memory(void)
     renderer = CreateRenderer();
     SDL_SetError("This allocates the buffer for errors");
 
-    /* The renderer only checks that there is a device, and doesn't use it or the shader for this */
+    /* Provide a minimal ShaderCommonHeader so SDL_CreateGPURenderState sees uniform slots */
+    ShaderCommonHeader fake_shader;
+    SDL_zero(fake_shader);
+    fake_shader.num_uniform_buffers = MAX_UNIFORM_BUFFERS_PER_STAGE;
     REQUIRE(SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, renderer));
     SDL_zero(info);
-    info.fragment_shader = (SDL_GPUShader *)renderer;
+    info.fragment_shader = (SDL_GPUShader *)&fake_shader;
 
     for (i = 0; i < 8; ++i) {
         const int num_uniforms = (i & 1);         /* The number of uniforms before the failure */
@@ -297,11 +301,14 @@ static void destroy_current_gpu_state(void)
     SDL_GPURenderState *state, *other_state;
 
     /* Freed memory is overwritten by this */
+    ShaderCommonHeader fake_shader;
+    SDL_zero(fake_shader);
+    fake_shader.num_uniform_buffers = MAX_UNIFORM_BUFFERS_PER_STAGE;
     REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, TestRealloc, TestFree));
     renderer = CreateRenderer();
     REQUIRE(SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, renderer));
     SDL_zero(info);
-    info.fragment_shader = (SDL_GPUShader *)renderer;
+    info.fragment_shader = (SDL_GPUShader *)&fake_shader;
 
     state = SDL_CreateGPURenderState(renderer, &info);
     other_state = SDL_CreateGPURenderState(renderer, &info);
@@ -953,10 +960,13 @@ static void window_shape_with_gpu_state(void)
     renderer->transparent_window = true;
     REQUIRE(SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_SHAPE_POINTER, shape));
 
-    /* The renderer only checks that there is a device, and doesn't use it or the shader for this */
+    /* Provide a minimal ShaderCommonHeader so SDL_CreateGPURenderState sees uniform slots */
+    ShaderCommonHeader fake_shader;
+    SDL_zero(fake_shader);
+    fake_shader.num_uniform_buffers = MAX_UNIFORM_BUFFERS_PER_STAGE;
     REQUIRE(SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, renderer));
     SDL_zero(info);
-    info.fragment_shader = (SDL_GPUShader *)renderer;
+    info.fragment_shader = (SDL_GPUShader *)&fake_shader;
     state = SDL_CreateGPURenderState(renderer, &info);
     REQUIRE(state != NULL);
     REQUIRE(SDL_SetGPURenderState(renderer, state));
