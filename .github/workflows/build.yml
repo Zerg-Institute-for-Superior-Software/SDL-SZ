@@ -1,10 +1,13 @@
 name: 'Build (All)'
 on:
   push:
+    branches:
+      - 'main'
     paths-ignore:
       - 'docs/**'
       - '*.md'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - 'docs/**'
       - '*.md'
@@ -30,7 +33,7 @@ jobs:
   controller:
     name: 'Create test plan'
     runs-on: 'ubuntu-slim'
-    if: ${{ (github.event_name == 'schedule' && github.repository == 'libsdl-org/sdl') || github.event_name != 'schedule' }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name == 'schedule' && github.repository == 'libsdl-org/sdl') || github.event_name != 'schedule') }}
     outputs:
       platforms-level1: ${{ steps.plan.outputs.platforms-level1 }}
       platforms-others: ${{ steps.plan.outputs.platforms-others }}
