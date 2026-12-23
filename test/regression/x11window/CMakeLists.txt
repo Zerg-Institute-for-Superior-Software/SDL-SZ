@@ -12,6 +12,7 @@ add_sdl_regression_test(x11window
         net_wm_state_format
         destroy_confined_window
         mouse_rect_without_xfixes
+        set_bordered_while_minimized
 )
 
 # The cases change the input focus and the settings of the X server, so they can't run at the same time

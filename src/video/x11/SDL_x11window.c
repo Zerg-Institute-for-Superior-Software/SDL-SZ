@@ -1457,25 +1457,34 @@ void X11_SetWindowBordered(SDL_VideoDevice *_this, SDL_Window *window, bool bord
 
     // If the window is fullscreen, the resize capability will be set/cleared when it is returned to windowed mode.
     if (!(window->flags & SDL_WINDOW_FULLSCREEN)) {
+        XWindowAttributes attr;
+        X11_XGetWindowAttributes(display, data->xwindow, &attr);
+        const bool viewable = visible && attr.map_state == IsViewable;
+
         SetWindowBordered(display, displaydata->screen, data->xwindow, bordered);
         X11_XFlush(display);
 
-        if (visible) {
-            XWindowAttributes attr;
+        if (viewable) {
+            /* The window manager may unmap the window to change the frame, and map it again. Don't wait for long,
+             * the window can also be unmapped because it was minimized, and then it stays that way.
+             */
+            const Uint64 timeout = SDL_GetTicks() + 500;
             do {
                 X11_XSync(display, False);
                 X11_XGetWindowAttributes(display, data->xwindow, &attr);
-            } while (attr.map_state != IsViewable);
+            } while (attr.map_state != IsViewable && SDL_GetTicks() < timeout);
 
-            if (focused) {
-                X11_XSetInputFocus(display, data->xwindow, RevertToParent, CurrentTime);
+            if (attr.map_state == IsViewable) {
+                if (focused) {
+                    X11_XSetInputFocus(display, data->xwindow, RevertToParent, CurrentTime);
+                }
+
+                // make sure these don't make it to the real event queue if they fired here.
+                X11_XSync(display, False);
+                X11_XCheckIfEvent(display, &event, &isUnmapNotify, (XPointer)&data->xwindow);
+                X11_XCheckIfEvent(display, &event, &isMapNotify, (XPointer)&data->xwindow);
             }
         }
-
-        // make sure these don't make it to the real event queue if they fired here.
-        X11_XSync(display, False);
-        X11_XCheckIfEvent(display, &event, &isUnmapNotify, (XPointer)&data->xwindow);
-        X11_XCheckIfEvent(display, &event, &isMapNotify, (XPointer)&data->xwindow);
 
         // Turning the borders off doesn't send an extent event, so they must be cleared here.
         X11_GetBorderValues(data);

@@ -376,6 +376,109 @@ static void net_wm_state_format(void)
     QuitPeer();
 }
 
+/* What the window manager does with the window when its border changes */
+static enum
+{
+    WM_KEEPS_WINDOW,
+    WM_REMAPS_WINDOW,       /* some do this to change the frame */
+    WM_MINIMIZES_WINDOW     /* not because of the border, but at the same time */
+} wm_action;
+static int wm_syncs;
+static Uint64 wm_start;
+static SDL_DYNX11FN_XSync real_XSync;
+
+static void UnmapWindow(Window w)
+{
+    X11_XWithdrawWindow(peer, w, DefaultScreen(peer));
+    real_XSync(peer, False);
+}
+
+/* The window manager does its work while SDL waits for the X server */
+static int WindowManagerSync(Display *display, Bool discard)
+{
+    const int result = real_XSync(display, discard);
+
+    if (display != peer && wm_start) {
+        ++wm_syncs;
+        if (wm_syncs == 1 && wm_action != WM_KEEPS_WINDOW) {
+            UnmapWindow(xwindow);
+        } else if (wm_syncs == 3 && wm_action == WM_REMAPS_WINDOW) {
+            X11_XMapRaised(peer, xwindow);
+            real_XSync(peer, False);
+        }
+        REQUIRE(SDL_GetTicks() - wm_start < 3000); /* SDL waits for something that never happens */
+    }
+    return result;
+}
+
+static void SetBordered(bool bordered)
+{
+    wm_syncs = 0;
+    wm_start = SDL_GetTicks();
+    CHECK(SDL_SetWindowBordered(window, bordered));
+    wm_start = 0;
+}
+
+/* Gives the window a frame, like most window managers do */
+static Window AddFrame(void)
+{
+    const Window frame = X11_XCreateWindow(peer, root, 0, 0, 320, 240, 0, CopyFromParent, InputOutput, CopyFromParent, 0, NULL);
+
+    X11_XMapRaised(peer, frame);
+    X11_XReparentWindow(peer, xwindow, frame, 0, 0);
+    X11_XSync(peer, False);
+    X11_XSetInputFocus(peer, xwindow, RevertToNone, CurrentTime);
+    X11_XSync(peer, False);
+    return frame;
+}
+
+/* Handles events until the window has the focus */
+static void WaitForFocus(void)
+{
+    const Uint64 end = SDL_GetTicks() + 5000;
+
+    do {
+        X11_XSync(window->internal->videodata->display, False);
+        SDL_PumpEvents();
+    } while (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) && SDL_GetTicks() < end);
+    REQUIRE(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+static int GetMapState(void)
+{
+    XWindowAttributes attr;
+
+    REQUIRE(X11_XGetWindowAttributes(peer, xwindow, &attr));
+    return attr.map_state;
+}
+
+static Window GetFocusWindow(void)
+{
+    Window result = None;
+    int revert_to;
+
+    X11_XGetInputFocus(peer, &result, &revert_to);
+    return result;
+}
+
+/* If the application has asked the window manager for a border */
+static bool HasBorderHint(void)
+{
+    Atom type;
+    int format;
+    unsigned long count, bytes_left;
+    unsigned char *data = NULL;
+    bool result;
+
+    REQUIRE(X11_XGetWindowProperty(peer, xwindow, PeerAtom("_MOTIF_WM_HINTS"), 0, 5, False, AnyPropertyType,
+                                   &type, &format, &count, &bytes_left, &data) == Success);
+    REQUIRE(format == 32 && count == 5);
+    result = ((long *)data)[2] != 0;
+    X11_XFree(data);
+    return result;
+}
+
 /* A window that the application has created itself, without SDL */
 static Window CreatePeerWindow(void)
 {
@@ -561,6 +664,94 @@ static void mouse_rect_without_xfixes(void)
 #endif
 }
 
+/* The application doesn't notice if the window manager unmaps the window for a moment to change the border */
+static void CheckBorderOfVisibleWindow(void)
+{
+    SDL_Event event;
+    int i;
+
+    CreateWindow(320, 240, 0);
+    WaitForFocus();
+    for (i = 0; i < 4; ++i) {
+        const bool bordered = (i % 2) != 0;
+
+        wm_action = (i < 2) ? WM_KEEPS_WINDOW : WM_REMAPS_WINDOW;
+        SetBordered(bordered);
+        CHECK_INT(HasBorderHint(), bordered);
+        CHECK_INT(GetMapState(), IsViewable);
+        CHECK_INT(GetFocusWindow(), xwindow);
+
+        while (SDL_PollEvent(&event)) {
+            CHECK(event.type != SDL_EVENT_WINDOW_MINIMIZED);
+            CHECK(event.type != SDL_EVENT_WINDOW_HIDDEN);
+            CHECK(event.type != SDL_EVENT_WINDOW_SHOWN);
+            CHECK(event.type != SDL_EVENT_WINDOW_RESTORED);
+        }
+        CHECK(!(SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)));
+        WaitForFocus();
+    }
+    SDL_DestroyWindow(window);
+    wm_action = WM_KEEPS_WINDOW;
+}
+
+/* Changing the border of a window doesn't wait until the user restores it */
+static void set_bordered_while_minimized(void)
+{
+    Window frame;
+
+    StartPeer();
+    PeerAtom("_MOTIF_WM_HINTS");
+    real_XSync = X11_XSync;
+    X11_XSync = WindowManagerSync;
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    CheckBorderOfVisibleWindow();
+
+    /* The window manager has minimized the window, SDL doesn't know it yet */
+    CreateWindow(320, 240, 0);
+    WaitForFocus();
+    UnmapWindow(xwindow);
+    SetBordered(false);
+    CHECK(wm_syncs < 10); /* SDL didn't wait at all */
+    CHECK(!HasBorderHint());
+    CHECK_INT(GetMapState(), IsUnmapped);
+    SDL_PumpEvents();
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+
+    /* Now it knows it */
+    SetBordered(true);
+    CHECK(wm_syncs < 10);
+    CHECK(HasBorderHint());
+    SDL_PumpEvents();
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+    SDL_DestroyWindow(window);
+
+    /* It is minimized at the same time */
+    CreateWindow(320, 240, 0);
+    WaitForFocus();
+    wm_action = WM_MINIMIZES_WINDOW;
+    SetBordered(false);
+    CHECK(!HasBorderHint());
+    CHECK_INT(GetMapState(), IsUnmapped);
+    SDL_PumpEvents();
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+    SDL_DestroyWindow(window);
+
+    /* Only the frame is unmapped */
+    wm_action = WM_KEEPS_WINDOW;
+    CreateWindow(320, 240, 0);
+    frame = AddFrame();
+    WaitForFocus();
+    UnmapWindow(frame);
+    CHECK_INT(GetMapState(), IsUnviewable);
+    SetBordered(false);
+    CHECK(wm_syncs < 10);
+    CHECK(!HasBorderHint());
+    CHECK_INT(GetMapState(), IsUnviewable);
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -569,6 +760,7 @@ static const RegressionCase cases[] = {
     { "net_wm_state_format", net_wm_state_format },
     { "destroy_confined_window", destroy_confined_window },
     { "mouse_rect_without_xfixes", mouse_rect_without_xfixes },
+    { "set_bordered_while_minimized", set_bordered_while_minimized },
     { NULL, NULL }
 };
 
