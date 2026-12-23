@@ -4558,29 +4558,39 @@ bool SDL_IsJoystickSteamTriton(Uint16 vendor_id, Uint16 product_id)
     return eType == k_eControllerType_SteamControllerTriton;
 }
 
+static Uint8 SDL_GetJoystickGUIDDriverSignature(SDL_GUID guid)
+{
+    if (guid.data[6] && guid.data[13]) {
+        // This has the first 11 characters of the joystick name, and no driver signature.
+        // Otherwise there are zeroes after the vendor ID, or the name ends earlier.
+        return 0;
+    }
+    return guid.data[14];
+}
+
 bool SDL_IsJoystickXInput(SDL_GUID guid)
 {
-    return (guid.data[14] == 'x') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'x') ? true : false;
 }
 
 bool SDL_IsJoystickGameInput(SDL_GUID guid)
 {
-    return (guid.data[14] == 'g') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'g') ? true : false;
 }
 
 bool SDL_IsJoystickHIDAPI(SDL_GUID guid)
 {
-    return (guid.data[14] == 'h') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'h') ? true : false;
 }
 
 bool SDL_IsJoystickMFI(SDL_GUID guid)
 {
-    return (guid.data[14] == 'm') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'm') ? true : false;
 }
 
 bool SDL_IsJoystickVIRTUAL(SDL_GUID guid)
 {
-    return (guid.data[14] == 'v') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'v') ? true : false;
 }
 
 bool SDL_IsJoystickWheel(Uint16 vendor_id, Uint16 product_id, Uint16 crc)

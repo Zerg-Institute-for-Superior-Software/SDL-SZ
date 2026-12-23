@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 
 #include "joystick/SDL_joystick_c.h"
+#include "joystick/SDL_sysjoystick.h"
 
 #include "run_with_timeout.h"
 
@@ -174,10 +175,40 @@ static void malformed_device_lists(void)
     RunWithTimeout(CheckDeviceLists, NULL);
 }
 
+static void CheckDriverSignature(SDL_GUID guid, char signature)
+{
+    CHECK_INT(SDL_IsJoystickXInput(guid), signature == 'x');
+    CHECK_INT(SDL_IsJoystickGameInput(guid), signature == 'g');
+    CHECK_INT(SDL_IsJoystickHIDAPI(guid), signature == 'h');
+    CHECK_INT(SDL_IsJoystickMFI(guid), signature == 'm');
+    CHECK_INT(SDL_IsJoystickVIRTUAL(guid), signature == 'v');
+}
+
+static void guid_driver_signature(void)
+{
+    static const char signatures[] = "xghmv";
+    int i;
+
+    for (i = 0; signatures[i]; ++i) {
+        const char signature = signatures[i];
+        char name[] = "1234567890? Joystick";
+
+        /* Without a vendor and a driver signature, this character of the name is in the place of the signature */
+        name[10] = signature;
+        CheckDriverSignature(SDL_CreateJoystickGUID(SDL_HARDWARE_BUS_BLUETOOTH, 0, 0, 0, NULL, name, 0, 0), '\0');
+
+        CheckDriverSignature(SDL_CreateJoystickGUID(SDL_HARDWARE_BUS_BLUETOOTH, 0, 0, 0, NULL, name, signature, 0xFF), signature);
+        CheckDriverSignature(SDL_CreateJoystickGUID(SDL_HARDWARE_BUS_BLUETOOTH, 0, 0, 0, NULL, "X", signature, 0xFF), signature);
+        CheckDriverSignature(SDL_CreateJoystickGUID(SDL_HARDWARE_BUS_USB, 0x1234, 0x5678, 0xFFFF, NULL, name, signature, 0xFF), signature);
+        CheckDriverSignature(SDL_CreateJoystickGUID(SDL_HARDWARE_BUS_USB, 0x1234, 0x5678, 0xFFFF, NULL, name, 0, 0), '\0');
+    }
+}
+
 static const RegressionCase cases[] = {
     { "virtual_256_controls", virtual_256_controls },
     { "ignore_hints_while_locked", ignore_hints_while_locked },
     { "malformed_device_lists", malformed_device_lists },
+    { "guid_driver_signature", guid_driver_signature },
     { NULL, NULL }
 };
 

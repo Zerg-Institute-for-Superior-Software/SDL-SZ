@@ -1769,6 +1769,30 @@ static int SDLCALL joystick_testVirtualBalls(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a letter of the joystick name in a GUID isn't taken for a driver.
+ *
+ * \sa SDL_GetGamepadMappingForGUID
+ */
+static int SDLCALL joystick_testMappingForNameGUID(void *arg)
+{
+    /* Bluetooth devices without a vendor ID called "Arcade Figh" and "Arcade Figz", the former isn't from HIDAPI */
+    char *mapping = SDL_GetGamepadMappingForGUID(SDL_StringToGUID("05000000417263616465204669676800"));
+    char *expected = SDL_GetGamepadMappingForGUID(SDL_StringToGUID("05000000417263616465204669677a00"));
+
+    SDLTest_AssertCheck((mapping != NULL) == (expected != NULL), "The mapping for \"Arcade Figh\" is %s (expected %s)",
+                        mapping ? mapping : "NULL", expected ? expected : "NULL");
+    SDL_free(mapping);
+    SDL_free(expected);
+
+    /* This is a HIDAPI device */
+    mapping = SDL_GetGamepadMappingForGUID(SDL_StringToGUID("03000000341200007856000000006800"));
+    SDLTest_AssertCheck(mapping != NULL, "The mapping for a HIDAPI device is %s (expected a mapping)", mapping ? mapping : "NULL");
+    SDL_free(mapping);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1851,6 +1875,9 @@ static const SDLTest_TestCaseReference joystickTestRestoreMappingOfOpenGamepad =
 static const SDLTest_TestCaseReference joystickTestVirtualBalls = {
     joystick_testVirtualBalls, "joystick_testVirtualBalls", "Test the trackballs of virtual joysticks", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestMappingForNameGUID = {
+    joystick_testMappingForNameGUID, "joystick_testMappingForNameGUID", "Test that the name in a GUID does not select a driver", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1880,6 +1907,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestGuideButtonPressedAgain,
     &joystickTestRestoreMappingOfOpenGamepad,
     &joystickTestVirtualBalls,
+    &joystickTestMappingForNameGUID,
     NULL
 };
 
