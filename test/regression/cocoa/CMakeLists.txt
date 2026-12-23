@@ -138,6 +138,7 @@ if(SDL_DUMMYVIDEO)
             desktop_mode_change
             fullscreen_mode_change
             removed_display
+            add_display_without_memory
     )
 
     extract_functions(uikitwindow_functions.h src/video/uikit/SDL_uikitwindow.m

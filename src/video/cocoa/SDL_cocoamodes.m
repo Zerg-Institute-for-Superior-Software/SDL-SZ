@@ -383,6 +383,11 @@ bool Cocoa_AddDisplay(CGDirectDisplayID display, bool send_event)
     viddisplay.internal = displaydata;
     const bool retval = SDL_AddVideoDisplay(&viddisplay, send_event);
     SDL_free(viddisplay.name);
+    if (!retval) {
+        CFRelease(mode.internal->modes);
+        SDL_free(mode.internal);
+        SDL_free(displaydata);
+    }
     return retval;
 }
 

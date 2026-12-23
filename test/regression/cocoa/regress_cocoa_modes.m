@@ -20,6 +20,8 @@
 #include "../../../src/video/cocoa/SDL_cocoamodes.m"
 
 #include "../regression.h"
+#include "../checkedmemory.h"
+#include "../../testautomation_memory.h"
 
 @implementation SDL_CocoaVideoData
 
@@ -523,10 +525,62 @@ static void test_removed_display(void)
     quit_video();
 }
 
+static int count_displays(void)
+{
+    int count = 0;
+
+    SDL_free(SDL_GetDisplays(&count));
+    return count;
+}
+
+/* Nothing is left of a display that can't be added. */
+static void test_add_display_without_memory(void)
+{
+    int num_failures = 0;
+    bool failed;
+
+    REQUIRE(InstallCheckedMemory());
+    init_video();
+    displays[1].online = false;
+    send_change(2, kCGDisplayRemoveFlag);
+    CHECK_INT(count_displays(), 1);
+
+    /* Every allocation fails once, and there is enough memory in the last pass */
+    for (int i = 0;; ++i) {
+        const int num_used = checked_memory.num_used;
+
+        displays[1].online = true;
+        FailAllocation(i);
+        send_change(2, kCGDisplayAddFlag);
+        failed = RestoreAllocations();
+        if (!failed) {
+            break;
+        }
+
+        if (count_displays() == 1) {
+            ++num_failures;
+            CHECK_INT(checked_memory.num_used, num_used);
+        } else {
+            /* The display can do without the rest */
+            check_num_arrays(2);
+            displays[1].online = false;
+            send_change(2, kCGDisplayRemoveFlag);
+        }
+        check_num_arrays(1);
+        CHECK_INT(count_displays(), 1);
+    }
+    CHECK(num_failures > 2); /* The driver has two allocations, the others are in SDL_AddVideoDisplay() */
+    CHECK_INT(count_displays(), 2);
+    check_num_arrays(2);
+    quit_video();
+    CHECK_INT(checked_memory.num_double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "desktop_mode_change", test_desktop_mode_change },
     { "fullscreen_mode_change", test_fullscreen_mode_change },
     { "removed_display", test_removed_display },
+    { "add_display_without_memory", test_add_display_without_memory },
     { NULL, NULL }
 };
 
