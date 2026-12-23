@@ -46,6 +46,7 @@ extern bool Wayland_HasSelectionOfferMIME(Wayland_DataDevice *data_device, const
 extern void *Wayland_ReceiveSelectionOffer(Wayland_DataDevice *data_device, const char *mime_type, size_t *length);
 extern void Wayland_RemoveSelectionOffer(Wayland_DataDevice *data_device, bool clear);
 extern void Wayland_RemoveWindowReferencesFromDataDevice(Wayland_DataDevice *data_device, SDL_Window *window);
+extern void Wayland_FinishDrops(Wayland_DataDevice *data_device);
 
 // Primary selection
 extern bool Wayland_CreatePrimarySelectionDevice(Wayland_Seat *seat);

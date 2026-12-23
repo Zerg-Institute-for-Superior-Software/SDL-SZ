@@ -710,6 +710,11 @@ void Wayland_PumpEvents(SDL_VideoDevice *_this)
                 keyboard_repeat_handle(&seat->keyboard.repeat, elapsed);
             }
         }
+
+        // Send the events of drops whose data has arrived.
+        wl_list_for_each (seat, &d->seat_list, link) {
+            Wayland_FinishDrops(seat->data_device);
+        }
     }
 
 connection_error:

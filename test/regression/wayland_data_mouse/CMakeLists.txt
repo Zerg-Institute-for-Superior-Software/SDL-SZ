@@ -39,6 +39,8 @@ add_sdl_regression_test(wayland_data_mouse
         declined_drag_after_drag
         destroy_window_during_drag
         drop_without_file_portal
+        drag_during_slow_drop
+        seat_removed_after_drop
         selection_out_of_memory
         set_selection_out_of_memory
         system_cursor_after_scale_change

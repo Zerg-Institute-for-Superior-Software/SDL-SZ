@@ -334,6 +334,258 @@ static void drop_without_file_portal(void)
     stop_video();
 }
 
+/* Where the client waits for the data of drops */
+static int receive_fds[2];
+static int num_receive_fds;
+
+static void keep_receive_fds(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(request, "receive") == 0) {
+        REQUIRE(num_receive_fds < (int)SDL_arraysize(receive_fds));
+        receive_fds[num_receive_fds++] = dup(args[1].h);
+    }
+}
+
+/* Another client has needed some time, and sends its data now. */
+static void send_slow_data(int index, const char *data)
+{
+    const Uint64 end = SDL_GetTicks() + 5000;
+    const size_t size = strlen(data);
+    int fd = -1;
+
+    while (fd < 0) {
+        REQUIRE(SDL_GetTicks() < end);
+        LockCompositor();
+        if (index < num_receive_fds) {
+            fd = receive_fds[index];
+        }
+        UnlockCompositor();
+        SDL_Delay(1);
+    }
+    REQUIRE(write(fd, data, size) == (ssize_t)size);
+    close(fd);
+}
+
+static int SDLCALL send_after_delay(void *data)
+{
+    SDL_Delay(200);
+    send_slow_data(0, (const char *)data);
+    return 0;
+}
+
+static bool SDLCALL pump_events_when_complete(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_DROP_COMPLETE) {
+        SDL_PumpEvents();
+    }
+    return true;
+}
+
+typedef struct ExpectedDrop
+{
+    Uint32 type;
+    SDL_Window *window;
+    float x, y;
+    const char *data;
+} ExpectedDrop;
+
+/* Waits for these events, and checks that there are no others. */
+static void expect_drop_events(const ExpectedDrop *expected, int count, int line)
+{
+    const int failures = regression_failures;
+    SDL_Event event;
+    int i = 0;
+
+    while (i < count) {
+        if (!SDL_WaitEventTimeout(&event, 5000)) {
+            break;
+        }
+        if (event.type < SDL_EVENT_DROP_FIRST || event.type > SDL_EVENT_DROP_LAST) {
+            continue;
+        }
+        CHECK_INT(event.type, expected[i].type);
+        CHECK_INT(event.drop.windowID, SDL_GetWindowID(expected[i].window));
+        if (event.type != SDL_EVENT_DROP_BEGIN) {
+            CHECK_INT((int)event.drop.x, (int)expected[i].x);
+            CHECK_INT((int)event.drop.y, (int)expected[i].y);
+        }
+        if (expected[i].data) {
+            CHECK(event.drop.data && SDL_strcmp(event.drop.data, expected[i].data) == 0);
+        }
+        ++i;
+    }
+    CHECK_INT(i, count);
+    settle();
+    CHECK(!SDL_HasEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST));
+    if (regression_failures != failures) {
+        printf("  in the events expected in line %d\n", line);
+        REQUIRE(!"wrong events");
+    }
+}
+
+#define EXPECT_DROP_EVENTS(...)                                                  \
+    do {                                                                         \
+        const ExpectedDrop expected_[] = { __VA_ARGS__ };                        \
+        expect_drop_events(expected_, (int)SDL_arraysize(expected_), __LINE__);  \
+    } while (0)
+
+/* The user drops a file, and drags something else before the first client has sent the name of the file. The application
+ * can only tell the two apart if each has its own events, with its own positions, from DROP_BEGIN to DROP_COMPLETE.
+ */
+static void drag_during_slow_drop(void)
+{
+    static char slow_uri[] = "file:///slow\r\n";
+    SDL_Window *window, *other;
+    SDL_Thread *thread;
+    Uint64 start;
+    int i;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240, 0);
+    other = create_window(320, 240, 0);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SetRequestHook(keep_receive_fds);
+
+    /* Nothing else happens, or only something that has no events */
+    drag_enter(window, "text/uri-list");
+    drag_motion();
+    drag_drop();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_POSITION, window, 30, 40 });
+    send_slow_data(0, "file:///first\r\nfile:///second\r\n");
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_FILE, window, 30, 40, "/first" }, { SDL_EVENT_DROP_FILE, window, 30, 40, "/second" }, { SDL_EVENT_DROP_COMPLETE, window, 30, 40 });
+    num_receive_fds = 0;
+    drag_enter(window, "text/plain");
+    drag_drop();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 });
+    drag_across(window, "application/x-unknown");
+    send_slow_data(0, "first line\nsecond line");
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_TEXT, window, 10, 20, "first line" }, { SDL_EVENT_DROP_TEXT, window, 10, 20, "second line" }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 });
+
+    /* The application sleeps when the data arrives. It must wake up at once, not when SDL polls something else after 3 seconds. */
+    num_receive_fds = 0;
+    drag_enter(window, "text/uri-list");
+    drag_drop();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 });
+    start = SDL_GetTicks();
+    thread = SDL_CreateThread(send_after_delay, "slow client", slow_uri);
+    REQUIRE(thread != NULL);
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_FILE, window, 10, 20, "/slow" }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 });
+    CHECK(SDL_GetTicks() - start < 2500);
+    SDL_WaitThread(thread, NULL);
+
+    /* The other drag is in the same window, or in another one */
+    for (i = 0; i < 2; ++i) {
+        SDL_Window *second = i ? other : window;
+
+        num_receive_fds = 0;
+        drag_enter(window, "text/uri-list");
+        drag_drop();
+        EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 });
+        drag_enter(second, "text/uri-list");
+        drag_motion();
+        EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_COMPLETE, window, 10, 20 },
+                           { SDL_EVENT_DROP_BEGIN, second }, { SDL_EVENT_DROP_POSITION, second, 10, 20 }, { SDL_EVENT_DROP_POSITION, second, 30, 40 });
+        send_slow_data(0, "file:///slow\r\n");
+        EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_COMPLETE, second, 30, 40 },
+                           { SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_FILE, window, 10, 20, "/slow" }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 },
+                           { SDL_EVENT_DROP_BEGIN, second }, { SDL_EVENT_DROP_POSITION, second, 30, 40 });
+        drag_leave();
+        EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_COMPLETE, second, 30, 40 });
+    }
+
+    /* It's over before the data arrives */
+    num_receive_fds = 0;
+    drag_enter(window, "text/uri-list");
+    drag_drop();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 });
+    drag_enter(window, "text/uri-list");
+    drag_motion();
+    drag_leave();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_COMPLETE, window, 10, 20 },
+                       { SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_POSITION, window, 30, 40 }, { SDL_EVENT_DROP_COMPLETE, window, 30, 40 });
+    send_slow_data(0, "file:///slow\r\n");
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_FILE, window, 10, 20, "/slow" }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 });
+
+    /* It's dropped too, and its client is slow as well */
+    num_receive_fds = 0;
+    drag_enter(window, "text/uri-list");
+    drag_drop();
+    drag_enter(window, "text/uri-list");
+    drag_motion();
+    drag_drop();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 },
+                       { SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_POSITION, window, 30, 40 });
+    send_slow_data(0, "file:///first\r\n");
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_COMPLETE, window, 30, 40 },
+                       { SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_FILE, window, 10, 20, "/first" }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 });
+    send_slow_data(1, "file:///second\r\n");
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 30, 40 }, { SDL_EVENT_DROP_FILE, window, 30, 40, "/second" }, { SDL_EVENT_DROP_COMPLETE, window, 30, 40 });
+
+    /* An event watch pumps events at the end of the drop */
+    num_receive_fds = 0;
+    drag_enter(window, "text/uri-list");
+    drag_drop();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 });
+    CHECK(SDL_AddEventWatch(pump_events_when_complete, NULL));
+    send_slow_data(0, "file:///slow\r\n");
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_FILE, window, 10, 20, "/slow" }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 });
+    SDL_RemoveEventWatch(pump_events_when_complete, NULL);
+
+    /* The window is gone when the data arrives */
+    num_receive_fds = 0;
+    drag_enter(window, "text/uri-list");
+    drag_drop();
+    drag_enter(other, "text/uri-list");
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 },
+                       { SDL_EVENT_DROP_BEGIN, other }, { SDL_EVENT_DROP_POSITION, other, 10, 20 });
+    send_slow_data(0, "file:///slow\r\n");
+    SDL_DestroyWindow(window);
+    drag_motion();
+    drag_leave();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_POSITION, other, 30, 40 }, { SDL_EVENT_DROP_COMPLETE, other, 30, 40 });
+
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+    stop_video();
+}
+
+/* The compositor removes the seat of a drop before the application has got the files. The drop still comes to an end. */
+static void seat_removed_after_drop(void)
+{
+    static const char uri[] = "file:///tmp/file.txt\r\n";
+    CompositorGlobal *seat;
+    SDL_Window *window;
+    SDL_Event event;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    seat = AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240, 0);
+    LockCompositor();
+    offered_type = "text/uri-list";
+    offered_data = uri;
+    offered_size = sizeof(uri) - 1;
+    SetRequestHook(send_offered_data);
+    UnlockCompositor();
+
+    drag_enter(window, "text/uri-list");
+    LockCompositor();
+    SendEvent(FindObject("wl_data_device", 0), "drop");
+    SendEvent(FindObject("wl_data_device", 0), "leave");
+    RemoveGlobal(seat);
+    UnlockCompositor();
+    do {
+        REQUIRE(SDL_WaitEventTimeout(&event, 5000));
+    } while (event.type != SDL_EVENT_DROP_COMPLETE);
+    CHECK_INT(event.drop.windowID, SDL_GetWindowID(window));
+    settle();
+    CHECK(!SDL_HasEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST));
+    stop_video();
+}
+
 /* The clipboard and the primary selection of another client don't fit into the memory. */
 static void selection_out_of_memory(void)
 {
@@ -1343,6 +1595,8 @@ static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
     { "drop_without_file_portal", drop_without_file_portal },
+    { "drag_during_slow_drop", drag_during_slow_drop },
+    { "seat_removed_after_drop", seat_removed_after_drop },
     { "selection_out_of_memory", selection_out_of_memory },
     { "set_selection_out_of_memory", set_selection_out_of_memory },
     { "system_cursor_after_scale_change", system_cursor_after_scale_change },
