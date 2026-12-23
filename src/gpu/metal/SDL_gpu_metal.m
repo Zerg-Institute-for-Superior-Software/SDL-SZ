@@ -2352,7 +2352,6 @@ static void METAL_INTERNAL_AllocateCommandBuffers(
         return;
     }
     renderer->availableCommandBuffers = availableCommandBuffers;
-    renderer->availableCommandBufferCapacity += allocateCount;
 
     for (Uint32 i = 0; i < allocateCount; i += 1) {
         commandBuffer = SDL_calloc(1, sizeof(MetalCommandBuffer));
@@ -2389,6 +2388,7 @@ static void METAL_INTERNAL_AllocateCommandBuffers(
 
         renderer->availableCommandBuffers[renderer->availableCommandBufferCount] = commandBuffer;
         renderer->availableCommandBufferCount += 1;
+        renderer->availableCommandBufferCapacity += 1;
     }
 }
 

@@ -1415,6 +1415,50 @@ static void command_buffers_without_memory(void)
     }
 }
 
+/* How often there was no memory for a command buffer makes no difference when there is some again */
+static void command_buffers_after_failures(void)
+{
+    const int num_failures[] = { 0, 1, 8 };
+    int num_callocs[SDL_arraysize(num_failures)];
+    int round, i;
+
+    for (round = 0; round < SDL_arraysize(num_failures); ++round) {
+        SDL_GPUDevice *device = CreateDevice();
+        const MetalRenderer *renderer = (const MetalRenderer *)device->driverData;
+        SDL_GPUCommandBuffer *cmds[16];
+        SDL_malloc_func malloc_func;
+        SDL_realloc_func realloc_func;
+        SDL_free_func free_func;
+        int num_cmds = 0;
+
+        /* Use the ones that every device has */
+        while (renderer->availableCommandBufferCount > 0) {
+            REQUIRE(num_cmds < SDL_arraysize(cmds) - 1);
+            cmds[num_cmds++] = SDL_AcquireGPUCommandBuffer(device);
+        }
+
+        SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &free_func);
+        SDL_SetMemoryFunctions(malloc_func, OneFailingCalloc, realloc_func, free_func);
+        for (i = 0; i < num_failures[round]; ++i) {
+            calloc_index = failing_calloc = 0;
+            CHECK(SDL_AcquireGPUCommandBuffer(device) == NULL);
+        }
+        calloc_index = 0;
+        failing_calloc = -1;
+        cmds[num_cmds] = SDL_AcquireGPUCommandBuffer(device);
+        num_callocs[round] = calloc_index;
+        SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func);
+
+        REQUIRE(cmds[num_cmds] != NULL);
+        CHECK(num_callocs[round] > 0);
+        CHECK_INT(num_callocs[round], num_callocs[0]);
+        for (i = 0; i <= num_cmds; ++i) {
+            CHECK(SDL_SubmitGPUCommandBuffer(cmds[i]));
+        }
+        DestroyDevice(device);
+    }
+}
+
 /* A device has to work if there was a failure while it was created. Otherwise there is no device. */
 static void device_without_memory(void)
 {
@@ -1599,6 +1643,7 @@ static const RegressionCase cases[] = {
     { "finished_commands_without_memory", finished_commands_without_memory },
     { "submission_without_memory", submission_without_memory },
     { "device_without_memory", device_without_memory },
+    { "command_buffers_after_failures", command_buffers_after_failures },
     { NULL, NULL }
 };
 
