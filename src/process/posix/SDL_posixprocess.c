@@ -498,6 +498,8 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         switch (pid) {
         case -1:
             SDL_SetError("fork() failed: %s", strerror(errno));
+            close(pid_pipe[READ_END]);
+            close(pid_pipe[WRITE_END]);
             goto posix_spawn_fail_all;
 
         case 0:

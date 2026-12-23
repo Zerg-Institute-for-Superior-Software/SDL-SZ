@@ -45,8 +45,14 @@ static int PipeWithHook(int fds[2])
 }
 #endif
 
+static bool fail_fork;
+
 static pid_t ForkWithHook(void)
 {
+    if (fail_fork) {
+        errno = EAGAIN;
+        return -1;
+    }
     if (spawn_hook) {
         spawn_hook();
     }
@@ -772,6 +778,18 @@ static void create_options_out_of_memory(void)
     SDL_DestroyProperties(props);
 }
 
+static void fork_failure(void)
+{
+    const char *args[] = { "true", NULL };
+    const int descriptors = CountDescriptors();
+
+    fail_fork = true;
+    CHECK(!CreateBackgroundProcess(args));
+    fail_fork = false;
+    CHECK(SDL_strstr(SDL_GetError(), strerror(EAGAIN)) != NULL);
+    CHECK_INT(CountDescriptors(), descriptors);
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -783,6 +801,7 @@ static const RegressionCase cases[] = {
     { "inherited_pipe", inherited_pipe },
     { "create_out_of_memory", create_out_of_memory },
     { "create_options_out_of_memory", create_options_out_of_memory },
+    { "fork_failure", fork_failure },
     { NULL, NULL }
 };
 
