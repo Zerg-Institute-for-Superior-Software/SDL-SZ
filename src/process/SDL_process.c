@@ -30,14 +30,19 @@ SDL_Process *SDL_CreateProcess(const char * const *args, bool pipe_stdio)
         return NULL;
     }
 
-    SDL_Process *process;
+    SDL_Process *process = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
-    if (pipe_stdio) {
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    if (!props) {
+        return NULL;
     }
-    process = SDL_CreateProcessWithProperties(props);
+    bool valid = SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    if (pipe_stdio) {
+        valid = valid && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
+        valid = valid && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    }
+    if (valid) {
+        process = SDL_CreateProcessWithProperties(props);
+    }
     SDL_DestroyProperties(props);
     return process;
 }
@@ -65,11 +70,11 @@ SDL_Process *SDL_CreateProcessWithProperties(SDL_PropertiesID props)
     process->background = SDL_GetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, false);
 
     process->props = SDL_CreateProperties();
-    if (!process->props) {
+    if (!process->props ||
+        !SDL_SetBooleanProperty(process->props, SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, process->background)) {
         SDL_DestroyProcess(process);
         return NULL;
     }
-    SDL_SetBooleanProperty(process->props, SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, process->background);
 
     if (!SDL_SYS_CreateProcessWithProperties(process, props)) {
         SDL_DestroyProcess(process);

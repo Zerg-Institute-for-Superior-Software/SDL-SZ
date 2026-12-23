@@ -728,6 +728,50 @@ static void create_out_of_memory(void)
     SDL_DestroyProperties(props);
 }
 
+/* An option that got lost must not result in another kind of process. */
+static void create_options_out_of_memory(void)
+{
+    const char *args[] = { "cat", NULL };
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+    bool failed;
+    int i;
+
+    for (i = 0, failed = true; failed; ++i) {
+        FailAllocation(i);
+        process = SDL_CreateProcess(args, true);
+        failed = RestoreAllocations();
+
+        CHECK(process || failed);
+        if (process) {
+            CHECK(SDL_GetProcessInput(process) != NULL);
+            CHECK(SDL_GetProcessOutput(process) != NULL);
+            CHECK(SDL_CloseIO(SDL_GetProcessInput(process)));
+            CHECK(SDL_WaitProcess(process, true, NULL));
+            SDL_DestroyProcess(process);
+        }
+    }
+    CHECK(i > 10);
+
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    for (i = 0, failed = true; failed; ++i) {
+        FailAllocation(i);
+        process = SDL_CreateProcessWithProperties(props);
+        failed = RestoreAllocations();
+
+        CHECK(process || failed);
+        if (process) {
+            CHECK(SDL_GetBooleanProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, false));
+            CHECK(SDL_WaitProcess(process, true, NULL));
+            SDL_DestroyProcess(process);
+        }
+    }
+    CHECK(i > 10);
+    SDL_DestroyProperties(props);
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -738,6 +782,7 @@ static const RegressionCase cases[] = {
     { "child_signal_mask", child_signal_mask },
     { "inherited_pipe", inherited_pipe },
     { "create_out_of_memory", create_out_of_memory },
+    { "create_options_out_of_memory", create_options_out_of_memory },
     { NULL, NULL }
 };
 
