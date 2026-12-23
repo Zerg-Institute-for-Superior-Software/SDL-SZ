@@ -751,6 +751,8 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
 
     // Release the window data
     for (Sint32 i = renderer->claimedWindowCount - 1; i >= 0; i -= 1) {
+        // Release the window no matter how many times it was claimed
+        renderer->claimedWindows[i]->refcount = 1;
         METAL_ReleaseWindow(device->driverData, renderer->claimedWindows[i]->window);
     }
     SDL_free(renderer->claimedWindows);

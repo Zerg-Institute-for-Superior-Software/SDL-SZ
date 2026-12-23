@@ -31,6 +31,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             stencil_level_and_layer
             download_pitch
             download_compressed_slices
+            window_claimed_twice
     )
 else()
     message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")

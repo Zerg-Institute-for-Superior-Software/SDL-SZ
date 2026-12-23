@@ -498,6 +498,93 @@ static void download_compressed_slices(void)
     CheckDownload(format, 32, 16, 64, 64 * 4);
 }
 
+/* The dummy video driver with the functions for Metal. A view is just a layer here. */
+static int num_views;
+
+static SDL_MetalView CreateView(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    CAMetalLayer *layer = [CAMetalLayer new];
+    CGSize size = { 64, 48 };
+
+    layer.drawableSize = size;
+    ++num_views;
+    return (__bridge_retained SDL_MetalView)layer;
+}
+
+static void DestroyView(SDL_VideoDevice *_this, SDL_MetalView view)
+{
+    CAMetalLayer *layer = (__bridge_transfer CAMetalLayer *)view;
+
+    REQUIRE(layer != nil);
+    --num_views;
+}
+
+static void *GetLayer(SDL_VideoDevice *_this, SDL_MetalView view)
+{
+    return view;
+}
+
+static SDL_Window *CreateClaimedWindow(SDL_GPUDevice *device)
+{
+    SDL_Window *window;
+
+    if (!SDL_WasInit(SDL_INIT_VIDEO)) {
+        SDL_VideoDevice *video;
+
+        REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+        video = SDL_GetVideoDevice();
+        video->Metal_CreateView = CreateView;
+        video->Metal_DestroyView = DestroyView;
+        video->Metal_GetLayer = GetLayer;
+    }
+    window = SDL_CreateWindow("regression", 64, 48, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    return window;
+}
+
+static void PresentFrame(SDL_GPUDevice *device, SDL_Window *window)
+{
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUTexture *texture = NULL;
+
+    CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &texture, NULL, NULL));
+    CHECK(texture != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+}
+
+/* A window can be claimed more than once, but it doesn't outlive the device that way */
+static void window_claimed_twice(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_Window *other_window = CreateClaimedWindow(device);
+
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    PresentFrame(device, window);
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    PresentFrame(device, window);
+    PresentFrame(device, other_window);
+    CHECK_INT(num_views, 2);
+    DestroyDevice(device);
+    CHECK_INT(num_views, 0);
+
+    device = CreateDevice();
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, other_window));
+    CHECK_INT(num_views, 2);
+    PresentFrame(device, window);
+    PresentFrame(device, other_window);
+    DestroyDevice(device);
+    CHECK_INT(num_views, 0);
+
+    SDL_DestroyWindow(window);
+    SDL_DestroyWindow(other_window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -507,6 +594,7 @@ static const RegressionCase cases[] = {
     { "stencil_level_and_layer", stencil_level_and_layer },
     { "download_pitch", download_pitch },
     { "download_compressed_slices", download_compressed_slices },
+    { "window_claimed_twice", window_claimed_twice },
     { NULL, NULL }
 };
 
