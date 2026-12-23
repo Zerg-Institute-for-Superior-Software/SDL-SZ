@@ -12,9 +12,46 @@
 
 #include "SDL_internal.h"
 
+#include <spawn.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+/* How long the process that launches a background process takes for each step */
+static Uint32 launch_delay;
+
+static int DelayedSpawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
+                        const posix_spawnattr_t *attributes, char * const argv[], char * const envp[])
+{
+    SDL_Delay(launch_delay);
+    return posix_spawnp(pid, file, actions, attributes, argv, envp);
+}
+
+static ssize_t DelayedWrite(int fd, const void *data, size_t size)
+{
+    const ssize_t result = write(fd, data, size);
+    SDL_Delay(launch_delay);
+    return result;
+}
+
+#define posix_spawnp DelayedSpawn
+#define write        DelayedWrite
 #include "process/posix/SDL_posixprocess.c"
+#undef posix_spawnp
+#undef write
 
 #include "regression.h"
+
+/* This program can also be the process that a test starts: "--child <mode> ..." */
+static const char *program;
+
+static int RunChild(char *argv[])
+{
+    if (SDL_strcmp(argv[0], "sleep") == 0) { /* milliseconds, exit code */
+        SDL_Delay((Uint32)SDL_atoi(argv[1]));
+        return SDL_atoi(argv[2]);
+    }
+    return 99;
+}
 
 static SDL_realloc_func original_realloc;
 static SDL_AtomicInt fail_large_realloc;
@@ -136,13 +173,78 @@ static void background_launch_failure(void)
     CHECK(SDL_strstr(SDL_GetError(), strerror(ENOENT)) != NULL);
 }
 
+static volatile sig_atomic_t signal_count;
+
+static void CountSignal(int sig)
+{
+    ++signal_count;
+}
+
+/* Interrupts the system calls of this process with a signal every 50 ms. */
+static void InterruptSystemCalls(bool enabled)
+{
+    struct sigaction action;
+    struct itimerval timer;
+
+    SDL_zero(action);
+    action.sa_handler = CountSignal; /* without SA_RESTART */
+    sigemptyset(&action.sa_mask);
+    REQUIRE(sigaction(SIGALRM, &action, NULL) == 0);
+
+    SDL_zero(timer);
+    timer.it_value.tv_usec = enabled ? 50000 : 0;
+    timer.it_interval = timer.it_value;
+    REQUIRE(setitimer(ITIMER_REAL, &timer, NULL) == 0);
+    signal_count = 0;
+}
+
+static void wait_interrupted(void)
+{
+    const char *args[] = { program, "--child", "sleep", "500", "7", NULL };
+    SDL_Process *process = SDL_CreateProcess(args, false);
+    int exit_code = -1;
+
+    REQUIRE(process != NULL);
+    InterruptSystemCalls(true);
+    CHECK(SDL_WaitProcess(process, true, &exit_code));
+    CHECK(signal_count > 0);
+    InterruptSystemCalls(false);
+    CHECK_INT(exit_code, 7);
+    SDL_DestroyProcess(process);
+}
+
+static void background_launch_interrupted(void)
+{
+    const char *args[] = { "true", NULL };
+    SDL_Process *process;
+
+    launch_delay = 200;
+    InterruptSystemCalls(true);
+    process = CreateBackgroundProcess(args);
+    CHECK(signal_count > 0);
+    InterruptSystemCalls(false);
+    launch_delay = 0;
+    if (!process) {
+        printf("error: %s\n", SDL_GetError());
+    }
+    CHECK(process != NULL);
+    CHECK(!HasChildren());
+    SDL_DestroyProcess(process);
+}
+
 static const RegressionCase cases[] = {
     { "read_out_of_memory", read_out_of_memory },
     { "background_launch_failure", background_launch_failure },
+    { "wait_interrupted", wait_interrupted },
+    { "background_launch_interrupted", background_launch_interrupted },
     { NULL, NULL }
 };
 
 int main(int argc, char *argv[])
 {
+    if (argc > 2 && SDL_strcmp(argv[1], "--child") == 0) {
+        return RunChild(&argv[2]);
+    }
+    program = argv[0];
     return RunRegressionCases(argc, argv, cases);
 }

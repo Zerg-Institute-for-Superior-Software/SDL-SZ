@@ -111,6 +111,15 @@ static bool CreatePipe(int fds[2])
     return true;
 }
 
+static pid_t WaitForPID(pid_t pid, int *status, int options)
+{
+    pid_t result;
+    do {
+        result = waitpid(pid, status, options);
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
+
 static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *result)
 {
     SDL_IOStream *io = (SDL_IOStream *)SDL_GetPointerProperty(props, property, NULL);
@@ -373,10 +382,13 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         default:
             // Wait for the child to launch and report the PID back
             close(pid_pipe[WRITE_END]);
-            ssize_t bytes_read = read(pid_pipe[READ_END], &launch, sizeof(launch));
+            ssize_t bytes_read;
+            do {
+                bytes_read = read(pid_pipe[READ_END], &launch, sizeof(launch));
+            } while (bytes_read < 0 && errno == EINTR);
             close(pid_pipe[READ_END]);
             // The child exits after its report, don't leave it as a zombie
-            waitpid(pid, NULL, 0);
+            WaitForPID(pid, NULL, 0);
             if ((size_t)bytes_read != sizeof(launch)) {
                 SDL_SetError("Failed to read child PID from pipe");
                 goto posix_spawn_fail_all;
@@ -485,7 +497,7 @@ bool SDL_SYS_WaitProcess(SDL_Process *process, bool block, int *exitcode)
         *exitcode = 0;
         return true;
     } else {
-        ret = waitpid(pid, &wstatus, block ? 0 : WNOHANG);
+        ret = WaitForPID(pid, &wstatus, block ? 0 : WNOHANG);
         if (ret < 0) {
             if (errno == ECHILD) {
                 // We can't get the status because something else waited or

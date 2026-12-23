@@ -7,4 +7,6 @@ add_sdl_regression_test(process_posix
     CASES
         read_out_of_memory
         background_launch_failure
+        wait_interrupted
+        background_launch_interrupted
 )
