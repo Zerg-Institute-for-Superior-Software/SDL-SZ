@@ -6999,6 +6999,159 @@ static int SDLCALL render_testSoftwareLargePitch(void *arg)
 }
 
 /**
+ * Tests that 10-bit and floating-point textures with alpha keep their alpha channel on software renderers without alpha
+ *
+ * \sa SDL_CreateSoftwareRenderer
+ * \sa SDL_CreateTextureWithProperties
+ * \sa SDL_CreateTextureFromSurface
+ */
+static int SDLCALL render_testSoftwareWideAlphaTextures(void *arg)
+{
+    static const SDL_PixelFormat surface_formats[] = {
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_XRGB2101010,
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_ARGB8888
+    };
+    static const SDL_PixelFormat alpha_formats[] = {
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_ABGR2101010,
+        SDL_PIXELFORMAT_ARGB2101010,
+        SDL_PIXELFORMAT_RGBA64,
+        SDL_PIXELFORMAT_RGBA64_FLOAT,
+        SDL_PIXELFORMAT_RGBA128_FLOAT
+    };
+    static const SDL_PixelFormat opaque_formats[] = {
+        SDL_PIXELFORMAT_XRGB2101010,
+        SDL_PIXELFORMAT_RGB48_FLOAT
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(surface_formats); ++i) {
+        SDL_Surface *surface = SDL_CreateSurface(8, 8, surface_formats[i]);
+        SDL_Renderer *software;
+
+        SDLTest_AssertCheck(surface != NULL, "Verify SDL_CreateSurface(%s) result", SDL_GetPixelFormatName(surface_formats[i]));
+        if (!surface) {
+            return TEST_ABORTED;
+        }
+        SDL_SetSurfaceColorspace(surface, SDL_COLORSPACE_SRGB);
+        software = SDL_CreateSoftwareRenderer(surface);
+        SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result");
+        if (!software) {
+            SDL_DestroySurface(surface);
+            return TEST_ABORTED;
+        }
+
+        for (j = 0; j < SDL_arraysize(alpha_formats); ++j) {
+            SDL_Surface *image = SDL_CreateSurface(4, 4, alpha_formats[j]);
+            SDL_PropertiesID props;
+            SDL_Texture *textures[2];
+            int k;
+
+            SDLTest_AssertCheck(image != NULL, "Verify SDL_CreateSurface(%s) result", SDL_GetPixelFormatName(alpha_formats[j]));
+            if (!image) {
+                SDL_DestroyRenderer(software);
+                SDL_DestroySurface(surface);
+                return TEST_ABORTED;
+            }
+            SDL_SetSurfaceColorspace(image, SDL_COLORSPACE_SRGB);
+            CHECK_FUNC(SDL_ClearSurface, (image, 1.0f, 0.0f, 0.0f, 0.0f))
+            CHECK_FUNC(SDL_WriteSurfacePixelFloat, (image, 0, 0, 1.0f, 0.0f, 0.0f, 1.0f))
+
+            props = SDL_CreateProperties();
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, alpha_formats[j]);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 4);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 4);
+            textures[0] = SDL_CreateTextureWithProperties(software, props);
+            SDL_DestroyProperties(props);
+            SDLTest_AssertCheck(textures[0] != NULL, "Verify SDL_CreateTextureWithProperties(%s) result", SDL_GetPixelFormatName(alpha_formats[j]));
+            if (textures[0]) {
+                CHECK_FUNC(SDL_UpdateTexture, (textures[0], NULL, image->pixels, image->pitch))
+            }
+
+            textures[1] = SDL_CreateTextureFromSurface(software, image);
+            SDLTest_AssertCheck(textures[1] != NULL, "Verify SDL_CreateTextureFromSurface(%s) result", SDL_GetPixelFormatName(alpha_formats[j]));
+
+            for (k = 0; k < 2; ++k) {
+                Uint8 r = 0, g = 0, b = 0, a = 0;
+                if (!textures[k]) {
+                    continue;
+                }
+                CHECK_FUNC(SDL_SetTextureBlendMode, (textures[k], SDL_BLENDMODE_BLEND))
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_RenderTexture, (software, textures[k], NULL, NULL))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 6, 6, &r, &g, &b, &a))
+                SDLTest_AssertCheck(r == 0 && g == 255 && b == 0,
+                                    "Transparent %s texture (%s) on %s, expected: 0,255,0, got: %d,%d,%d",
+                                    SDL_GetPixelFormatName(alpha_formats[j]),
+                                    k == 0 ? "properties" : "surface",
+                                    SDL_GetPixelFormatName(surface_formats[i]), r, g, b);
+
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 0, 0, &r, &g, &b, &a))
+                SDLTest_AssertCheck(r == 255 && g == 0 && b == 0,
+                                    "Opaque pixel of %s texture (%s) on %s, expected: 255,0,0, got: %d,%d,%d",
+                                    SDL_GetPixelFormatName(alpha_formats[j]),
+                                    k == 0 ? "properties" : "surface",
+                                    SDL_GetPixelFormatName(surface_formats[i]), r, g, b);
+
+                SDL_DestroyTexture(textures[k]);
+            }
+            SDL_DestroySurface(image);
+        }
+
+        for (j = 0; j < SDL_arraysize(opaque_formats); ++j) {
+            SDL_Surface *image = SDL_CreateSurface(4, 4, opaque_formats[j]);
+            SDL_PropertiesID props;
+            SDL_Texture *texture;
+            Uint8 r = 0, g = 0, b = 0, a = 0;
+
+            SDLTest_AssertCheck(image != NULL, "Verify SDL_CreateSurface(%s) result", SDL_GetPixelFormatName(opaque_formats[j]));
+            if (!image) {
+                SDL_DestroyRenderer(software);
+                SDL_DestroySurface(surface);
+                return TEST_ABORTED;
+            }
+            SDL_SetSurfaceColorspace(image, SDL_COLORSPACE_SRGB);
+            CHECK_FUNC(SDL_ClearSurface, (image, 1.0f, 0.0f, 0.0f, 1.0f))
+
+            props = SDL_CreateProperties();
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, opaque_formats[j]);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 4);
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 4);
+            texture = SDL_CreateTextureWithProperties(software, props);
+            SDL_DestroyProperties(props);
+            SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureWithProperties(%s) result", SDL_GetPixelFormatName(opaque_formats[j]));
+            if (texture) {
+                CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, image->pixels, image->pitch))
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 255, 0, 255))
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, NULL))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+
+                CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 4, 4, &r, &g, &b, &a))
+                SDLTest_AssertCheck(r >= 253 && g <= 2 && b <= 2,
+                                    "Opaque %s texture on %s, expected: ~255,0,0, got: %d,%d,%d",
+                                    SDL_GetPixelFormatName(opaque_formats[j]),
+                                    SDL_GetPixelFormatName(surface_formats[i]), r, g, b);
+                SDL_DestroyTexture(texture);
+            }
+            SDL_DestroySurface(image);
+        }
+
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that the software renderer draws the right colors to render targets that are HDR10 or linear by default
  *
  * \sa SDL_CreateTexture
@@ -9220,6 +9373,10 @@ static const SDLTest_TestCaseReference renderTestSoftware10BitTargets = {
     render_testSoftware10BitTargets, "render_testSoftware10BitTargets", "Tests the colors of render targets with 10 bits per channel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareWideAlphaTextures = {
+    render_testSoftwareWideAlphaTextures, "render_testSoftwareWideAlphaTextures", "Tests that 10-bit and float textures keep alpha on software renderers without alpha", TEST_ENABLED
+};
+
 /* Sequence of Render test cases */
 static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetNumRenderDrivers,
@@ -9314,6 +9471,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
     &renderTestSoftware10BitTargets,
+    &renderTestSoftwareWideAlphaTextures,
     &renderTestSoftwareUnalignedPitch,
     &renderTestSoftwareLargePitch,
     NULL

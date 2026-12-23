@@ -1678,6 +1678,8 @@ static SDL_PixelFormat GetClosestSupportedFormat(SDL_Renderer *renderer, SDL_Pix
 {
     int i;
 
+    hasAlpha = hasAlpha || SDL_ISPIXELFORMAT_ALPHA(format);
+
     if (format == SDL_PIXELFORMAT_MJPG) {
         // We'll decode to SDL_PIXELFORMAT_NV12 or SDL_PIXELFORMAT_RGBA32
         for (i = 0; i < renderer->num_texture_formats; ++i) {
@@ -1700,13 +1702,15 @@ static SDL_PixelFormat GetClosestSupportedFormat(SDL_Renderer *renderer, SDL_Pix
     } else if (SDL_ISPIXELFORMAT_10BIT(format) || SDL_ISPIXELFORMAT_FLOAT(format)) {
         if (SDL_ISPIXELFORMAT_10BIT(format)) {
             for (i = 0; i < renderer->num_texture_formats; ++i) {
-                if (SDL_ISPIXELFORMAT_10BIT(renderer->texture_formats[i])) {
+                if (SDL_ISPIXELFORMAT_10BIT(renderer->texture_formats[i]) &&
+                    (!hasAlpha || SDL_ISPIXELFORMAT_ALPHA(renderer->texture_formats[i]))) {
                     return renderer->texture_formats[i];
                 }
             }
         }
         for (i = 0; i < renderer->num_texture_formats; ++i) {
-            if (SDL_ISPIXELFORMAT_FLOAT(renderer->texture_formats[i])) {
+            if (SDL_ISPIXELFORMAT_FLOAT(renderer->texture_formats[i]) &&
+                (!hasAlpha || SDL_ISPIXELFORMAT_ALPHA(renderer->texture_formats[i]))) {
                 return renderer->texture_formats[i];
             }
         }
@@ -1720,7 +1724,6 @@ static SDL_PixelFormat GetClosestSupportedFormat(SDL_Renderer *renderer, SDL_Pix
     } else {
         int type = SDL_PIXELTYPE(format);
         int layout = SDL_PIXELLAYOUT(format);
-        hasAlpha = hasAlpha || SDL_ISPIXELFORMAT_ALPHA(format);
 
         // We just want to match the first format that has the same channels
         for (i = 0; i < renderer->num_texture_formats; ++i) {
