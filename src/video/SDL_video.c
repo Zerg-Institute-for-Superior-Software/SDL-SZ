@@ -2838,6 +2838,19 @@ static bool SDL_ReconfigureWindowInternal(SDL_Window *window, SDL_WindowFlags fl
     return true;
 }
 
+// The old native window is gone, so the app at least gets one that it can use without OpenGL, Vulkan or Metal
+static bool SDL_RecreateWindowFailed(SDL_Window *window, SDL_WindowFlags flags)
+{
+    const SDL_WindowFlags graphics_flags = flags & (SDL_WINDOW_OPENGL | SDL_WINDOW_METAL | SDL_WINDOW_VULKAN);
+
+    if (graphics_flags) {
+        SDL_PushError();
+        SDL_RecreateWindow(window, flags & ~graphics_flags);
+        SDL_PopError();
+    }
+    return false;
+}
+
 bool SDL_RecreateWindow(SDL_Window *window, SDL_WindowFlags flags)
 {
     bool loaded_opengl = false;
@@ -2921,16 +2934,19 @@ bool SDL_RecreateWindow(SDL_Window *window, SDL_WindowFlags flags)
         _this->DestroyWindow(_this, window);
     }
 
+    // The libraries for these are unloaded now
+    window->flags &= ~(SDL_WINDOW_OPENGL | SDL_WINDOW_METAL | SDL_WINDOW_VULKAN);
+
     if (need_gl_load) {
         if (!SDL_GL_LoadLibrary(NULL)) {
-            return false;
+            return SDL_RecreateWindowFailed(window, flags);
         }
         loaded_opengl = true;
     }
 
     if (need_vulkan_load) {
         if (!SDL_Vulkan_LoadLibrary(NULL)) {
-            return false;
+            return SDL_RecreateWindowFailed(window, flags);
         }
         loaded_vulkan = true;
     }
@@ -2956,7 +2972,7 @@ bool SDL_RecreateWindow(SDL_Window *window, SDL_WindowFlags flags)
                 SDL_Vulkan_UnloadLibrary();
                 window->flags &= ~SDL_WINDOW_VULKAN;
             }
-            return false;
+            return SDL_RecreateWindowFailed(window, flags);
         }
     }
 

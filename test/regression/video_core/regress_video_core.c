@@ -1044,6 +1044,119 @@ static void no_memory_for_window(void)
     REQUIRE(SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func));
 }
 
+/* The native windows of a driver that doesn't support what the app needs for OpenGL, Vulkan or Metal */
+static SDL_WindowFlags unsupported_flags;
+static SDL_WindowFlags unsupported_library;
+static int num_native_windows;
+
+static bool TEST_CreateNativeWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props)
+{
+    REQUIRE(window->internal == NULL);
+    if (window->flags & unsupported_flags) {
+        return SDL_SetError("unsupported");
+    }
+    window->internal = (SDL_WindowData *)&num_native_windows;
+    ++num_native_windows;
+    return true;
+}
+
+static void TEST_DestroyNativeWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    if (window->internal) {
+        window->internal = NULL;
+        --num_native_windows;
+    }
+}
+
+static bool TEST_LoadOpenGL(SDL_VideoDevice *_this, const char *path)
+{
+    if (unsupported_library & SDL_WINDOW_OPENGL) {
+        ++loaded_libraries; /* SDL_GL_LoadLibrary() also calls GL_UnloadLibrary() if this fails */
+        return SDL_SetError("unsupported");
+    }
+    return TEST_LoadLibrary(_this, path);
+}
+
+static bool TEST_LoadVulkan(SDL_VideoDevice *_this, const char *path)
+{
+    if (unsupported_library & SDL_WINDOW_VULKAN) {
+        return SDL_SetError("unsupported");
+    }
+    return TEST_LoadLibrary(_this, path);
+}
+
+static SDL_MetalView TEST_CreateMetalView(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    return NULL;
+}
+
+/* SDL_CreateRenderer() replaces the native window, but the new one can't be created. The app still needs a window. */
+static void CheckFailedRecreation(SDL_WindowFlags old_flags, SDL_WindowFlags new_flags, bool library_fails)
+{
+    const SDL_WindowFlags all_graphics_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_VULKAN | SDL_WINDOW_METAL;
+    SDL_Window *window, *other;
+    int libraries;
+
+    /* The other window keeps its library */
+    other = SDL_CreateWindow("other", 200, 100, old_flags);
+    REQUIRE(other != NULL);
+    libraries = loaded_libraries;
+    window = SDL_CreateWindow("test", 200, 100, old_flags | SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+
+    if (library_fails) {
+        unsupported_library = new_flags;
+    } else {
+        unsupported_flags = new_flags;
+    }
+    SDL_ClearError();
+    CHECK(!SDL_RecreateWindow(window, (SDL_GetWindowFlags(window) & ~all_graphics_flags) | new_flags));
+    CHECK(SDL_strcmp(SDL_GetError(), "unsupported") == 0);
+    unsupported_library = 0;
+    unsupported_flags = 0;
+
+    CHECK(window->internal != NULL);
+    CHECK_INT(num_native_windows, 2);
+    CHECK_INT(SDL_GetWindowFlags(window) & (all_graphics_flags | SDL_WINDOW_HIDDEN), 0);
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_RESIZABLE);
+    CHECK_INT(loaded_libraries, libraries);
+
+    SDL_DestroyWindow(window);
+    CHECK_INT(num_native_windows, 1);
+    CHECK_INT(loaded_libraries, libraries);
+    SDL_DestroyWindow(other);
+    CHECK_INT(num_native_windows, 0);
+    CHECK_INT(loaded_libraries, 0);
+}
+
+static void recreate_window_fails(void)
+{
+    SDL_VideoDevice *device;
+
+    StartVideo();
+    device = SDL_GetVideoDevice();
+    device->CreateSDLWindow = TEST_CreateNativeWindow;
+    device->DestroyWindow = TEST_DestroyNativeWindow;
+    device->GL_LoadLibrary = TEST_LoadOpenGL;
+    device->GL_UnloadLibrary = TEST_UnloadLibrary;
+    device->GL_CreateContext = TEST_CreateContext;
+    device->Vulkan_LoadLibrary = TEST_LoadVulkan;
+    device->Vulkan_UnloadLibrary = TEST_UnloadLibrary;
+    device->Vulkan_CreateSurface = TEST_CreateSurface;
+    device->Metal_CreateView = TEST_CreateMetalView;
+
+    CheckFailedRecreation(0, SDL_WINDOW_OPENGL, false);
+    CheckFailedRecreation(0, SDL_WINDOW_OPENGL, true);
+    CheckFailedRecreation(0, SDL_WINDOW_VULKAN, false);
+    CheckFailedRecreation(0, SDL_WINDOW_VULKAN, true);
+    CheckFailedRecreation(0, SDL_WINDOW_METAL, false);
+    CheckFailedRecreation(SDL_WINDOW_OPENGL, SDL_WINDOW_OPENGL, false);
+    CheckFailedRecreation(SDL_WINDOW_OPENGL, SDL_WINDOW_VULKAN, true);
+    CheckFailedRecreation(SDL_WINDOW_VULKAN, SDL_WINDOW_OPENGL, true);
+
+    SDL_Quit();
+}
+
 static SDL_malloc_func original_malloc;
 static SDL_realloc_func original_realloc;
 static int allocations_left = -1; /* The allocation after these fails, -1 if none should fail */
@@ -1142,6 +1255,7 @@ static const RegressionCase cases[] = {
     { "leave_fullscreen_on_removed_display", leave_fullscreen_on_removed_display },
     { "remove_display_while_changing_fullscreen", remove_display_while_changing_fullscreen },
     { "recreate_window_keeps_relative_mouse_mode", recreate_window_keeps_relative_mouse_mode },
+    { "recreate_window_fails", recreate_window_fails },
     { "set_fullscreen_mode_reports_failure", set_fullscreen_mode_reports_failure },
     { "desktop_mode_data_while_fullscreen", desktop_mode_data_while_fullscreen },
     { "desktop_change_with_emulated_mode", desktop_change_with_emulated_mode },

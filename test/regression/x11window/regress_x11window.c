@@ -1051,6 +1051,32 @@ static void parent_of_recreated_window(void)
     QuitPeer();
 }
 
+/* SDL_CreateRenderer() replaces the X window, but there is no visual with these attributes, neither for the new window nor for the old one. */
+static void window_without_visual(void)
+{
+    driver_leaks = true;
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    window = SDL_CreateWindow("x11window", 320, 240, SDL_WINDOW_OPENGL);
+    if (!window) {
+        SKIP("OpenGL is not available");
+    }
+
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 1000);
+    CHECK(SDL_CreateRenderer(window, "opengl") == NULL);
+    CHECK_INT(SDL_GetWindowFlags(window) & SDL_WINDOW_OPENGL, 0);
+
+    /* The window still works */
+    CHECK(SDL_SetWindowTitle(window, "without OpenGL"));
+    CHECK(SDL_GetWindowSurface(window) != NULL);
+    CHECK(SDL_UpdateWindowSurface(window));
+    SDL_DestroyWindow(window);
+    QuitPeer();
+}
+
 /* Creates and destroys a window, also if there is no memory for a part of it */
 static void CheckColormapOfWindow(void)
 {
@@ -2001,6 +2027,7 @@ static const RegressionCase cases[] = {
     { "aspect_ratio_without_maximum", aspect_ratio_without_maximum },
     { "parent_of_former_modal_window", parent_of_former_modal_window },
     { "parent_of_recreated_window", parent_of_recreated_window },
+    { "window_without_visual", window_without_visual },
     { "colormap_is_freed", colormap_is_freed },
     { "colormap_for_glx_is_freed", colormap_for_glx_is_freed },
     { "settings_manager_starts_late", settings_manager_starts_late },

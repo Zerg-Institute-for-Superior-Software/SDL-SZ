@@ -17,6 +17,7 @@ add_sdl_regression_test(x11window
         aspect_ratio_without_maximum
         parent_of_former_modal_window
         parent_of_recreated_window
+        window_without_visual
         colormap_is_freed
         colormap_for_glx_is_freed
         settings_manager_starts_late
