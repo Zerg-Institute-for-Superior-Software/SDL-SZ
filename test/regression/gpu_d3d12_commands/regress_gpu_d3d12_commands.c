@@ -3311,6 +3311,60 @@ static void submission_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* A window that has no memory isn't claimed, and nothing is left of its swapchain, so it can be claimed later. */
+static void claim_window_out_of_memory(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *other_windows[4];
+    SDL_Window *window;
+    bool failed;
+    int expected_blocks;
+    int num_failures = 0;
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    for (i = 0; i < SDL_arraysize(other_windows); ++i) {
+        other_windows[i] = CreateClaimedWindow(device, 64, 48);
+    }
+    REQUIRE(test_renderer->claimedWindowCount == test_renderer->claimedWindowCapacity);
+
+    i = 0;
+    expected_blocks = used_blocks;
+    do {
+        bool claimed;
+
+        SDL_ClearError();
+        allocations_until_failure = ++i;
+        claimed = SDL_ClaimWindowForGPUDevice(device, window);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        CHECK((D3D12_INTERNAL_FetchWindowData(window) != NULL) == claimed);
+        if (claimed) {
+            CHECK_INT(test_renderer->claimedWindowCount, SDL_arraysize(other_windows) + 1);
+            CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+            SDL_ReleaseWindowFromGPUDevice(device, window);
+        } else {
+            CHECK(failed);
+            CHECK(*SDL_GetError() != '\0');
+            CHECK_INT(used_blocks, expected_blocks);
+            ++num_failures;
+        }
+        CHECK_INT(test_renderer->claimedWindowCount, SDL_arraysize(other_windows));
+    } while (failed);
+    CHECK(num_failures > 3);
+
+    for (i = 0; i < SDL_arraysize(other_windows); ++i) {
+        CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, other_windows[i], 64, 48)));
+        DestroyClaimedWindow(device, other_windows[i]);
+    }
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -3356,6 +3410,7 @@ static const RegressionCase cases[] = {
     { "descriptors_out_of_memory", descriptors_out_of_memory },
     { "recording_out_of_memory", recording_out_of_memory },
     { "submission_out_of_memory", submission_out_of_memory },
+    { "claim_window_out_of_memory", claim_window_out_of_memory },
     { NULL, NULL }
 };
 
