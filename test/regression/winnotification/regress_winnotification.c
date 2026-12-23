@@ -687,19 +687,30 @@ static HRESULT STDMETHODCALLTYPE FakeToast2_get_Tag(ToastNotification2 *_this, H
     return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE FakeToast2_put_String(ToastNotification2 *_this, HSTRING value)
+static HRESULT put_tag_result;
+static HRESULT put_group_result;
+static HRESULT put_priority_result;
+
+static HRESULT STDMETHODCALLTYPE FakeToast2_put_Tag(ToastNotification2 *_this, HSTRING value)
 {
     (void)_this;
     (void)value;
-    return S_OK;
+    return put_tag_result;
+}
+
+static HRESULT STDMETHODCALLTYPE FakeToast2_put_Group(ToastNotification2 *_this, HSTRING value)
+{
+    (void)_this;
+    (void)value;
+    return put_group_result;
 }
 
 static ToastNotification2Vtbl fake_toast2_vtbl = {
     .AddRef = (void *)Fake_AddRef,
     .Release = (void *)Fake_Release,
-    .put_Tag = FakeToast2_put_String,
+    .put_Tag = FakeToast2_put_Tag,
     .get_Tag = FakeToast2_get_Tag,
-    .put_Group = FakeToast2_put_String
+    .put_Group = FakeToast2_put_Group
 };
 static ToastNotification2 fake_toast2 = { &fake_toast2_vtbl };
 
@@ -707,7 +718,7 @@ static HRESULT STDMETHODCALLTYPE FakeToast4_put_Priority(ToastNotification4 *_th
 {
     (void)_this;
     (void)value;
-    return S_OK;
+    return put_priority_result;
 }
 
 static ToastNotification4Vtbl fake_toast4_vtbl = {
@@ -844,8 +855,7 @@ static void check_show(HRESULT create_result, HRESULT result, bool expected)
     SDL_DestroyProperties(props);
 }
 
-/* A notification that Windows doesn't accept needs an error message */
-static void show_error(void)
+static void use_fake_notifier(void)
 {
     init_windows_runtime();
     WIN_WindowsCreateStringReference = (WindowsCreateStringReference_t)WIN_LoadComBaseFunction("WindowsCreateStringReference");
@@ -853,15 +863,44 @@ static void show_error(void)
     pNotificationFactory = &fake_factory;
     pToastNotifier = &fake_notifier;
     initialization_status = WIN32_NOTIFICATIONS_INITIALIZED;
+}
 
+static void stop_fake_notifier(void)
+{
+    pNotificationFactory = NULL;
+    pToastNotifier = NULL;
+    initialization_status = WIN32_NOTIFICATIONS_UNINITIALIZED;
+}
+
+/* A notification that Windows doesn't accept needs an error message */
+static void show_error(void)
+{
+    use_fake_notifier();
     check_show(S_OK, S_OK, true);
     check_show(S_OK, E_ACCESSDENIED, false);
     check_show(S_OK, HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE), false);
     check_show(E_OUTOFMEMORY, S_OK, false);
 
-    pNotificationFactory = NULL;
-    pToastNotifier = NULL;
-    initialization_status = WIN32_NOTIFICATIONS_UNINITIALIZED;
+    stop_fake_notifier();
+}
+
+/* A notification that couldn't be set up releases everything, too */
+static void setup_references(void)
+{
+    HRESULT *results[] = { &put_group_result, &put_tag_result, &put_priority_result };
+    int i;
+
+    use_fake_notifier();
+
+    for (i = 0; i < (int)SDL_arraysize(results); ++i) {
+        *results[i] = E_OUTOFMEMORY;
+        check_show(S_OK, S_OK, false);
+        CHECK_INT(shown_toasts, 0);
+        *results[i] = S_OK;
+    }
+    check_show(S_OK, S_OK, true);
+
+    stop_fake_notifier();
 }
 
 static void init_out_of_memory(void)
@@ -1093,6 +1132,7 @@ static const RegressionCase cases[] = {
     { "no_message", no_message },
     { "special_characters", special_characters },
     { "special_characters_in_paths", special_characters_in_paths },
+    { "setup_references", setup_references },
     { "show_error", show_error },
     { "sound_in_package", sound_in_package },
     { "temporary_files", temporary_files },

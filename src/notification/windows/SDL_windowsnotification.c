@@ -1077,21 +1077,17 @@ SDL_NotificationID SDL_SYS_ShowNotification(SDL_PropertiesID props)
 
         SDL_swprintf(tag, SDL_arraysize(tag), L"%" SDL_PRIu32, new_id);
         hr = WIN_WindowsCreateStringReference(tag, (UINT32)SDL_wcslen(tag), &hshTag, &hsTag);
-        if (FAILED(hr)) {
-            goto cleanup;
+        if (SUCCEEDED(hr)) {
+            hr = pToastNotification2->lpVtbl->put_Group(pToastNotification2, hsGroupId);
         }
-
-        hr = pToastNotification2->lpVtbl->put_Group(pToastNotification2, hsGroupId);
-        if (FAILED(hr)) {
-            goto cleanup;
-        }
-
-        hr = pToastNotification2->lpVtbl->put_Tag(pToastNotification2, hsTag);
-        if (FAILED(hr)) {
-            goto cleanup;
+        if (SUCCEEDED(hr)) {
+            hr = pToastNotification2->lpVtbl->put_Tag(pToastNotification2, hsTag);
         }
 
         pToastNotification2->lpVtbl->Release(pToastNotification2);
+        if (FAILED(hr)) {
+            goto cleanup;
+        }
     }
 
     /* Set the priority.
@@ -1107,11 +1103,10 @@ SDL_NotificationID SDL_SYS_ShowNotification(SDL_PropertiesID props)
         }
 
         hr = pToastNotification4->lpVtbl->put_Priority(pToastNotification4, toast_priority);
+        pToastNotification4->lpVtbl->Release(pToastNotification4);
         if (FAILED(hr)) {
             goto cleanup;
         }
-
-        pToastNotification4->lpVtbl->Release(pToastNotification4);
     }
 
     // Finally, show the notification.
