@@ -4436,6 +4436,17 @@ static void D3D12_INTERNAL_CycleActiveTexture(
     }
 
     // No texture is available, generate a new one.
+    if (container->textureCount == container->textureCapacity) {
+        D3D12Texture **textures = (D3D12Texture **)SDL_realloc(
+            container->textures,
+            container->textureCapacity * 2 * sizeof(D3D12Texture *));
+        if (!textures) {
+            return;
+        }
+        container->textures = textures;
+        container->textureCapacity *= 2;
+    }
+
     texture = D3D12_INTERNAL_CreateTexture(
         renderer,
         &container->header.info,
@@ -4445,13 +4456,6 @@ static void D3D12_INTERNAL_CycleActiveTexture(
     if (!texture) {
         return;
     }
-
-    EXPAND_ARRAY_IF_NEEDED(
-        container->textures,
-        D3D12Texture *,
-        container->textureCount + 1,
-        container->textureCapacity,
-        container->textureCapacity * 2);
 
     container->textures[container->textureCount] = texture;
     texture->container = container;
@@ -4510,6 +4514,17 @@ static void D3D12_INTERNAL_CycleActiveBuffer(
     }
 
     // No buffer handle is available, create a new one.
+    if (container->bufferCount == container->bufferCapacity) {
+        D3D12Buffer **buffers = (D3D12Buffer **)SDL_realloc(
+            container->buffers,
+            container->bufferCapacity * 2 * sizeof(D3D12Buffer *));
+        if (!buffers) {
+            return;
+        }
+        container->buffers = buffers;
+        container->bufferCapacity *= 2;
+    }
+
     D3D12Buffer *buffer = D3D12_INTERNAL_CreateBuffer(
         renderer,
         container->usage,
@@ -4520,13 +4535,6 @@ static void D3D12_INTERNAL_CycleActiveBuffer(
     if (!buffer) {
         return;
     }
-
-    EXPAND_ARRAY_IF_NEEDED(
-        container->buffers,
-        D3D12Buffer *,
-        container->bufferCount + 1,
-        container->bufferCapacity,
-        container->bufferCapacity * 2);
 
     container->buffers[container->bufferCount] = buffer;
     buffer->container = container;

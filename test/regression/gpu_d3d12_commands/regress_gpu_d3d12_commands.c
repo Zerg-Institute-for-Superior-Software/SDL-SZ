@@ -2721,6 +2721,62 @@ static void releasing_fences_without_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Something that can't be cycled is written in place, and it can be cycled the next time. */
+static void cycling_out_of_memory(void)
+{
+    static Uint8 data[TEXTURE_BYTES];
+    SDL_GPUDevice *device;
+    int expected_blocks = 0;
+    bool failed;
+    int i = 0;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    do {
+        SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, TEXTURE_BYTES);
+        SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, TEXTURE_SIZE, 1);
+        SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, TEXTURE_BYTES);
+        SDL_GPUCommandBuffer *commands[3];
+        int j;
+
+        for (j = 0; j < SDL_arraysize(commands); ++j) {
+            commands[j] = AcquireCommandBuffer(device);
+        }
+        UploadWithCycling(device, commands[0], transfer, buffer, texture, 11);
+        allocations_until_failure = ++i;
+        UploadWithCycling(device, commands[1], transfer, buffer, texture, 22);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        CHECK_INT(((D3D12BufferContainer *)transfer)->bufferCount +
+                      ((D3D12BufferContainer *)buffer)->bufferCount +
+                      ((D3D12TextureContainer *)texture)->textureCount,
+                  failed ? 5 : 6);
+        UploadWithCycling(device, commands[2], transfer, buffer, texture, 33);
+        CHECK(((D3D12BufferContainer *)transfer)->bufferCount <= ((D3D12BufferContainer *)transfer)->bufferCapacity);
+        CHECK(((D3D12BufferContainer *)buffer)->bufferCount <= ((D3D12BufferContainer *)buffer)->bufferCapacity);
+        CHECK(((D3D12TextureContainer *)texture)->textureCount <= ((D3D12TextureContainer *)texture)->textureCapacity);
+        for (j = 0; j < SDL_arraysize(commands); ++j) {
+            CHECK(SDL_SubmitGPUCommandBuffer(commands[j]));
+        }
+
+        ReadBuffer(device, buffer, data, sizeof(data));
+        CHECK(HasOnly(data, sizeof(data), 33));
+        ReadTexture(device, texture, 0, TEXTURE_SIZE, data, sizeof(data));
+        CHECK(HasOnly(data, sizeof(data), 33));
+        SDL_ReleaseGPUBuffer(device, buffer);
+        SDL_ReleaseGPUTexture(device, texture);
+        SDL_ReleaseGPUTransferBuffer(device, transfer);
+        CHECK(SDL_WaitForGPUIdle(device));
+        if (i == 1) {
+            expected_blocks = used_blocks;
+        }
+        CHECK_INT(used_blocks, expected_blocks);
+    } while (failed);
+    CHECK(i > 6);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -2760,6 +2816,7 @@ static const RegressionCase cases[] = {
     { "descriptor_heaps_without_memory", descriptor_heaps_without_memory },
     { "releasing_without_memory", releasing_without_memory },
     { "releasing_fences_without_memory", releasing_fences_without_memory },
+    { "cycling_out_of_memory", cycling_out_of_memory },
     { NULL, NULL }
 };
 
