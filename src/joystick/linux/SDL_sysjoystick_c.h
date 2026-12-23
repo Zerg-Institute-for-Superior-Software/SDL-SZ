@@ -91,7 +91,7 @@ struct joystick_hwdata
     float gyro_data[3];
     float accel_data[3];
     Uint64 sensor_tick;
-    Sint32 last_tick;
+    Uint32 last_tick;
 
     bool report_sensor;
     bool fresh;

@@ -552,6 +552,52 @@ static void last_button_and_axis_classic(void)
     CloseJoystick(joystick);
 }
 
+/* Reports a time of the sensors, which is a 32-bit counter of microseconds, and returns the time that SDL makes of it */
+static Uint64 SendSensorTime(FakeDevice *sensors, Uint32 time)
+{
+    Uint64 result = 0;
+    SDL_Event event;
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    QueueEvent(sensors, EV_MSC, MSC_TIMESTAMP, (int)time);
+    SendEvent(sensors, EV_ABS, ABS_X, 100);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE) {
+            result = event.gsensor.sensor_timestamp;
+        }
+    }
+    CHECK(result != 0);
+    return result;
+}
+
+static void sensor_timestamp_wrap(void)
+{
+    static const Uint32 times[] = {
+        1000, 5000, 0x7fffff00, 0x7fffffff, 0x80000000, 0x80000100, 0xffffff00, 0xffffffff, 0, 0x100, 0x7fffff00, 0x80000100
+    };
+    FakeDevice *gamepad = PlugGamepad();
+    FakeDevice *sensors = PlugDevice(1, SDL_UDEV_DEVICE_ACCELEROMETER, "Pad motion sensors");
+    SDL_Joystick *joystick;
+    Uint64 expected = 0;
+    Uint32 last_time = 0;
+    int i;
+
+    gamepad->uniq = sensors->uniq = "00:11:22:33:44:55";
+    for (i = ABS_X; i <= ABS_RZ; ++i) {
+        AddAxis(sensors, i, -32768, 32767, 0);
+        sensors->abs[i].resolution = 8192;
+    }
+
+    joystick = OpenJoystick();
+    REQUIRE(SDL_SetJoystickSensorEnabled(joystick, SDL_SENSOR_ACCEL, true));
+    for (i = 0; i < SDL_arraysize(times); ++i) {
+        expected += (Uint32)(times[i] - last_time);
+        last_time = times[i];
+        CHECK_INT(SendSensorTime(sensors, times[i]), SDL_US_TO_NS(expected));
+    }
+    CloseJoystick(joystick);
+}
+
 /* The position that SDL reports for a value of the first axis */
 static int AxisPosition(SDL_Joystick *joystick, FakeDevice *device, int value)
 {
@@ -733,6 +779,7 @@ static const RegressionCase cases[] = {
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
     { "last_button_and_axis", last_button_and_axis },
     { "last_button_and_axis_classic", last_button_and_axis_classic },
+    { "sensor_timestamp_wrap", sensor_timestamp_wrap },
     { "axis_range", axis_range },
     { "axis_value_out_of_range", axis_value_out_of_range },
     { "axis_range_with_deadzone", axis_range_with_deadzone },

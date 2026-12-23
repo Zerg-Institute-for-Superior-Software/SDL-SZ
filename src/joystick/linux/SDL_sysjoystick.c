@@ -2031,13 +2031,9 @@ static void HandleInputEvents(SDL_Joystick *joystick)
                     break;
                 case EV_MSC:
                     if (code == MSC_TIMESTAMP) {
-                        Sint32 tick = event->value;
-                        Sint32 delta;
-                        if (joystick->hwdata->last_tick <= tick) {
-                            delta = (tick - joystick->hwdata->last_tick);
-                        } else {
-                            delta = (SDL_MAX_SINT32 - joystick->hwdata->last_tick + tick + 1);
-                        }
+                        // This is an unsigned 32-bit counter that wraps around
+                        Uint32 tick = (Uint32)event->value;
+                        Uint32 delta = (tick - joystick->hwdata->last_tick);
                         joystick->hwdata->sensor_tick += delta;
                         joystick->hwdata->last_tick = tick;
                     }
