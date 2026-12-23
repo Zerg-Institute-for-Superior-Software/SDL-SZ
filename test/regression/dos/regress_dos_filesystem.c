@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 
 #include <errno.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -26,10 +27,30 @@
 
 static bool read_only;
 
+/* DOS doesn't accept a slash at the end */
+static bool HasFinalSlash(const char *path)
+{
+    size_t len = strlen(path);
+
+    if (len > 0 && path[len - 1] == '/') {
+        errno = ENOENT;
+        return true;
+    }
+    return false;
+}
+
+static int GetInfo(const char *path, struct stat *info)
+{
+    return HasFinalSlash(path) ? -1 : stat(path, info);
+}
+
 static int CreateFolder(const char *path, mode_t mode)
 {
     struct stat info;
 
+    if (HasFinalSlash(path)) {
+        return -1;
+    }
     if (read_only || stat(path, &info) == 0) {
         /* DOS has the same error for both */
         errno = EACCES;
@@ -39,6 +60,7 @@ static int CreateFolder(const char *path, mode_t mode)
 }
 
 #define mkdir(path, mode) CreateFolder(path, mode)
+#define stat(path, info) GetInfo(path, info)
 
 #include "fakedos.h"
 
@@ -47,6 +69,7 @@ static int CreateFolder(const char *path, mode_t mode)
 #include "../../../src/filesystem/dos/SDL_sysfilesystem.c"
 
 #undef mkdir
+#undef stat
 
 #include "../regression.h"
 
@@ -154,6 +177,12 @@ static void pref_path(void)
     /* The program is on a CD, or on a disk with write protection */
     read_only = true;
     CheckNoPrefPath("COMPANY", "THIRD");
+    {
+        /* This folder is there already */
+        char *path = SDL_GetPrefPath("COMPANY", "SECOND");
+        CHECK(path && SDL_strcmp(path, PROGRAM_PATH "/COMPANY/SECOND/") == 0);
+        SDL_free(path);
+    }
     CheckNoPrefPath("OTHER", "GAME");
     CheckNoPrefPath(NULL, "OTHER");
 

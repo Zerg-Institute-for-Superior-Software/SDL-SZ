@@ -136,9 +136,9 @@ char *SDL_SYS_GetPrefPath(const char *org, const char *app)
         if (*org) {
             SDL_snprintf(result, len, "%s%s", base, org);
             mkdir(result, 0755);
-            SDL_snprintf(result, len, "%s%s/%s/", base, org, app);
+            SDL_snprintf(result, len, "%s%s/%s", base, org, app);
         } else {
-            SDL_snprintf(result, len, "%s%s/", base, app);
+            SDL_snprintf(result, len, "%s%s", base, app);
         }
 
         if (mkdir(result, 0755) != 0) {
@@ -146,9 +146,10 @@ char *SDL_SYS_GetPrefPath(const char *org, const char *app)
             if (!SDL_GetPathInfo(result, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
                 SDL_SetError("Couldn't create directory '%s'", result);
                 SDL_free(result);
-                result = NULL;
+                return NULL;
             }
         }
+        SDL_strlcat(result, "/", len);  // only now, because DOS doesn't take folders with a slash at the end.
     }
 
     return result;
