@@ -1094,6 +1094,70 @@ static void uniform_buffer_without_memory(void)
     DestroyDevice(device);
 }
 
+static bool HasDrawable(SDL_Window *window)
+{
+    @autoreleasepool {
+        return METAL_INTERNAL_FetchWindowData(window)->drawable != nil;
+    }
+}
+
+/* A command buffer can present to more than one window, but it has to remember them */
+static void second_window_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *windows[2];
+    int wait, i;
+
+    windows[0] = CreateClaimedWindow(device);
+    windows[1] = CreateClaimedWindow(device);
+    for (wait = 0; wait < 2; ++wait) {
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPUTexture *texture = NULL;
+        Uint32 width = 1, height = 1;
+        bool result;
+
+        CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, windows[0], &texture, NULL, NULL));
+        CHECK(texture != NULL);
+
+        SDL_ClearError();
+        FailReallocations(true);
+        if (wait) {
+            result = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, windows[1], &texture, &width, &height);
+        } else {
+            result = SDL_AcquireGPUSwapchainTexture(cmd, windows[1], &texture, &width, &height);
+        }
+        FailReallocations(false);
+        CHECK(!result);
+        CHECK(*SDL_GetError() != '\0');
+        CHECK(texture == NULL);
+        CHECK_INT(width, 0);
+        CHECK_INT(height, 0);
+        CHECK(HasDrawable(windows[0]));
+        CHECK(!HasDrawable(windows[1])); /* the system has only a few, and this one would never be presented */
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        CHECK(!HasDrawable(windows[0]));
+        CHECK(SDL_WaitForGPUIdle(device));
+
+        /* Only at the end, because the command buffer keeps the memory for the second window */
+        if (wait) {
+            cmd = SDL_AcquireGPUCommandBuffer(device);
+            for (i = 0; i < 2; ++i) {
+                CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, windows[i], &texture, &width, &height));
+                CHECK(texture != NULL);
+                CHECK_INT(width, 64);
+                CHECK_INT(height, 48);
+            }
+            CHECK(HasDrawable(windows[0]) && HasDrawable(windows[1]));
+            CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+            CHECK(!HasDrawable(windows[0]) && !HasDrawable(windows[1]));
+        }
+    }
+    DestroyDevice(device);
+    SDL_DestroyWindow(windows[0]);
+    SDL_DestroyWindow(windows[1]);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1112,6 +1176,7 @@ static const RegressionCase cases[] = {
     { "released_resources_without_memory", released_resources_without_memory },
     { "cycled_resources_without_memory", cycled_resources_without_memory },
     { "uniform_buffer_without_memory", uniform_buffer_without_memory },
+    { "second_window_without_memory", second_window_without_memory },
     { NULL, NULL }
 };
 

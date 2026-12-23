@@ -4609,6 +4609,18 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
             windowData->inFlightFences[windowData->frameCounter] = NULL;
         }
 
+        // Make sure that the drawable can be presented
+        if (metalCommandBuffer->windowDataCount == metalCommandBuffer->windowDataCapacity) {
+            MetalWindowData **windowDatas = SDL_realloc(
+                metalCommandBuffer->windowDatas,
+                (metalCommandBuffer->windowDataCapacity + 1) * sizeof(MetalWindowData *));
+            if (!windowDatas) {
+                return false;
+            }
+            metalCommandBuffer->windowDatas = windowDatas;
+            metalCommandBuffer->windowDataCapacity += 1;
+        }
+
         // Get the drawable and its underlying texture
         windowData->drawable = [windowData->layer nextDrawable];
         if (windowData->drawable == nil) {
@@ -4619,12 +4631,6 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
         windowData->texture.handle = [windowData->drawable texture];
 
         // Set up presentation
-        if (metalCommandBuffer->windowDataCount == metalCommandBuffer->windowDataCapacity) {
-            metalCommandBuffer->windowDataCapacity += 1;
-            metalCommandBuffer->windowDatas = SDL_realloc(
-                metalCommandBuffer->windowDatas,
-                metalCommandBuffer->windowDataCapacity * sizeof(MetalWindowData *));
-        }
         metalCommandBuffer->windowDatas[metalCommandBuffer->windowDataCount] = windowData;
         metalCommandBuffer->windowDataCount += 1;
 
