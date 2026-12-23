@@ -162,6 +162,7 @@ static struct
 
 SDL_Mutex *SDL_event_lock = NULL; // This needs to support recursive locks
 SDL_Mutex *SDL_joystick_lock = NULL; // This needs to support recursive locks
+static SDL_Mutex *SDL_main_callbacks_lock = NULL;
 
 // Held while another thread uses the window that receives wakeup events, never while calling the application
 static SDL_Mutex *SDL_wakeup_lock = NULL;
@@ -178,6 +179,9 @@ void SDL_CreateEventLock(void)
     if (!SDL_joystick_lock) {
         SDL_joystick_lock = SDL_CreateMutex();
     }
+    if (!SDL_main_callbacks_lock) {
+        SDL_main_callbacks_lock = SDL_CreateMutex();
+    }
     if (!SDL_wakeup_lock) {
         SDL_wakeup_lock = SDL_CreateMutex();
     }
@@ -192,6 +196,10 @@ void SDL_DestroyEventLock(void)
     if (SDL_joystick_lock) {
         SDL_DestroyMutex(SDL_joystick_lock);
         SDL_joystick_lock = NULL;
+    }
+    if (SDL_main_callbacks_lock) {
+        SDL_DestroyMutex(SDL_main_callbacks_lock);
+        SDL_main_callbacks_lock = NULL;
     }
     if (SDL_wakeup_lock) {
         SDL_DestroyMutex(SDL_wakeup_lock);
@@ -1422,9 +1430,10 @@ typedef struct SDL_MainThreadCallbackEntry
     struct SDL_MainThreadCallbackEntry *next;
 } SDL_MainThreadCallbackEntry;
 
-static SDL_Mutex *SDL_main_callbacks_lock;
+// These are protected by SDL_main_callbacks_lock
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_head;
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_tail;
+static bool SDL_main_callbacks_canceled; // Set by SDL_QuitEvents() until the events are initialized again
 
 static SDL_MainThreadCallbackEntry *SDL_CreateMainThreadCallback(SDL_MainThreadCallback callback, void *userdata, bool wait_complete)
 {
@@ -1458,11 +1467,15 @@ static void SDL_DestroyMainThreadCallback(SDL_MainThreadCallbackEntry *entry)
     SDL_free(entry);
 }
 
-static void SDL_InitMainThreadCallbacks(void)
+void SDL_InitMainThreadCallbacks(void)
 {
-    SDL_main_callbacks_lock = SDL_CreateMutex();
-    SDL_assert(SDL_main_callbacks_head == NULL &&
-               SDL_main_callbacks_tail == NULL);
+    SDL_LockMutex(SDL_main_callbacks_lock);
+    {
+        SDL_assert(SDL_main_callbacks_head == NULL &&
+                   SDL_main_callbacks_tail == NULL);
+        SDL_main_callbacks_canceled = false;
+    }
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
 }
 
 static void SDL_QuitMainThreadCallbacks(void)
@@ -1474,6 +1487,7 @@ static void SDL_QuitMainThreadCallbacks(void)
         entry = SDL_main_callbacks_head;
         SDL_main_callbacks_head = NULL;
         SDL_main_callbacks_tail = NULL;
+        SDL_main_callbacks_canceled = true;
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 
@@ -1490,9 +1504,6 @@ static void SDL_QuitMainThreadCallbacks(void)
         }
         entry = next;
     }
-
-    SDL_DestroyMutex(SDL_main_callbacks_lock);
-    SDL_main_callbacks_lock = NULL;
 }
 
 static void SDL_RunMainThreadCallbacks(void)
@@ -1537,9 +1548,13 @@ bool SDL_RunOnMainThread(SDL_MainThreadCallback callback, void *userdata, bool w
         return false;
     }
 
+    bool canceled;
     SDL_LockMutex(SDL_main_callbacks_lock);
     {
-        if (SDL_main_callbacks_tail) {
+        canceled = SDL_main_callbacks_canceled;
+        if (canceled) {
+            // The main thread doesn't run callbacks any more
+        } else if (SDL_main_callbacks_tail) {
             SDL_main_callbacks_tail->next = entry;
             SDL_main_callbacks_tail = entry;
         } else {
@@ -1548,6 +1563,11 @@ bool SDL_RunOnMainThread(SDL_MainThreadCallback callback, void *userdata, bool w
         }
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+    if (canceled) {
+        SDL_DestroyMainThreadCallback(entry);
+        return SDL_SetError("Callback canceled");
+    }
 
     // If the main thread is waiting for events, wake it up
     SDL_SendWakeupEvent();
@@ -2216,7 +2236,6 @@ bool SDL_InitEvents(void)
 #endif
     SDL_AddHintCallback(SDL_HINT_EVENT_LOGGING, SDL_EventLoggingChanged, NULL);
     SDL_AddHintCallback(SDL_HINT_POLL_SENTINEL, SDL_PollSentinelChanged, NULL);
-    SDL_InitMainThreadCallbacks();
     if (!SDL_StartEventLoop()) {
         SDL_RemoveHintCallback(SDL_HINT_EVENT_LOGGING, SDL_EventLoggingChanged, NULL);
         return false;

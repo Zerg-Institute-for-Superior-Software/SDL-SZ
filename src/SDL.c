@@ -419,6 +419,8 @@ bool SDL_InitSubSystem(SDL_InitFlags flags)
     // Initialize the event subsystem
     if (flags & SDL_INIT_EVENTS) {
         if (SDL_ShouldInitSubsystem(SDL_INIT_EVENTS)) {
+            // Other threads can queue callbacks as soon as the reference count isn't 0
+            SDL_InitMainThreadCallbacks();
             SDL_IncrementSubsystemRefCount(SDL_INIT_EVENTS);
 
             // Note which thread initialized events

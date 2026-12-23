@@ -595,6 +595,225 @@ static void events_quit_during_event_watch(void)
     CheckLateThread();
 }
 
+/* Calls from other threads that reach SDL_RunOnMainThread() after SDL_QuitEvents() has canceled the callbacks in the queue. */
+static SDL_Semaphore *main_waiting;
+static SDL_Semaphore *callback_waiting;
+static SDL_Semaphore *callbacks_canceled;
+static SDL_AtomicInt callbacks_run;
+
+static void SDLCALL CountCallback(void *userdata)
+{
+    SDL_AddAtomicInt(&callbacks_run, 1);
+}
+
+static void SDLCALL CallbackCanceledFree(void *mem)
+{
+    const bool canceled = (mem && mem == watched_memory);
+
+    original_free(mem);
+    if (canceled) {
+        SDL_SignalSemaphore(callbacks_canceled);
+    }
+}
+
+/* An event watch or filter. The main thread quits as soon as the first callback is in the queue. */
+static bool SDLCALL QueueCanceledCallbacks(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_USER) {
+        const bool wait_complete = *(const bool *)userdata;
+
+        /* Nothing else allocates or frees memory now */
+        CHECK(SDL_WaitSemaphoreTimeout(main_waiting, 10000));
+        watched_memory = NULL;
+        CHECK(SDL_RunOnMainThread(CountCallback, NULL, false));
+        SDL_SignalSemaphore(callback_waiting);
+        CHECK(SDL_WaitSemaphoreTimeout(callbacks_canceled, 10000));
+
+        CHECK(!SDL_RunOnMainThread(CountCallback, NULL, wait_complete));
+        CHECK(SDL_strcmp(SDL_GetError(), "Callback canceled") == 0);
+    }
+    return false;
+}
+
+static void InitCanceledCallbacks(void)
+{
+    main_waiting = SDL_CreateSemaphore(0);
+    callback_waiting = SDL_CreateSemaphore(0);
+    callbacks_canceled = SDL_CreateSemaphore(0);
+    REQUIRE(main_waiting && callback_waiting && callbacks_canceled);
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+}
+
+static void WaitForLateThread(void)
+{
+    for (int i = 0; i < 1000 && !SDL_GetAtomicInt(&late_thread_done); ++i) {
+        SDL_Delay(5);
+        SDL_PumpEvents();
+    }
+    REQUIRE(SDL_GetAtomicInt(&late_thread_done));
+    SDL_WaitThread(late_thread, NULL);
+}
+
+static int SDLCALL RunCallback(void *userdata)
+{
+    CHECK(SDL_RunOnMainThread(CountCallback, NULL, true));
+    SDL_SetAtomicInt(&late_thread_done, 1);
+    return 0;
+}
+
+static int SDLCALL QueueCallback(void *userdata)
+{
+    CHECK(SDL_RunOnMainThread(CountCallback, NULL, false));
+    return 0;
+}
+
+/* Queues a callback in the first allocation after the events count as initialized. */
+static void *SDLCALL QueueCallbackMalloc(size_t size)
+{
+    static bool queued;
+
+    if (!queued && SDL_WasInit(SDL_INIT_EVENTS)) {
+        queued = true;
+        RunThread(QueueCallback, NULL);
+    }
+    return original_malloc(size);
+}
+
+/* Other threads can still use SDL_RunOnMainThread() after SDL_QuitEvents(), during the next SDL_InitEvents() and after it. */
+static void CheckNextCallbacks(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+
+    /* The events aren't initialized, so this runs in the other thread */
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 0);
+    RunThread(RunCallback, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 1);
+
+    /* The new callback is the only one, none of the old ones is left */
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &free_func);
+    REQUIRE(SDL_SetMemoryFunctions(QueueCallbackMalloc, calloc_func, realloc_func, free_func));
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, free_func));
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 1);
+    SDL_PumpEvents();
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 2);
+
+    SDL_SetAtomicInt(&late_thread_done, 0);
+    late_thread = SDL_CreateThread(RunCallback, "run_callback", NULL);
+    REQUIRE(late_thread != NULL);
+    WaitForLateThread();
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 3);
+
+    SDL_Quit();
+    SDL_DestroySemaphore(main_waiting);
+    SDL_DestroySemaphore(callback_waiting);
+    SDL_DestroySemaphore(callbacks_canceled);
+}
+
+static void WatchCanceledCallback(void)
+{
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+
+    /* Ignore all memory until the first callback is created */
+    watched_memory = &watched_memory;
+    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(WatchingMalloc, calloc_func, realloc_func, CallbackCanceledFree));
+}
+
+static void QuitDuringEventWatchCallbacks(bool wait_complete)
+{
+    InitCanceledCallbacks();
+    WatchCanceledCallback();
+    REQUIRE(SDL_AddEventWatch(QueueCanceledCallbacks, &wait_complete));
+    StartLateThread();
+    SDL_SignalSemaphore(main_waiting);
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    SDL_WaitThread(late_thread, NULL);
+    CheckNextCallbacks();
+}
+
+static void event_watch_waits_for_late_callback(void)
+{
+    QuitDuringEventWatchCallbacks(true);
+}
+
+static void event_watch_queues_late_callback(void)
+{
+    QuitDuringEventWatchCallbacks(false);
+}
+
+static void event_filter_waits_for_late_callback(void)
+{
+    bool wait_complete = true;
+
+    InitCanceledCallbacks();
+    WatchCanceledCallback();
+    SDL_SetEventFilter(QueueCanceledCallbacks, &wait_complete);
+    StartLateThread();
+    SDL_DetachThread(late_thread); /* SDL_Quit() forgets all threads */
+    SDL_SignalSemaphore(main_waiting);
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+
+    /* The thread doesn't get to the event queue, which is destroyed here, because the filter drops the event */
+    SDL_Quit();
+    SDL_Quit();
+    for (int i = 0; i < 1000 && !SDL_GetAtomicInt(&late_thread_done); ++i) {
+        SDL_Delay(5);
+    }
+    REQUIRE(SDL_GetAtomicInt(&late_thread_done));
+    CheckNextCallbacks();
+}
+
+/* SDL_RunOnMainThread() allocates memory after it has checked that the events are initialized. */
+static SDL_ThreadID slow_malloc_thread;
+
+static void *SDLCALL SlowMalloc(size_t size)
+{
+    if (slow_malloc_thread && SDL_GetCurrentThreadID() == slow_malloc_thread) {
+        slow_malloc_thread = 0;
+        SDL_SignalSemaphore(callback_waiting);
+        CHECK(SDL_WaitSemaphoreTimeout(callbacks_canceled, 10000));
+    }
+    return original_malloc(size);
+}
+
+static int SDLCALL RunCallbackSlowly(void *userdata)
+{
+    slow_malloc_thread = SDL_GetCurrentThreadID();
+    CHECK(!SDL_RunOnMainThread(CountCallback, NULL, true));
+    CHECK(SDL_strcmp(SDL_GetError(), "Callback canceled") == 0);
+    SDL_SetAtomicInt(&late_thread_done, 1);
+    return 0;
+}
+
+static void callback_queued_after_events_quit(void)
+{
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+
+    InitCanceledCallbacks();
+    SDL_GetMemoryFunctions(&original_malloc, &calloc_func, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(SlowMalloc, calloc_func, realloc_func, original_free));
+    late_thread = SDL_CreateThread(RunCallbackSlowly, "run_callback", NULL);
+    REQUIRE(late_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    SDL_SignalSemaphore(callbacks_canceled);
+    for (int i = 0; i < 1000 && !SDL_GetAtomicInt(&late_thread_done); ++i) {
+        SDL_Delay(5);
+    }
+    REQUIRE(SDL_GetAtomicInt(&late_thread_done));
+    SDL_WaitThread(late_thread, NULL);
+    CheckNextCallbacks();
+}
+
 static bool SDLCALL RejectEventType(void *userdata, SDL_Event *event)
 {
     return event->type != *(const Uint32 *)userdata;
@@ -727,6 +946,10 @@ static const RegressionCase cases[] = {
     { "window_recreated_in_wait_during_wakeup", window_recreated_in_wait_during_wakeup },
     { "push_event_while_video_quits", push_event_while_video_quits },
     { "events_quit_during_event_watch", events_quit_during_event_watch },
+    { "event_watch_waits_for_late_callback", event_watch_waits_for_late_callback },
+    { "event_watch_queues_late_callback", event_watch_queues_late_callback },
+    { "event_filter_waits_for_late_callback", event_filter_waits_for_late_callback },
+    { "callback_queued_after_events_quit", callback_queued_after_events_quit },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },
     { NULL, NULL }
