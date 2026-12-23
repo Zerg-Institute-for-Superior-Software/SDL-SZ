@@ -2777,6 +2777,101 @@ static void cycling_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Command buffers keep their lists, so this is needed to see how these grow. The device must be idle. */
+static void DestroyUnusedCommandBuffers(void)
+{
+    while (test_renderer->availableCommandBufferCount > 0) {
+        test_renderer->availableCommandBufferCount -= 1;
+        D3D12_INTERNAL_DestroyCommandBuffer(test_renderer->availableCommandBuffers[test_renderer->availableCommandBufferCount]);
+    }
+}
+
+/* The rows of a texture like this aren't aligned like D3D12 wants it, so they are copied to another buffer first. */
+#define SMALL_TEXTURE_SIZE 8
+#define SMALL_TEXTURE_BYTES (SMALL_TEXTURE_SIZE * SMALL_TEXTURE_SIZE * 4)
+
+static void DownloadSmallTexture(SDL_GPUCopyPass *pass, SDL_GPUTexture *texture, SDL_GPUTransferBuffer *transfer, Uint32 offset)
+{
+    SDL_GPUTextureRegion region;
+    SDL_GPUTextureTransferInfo destination;
+
+    SDL_zero(region);
+    region.texture = texture;
+    region.w = SMALL_TEXTURE_SIZE;
+    region.h = SMALL_TEXTURE_SIZE;
+    region.d = 1;
+    SDL_zero(destination);
+    destination.transfer_buffer = transfer;
+    destination.offset = offset;
+    SDL_DownloadFromGPUTexture(pass, &region, &destination);
+}
+
+/* Only the download that has no memory is missing. */
+static void texture_downloads_out_of_memory(void)
+{
+    static Uint8 data[NUM_USED * SMALL_TEXTURE_BYTES];
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *texture;
+    SDL_GPUTransferBuffer *results;
+    int expected_blocks = 0;
+    bool failed;
+    int i = 0;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    test_renderer->UnrestrictedBufferTextureCopyPitchSupported = false;
+    texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, SMALL_TEXTURE_SIZE, 1);
+    SDL_memset(data, 11, sizeof(data));
+    UploadToTexture(device, texture, 0, SMALL_TEXTURE_SIZE, data, SMALL_TEXTURE_BYTES);
+    results = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, sizeof(data));
+    CHECK(SDL_WaitForGPUIdle(device));
+    do {
+        SDL_GPUCommandBuffer *commands;
+        SDL_GPUCopyPass *pass;
+        void *mapped = SDL_MapGPUTransferBuffer(device, results, false);
+        int missing = 0;
+        int j;
+
+        REQUIRE(mapped != NULL);
+        SDL_memset(mapped, 0, sizeof(data));
+        SDL_UnmapGPUTransferBuffer(device, results);
+
+        DestroyUnusedCommandBuffers();
+        commands = AcquireCommandBuffer(device);
+        allocations_until_failure = ++i;
+        pass = SDL_BeginGPUCopyPass(commands);
+        for (j = 0; j < NUM_USED; ++j) {
+            DownloadSmallTexture(pass, texture, results, j * SMALL_TEXTURE_BYTES);
+        }
+        SDL_EndGPUCopyPass(pass);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        CHECK(((D3D12CommandBuffer *)commands)->textureDownloadCount <= ((D3D12CommandBuffer *)commands)->textureDownloadCapacity);
+        CHECK(SDL_SubmitGPUCommandBuffer(commands));
+        CHECK(SDL_WaitForGPUIdle(device));
+
+        ReadTransferBuffer(device, results, data, sizeof(data));
+        for (j = 0; j < NUM_USED; ++j) {
+            const Uint8 *download = data + j * SMALL_TEXTURE_BYTES;
+
+            CHECK(HasOnly(download, SMALL_TEXTURE_BYTES, download[0]));
+            if (download[0] != 11) {
+                ++missing;
+            }
+        }
+        CHECK(missing <= (failed ? 1 : 0));
+        if (i == 1) {
+            expected_blocks = used_blocks;
+        }
+        CHECK_INT(used_blocks, expected_blocks);
+    } while (failed);
+    CHECK(i > 2 * NUM_USED + 1);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTransferBuffer(device, results);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -2817,6 +2912,7 @@ static const RegressionCase cases[] = {
     { "releasing_without_memory", releasing_without_memory },
     { "releasing_fences_without_memory", releasing_fences_without_memory },
     { "cycling_out_of_memory", cycling_out_of_memory },
+    { "texture_downloads_out_of_memory", texture_downloads_out_of_memory },
     { NULL, NULL }
 };
 

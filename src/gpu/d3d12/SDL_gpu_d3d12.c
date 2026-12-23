@@ -7555,6 +7555,18 @@ static void D3D12_DownloadFromTexture(
     destinationLocation.PlacedFootprint.Footprint.RowPitch = alignedRowPitch;
 
     if (needsRealignment || needsPlacementCopy) {
+        if (d3d12CommandBuffer->textureDownloadCount == d3d12CommandBuffer->textureDownloadCapacity) {
+            D3D12TextureDownload **textureDownloads = (D3D12TextureDownload **)SDL_realloc(
+                d3d12CommandBuffer->textureDownloads,
+                d3d12CommandBuffer->textureDownloadCapacity * 2 * sizeof(D3D12TextureDownload *));
+            if (!textureDownloads) {
+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to create texture download structure!");
+                return;
+            }
+            d3d12CommandBuffer->textureDownloads = textureDownloads;
+            d3d12CommandBuffer->textureDownloadCapacity *= 2;
+        }
+
         textureDownload = (D3D12TextureDownload *)SDL_malloc(sizeof(D3D12TextureDownload));
 
         if (!textureDownload) {
@@ -7625,13 +7637,6 @@ static void D3D12_DownloadFromTexture(
 
     if (textureDownload != NULL) {
         D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, textureDownload->temporaryBuffer);
-
-        if (d3d12CommandBuffer->textureDownloadCount >= d3d12CommandBuffer->textureDownloadCapacity) {
-            d3d12CommandBuffer->textureDownloadCapacity *= 2;
-            d3d12CommandBuffer->textureDownloads = (D3D12TextureDownload **)SDL_realloc(
-                d3d12CommandBuffer->textureDownloads,
-                d3d12CommandBuffer->textureDownloadCapacity * sizeof(D3D12TextureDownload *));
-        }
 
         d3d12CommandBuffer->textureDownloads[d3d12CommandBuffer->textureDownloadCount] = textureDownload;
         d3d12CommandBuffer->textureDownloadCount += 1;
