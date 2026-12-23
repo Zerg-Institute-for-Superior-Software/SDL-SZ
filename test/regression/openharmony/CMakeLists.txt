@@ -26,6 +26,13 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+if(SDL_CAMERA)
+    add_openharmony_regression_test(camera
+        CASES
+            available_while_open
+    )
+endif()
+
 # SDL_openharmony.c needs most of the NDK, so this test only gets the part with the paths.
 set(core_source "${SDL3_SOURCE_DIR}/src/core/openharmony/SDL_openharmony.c")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${core_source}")

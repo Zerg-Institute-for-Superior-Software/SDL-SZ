@@ -708,6 +708,9 @@ static void GatherCameraSpecs(const char *devid, CameraFormatAddData *add_data, 
 
 static bool FindAndroidCameraByID(void *userdata, SDL_Camera *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // the app hasn't closed it yet, but it's gone. If it's available again, that's a new camera.
+    }
     const char *devid = (const char *) userdata;
     return (SDL_strcmp(devid, (const char *) device->handle) == 0);
 }
