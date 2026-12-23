@@ -15,6 +15,7 @@ if(SDL_HAPTIC_LINUX)
             spherical_direction
             use_destroyed_effect
             full_object_table
+            long_name
     )
 endif()
 

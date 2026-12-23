@@ -115,8 +115,10 @@ static int FakeIoctl(int fd, unsigned long request, ...)
         SetBit(data, size, device->first_button);
         return (int)size;
     } else if (request == EVIOCGNAME(size)) {
-        SDL_strlcpy((char *)data, device->name, size);
-        return (int)strlen((char *)data) + 1;
+        /* The kernel copies as much as fits, perhaps without the terminator */
+        const size_t length = SDL_min(strlen(device->name) + 1, size);
+        memcpy(data, device->name, length);
+        return (int)length;
     }
     errno = EINVAL;
     return -1;
@@ -559,6 +561,40 @@ static void full_object_table(void)
     CHECK_INT(devices[0].num_open, 0);
 }
 
+/* The driver has a buffer of 128 characters */
+static void long_name(void)
+{
+    static const int lengths[] = { 5, 126, 127, 128, 199, 10 };
+    char name[200];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(lengths); ++i) {
+        const int expected = SDL_min(lengths[i], 127);
+        const char *result;
+        SDL_Haptic *haptic;
+
+        SDL_memset(name, 'a' + i, sizeof(name));
+        name[lengths[i]] = '\0';
+        PlugDevice(0, name, BTN_JOYSTICK);
+        REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+        REQUIRE(UpdateHaptics() == 1);
+
+        result = SDL_GetHapticNameForID(haptics[0]);
+        REQUIRE(result != NULL);
+        CHECK_INT(SDL_strlen(result), expected);
+        CHECK(SDL_strncmp(result, name, expected) == 0);
+
+        haptic = SDL_OpenHaptic(haptics[0]);
+        REQUIRE(haptic != NULL);
+        result = SDL_GetHapticName(haptic);
+        REQUIRE(result != NULL);
+        CHECK_INT(SDL_strlen(result), expected);
+        CHECK(SDL_strncmp(result, name, expected) == 0);
+
+        SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
@@ -568,6 +604,7 @@ static const RegressionCase cases[] = {
     { "spherical_direction", spherical_direction },
     { "use_destroyed_effect", use_destroyed_effect },
     { "full_object_table", full_object_table },
+    { "long_name", long_name },
     { NULL, NULL }
 };
 

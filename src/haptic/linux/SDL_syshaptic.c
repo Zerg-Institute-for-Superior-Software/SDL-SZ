@@ -368,8 +368,9 @@ static const char *SDL_SYS_HapticNameFromFD(int fd)
 {
     static char namebuf[128];
 
-    // We use the evdev name ioctl.
-    if (ioctl(fd, EVIOCGNAME(sizeof(namebuf)), namebuf) <= 0) {
+    // We use the evdev name ioctl. The kernel doesn't terminate a name that is too long.
+    SDL_zeroa(namebuf);
+    if (ioctl(fd, EVIOCGNAME(sizeof(namebuf) - 1), namebuf) <= 0) {
         return NULL;
     }
 
