@@ -68,4 +68,5 @@ add_sdl_regression_test(dbus/ibus
         address_from_environment
         address_from_file
         modifiers
+        text_with_wrong_struct_name
 )

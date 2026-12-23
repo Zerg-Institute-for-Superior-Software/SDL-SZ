@@ -95,6 +95,8 @@ static bool IBus_EnterVariant(DBusConnection *conn, DBusMessageIter *iter, SDL_D
                                   DBusMessageIter *inside, const char *struct_id, size_t id_size)
 {
     DBusMessageIter sub;
+    const char *name = NULL;
+
     if (dbus->message_iter_get_arg_type(iter) != DBUS_TYPE_VARIANT) {
         return false;
     }
@@ -111,8 +113,8 @@ static bool IBus_EnterVariant(DBusConnection *conn, DBusMessageIter *iter, SDL_D
         return false;
     }
 
-    dbus->message_iter_get_basic(inside, &struct_id);
-    if (!struct_id || SDL_strncmp(struct_id, struct_id, id_size) != 0) {
+    dbus->message_iter_get_basic(inside, &name);
+    if (!name || SDL_strncmp(name, struct_id, id_size) != 0) {
         return false;
     }
     return true;

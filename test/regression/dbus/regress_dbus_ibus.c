@@ -163,10 +163,101 @@ static void modifiers(void)
     StopTestService();
 }
 
+/* The objects of IBus are structures in a variant. They start with the name of the class and a dictionary. */
+static void OpenObject(DBusMessageIter *parent, const char *signature, const char *name, DBusMessageIter *variant, DBusMessageIter *fields)
+{
+    DBusMessageIter dict;
+
+    dbus_message_iter_open_container(parent, DBUS_TYPE_VARIANT, signature, variant);
+    dbus_message_iter_open_container(variant, DBUS_TYPE_STRUCT, NULL, fields);
+    dbus_message_iter_append_basic(fields, DBUS_TYPE_STRING, &name);
+    dbus_message_iter_open_container(fields, DBUS_TYPE_ARRAY, "{sv}", &dict);
+    dbus_message_iter_close_container(fields, &dict);
+}
+
+static void CloseObject(DBusMessageIter *parent, DBusMessageIter *variant, DBusMessageIter *fields)
+{
+    dbus_message_iter_close_container(variant, fields);
+    dbus_message_iter_close_container(parent, variant);
+}
+
+/* Adds the text "hello" without attributes */
+static void AppendText(DBusMessageIter *iter, const char *text_name, const char *list_name)
+{
+    DBusMessageIter text_variant, text_fields, list_variant, list_fields, list;
+    const char *text = "hello";
+
+    OpenObject(iter, "(sa{sv}sv)", text_name, &text_variant, &text_fields);
+    dbus_message_iter_append_basic(&text_fields, DBUS_TYPE_STRING, &text);
+    OpenObject(&text_fields, "(sa{sv}av)", list_name, &list_variant, &list_fields);
+    dbus_message_iter_open_container(&list_fields, DBUS_TYPE_ARRAY, "v", &list);
+    dbus_message_iter_close_container(&list_fields, &list);
+    CloseObject(&text_fields, &list_variant, &list_fields);
+    CloseObject(iter, &text_variant, &text_fields);
+}
+
+/* Connects to the portal, because then SDL uses the same connection as SendSignalToSDL() */
+static void StartWithTextInput(void)
+{
+    SDL_Window *window;
+
+    REQUIRE(StartTestService(IBUS_PORTAL_SERVICE, HandleCall));
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_setenv_unsafe("IBUS_ADDRESS", getenv("DBUS_SESSION_BUS_ADDRESS"), 1);
+    HookDBus();
+    REQUIRE(SDL_IBus_Init());
+    REQUIRE(ibus_is_portal_interface);
+
+    window = SDL_CreateWindow("test", 64, 64, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_SetKeyboardFocus(window));
+    REQUIRE(SDL_StartTextInput(window));
+}
+
+static void Stop(void)
+{
+    SDL_IBus_Quit();
+    SDL_Quit();
+    StopTestService();
+}
+
+/* Returns the text of the last SDL_EVENT_TEXT_INPUT, or "" */
+static const char *CommitText(const char *struct_name)
+{
+    static char text[64];
+    DBusMessage *signal = dbus_message_new_signal(IC_PATH, IBUS_INPUT_INTERFACE, "CommitText");
+    DBusMessageIter iter;
+    SDL_Event event;
+
+    dbus_message_iter_init_append(signal, &iter);
+    AppendText(&iter, struct_name, "IBusAttrList");
+    SendSignalToSDL(IBUS_PORTAL_SERVICE, signal);
+    SDL_IBus_PumpEvents();
+
+    text[0] = '\0';
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_TEXT_INPUT, SDL_EVENT_TEXT_INPUT) == 1) {
+        SDL_strlcpy(text, event.text.text, sizeof(text));
+    }
+    return text;
+}
+
+static void text_with_wrong_struct_name(void)
+{
+    StartWithTextInput();
+    CHECK(SDL_strcmp(CommitText("IBusText"), "hello") == 0);
+    CHECK(SDL_strcmp(CommitText("IBusProperty"), "") == 0);
+    CHECK(SDL_strcmp(CommitText("IBusTex"), "") == 0);
+    CHECK(SDL_strcmp(CommitText("IBusTextbox"), "") == 0);
+    CHECK(SDL_strcmp(CommitText(""), "") == 0);
+    CHECK(SDL_strcmp(CommitText("IBusText"), "hello") == 0);
+    Stop();
+}
+
 static const RegressionCase cases[] = {
     { "address_from_environment", address_from_environment },
     { "address_from_file", address_from_file },
     { "modifiers", modifiers },
+    { "text_with_wrong_struct_name", text_with_wrong_struct_name },
     { NULL, NULL }
 };
 
