@@ -503,11 +503,31 @@ static void open_without_device_list(void)
     CloseDevice(SDL_hid_open_path(device_path));
 }
 
+static void indexed_string_without_buffer(void)
+{
+    SDL_hid_device *dev = OpenDevice();
+    wchar_t string[10];
+
+    SDL_wcslcpy(string, L"ABCDEFGHI", SDL_arraysize(string));
+    CHECK_INT(SDL_hid_get_indexed_string(dev, 2, &string[1], 0), -1);
+    CHECK_INT(SDL_hid_get_product_string(dev, &string[1], 0), -1);
+    CHECK_INT(SDL_hid_get_product_string(dev, NULL, 10), -1);
+    CHECK(SDL_wcscmp(string, L"ABCDEFGHI") == 0);
+
+    CHECK_INT(SDL_hid_get_indexed_string(dev, 2, &string[1], 1), 0);
+    CHECK(SDL_wcscmp(string, L"A") == 0);
+    CHECK_INT(SDL_hid_get_indexed_string(dev, 2, &string[1], 5), 0);
+    CHECK(SDL_wcscmp(string, L"AGame") == 0);
+    CHECK(SDL_wcscmp(&string[6], L"GHI") == 0);
+    CloseDevice(dev);
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
     { "read_data", read_data },
     { "open_without_device_list", open_without_device_list },
+    { "indexed_string_without_buffer", indexed_string_without_buffer },
     { NULL, NULL }
 };
 

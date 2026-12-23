@@ -24,5 +24,6 @@ if(HAVE_LIBUSB)
             unplug_between_transfers
             read_data
             open_without_device_list
+            indexed_string_without_buffer
     )
 endif()
