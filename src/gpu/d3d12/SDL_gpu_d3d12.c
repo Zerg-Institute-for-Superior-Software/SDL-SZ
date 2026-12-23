@@ -8270,8 +8270,7 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
     // Wait so we don't release in-flight views
     D3D12_Wait((SDL_GPURenderer *)renderer);
 
-    // Resize the swapchain. This fails if a command buffer that wasn't submitted
-    // yet uses one of its textures, so they have to stay valid until it's done.
+    // Resize the swapchain. If this fails, it still has its old textures.
     int width, height;
     SDL_GetWindowSizeInPixels(windowData->window, &width, &height);
     HRESULT res = IDXGISwapChain_ResizeBuffers(
@@ -9051,6 +9050,11 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
     windowData = D3D12_INTERNAL_FetchWindowData(window);
     if (windowData == NULL) {
         SET_STRING_ERROR_AND_RETURN("Cannot acquire swapchain texture from an unclaimed window!", false);
+    }
+
+    // Until the acquired texture is presented, the swapchain would only return the same one again
+    if (windowData->acquiredTextureCount > 0) {
+        SET_STRING_ERROR_AND_RETURN("Cannot acquire another swapchain texture before the acquired swapchain texture is submitted!", false);
     }
 
     if (windowData->needsSwapchainRecreate) {

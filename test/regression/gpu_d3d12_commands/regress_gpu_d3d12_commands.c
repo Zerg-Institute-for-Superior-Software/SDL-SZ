@@ -1256,21 +1256,36 @@ static void DestroyClaimedWindow(SDL_GPUDevice *device, SDL_Window *window)
     DestroyWindow(native_window);
 }
 
-/* The frame is presented when the command buffer is submitted. */
+static void ClearTexture(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *texture)
+{
+    SDL_GPUColorTargetInfo target_info;
+
+    SDL_zero(target_info);
+    target_info.texture = texture;
+    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    target_info.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target_info, 1, NULL));
+}
+
+/* The texture is presented when the command buffer is submitted. */
+static SDL_GPUTexture *DrawToWindow(SDL_GPUCommandBuffer *commands, SDL_Window *window, Uint32 expected_width, Uint32 expected_height)
+{
+    SDL_GPUTexture *texture = NULL;
+    Uint32 width, height;
+
+    REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &texture, &width, &height));
+    REQUIRE(texture != NULL);
+    CHECK_INT(width, expected_width);
+    CHECK_INT(height, expected_height);
+    ClearTexture(commands, texture);
+    return texture;
+}
+
 static SDL_GPUCommandBuffer *DrawFrame(SDL_GPUDevice *device, SDL_Window *window, Uint32 expected_width, Uint32 expected_height)
 {
     SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
-    SDL_GPUColorTargetInfo target_info;
-    Uint32 width, height;
 
-    SDL_zero(target_info);
-    target_info.load_op = SDL_GPU_LOADOP_CLEAR;
-    target_info.store_op = SDL_GPU_STOREOP_STORE;
-    REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &target_info.texture, &width, &height));
-    REQUIRE(target_info.texture != NULL);
-    CHECK_INT(width, expected_width);
-    CHECK_INT(height, expected_height);
-    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target_info, 1, NULL));
+    DrawToWindow(commands, window, expected_width, expected_height);
     return commands;
 }
 
@@ -1398,6 +1413,66 @@ static void window_after_failed_submission(void)
 static bool SetVSync(SDL_GPUDevice *device, SDL_Window *window, bool enabled)
 {
     return SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, enabled ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE);
+}
+
+/* A window has only one texture at a time, and it has to be submitted before the next one can be acquired. */
+static void acquire_second_texture(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_Window *other_window;
+    int frames_in_flight, i, attempt;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    other_window = CreateClaimedWindow(device, 80, 60);
+    for (frames_in_flight = 1; frames_in_flight <= 3; ++frames_in_flight) {
+        CHECK(SDL_SetGPUAllowedFramesInFlight(device, frames_in_flight));
+        for (i = 0; i < 8; ++i) {
+            SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+            SDL_GPUCommandBuffer *second_commands = (i & 1) ? AcquireCommandBuffer(device) : commands;
+            SDL_GPUTexture *texture = DrawToWindow(commands, window, 64, 48);
+            bool acquired;
+
+            if ((i & 1) && (i & 4)) {
+                /* Submitting the texture of another window makes no difference. */
+                CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, other_window, 80, 60)));
+            }
+            for (attempt = 0; attempt < 2; ++attempt) {
+                SDL_GPUTexture *second_texture = texture;
+                Uint32 width = 1, height = 1;
+
+                SDL_ClearError();
+                if (i & 2) {
+                    acquired = SDL_AcquireGPUSwapchainTexture(second_commands, window, &second_texture, &width, &height);
+                } else {
+                    acquired = SDL_WaitAndAcquireGPUSwapchainTexture(second_commands, window, &second_texture, &width, &height);
+                }
+                CHECK(!acquired);
+                CHECK(*SDL_GetError() != '\0');
+                CHECK(second_texture == NULL);
+                CHECK_INT(width, 0);
+                CHECK_INT(height, 0);
+            }
+
+            /* Other windows don't have to wait, and the first texture can still be used. */
+            DrawToWindow(second_commands, other_window, 80, 60);
+            ClearTexture(commands, texture);
+            CHECK(SDL_SubmitGPUCommandBuffer(commands));
+            if (second_commands != commands) {
+                /* The command buffer that had to wait can go on now. */
+                DrawToWindow(second_commands, window, 64, 48);
+                CHECK(SDL_SubmitGPUCommandBuffer(second_commands));
+            }
+        }
+    }
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(test_renderer->device)));
+    DestroyClaimedWindow(device, other_window);
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
 }
 
 /* An app isn't allowed to cancel a command buffer with a swapchain texture, but if it does that, the window still works. */
@@ -3505,6 +3580,7 @@ static const RegressionCase cases[] = {
     { "memory_after_failed_submission", memory_after_failed_submission },
     { "window_after_failed_submission", window_after_failed_submission },
     { "window_after_cancelled_frame", window_after_cancelled_frame },
+    { "acquire_second_texture", acquire_second_texture },
     { "large_uniform_data", large_uniform_data },
     { "removed_device_fence", removed_device_fence },
     { "removed_device_descriptors", removed_device_descriptors },

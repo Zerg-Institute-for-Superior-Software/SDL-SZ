@@ -27,6 +27,7 @@ add_sdl_regression_test(gpu_d3d12_commands
         memory_after_failed_submission
         window_after_failed_submission
         window_after_cancelled_frame
+        acquire_second_texture
         large_uniform_data
         removed_device_fence
         removed_device_descriptors
