@@ -14,6 +14,7 @@
 
 import importlib.util
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -102,8 +103,40 @@ def gdk_requested_ref(tmp: pathlib.Path) -> None:
         check_equal("list of extracted archives", extracted, [other_url, default_url])
 
 
+def release_library_paths(tmp: pathlib.Path) -> None:
+    """build-release.py must add the library directories of the dependencies to LIB for MSBuild."""
+    build_release = load_build_script("build-release.py")
+    vsdevcmd = tmp / "Common7/Tools/vsdevcmd.bat"
+    msbuild = tmp / "MSBuild.exe"
+    for tool in (vsdevcmd, msbuild):
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.touch()
+
+    class FakeExecuter(build_release.Executer):
+        def check_output(self, cmd, **kwargs) -> str:
+            return f"{msbuild if '-find' in cmd else tmp}\n"
+
+        def run(self, cmd, **kwargs) -> None:
+            self.script = pathlib.Path(cmd[-1].removeprefix("CALL ")).read_text()
+
+    def environment(include_paths: list[str], lib_paths: list[str]) -> dict[str, str]:
+        executer = FakeExecuter(tmp)
+        config = build_release.VsArchPlatformConfig(arch="x64", platform="x64", configuration="Release")
+        build_release.VisualStudio(executer).build(config, [pathlib.Path("SDL.sln")], include_paths, lib_paths)
+        return dict(re.findall(r" && set (\w+)=(.*?)(?= && )", executer.script))
+
+    with unittest.mock.patch("tempfile.tempdir", str(tmp)):
+        check_equal("environment without dependencies", environment([], []),
+                    {"INCLUDE": "%INCLUDE%", "LIB": "%LIB%"})
+        check_equal("environment with one dependency", environment(["C:/a/include"], ["C:/a/lib"]),
+                    {"INCLUDE": "C:/a/include;%INCLUDE%", "LIB": "C:/a/lib;%LIB%"})
+        check_equal("environment with two dependencies", environment(["C:/a/include", "C:/b/include"], ["C:/a/lib", "C:/b/lib"]),
+                    {"INCLUDE": "C:/a/include;C:/b/include;%INCLUDE%", "LIB": "C:/a/lib;C:/b/lib;%LIB%"})
+
+
 CASES = {
     "gdk_requested_ref": gdk_requested_ref,
+    "release_library_paths": release_library_paths,
     "stdlib_usage_in_any_path": stdlib_usage_in_any_path,
 }
 
