@@ -2380,12 +2380,12 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface surface, WGPUSurfaceTexture *surfa
     WGPUTextureDescriptor desc;
 
     memset(&desc, 0, sizeof(desc));
-    desc.usage = WGPUTextureUsage_RenderAttachment;
+    desc.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopyDst;
     desc.dimension = WGPUTextureDimension_2D;
     desc.size.width = surface->width;
     desc.size.height = surface->height;
     desc.size.depthOrArrayLayers = 1;
-    desc.format = WGPUTextureFormat_BGRA8Unorm;
+    desc.format = WGPUTextureFormat_RGBA8Unorm;
     desc.mipLevelCount = 1;
     desc.sampleCount = 1;
     surface_texture->texture = wgpuDeviceCreateTexture(surface->device, &desc);

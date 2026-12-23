@@ -4483,7 +4483,8 @@ finish:
 
 static void WEBGPU_INTERNAL_CycleTextureContainer(WebGPURenderer *renderer, WebGPUTextureContainer *container)
 {
-    if (SDL_GetAtomicInt(&container->activeTexture->referenceCount) == 0) {
+    // Only the swapchain texture that was acquired will be presented, so it can't be replaced.
+    if (container->isSwapchainTexture || SDL_GetAtomicInt(&container->activeTexture->referenceCount) == 0) {
         goto finish;
     }
 
@@ -5490,11 +5491,12 @@ static WebGPUTexture *WEBGPU_INTERNAL_PrepareRenderTarget(WebGPUCommandBuffer *c
 {
     WebGPUTextureContainer *container = (WebGPUTextureContainer *)texture;
 
-    // Only the texture that was acquired will be presented, so it can't be replaced.
+    if (cycle) {
+        WEBGPU_INTERNAL_CycleTextureContainer(cmdBuf->renderer, container);
+    }
+
+    // Swapchain textures are only used by the command buffer that acquired them.
     if (!container->isSwapchainTexture) {
-        if (cycle) {
-            WEBGPU_INTERNAL_CycleTextureContainer(cmdBuf->renderer, container);
-        }
         WEBGPU_INTERNAL_TrackTexture(cmdBuf, container->activeTexture);
     }
 

@@ -2887,14 +2887,32 @@ static void depth_target_cycle(void)
     DestroyDevice(device);
 }
 
-/* Only one texture is presented, so all passes have to render to that */
-static void swapchain_target_cycle(void)
+static void CopyBufferToTexture(SDL_GPUCommandBuffer *cmd, SDL_GPUTransferBuffer *from, SDL_GPUTexture *to, bool cycle)
+{
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo source;
+    SDL_GPUTextureRegion destination;
+
+    SDL_zero(source);
+    source.transfer_buffer = from;
+    SDL_zero(destination);
+    destination.texture = to;
+    destination.w = destination.h = 4;
+    destination.d = 1;
+    SDL_UploadToGPUTexture(pass, &source, &destination, cycle);
+    SDL_EndGPUCopyPass(pass);
+}
+
+/* Only one texture is presented, so everything has to be written to that */
+static void TestSwapchainCycle(bool copy)
 {
     struct WGPUSurfaceImpl surface;
     SDL_GPUDevice *device;
     SDL_Window *window;
     WebGPUWindowData *window_data;
     SDL_GPUTexture *texture = NULL;
+    SDL_GPUTexture *source;
+    SDL_GPUTransferBuffer *transfer_buffer;
     WebGPUTexture *first;
     SDL_GPUCommandBuffer *cmd;
 
@@ -2913,22 +2931,43 @@ static void swapchain_target_cycle(void)
     window_data->window = window;
     window_data->surface = &surface;
     SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, window_data);
+    source = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 64);
 
     cmd = SDL_AcquireGPUCommandBuffer(device);
     CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &texture, NULL, NULL));
     REQUIRE(texture != NULL);
     first = GetActiveTexture(texture);
+    if (copy) {
+        CopyToTexture(cmd, source, texture, true);
+        CopyToTexture(cmd, source, texture, true);
+        CHECK(GetActiveTexture(texture) == first);
+        CopyBufferToTexture(cmd, transfer_buffer, texture, true);
+        CHECK(GetActiveTexture(texture) == first);
+    }
     ClearTarget(cmd, texture, 0.2f, true);
     ClearTarget(cmd, texture, 1.0f, true);
     CHECK(GetActiveTexture(texture) == first);
     CHECK(SDL_SubmitGPUCommandBuffer(cmd));
 
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUTexture(device, source);
     SDL_ClearProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA);
     SDL_free(window_data);
     DestroyDevice(device);
     SDL_DestroyWindow(window);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}
+
+static void swapchain_target_cycle(void)
+{
+    TestSwapchainCycle(false);
+}
+
+static void swapchain_copy_cycle(void)
+{
+    TestSwapchainCycle(true);
 }
 
 static bool FakeSupportsUsage(WGPUDevice device, WGPUTextureFormat format, SDL_GPUTextureUsageFlags usage)
@@ -3346,6 +3385,7 @@ static const RegressionCase cases[] = {
     { "resolve_target_cycle", resolve_target_cycle },
     { "depth_target_cycle", depth_target_cycle },
     { "swapchain_target_cycle", swapchain_target_cycle },
+    { "swapchain_copy_cycle", swapchain_copy_cycle },
     { "supported_formats", supported_formats },
     { "depth_bias_lines", depth_bias_lines },
     { "strip_indices", strip_indices },
