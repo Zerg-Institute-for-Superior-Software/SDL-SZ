@@ -365,12 +365,58 @@ static void submission_during_idle_wait(void)
     DestroyDevice(device);
 }
 
+/* A render pass into one level and layer of a texture with depth and stencil */
+static void stencil_level_and_layer(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+    SDL_GPUDepthStencilTargetInfo target;
+    SDL_GPUCommandBuffer *cmd;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D_ARRAY;
+    info.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
+    info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    info.width = 64;
+    info.height = 64;
+    info.layer_count_or_depth = 4;
+    info.num_levels = 3;
+    texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(texture != NULL);
+
+    SDL_zero(target);
+    target.texture = texture;
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+    target.mip_level = 1;
+    target.layer = 2;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, NULL, 0, &target));
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    @autoreleasepool {
+        MTLRenderPassDescriptor *pass = FakeMetal_GetRenderPass();
+
+        CHECK(pass.depthAttachment.texture != nil);
+        CHECK_INT(pass.depthAttachment.level, 1);
+        CHECK_INT(pass.depthAttachment.slice, 2);
+        CHECK(pass.stencilAttachment.texture == pass.depthAttachment.texture);
+        CHECK_INT(pass.stencilAttachment.level, 1);
+        CHECK_INT(pass.stencilAttachment.slice, 2);
+    }
+
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
     { "failed_texture_cycle", failed_texture_cycle },
     { "large_uniform_data", large_uniform_data },
     { "submission_during_idle_wait", submission_during_idle_wait },
+    { "stencil_level_and_layer", stencil_level_and_layer },
     { NULL, NULL }
 };
 

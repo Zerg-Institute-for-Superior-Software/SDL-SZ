@@ -28,6 +28,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             failed_texture_cycle
             large_uniform_data
             submission_during_idle_wait
+            stencil_level_and_layer
     )
 else()
     message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")
