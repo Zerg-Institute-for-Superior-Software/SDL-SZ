@@ -35,5 +35,6 @@ if(HAVE_LIBUSB)
             read_out_of_memory
             open_without_transfer
             init_without_event_thread
+            report_descriptor_out_of_memory
     )
 endif()

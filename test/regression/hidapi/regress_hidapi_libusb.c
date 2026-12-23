@@ -760,6 +760,49 @@ static void init_without_event_thread(void)
     CloseDevice(SDL_hid_open_path(device_path));
 }
 
+static int failing_buffer; /* The buffer for a report descriptor that can't be allocated, counted from 0 */
+
+static void *SDLCALL FailingDescriptorMalloc(size_t size)
+{
+    if (size == HID_API_MAX_REPORT_DESCRIPTOR_SIZE && failing_buffer-- == 0) {
+        return NULL;
+    }
+    return original_malloc(size);
+}
+
+static void report_descriptor_out_of_memory(void)
+{
+    SDL_realloc_func original_realloc;
+    SDL_free_func original_free;
+    SDL_hid_device_info *info;
+    SDL_hid_device *dev;
+    Uint8 data[16];
+    int i;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    for (i = 0; i < 3; ++i) {
+        dev = OpenDevice();
+        SDL_SetMemoryFunctions(FailingDescriptorMalloc, original_calloc, original_realloc, original_free);
+
+        failing_buffer = 0;
+        CHECK_INT(SDL_hid_get_report_descriptor(dev, data, sizeof(data)), -1);
+        CHECK_INT(failing_buffer, -1);
+        CHECK_INT(SDL_hid_get_report_descriptor(dev, data, sizeof(data)), sizeof(gamepad_descriptor));
+        CHECK(SDL_memcmp(data, gamepad_descriptor, sizeof(gamepad_descriptor)) == 0);
+
+        /* This needs two buffers. Without one of them the usage is unknown. */
+        failing_buffer = i;
+        info = SDL_hid_get_device_info(dev);
+        REQUIRE(info != NULL);
+        CHECK_INT(failing_buffer, (i < 2) ? -1 : 0);
+        CHECK_INT(info->usage_page, (i < 2) ? 0 : 1);
+        CHECK_INT(info->usage, (i < 2) ? 0 : 5);
+
+        SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+        CloseDevice(dev);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
@@ -772,6 +815,7 @@ static const RegressionCase cases[] = {
     { "read_out_of_memory", read_out_of_memory },
     { "open_without_transfer", open_without_transfer },
     { "init_without_event_thread", init_without_event_thread },
+    { "report_descriptor_out_of_memory", report_descriptor_out_of_memory },
     { NULL, NULL }
 };
 
