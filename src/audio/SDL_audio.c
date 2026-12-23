@@ -1341,6 +1341,16 @@ static void MixFloat32Audio(float *dst, const float *src, const int buffer_size)
 }
 
 
+// Read from a stream into a buffer of the audio thread. `spec` is the format that the audio thread expects. You must hold the stream's lock.
+static int ReadBoundAudioStream(SDL_AudioStream *stream, const SDL_AudioSpec *spec, void *buffer, int buffer_size, float gain)
+{
+    const int br = SDL_GetAudioStreamDataAdjustGain(stream, buffer, buffer_size, gain);
+
+    // the stream's callbacks might have moved it to a device with another format. Then this isn't usable here, as mixing it would be nothing but noise.
+    return ((br > 0) && !SDL_AudioSpecsEqual(&stream->dst_spec, spec, NULL, NULL)) ? 0 : br;
+}
+
+
 // Playback device thread. This is split into chunks, so backends that need to control this directly can use the pieces they need without duplicating effort.
 
 void SDL_PlaybackAudioThreadSetup(SDL_AudioDevice *device)
@@ -1390,7 +1400,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
             int br = 0;
             if (!SDL_GetAtomicInt(&logdev->paused)) {
                 SDL_LockMutex(stream->lock);  // the app might set another channel map when this isn't locked.
-                br = SDL_GetAudioStreamDataAdjustGain(stream, device_buffer, buffer_size, logdev->gain);
+                br = ReadBoundAudioStream(stream, &device->spec, device_buffer, buffer_size, logdev->gain);
 
                 // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
                 if ((br > 0) && (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap))) {
@@ -1443,7 +1453,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                        sure that two threads can't try to bind the same stream to different devices at the same time,
                        though.) But we lock `stream` until we're done with its channel map, as the app might set another. */
                     SDL_LockMutex(stream->lock);
-                    const int br = SDL_GetAudioStreamDataAdjustGain(stream, device->work_buffer, work_buffer_size, logdev->gain);
+                    const int br = ReadBoundAudioStream(stream, &outspec, device->work_buffer, work_buffer_size, logdev->gain);
                     // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
                     if ((br > 0) && !SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap)) {
                         ConvertAudio(br / SDL_AUDIO_FRAMESIZE(outspec), device->work_buffer, outspec.format, outspec.channels, NULL,

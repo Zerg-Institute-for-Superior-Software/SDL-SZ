@@ -448,6 +448,70 @@ static void playback_unbind_own_stream(void)
     }
 }
 
+static void ReuseEffect(void)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_S32, 1, 22050 };
+
+    SDL_UnbindAudioStream(effect.stream);
+    CHECK(SDL_SetAudioStreamFormat(effect.stream, NULL, &spec));
+}
+
+/* A get callback may move its stream to a device with another format, or use it for something else. The data
+   in the new format must not be played on the old device. */
+static void playback_format_change_in_callback(void)
+{
+    static const SDL_AudioSpec specs[] = {
+        { SDL_AUDIO_S16, 2, 48000 },
+        { SDL_AUDIO_F32, 2, 48000 },
+        { SDL_AUDIO_F32, 2, 44100 }
+    };
+    int first, second, with_music;
+
+    for (first = 0; first < 2; first++) {
+        for (second = 0; second <= SDL_arraysize(specs); second++) {
+            for (with_music = 0; with_music < 2; with_music++) {
+                const bool move = (second < SDL_arraysize(specs));
+                int left = with_music ? 1000 : 0;
+                int right = with_music ? 3000 : 0;
+
+                if (move && SDL_AudioSpecsEqual(&specs[first], &specs[second], NULL, NULL)) {
+                    continue;
+                }
+                printf("from device %d to %d, %s\n", first, second, with_music ? "mixed with music" : "alone");
+                StartAudio();
+                playback_id = SDL_OpenAudioDevice(playback_devices[0]->instance_id, &specs[first]);
+                second_id = SDL_OpenAudioDevice(playback_devices[1]->instance_id, move ? &specs[second] : NULL);
+                REQUIRE(playback_id && second_id);
+                CreateSound(&music);
+                CreateSound(&effect);
+                if (with_music) {
+                    REQUIRE(SDL_BindAudioStream(playback_id, music.stream));
+                }
+                REQUIRE(SDL_BindAudioStream(playback_id, effect.stream));
+                SDL_PlaybackAudioThreadIterate(playback_devices[0]);
+                CheckPlayback(playback_devices[0], left + 200, right - 400);
+
+                effect.on_next_request = move ? MoveEffect : ReuseEffect;
+                SDL_PlaybackAudioThreadIterate(playback_devices[0]);
+                CHECK(effect.on_next_request == NULL);
+                if (with_music && second == 1) {
+                    left += 200;  /* this is what the old device uses for mixing, so it doesn't matter */
+                    right -= 400;
+                }
+                CheckPlayback(playback_devices[0], left, right);
+                if (move && specs[second].freq == 48000) {
+                    SDL_PlaybackAudioThreadIterate(playback_devices[1]);
+                    CheckPlayback(playback_devices[1], 200, -400);
+                }
+
+                SDL_DestroyAudioStream(music.stream);
+                SDL_DestroyAudioStream(effect.stream);
+                SDL_Quit();
+            }
+        }
+    }
+}
+
 /* A postmix callback with its own userdata */
 typedef struct Postmix
 {
@@ -1139,6 +1203,7 @@ static void recording_channel_map(void)
 static const RegressionCase cases[] = {
     { "playback_change_in_callback", playback_change_in_callback },
     { "playback_unbind_own_stream", playback_unbind_own_stream },
+    { "playback_format_change_in_callback", playback_format_change_in_callback },
     { "playback_postmix_change_in_callback", playback_postmix_change_in_callback },
     { "playback_channel_map", playback_channel_map },
     { "playback_channel_map_new_hardware", playback_channel_map_new_hardware },
