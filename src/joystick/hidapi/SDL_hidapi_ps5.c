@@ -250,6 +250,7 @@ typedef struct
     Uint64 last_packet;
     int player_index;
     bool player_lights;
+    SDL_AtomicInt player_lights_hint;
     bool enhanced_rumble;
     Uint8 rumble_left;
     Uint8 rumble_right;
@@ -950,7 +951,14 @@ static void HIDAPI_DriverPS5_ApplyEnhancedReportHint(SDL_DriverPS5_Context *ctx)
 static void SDLCALL SDL_PS5PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS5_Context *ctx = (SDL_DriverPS5_Context *)userdata;
-    bool player_lights = SDL_GetStringBoolean(hint, true);
+
+    // This can be called on any thread, and the joystick may be in use on another one
+    SDL_SetAtomicInt(&ctx->player_lights_hint, SDL_GetStringBoolean(hint, true));
+}
+
+static void HIDAPI_DriverPS5_ApplyPlayerLEDHint(SDL_DriverPS5_Context *ctx)
+{
+    const bool player_lights = (SDL_GetAtomicInt(&ctx->player_lights_hint) != 0);
 
     if (player_lights != ctx->player_lights) {
         ctx->player_lights = player_lights;
@@ -1612,6 +1620,7 @@ static bool HIDAPI_DriverPS5_UpdateDevice(SDL_HIDAPI_Device *device)
 
     if (joystick) {
         HIDAPI_DriverPS5_ApplyEnhancedReportHint(ctx);
+        HIDAPI_DriverPS5_ApplyPlayerLEDHint(ctx);
     }
 
     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {

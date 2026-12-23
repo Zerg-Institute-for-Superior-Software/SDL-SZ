@@ -938,6 +938,62 @@ static void ps5_enhanced_reports_hint(void)
     CheckEnhancedReportsHint(0x0ce6);
 }
 
+static SDL_AtomicInt ps5_player_leds;
+static SDL_AtomicInt ps5_red;
+
+/* Remembers the LEDs that a PS5 controller gets over USB */
+static void ReadPS5LEDs(const Uint8 *data, int size)
+{
+    if (size == 48 && data[0] == 0x02) {
+        if (data[2] & 0x10) {
+            SDL_SetAtomicInt(&ps5_player_leds, data[44]);
+        }
+        if (data[2] & 0x04) {
+            SDL_SetAtomicInt(&ps5_red, data[45]);
+        }
+    }
+}
+
+/* Waits until the rumble thread has written the value */
+static bool WaitForValue(SDL_AtomicInt *value, int expected)
+{
+    int i;
+
+    for (i = 0; i < 2000 && SDL_GetAtomicInt(value) != expected; ++i) {
+        SDL_Delay(1);
+    }
+    return SDL_GetAtomicInt(value) == expected;
+}
+
+static void ps5_player_led_hint(void)
+{
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(0x054c, 0x0ce6, 0, 0, 0);
+    FakeHid_SetWriteHook(ReadPS5LEDs);
+    InitJoysticks();
+    joystick = OpenJoystick();
+    CHECK(SDL_SetJoystickPlayerIndex(joystick, 0));
+    CHECK(WaitForValue(&ps5_player_leds, 0x24));
+
+    /* Only the thread that has locked the joysticks may use the controller */
+    SDL_LockJoysticks();
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_HIDAPI_PS5_PLAYER_LED, "0");
+    CHECK(SDL_SetJoystickLED(joystick, 0x11, 0x12, 0x13));
+    CHECK(WaitForValue(&ps5_red, 0x11));
+    CHECK_INT(SDL_GetAtomicInt(&ps5_player_leds), 0x24);
+    SDL_UnlockJoysticks();
+
+    SDL_UpdateJoysticks();
+    CHECK(WaitForValue(&ps5_player_leds, 0));
+
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_HIDAPI_PS5_PLAYER_LED, "1");
+    SDL_UpdateJoysticks();
+    CHECK(WaitForValue(&ps5_player_leds, 0x24));
+
+    SDL_CloseJoystick(joystick);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -958,6 +1014,7 @@ static const RegressionCase cases[] = {
     { "ps4_report_interval_hint", ps4_report_interval_hint },
     { "ps4_enhanced_reports_hint", ps4_enhanced_reports_hint },
     { "ps5_enhanced_reports_hint", ps5_enhanced_reports_hint },
+    { "ps5_player_led_hint", ps5_player_led_hint },
     { NULL, NULL }
 };
 
