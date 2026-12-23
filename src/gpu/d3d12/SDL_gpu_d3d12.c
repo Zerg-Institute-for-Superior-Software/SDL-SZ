@@ -6607,6 +6607,7 @@ static void *D3D12_MapTransferBuffer(
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     D3D12BufferContainer *container = (D3D12BufferContainer *)transferBuffer;
     void *dataPointer;
+    HRESULT res;
 
     if (
         cycle &&
@@ -6620,11 +6621,12 @@ static void *D3D12_MapTransferBuffer(
     if (container->type == D3D12_BUFFER_TYPE_UPLOAD) {
         dataPointer = container->activeBuffer->mapPointer;
     } else {
-        ID3D12Resource_Map(
+        res = ID3D12Resource_Map(
             container->activeBuffer->handle,
             0,
             NULL,
             (void **)&dataPointer);
+        CHECK_D3D12_ERROR_AND_RETURN("Failed to map transfer buffer!", NULL);
     }
 
     return dataPointer;
@@ -9498,6 +9500,7 @@ static bool D3D12_INTERNAL_Submit(
             syncInterval,
             presentFlags);
         if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Failed to present swapchain texture!", res);
             result = false;
         }
 

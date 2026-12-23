@@ -1777,6 +1777,32 @@ static void removed_device_uniform_data(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* These are often the first functions that fail on such a device. */
+static void removed_device_error(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device, 64, 48);
+    SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, 64);
+    SDL_GPUCommandBuffer *frame;
+
+    CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+    CHECK(SDL_WaitForGPUIdle(device));
+    frame = DrawFrame(device, window, 64, 48);
+    REQUIRE(test_renderer->availableFenceCount > 0);
+    RemoveDevice();
+
+    SDL_ClearError();
+    CHECK(SDL_MapGPUTransferBuffer(device, transfer, false) == NULL);
+    CHECK(*SDL_GetError() != '\0');
+    SDL_ClearError();
+    CHECK(!SDL_SubmitGPUCommandBuffer(frame));
+    CHECK(*SDL_GetError() != '\0');
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer);
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1805,6 +1831,7 @@ static const RegressionCase cases[] = {
     { "removed_device_submission", removed_device_submission },
     { "removed_device_wait_for_idle", removed_device_wait_for_idle },
     { "removed_device_uniform_data", removed_device_uniform_data },
+    { "removed_device_error", removed_device_error },
     { NULL, NULL }
 };
 
