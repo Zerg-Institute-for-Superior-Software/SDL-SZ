@@ -635,6 +635,83 @@ static void triton_other_vendor(void)
     CHECK(!IsHandledByHIDAPI());
 }
 
+static SDL_malloc_func real_malloc;
+static SDL_calloc_func real_calloc;
+static SDL_realloc_func real_realloc;
+static SDL_free_func real_free;
+static SDL_AtomicInt num_blocks;
+
+static void *SDLCALL CountedMalloc(size_t size)
+{
+    void *mem = real_malloc(size);
+
+    SDL_AddAtomicInt(&num_blocks, mem ? 1 : 0);
+    return mem;
+}
+
+static void *SDLCALL CountedCalloc(size_t nmemb, size_t size)
+{
+    void *mem = real_calloc(nmemb, size);
+
+    SDL_AddAtomicInt(&num_blocks, mem ? 1 : 0);
+    return mem;
+}
+
+static void *SDLCALL CountedRealloc(void *mem, size_t size)
+{
+    void *result = real_realloc(mem, size);
+
+    SDL_AddAtomicInt(&num_blocks, (!mem && result) ? 1 : 0);
+    return result;
+}
+
+static void SDLCALL CountedFree(void *mem)
+{
+    SDL_AddAtomicInt(&num_blocks, mem ? -1 : 0);
+    real_free(mem);
+}
+
+static void hori_serial_leak(void)
+{
+    static const Uint16 products[] = { USB_PRODUCT_HORI_STEAM_CONTROLLER, USB_PRODUCT_HORI_STEAM_CONTROLLER_BT };
+    int product;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(CountedMalloc, CountedCalloc, CountedRealloc, CountedFree));
+
+    for (product = 0; product < 2; ++product) {
+        const bool bluetooth = (products[product] == USB_PRODUCT_HORI_STEAM_CONTROLLER_BT);
+        Uint8 report[64];
+        int round, before = 0;
+
+        FakeHid_Plug(USB_VENDOR_HORI, products[product], 0, 0, 0);
+        FakeHid_GetInfo()->bus_type = bluetooth ? SDL_HID_API_BUS_BLUETOOTH : SDL_HID_API_BUS_USB;
+        FakeHid_GetInfo()->serial_number = L"device serial";
+        SDL_memcpy(report, hori_report, sizeof(report));
+        report[0] = bluetooth ? 0x00 : 0x07;
+
+        for (round = 0; round < 8; ++round) {
+            SDL_Joystick *joystick;
+            const char *serial;
+
+            InitJoysticks();
+            joystick = OpenJoystick();
+            SendReport(report, sizeof(report));
+            serial = SDL_GetJoystickSerial(joystick);
+            CHECK(serial && SDL_strcmp(serial, bluetooth ? "device serial" : HORI_SERIAL) == 0);
+            SDL_CloseJoystick(joystick);
+            SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+            SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+
+            /* What stays allocated after the first rounds isn't a leak */
+            if (round == 3) {
+                before = SDL_GetAtomicInt(&num_blocks);
+            }
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_blocks), before);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -647,6 +724,7 @@ static const RegressionCase cases[] = {
     { "deck_held_while_opening", deck_held_while_opening },
     { "steam_dongle_pairing", steam_dongle_pairing },
     { "triton_other_vendor", triton_other_vendor },
+    { "hori_serial_leak", hori_serial_leak },
     { NULL, NULL }
 };
 

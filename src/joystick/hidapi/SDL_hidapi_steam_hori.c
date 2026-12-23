@@ -106,10 +106,7 @@ static bool HIDAPI_DriverSteamHori_OpenJoystick(SDL_HIDAPI_Device *device, SDL_J
 
     ctx->wireless = device->product_id == USB_PRODUCT_HORI_STEAM_CONTROLLER_BT;
 
-    if (ctx->wireless && device->serial) {
-        joystick->serial = SDL_strdup(device->serial);
-        ctx->serial_needs_init = false;
-    } else if (!ctx->wireless) {
+    if (!ctx->wireless) {
         // Need to actual read from the device to init the serial
         HIDAPI_DriverSteamHori_UpdateDevice(device);
     }
@@ -262,6 +259,7 @@ static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_Joystick *joystick, SDL
                                 data[38], data[39], data[40], data[41], data[42], data[43]);
 
         SDL_AssertJoysticksLocked();
+        SDL_free(joystick->serial);
         joystick->serial = SDL_strdup(serial);
         ctx->serial_needs_init = false;
     }
