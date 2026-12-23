@@ -4860,6 +4860,21 @@ static void D3D12_INTERNAL_TrackUniformBuffer(
         uniformBuffer->buffer);
 }
 
+static void D3D12_INTERNAL_ReturnUniformBufferToPool(
+    D3D12Renderer *renderer,
+    D3D12UniformBuffer *uniformBuffer)
+{
+    if (renderer->uniformBufferPoolCount >= renderer->uniformBufferPoolCapacity) {
+        renderer->uniformBufferPoolCapacity *= 2;
+        renderer->uniformBufferPool = (D3D12UniformBuffer **)SDL_realloc(
+            renderer->uniformBufferPool,
+            renderer->uniformBufferPoolCapacity * sizeof(D3D12UniformBuffer *));
+    }
+
+    renderer->uniformBufferPool[renderer->uniformBufferPoolCount] = uniformBuffer;
+    renderer->uniformBufferPoolCount += 1;
+}
+
 static D3D12UniformBuffer *D3D12_INTERNAL_AcquireUniformBufferFromPool(
     D3D12CommandBuffer *commandBuffer)
 {
@@ -4885,6 +4900,7 @@ static D3D12UniformBuffer *D3D12_INTERNAL_AcquireUniformBufferFromPool(
             D3D12_BUFFER_TYPE_UNIFORM,
             NULL);
         if (!uniformBuffer->buffer) {
+            SDL_free(uniformBuffer);
             SDL_UnlockMutex(renderer->acquireUniformBufferLock);
             return NULL;
         }
@@ -4900,26 +4916,16 @@ static D3D12UniformBuffer *D3D12_INTERNAL_AcquireUniformBufferFromPool(
         0,
         NULL,
         (void **)&uniformBuffer->buffer->mapPointer);
+    if (FAILED(res)) {
+        SDL_LockMutex(renderer->acquireUniformBufferLock);
+        D3D12_INTERNAL_ReturnUniformBufferToPool(renderer, uniformBuffer);
+        SDL_UnlockMutex(renderer->acquireUniformBufferLock);
+    }
     CHECK_D3D12_ERROR_AND_RETURN("Failed to map buffer pool!", NULL);
 
     D3D12_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer);
 
     return uniformBuffer;
-}
-
-static void D3D12_INTERNAL_ReturnUniformBufferToPool(
-    D3D12Renderer *renderer,
-    D3D12UniformBuffer *uniformBuffer)
-{
-    if (renderer->uniformBufferPoolCount >= renderer->uniformBufferPoolCapacity) {
-        renderer->uniformBufferPoolCapacity *= 2;
-        renderer->uniformBufferPool = (D3D12UniformBuffer **)SDL_realloc(
-            renderer->uniformBufferPool,
-            renderer->uniformBufferPoolCapacity * sizeof(D3D12UniformBuffer *));
-    }
-
-    renderer->uniformBufferPool[renderer->uniformBufferPoolCount] = uniformBuffer;
-    renderer->uniformBufferPoolCount += 1;
 }
 
 static void D3D12_INTERNAL_PushUniformData(
@@ -4960,6 +4966,10 @@ static void D3D12_INTERNAL_PushUniformData(
         return;
     }
 
+    if (!uniformBuffer) {
+        return;
+    }
+
     blockSize =
         D3D12_INTERNAL_Align(
             length,
@@ -4967,13 +4977,18 @@ static void D3D12_INTERNAL_PushUniformData(
 
     // If there is no more room, acquire a new uniform buffer
     if (uniformBuffer->writeOffset + blockSize >= UNIFORM_BUFFER_SIZE) {
-        ID3D12Resource_Unmap(
-            uniformBuffer->buffer->handle,
-            0,
-            NULL);
-        uniformBuffer->buffer->mapPointer = NULL;
+        D3D12UniformBuffer *fullUniformBuffer = uniformBuffer;
 
         uniformBuffer = D3D12_INTERNAL_AcquireUniformBufferFromPool(commandBuffer);
+        if (!uniformBuffer) {
+            return;
+        }
+
+        ID3D12Resource_Unmap(
+            fullUniformBuffer->buffer->handle,
+            0,
+            NULL);
+        fullUniformBuffer->buffer->mapPointer = NULL;
 
         uniformBuffer->drawOffset = 0;
         uniformBuffer->writeOffset = 0;
@@ -5582,6 +5597,9 @@ static bool D3D12_INTERNAL_BindGraphicsResources(
     for (Uint32 i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
         if (commandBuffer->needVertexUniformBufferBind[i]) {
             if (graphicsPipeline->header.num_vertex_uniform_buffers > i) {
+                if (commandBuffer->vertexUniformBuffers[i] == NULL) {
+                    return false;
+                }
                 ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(
                     commandBuffer->graphicsCommandList,
                     graphicsPipeline->rootSignature->vertexUniformBufferRootIndex[i],
@@ -5673,6 +5691,9 @@ static bool D3D12_INTERNAL_BindGraphicsResources(
     for (Uint32 i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
         if (commandBuffer->needFragmentUniformBufferBind[i]) {
             if (graphicsPipeline->header.num_fragment_uniform_buffers > i) {
+                if (commandBuffer->fragmentUniformBuffers[i] == NULL) {
+                    return false;
+                }
                 ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(
                     commandBuffer->graphicsCommandList,
                     graphicsPipeline->rootSignature->fragmentUniformBufferRootIndex[i],
@@ -6416,6 +6437,9 @@ static bool D3D12_INTERNAL_BindComputeResources(
     for (Uint32 i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
         if (commandBuffer->needComputeUniformBufferBind[i]) {
             if (computePipeline->header.numUniformBuffers > i) {
+                if (commandBuffer->computeUniformBuffers[i] == NULL) {
+                    return false;
+                }
                 ID3D12GraphicsCommandList_SetComputeRootConstantBufferView(
                     commandBuffer->graphicsCommandList,
                     computePipeline->rootSignature->uniformBufferRootIndex[i],

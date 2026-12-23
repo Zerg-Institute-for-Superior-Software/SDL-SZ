@@ -31,4 +31,5 @@ add_sdl_regression_test(gpu_d3d12_commands
         removed_device_descriptors
         removed_device_submission
         removed_device_wait_for_idle
+        removed_device_uniform_data
 )

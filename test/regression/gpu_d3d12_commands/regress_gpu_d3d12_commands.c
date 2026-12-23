@@ -245,7 +245,7 @@ static ID3DBlob *CompileShader(const char *source, const char *profile)
     return code;
 }
 
-static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage stage, const char *source)
+static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage stage, const char *source, Uint32 uniform_buffers)
 {
     ID3DBlob *code = CompileShader(source, (stage == SDL_GPU_SHADERSTAGE_VERTEX) ? "vs_5_1" : "ps_5_1");
     SDL_GPUShaderCreateInfo info;
@@ -257,14 +257,15 @@ static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage sta
     info.entrypoint = "main";
     info.format = SDL_GPU_SHADERFORMAT_DXBC;
     info.stage = stage;
+    info.num_uniform_buffers = uniform_buffers;
     shader = SDL_CreateGPUShader(device, &info);
     REQUIRE(shader != NULL);
     ID3D10Blob_Release(code);
     return shader;
 }
 
-/* The pipeline draws triangles to an R8G8B8A8_UNORM texture. */
-static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, const char *vertex_source, const char *fragment_source, const SDL_GPUVertexInputState *vertex_input)
+/* The pipeline draws triangles to an R8G8B8A8_UNORM texture. Both shaders have the same number of uniform buffers. */
+static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, const char *vertex_source, const char *fragment_source, const SDL_GPUVertexInputState *vertex_input, Uint32 uniform_buffers)
 {
     SDL_GPUColorTargetDescription target;
     SDL_GPUGraphicsPipelineCreateInfo info;
@@ -274,8 +275,8 @@ static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, co
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 
     SDL_zero(info);
-    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source);
-    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source);
+    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source, uniform_buffers);
+    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source, uniform_buffers);
     if (vertex_input) {
         info.vertex_input_state = *vertex_input;
     }
@@ -864,7 +865,7 @@ static void SetUpQueryTest(QueryTest *test)
     int i;
 
     test->device = CreateDevice();
-    test->pipeline = CreateGraphicsPipeline(test->device, vertex_source, fragment_source, NULL);
+    test->pipeline = CreateGraphicsPipeline(test->device, vertex_source, fragment_source, NULL, 0);
     test->target = CreateTexture(test->device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
     test->buffer = CreateBuffer(test->device, SDL_GPU_BUFFERUSAGE_QUERY, sizeof(test->results));
     for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
@@ -1046,7 +1047,7 @@ static void vertex_buffers_with_empty_slots(void)
         vertex_input.num_vertex_buffers = 2;
         vertex_input.vertex_attributes = attributes;
         vertex_input.num_vertex_attributes = 2;
-        pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, &vertex_input);
+        pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, &vertex_input, 0);
 
         SDL_zero(target_info);
         target_info.texture = target;
@@ -1562,7 +1563,7 @@ static void removed_device_descriptors(void)
 
     CheckFreedMemory();
     device = CreateDevice();
-    graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL);
+    graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 0);
     compute_pipeline = CreateComputePipeline(device, compute_source, 0, 1, 0);
     indirect_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDIRECT, 64);
     SDL_zero(index_binding);
@@ -1678,6 +1679,104 @@ static void removed_device_wait_for_idle(void)
     CHECK_INT(double_frees, 0);
 }
 
+static void PushUniformData(SDL_GPUCommandBuffer *commands, const void *data, Uint32 size)
+{
+    SDL_PushGPUVertexUniformData(commands, 0, data, size);
+    SDL_PushGPUFragmentUniformData(commands, 0, data, size);
+    SDL_PushGPUComputeUniformData(commands, 0, data, size);
+}
+
+/* Such a device can't create new uniform buffers either, and those that were created before can't be mapped. */
+static void removed_device_uniform_data(void)
+{
+    static const char vertex_source[] =
+        "cbuffer Data : register(b0, space1) { float4 position; };\n"
+        "float4 main(uint id : SV_VertexID) : SV_Position\n"
+        "{\n"
+        "    return position * id;\n"
+        "}\n";
+    static const char fragment_source[] =
+        "cbuffer Data : register(b0, space3) { float4 color; };\n"
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return color;\n"
+        "}\n";
+    static const char compute_source[] =
+        "cbuffer Data : register(b0, space2) { uint value; };\n"
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.Store(0, value);\n"
+        "}\n";
+    static const Uint8 data[1024];
+    enum { NO_BUFFERS, UNUSED_BUFFERS, FULL_BUFFERS, NUM_STATES } state;
+    int expected_blocks = 0;
+
+    CheckFreedMemory();
+    for (state = NO_BUFFERS; state < NUM_STATES; ++state) {
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUGraphicsPipeline *graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 1);
+        SDL_GPUComputePipeline *compute_pipeline = CreateComputePipeline(device, compute_source, 0, 1, 1);
+        SDL_GPUStorageBufferReadWriteBinding write_binding;
+        SDL_GPUColorTargetInfo target_info;
+        SDL_GPUCommandBuffer *commands;
+        SDL_GPURenderPass *render_pass;
+        SDL_GPUComputePass *compute_pass;
+        Uint32 i;
+
+        SDL_zero(target_info);
+        target_info.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
+        SDL_zero(write_binding);
+        write_binding.buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 64);
+
+        commands = AcquireCommandBuffer(device);
+        if (state == UNUSED_BUFFERS) {
+            SDL_PushGPUVertexUniformData(commands, 0, data, sizeof(data));
+            SDL_PushGPUFragmentUniformData(commands, 0, data, sizeof(data));
+            CHECK(SDL_SubmitGPUCommandBuffer(commands));
+            CHECK(SDL_WaitForGPUIdle(device));
+            CHECK(test_renderer->uniformBufferPoolCount > 0);
+            commands = AcquireCommandBuffer(device);
+        } else if (state == FULL_BUFFERS) {
+            for (i = 0; i < UNIFORM_BUFFER_SIZE / sizeof(data) - 1; ++i) {
+                PushUniformData(commands, data, sizeof(data));
+            }
+        }
+
+        RemoveDevice();
+        SDL_ClearError();
+        SDL_PushGPUVertexUniformData(commands, 0, data, sizeof(data));
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUFragmentUniformData(commands, 0, data, sizeof(data));
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUComputeUniformData(commands, 0, data, sizeof(data));
+        CHECK(*SDL_GetError() != '\0');
+
+        render_pass = SDL_BeginGPURenderPass(commands, &target_info, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(render_pass, graphics_pipeline);
+        SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(render_pass);
+        compute_pass = SDL_BeginGPUComputePass(commands, NULL, 0, &write_binding, 1);
+        SDL_BindGPUComputePipeline(compute_pass, compute_pipeline);
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+        SDL_EndGPUComputePass(compute_pass);
+        SDL_SubmitGPUCommandBuffer(commands);
+
+        SDL_ReleaseGPUBuffer(device, write_binding.buffer);
+        SDL_ReleaseGPUTexture(device, target_info.texture);
+        SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+        SDL_ReleaseGPUGraphicsPipeline(device, graphics_pipeline);
+        DestroyDevice(device);
+        if (state == NO_BUFFERS) {
+            expected_blocks = used_blocks;
+        }
+        CHECK_INT(used_blocks, expected_blocks);
+    }
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1705,6 +1804,7 @@ static const RegressionCase cases[] = {
     { "removed_device_descriptors", removed_device_descriptors },
     { "removed_device_submission", removed_device_submission },
     { "removed_device_wait_for_idle", removed_device_wait_for_idle },
+    { "removed_device_uniform_data", removed_device_uniform_data },
     { NULL, NULL }
 };
 
