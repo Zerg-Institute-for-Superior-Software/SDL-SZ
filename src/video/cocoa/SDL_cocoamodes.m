@@ -386,6 +386,18 @@ bool Cocoa_AddDisplay(CGDirectDisplayID display, bool send_event)
     return retval;
 }
 
+// The higher level only frees the data of the modes, so this has to come first
+static void Cocoa_ReleaseDisplayModes(SDL_VideoDisplay *display)
+{
+    SDL_DisplayModeData *mode = display->desktop_mode.internal;
+    CFRelease(mode->modes);
+
+    for (int i = 0; i < display->num_fullscreen_modes; i++) {
+        mode = display->fullscreen_modes[i].internal;
+        CFRelease(mode->modes);
+    }
+}
+
 static void Cocoa_DisplayReconfigurationCallback(CGDirectDisplayID displayid, CGDisplayChangeSummaryFlags flags, void *userInfo)
 {
     #if 0
@@ -448,7 +460,10 @@ static void Cocoa_DisplayReconfigurationCallback(CGDirectDisplayID displayid, CG
 
     if (flags & kCGDisplayRemoveFlag) {
         if (display) {
-            SDL_DelVideoDisplay(display->id, true);
+            // The modes can still be used by whoever handles this event
+            SDL_SendDisplayEvent(display, SDL_EVENT_DISPLAY_REMOVED, 0, 0);
+            Cocoa_ReleaseDisplayModes(display);
+            SDL_DelVideoDisplay(display->id, false);
             display = NULL;
         }
     }
@@ -462,6 +477,10 @@ static void Cocoa_DisplayReconfigurationCallback(CGDirectDisplayID displayid, CG
                 if (link) {
                     SDL_DisplayMode mode;
                     if (GetDisplayMode(moderef, true, NULL, link, &mode)) {
+                        // The new mode isn't saved while a window has changed the mode of the display
+                        SDL_DisplayModeData *unused = display->fullscreen_active ? mode.internal : display->desktop_mode.internal;
+                        CFRelease(unused->modes);
+
                         SDL_SetDesktopDisplayMode(display, &mode);
                     }
                     CVDisplayLinkRelease(link);
@@ -660,17 +679,22 @@ static CGError SetDisplayModeForDisplay(CGDirectDisplayID display, SDL_DisplayMo
      * identical properties), some of which might not work. See GetDisplayMode.
      */
     CGError result = kCGErrorFailure;
-    for (CFIndex i = 0; i < CFArrayGetCount(data->modes); i++) {
-        CGDisplayModeRef moderef = (CGDisplayModeRef)CFArrayGetValueAtIndex(data->modes, i);
+    CFMutableArrayRef modes = data->modes;
+
+    // CGDisplaySetDisplayMode() can call Cocoa_DisplayReconfigurationCallback(), which replaces the desktop mode
+    CFRetain(modes);
+    for (CFIndex i = 0; i < CFArrayGetCount(modes); i++) {
+        CGDisplayModeRef moderef = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
         result = CGDisplaySetDisplayMode(display, moderef, NULL);
         if (result == kCGErrorSuccess) {
             // If this mode works, try it first next time.
             if (i > 0) {
-                CFArrayExchangeValuesAtIndices(data->modes, i, 0);
+                CFArrayExchangeValuesAtIndices(modes, i, 0);
             }
             break;
         }
     }
+    CFRelease(modes);
     return result;
 }
 
@@ -712,25 +736,18 @@ bool Cocoa_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL
 
 void Cocoa_QuitModes(SDL_VideoDevice *_this)
 {
-    int i, j;
+    int i;
 
     CGDisplayRemoveReconfigurationCallback(Cocoa_DisplayReconfigurationCallback, _this);
 
     for (i = 0; i < _this->num_displays; ++i) {
         SDL_VideoDisplay *display = _this->displays[i];
-        SDL_DisplayModeData *mode;
 
         if (display->current_mode->internal != display->desktop_mode.internal) {
             Cocoa_SetDisplayMode(_this, display, &display->desktop_mode);
         }
 
-        mode = display->desktop_mode.internal;
-        CFRelease(mode->modes);
-
-        for (j = 0; j < display->num_fullscreen_modes; j++) {
-            mode = display->fullscreen_modes[j].internal;
-            CFRelease(mode->modes);
-        }
+        Cocoa_ReleaseDisplayModes(display);
     }
 }
 

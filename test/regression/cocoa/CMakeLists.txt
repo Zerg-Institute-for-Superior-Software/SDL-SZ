@@ -18,6 +18,14 @@ foreach(header
 endforeach()
 
 foreach(header
+    CoreVideo/CVBase.h
+    CoreVideo/CVDisplayLink.h
+    IOKit/graphics/IOGraphicsLib.h
+)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/${header}" CONTENT "#include \"fakedisplay.h\"\n")
+endforeach()
+
+foreach(header
     Metal/Metal.h
     OpenGLES/EAGL.h
     OpenGLES/ES3/gl.h
@@ -123,6 +131,13 @@ if(SDL_DUMMYVIDEO)
             cocoapopup_functions.h
         CASES
             unfocusable_popup_of_inactive_app
+    )
+
+    add_cocoa_regression_test(modes
+        CASES
+            desktop_mode_change
+            fullscreen_mode_change
+            removed_display
     )
 
     extract_functions(uikitwindow_functions.h src/video/uikit/SDL_uikitwindow.m
