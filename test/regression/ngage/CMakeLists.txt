@@ -11,6 +11,8 @@ function(add_ngage_regression_test NAME)
         INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/symbian"
         ${ARGN}
     )
+    # CBase has an operator new that fills the memory with zeros, and GCC can drop these without the option
+    target_compile_options(regress_ngage_${NAME} PRIVATE "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fno-lifetime-dse>")
 endfunction()
 
 if(SDL_DUMMYAUDIO)
