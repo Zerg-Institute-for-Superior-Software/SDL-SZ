@@ -1750,7 +1750,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
         }
 
-        if (virtual_key || !data->videodata->raw_keyboard_enabled || data->window->text_input_active) {
+        if (virtual_key || !data->videodata->raw_keyboard_enabled || WIN_TextInputActive(data)) {
             if (!IsToggleKey(wParam)) {
                 Uint64 timestamp = WIN_GetEventTimestamp();
                 SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, rawcode, code, true);
@@ -1777,7 +1777,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         SDL_Scancode code = WindowsScanCodeToSDLScanCode(lParam, wParam, &rawcode, &virtual_key);
         const bool *keyboardState = SDL_GetKeyboardState(NULL);
 
-        if (virtual_key || !data->videodata->raw_keyboard_enabled || data->window->text_input_active) {
+        if (virtual_key || !data->videodata->raw_keyboard_enabled || WIN_TextInputActive(data)) {
             if (IsToggleKey(wParam)) {
                 Uint64 timestamp = WIN_GetEventTimestamp();
                 SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, rawcode, code, true);

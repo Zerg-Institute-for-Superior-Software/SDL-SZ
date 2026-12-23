@@ -14,4 +14,11 @@ if(WIN32)
     )
     # Like in the library, or some compilers warn about its typedefs
     target_include_directories(regress_win_events_wait SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
+
+    add_sdl_regression_test(win_events/keyboard
+        SOURCES regress_win_events_keyboard.c
+        CASES
+            raw_keyboard_and_popup_menu
+    )
+    target_include_directories(regress_win_events_keyboard SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
 endif()
