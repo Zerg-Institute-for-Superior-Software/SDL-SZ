@@ -1942,6 +1942,54 @@ static int SDLCALL joystick_testInvalidControlIndex(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that the name in a GUID isn't taken for a vendor ID.
+ *
+ * \sa SDL_GetJoystickVendorForID
+ * \sa SDL_GetJoystickGUIDInfo
+ */
+static int SDLCALL joystick_testVendorOfShortName(void *arg)
+{
+    static const struct
+    {
+        const char *name;
+        Uint16 vendor;
+        Uint16 product;
+    } devices[] = {
+        { "X", 0, 0 },
+        { "P1", 0, 0 },
+        { "Pad", 0, 0 },
+        { "Arcade Fightstick", 0, 0 },
+        { "P1", 0x1234, 0 },
+        { "P1", 0x0058, 0 },
+        { "X", 0x1234, 0x5678 },
+        { NULL, 0x1234, 0 },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        SDL_VirtualJoystickDesc desc;
+        SDL_JoystickID device_id;
+        Uint16 vendor, product;
+
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_THROTTLE;
+        desc.naxes = 1;
+        desc.name = devices[i].name;
+        desc.vendor_id = devices[i].vendor;
+        desc.product_id = devices[i].product;
+        device_id = SDL_AttachVirtualJoystick(&desc);
+        SDLTest_AssertCheck(device_id != 0, "SDL_AttachVirtualJoystick() with the name '%s'", desc.name ? desc.name : "NULL");
+
+        vendor = SDL_GetJoystickVendorForID(device_id);
+        product = SDL_GetJoystickProductForID(device_id);
+        SDLTest_AssertCheck(vendor == devices[i].vendor && product == devices[i].product, "Vendor and product: 0x%.4x/0x%.4x (expected 0x%.4x/0x%.4x)",
+                            vendor, product, devices[i].vendor, devices[i].product);
+        SDL_DetachVirtualJoystick(device_id);
+    }
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -2036,6 +2084,9 @@ static const SDLTest_TestCaseReference joystickTestPlayerIndexForInvalidID = {
 static const SDLTest_TestCaseReference joystickTestInvalidControlIndex = {
     joystick_testInvalidControlIndex, "joystick_testInvalidControlIndex", "Test reading joystick controls that do not exist", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestVendorOfShortName = {
+    joystick_testVendorOfShortName, "joystick_testVendorOfShortName", "Test the vendor ID of joysticks with a short name", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -2069,6 +2120,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestPlayerIndexAfterRemoval,
     &joystickTestPlayerIndexForInvalidID,
     &joystickTestInvalidControlIndex,
+    &joystickTestVendorOfShortName,
     NULL
 };
 

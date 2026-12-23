@@ -4020,12 +4020,24 @@ Uint16 SDL_GetJoystickGUIDBus(SDL_GUID guid)
     return SDL_HARDWARE_BUS_UNKNOWN;
 }
 
+// A name with one or two characters looks like a vendor ID, but then the CRC is the CRC of just these characters
+static bool SDL_JoystickGUIDHasShortName(SDL_GUID guid)
+{
+    Uint16 *guid16 = (Uint16 *)guid.data;
+    const char *name = (const char *)&guid16[2];
+    size_t length = SDL_strnlen(name, 2);
+
+    return length > 0 && guid16[3] == 0x0000 && guid16[4] == 0x0000 && guid16[5] == 0x0000 && guid16[6] == 0x0000 &&
+           SDL_Swap16LE(guid16[1]) == SDL_crc16(0, name, length);
+}
+
 void SDL_GetJoystickGUIDInfo(SDL_GUID guid, Uint16 *vendor, Uint16 *product, Uint16 *version, Uint16 *crc16)
 {
     Uint16 *guid16 = (Uint16 *)guid.data;
     Uint16 bus = SDL_Swap16LE(guid16[0]);
 
-    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && guid16[3] == 0x0000 && guid16[5] == 0x0000) {
+    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && guid16[3] == 0x0000 && guid16[5] == 0x0000 &&
+        !SDL_JoystickGUIDHasShortName(guid)) {
         /* This GUID fits the standard form:
          * 16-bit bus
          * 16-bit CRC16 of the joystick name (can be zero)
