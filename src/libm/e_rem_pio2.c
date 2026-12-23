@@ -148,7 +148,7 @@ int32_t attribute_hidden __ieee754_rem_pio2(double x, double *y)
 	GET_LOW_WORD(low,x);
 	SET_LOW_WORD(z,low);
 	e0 	= (ix>>20)-1046;	/* e0 = ilogb(z)-23; */
-	SET_HIGH_WORD(z, ix - ((int32_t)(e0<<20)));
+	SET_HIGH_WORD(z, ix - ((int32_t)((u_int32_t)e0<<20)));
 	for(i=0;i<2;i++) {
 		tx[i] = (double)((int32_t)(z));
 		z     = (z-tx[i])*two24;

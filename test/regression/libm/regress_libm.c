@@ -143,11 +143,106 @@ static void scalbn_huge_exponent(void)
     CHECK_SCALBN(INFINITY, SDL_MIN_SINT32, INFINITY);
 }
 
+/* Numbers for which the functions calculate with negative integers, or with ones that need more
+   than 31 bits. If they do this wrong, UBSan notices it even if the results are right. */
+
+static void check_result(int line, double result, double expected)
+{
+    const bool ok = (SDL_fabs(result - expected) <= SDL_fabs(expected) * 1e-15 && IsNegative(result) == IsNegative(expected));
+
+    if (!ok) {
+        printf("line %d: the result is %.17g, expected %.17g\n", line, result, expected);
+    }
+    CHECK(ok);
+}
+
+#define CHECK_RESULT(result, expected) check_result(__LINE__, result, expected)
+
+static double DoubleFromBits(Uint64 bits)
+{
+    double value;
+
+    SDL_memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+/* The low half of its bits is 0x80000000 */
+#define JUST_ABOVE_ONE (1.0 + 1.0 / 2097152.0)
+
+static void exp_integers(void)
+{
+    CHECK_RESULT(SDL_uclibc_exp(1.0), 2.718281828459045);
+    CHECK_RESULT(SDL_uclibc_exp(-1.0), 0.36787944117144233);
+    CHECK_RESULT(SDL_uclibc_exp(-700.0), 9.85967654375977e-305);
+    CHECK_RESULT(SDL_uclibc_exp(-740.0), DoubleFromBits(85)); /* 4.2e-322 */
+}
+
+static void sqrt_integers(void)
+{
+    CHECK_RESULT(SDL_uclibc_sqrt(2.25), 1.5);
+    CHECK_RESULT(SDL_uclibc_sqrt(0.25), 0.5);
+    CHECK_RESULT(SDL_uclibc_sqrt(DoubleFromBits(4)), 4.445517498970155e-162);
+    CHECK_RESULT(SDL_uclibc_sqrt(DoubleFromBits(0x90000000)), 1.0925303805469053e-157);
+}
+
+static void trigonometry_integers(void)
+{
+    CHECK_RESULT(SDL_uclibc_sin(2000000.0), -0.65571431556347);
+    CHECK_RESULT(SDL_uclibc_cos(2000000.0), 0.7550090968757464);
+    CHECK_RESULT(SDL_uclibc_tan(-2000000.0), 0.8684853179608544);
+}
+
+static void atan2_integers(void)
+{
+    CHECK_RESULT(SDL_uclibc_atan2(1.0, 1.0), 0.7853981633974483);
+    CHECK_RESULT(SDL_uclibc_atan2(0.5, -0.5), 2.356194490192345);
+    CHECK_RESULT(SDL_uclibc_atan2(1.0, JUST_ABOVE_ONE), 0.785397924978926);
+    CHECK_RESULT(SDL_uclibc_atan2(JUST_ABOVE_ONE, 1.0), 0.7853984018159705);
+}
+
+static void fmod_integers(void)
+{
+    CHECK_RESULT(SDL_uclibc_fmod(5.5, 2.0), 1.5);
+    CHECK_RESULT(SDL_uclibc_fmod(5.5, JUST_ABOVE_ONE), 0.5 - 5.0 / 2097152.0);
+    CHECK_RESULT(SDL_uclibc_fmod(DoubleFromBits(5), DoubleFromBits(3)), DoubleFromBits(2));
+    CHECK_RESULT(SDL_uclibc_fmod(-DoubleFromBits(5), DoubleFromBits(3)), -DoubleFromBits(2));
+    CHECK_RESULT(SDL_uclibc_fmod(DoubleFromBits(SDL_UINT64_C(0x180000000)), DoubleFromBits(SDL_UINT64_C(0x100000000))), DoubleFromBits(0x80000000));
+}
+
+static void floor_integers(void)
+{
+    CHECK_RESULT(SDL_uclibc_floor(2097152.5), 2097152.0);
+    CHECK_RESULT(SDL_uclibc_floor(-2097152.5), -2097153.0);
+    CHECK_RESULT(SDL_uclibc_floor(-(8589938688.0 - 1.0 / 524288.0)), -8589938688.0); /* low half 0x7FFFFFFF */
+    CHECK_RESULT(SDL_uclibc_floor(-(8589942784.0 - 1.0 / 524288.0)), -8589942784.0); /* low half 0xFFFFFFFF */
+}
+
+static void isinf_isnan_integers(void)
+{
+    const double not_a_number = DoubleFromBits(SDL_UINT64_C(0x7FF0000080000000));
+
+    CHECK_INT(SDL_uclibc_isnan(JUST_ABOVE_ONE), 0);
+    CHECK_INT(SDL_uclibc_isnan(INFINITY), 0);
+    CHECK(SDL_uclibc_isnan(not_a_number) != 0);
+
+    CHECK_INT(SDL_uclibc_isinf(JUST_ABOVE_ONE), 0);
+    CHECK_INT(SDL_uclibc_isinf(not_a_number), 0);
+    CHECK(SDL_uclibc_isinf(INFINITY) != 0);
+    CHECK(SDL_uclibc_isinf(-INFINITY) != 0);
+}
+
 static const RegressionCase cases[] = {
     { "pow_result_below_one", pow_result_below_one },
     { "pow_huge_exponent", pow_huge_exponent },
     { "pow_huge_exponent_base_near_one", pow_huge_exponent_base_near_one },
     { "scalbn_huge_exponent", scalbn_huge_exponent },
+    { "exp_integers", exp_integers },
+    { "sqrt_integers", sqrt_integers },
+    { "trigonometry_integers", trigonometry_integers },
+    { "atan2_integers", atan2_integers },
+    { "fmod_integers", fmod_integers },
+    { "floor_integers", floor_integers },
+    { "isinf_isnan_integers", isinf_isnan_integers },
     { NULL, NULL }
 };
 

@@ -34,7 +34,7 @@ double attribute_hidden __ieee754_fmod(double x, double y)
 
     /* purge off exception values */
 	if((hy|ly)==0||(hx>=0x7ff00000)||	/* y=0,or x not finite */
-	  ((hy|((ly|-(int32_t)ly)>>31))>0x7ff00000))	/* or y is NaN */
+	  ((hy|((ly|(0-ly))>>31))>0x7ff00000))	/* or y is NaN */
 	    return (x*y)/(x*y);
 	if(hx<=hy) {
 	    if((hx<hy)||(lx<ly)) return x;	/* |x|<|y| return x */
@@ -45,18 +45,18 @@ double attribute_hidden __ieee754_fmod(double x, double y)
     /* determine ix = ilogb(x) */
 	if(hx<0x00100000) {	/* subnormal x */
 	    if(hx==0) {
-		for (ix = -1043, i=lx; i>0; i<<=1) ix -=1;
+		for (ix = -1043, i=lx; i>0; i=(int32_t)((u_int32_t)i<<1)) ix -=1;
 	    } else {
-		for (ix = -1022,i=(hx<<11); i>0; i<<=1) ix -=1;
+		for (ix = -1022,i=(hx<<11); i>0; i=(int32_t)((u_int32_t)i<<1)) ix -=1;
 	    }
 	} else ix = (hx>>20)-1023;
 
     /* determine iy = ilogb(y) */
 	if(hy<0x00100000) {	/* subnormal y */
 	    if(hy==0) {
-		for (iy = -1043, i=ly; i>0; i<<=1) iy -=1;
+		for (iy = -1043, i=ly; i>0; i=(int32_t)((u_int32_t)i<<1)) iy -=1;
 	    } else {
-		for (iy = -1022,i=(hy<<11); i>0; i<<=1) iy -=1;
+		for (iy = -1022,i=(hy<<11); i>0; i=(int32_t)((u_int32_t)i<<1)) iy -=1;
 	    }
 	} else iy = (hy>>20)-1023;
 
@@ -116,7 +116,7 @@ double attribute_hidden __ieee754_fmod(double x, double y)
 		lx = (lx>>n)|((u_int32_t)hx<<(32-n));
 		hx >>= n;
 	    } else if (n<=31) {
-		lx = (hx<<(32-n))|(lx>>n); hx = sx;
+		lx = ((u_int32_t)hx<<(32-n))|(lx>>n); hx = sx;
 	    } else {
 		lx = hx>>(n-32); hx = sx;
 	    }

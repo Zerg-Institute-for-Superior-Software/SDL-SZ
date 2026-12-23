@@ -17,7 +17,7 @@ int __isinf(double x)
 	int32_t hx,lx;
 	EXTRACT_WORDS(hx,lx,x);
 	lx |= (hx & 0x7fffffff) ^ 0x7ff00000;
-	lx |= -lx;
+	lx |= (int32_t)(0-(u_int32_t)lx);
 	return ~(lx >> 31) & (hx >> 30);
 }
 libm_hidden_def(__isinf)

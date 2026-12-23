@@ -22,7 +22,7 @@ int __isnan(double x)
 	int32_t hx,lx;
 	EXTRACT_WORDS(hx,lx,x);
 	hx &= 0x7fffffff;
-	hx |= (u_int32_t)(lx|(-lx))>>31;
+	hx |= (lx|(0-(u_int32_t)lx))>>31;
 	hx = 0x7ff00000 - hx;
 	return (int)(((u_int32_t)hx)>>31);
 }

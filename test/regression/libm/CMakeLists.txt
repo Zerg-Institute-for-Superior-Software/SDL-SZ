@@ -5,4 +5,11 @@ add_sdl_regression_test(libm
         pow_huge_exponent
         pow_huge_exponent_base_near_one
         scalbn_huge_exponent
+        exp_integers
+        sqrt_integers
+        trigonometry_integers
+        atan2_integers
+        fmod_integers
+        floor_integers
+        isinf_isnan_integers
 )
