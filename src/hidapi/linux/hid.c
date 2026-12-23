@@ -900,38 +900,41 @@ static struct hid_device_info * create_device_info_for_device(struct udev_device
 		}
 	}
 
-#ifdef HIDAPI_IGNORE_DEVICE
-	{
-		struct hid_device_info *prev_dev = NULL;
-
-		cur_dev = root;
-		while (cur_dev) {
-			if (HIDAPI_IGNORE_DEVICE(cur_dev->bus_type, cur_dev->vendor_id, cur_dev->product_id, cur_dev->usage_page, cur_dev->usage, false, false)) {
-				struct hid_device_info *tmp = cur_dev;
-
-				cur_dev = tmp->next;
-				if (prev_dev) {
-					prev_dev->next = cur_dev;
-				} else {
-					root = cur_dev;
-				}
-				tmp->next = NULL;
-
-				hid_free_enumeration(tmp);
-			} else {
-				prev_dev = cur_dev;
-				cur_dev = cur_dev->next;
-			}
-		}
-	}
-#endif
-
 end:
 	free(serial_number_utf8);
 	free(product_name_utf8);
 
 	return root;
 }
+
+#ifdef HIDAPI_IGNORE_DEVICE
+/* Frees the records that shouldn't be enumerated and returns the others */
+static struct hid_device_info * remove_ignored_devices(struct hid_device_info *root)
+{
+	struct hid_device_info *prev_dev = NULL;
+	struct hid_device_info *cur_dev = root;
+
+	while (cur_dev) {
+		if (HIDAPI_IGNORE_DEVICE(cur_dev->bus_type, cur_dev->vendor_id, cur_dev->product_id, cur_dev->usage_page, cur_dev->usage, false, false)) {
+			struct hid_device_info *tmp = cur_dev;
+
+			cur_dev = tmp->next;
+			if (prev_dev) {
+				prev_dev->next = cur_dev;
+			} else {
+				root = cur_dev;
+			}
+			tmp->next = NULL;
+
+			hid_free_enumeration(tmp);
+		} else {
+			prev_dev = cur_dev;
+			cur_dev = cur_dev->next;
+		}
+	}
+	return root;
+}
+#endif
 
 static struct hid_device_info * create_device_info_for_hid_device(hid_device *dev) {
 	struct udev *udev;
@@ -1069,6 +1072,9 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 
 
 		tmp = create_device_info_for_device(raw_dev);
+#ifdef HIDAPI_IGNORE_DEVICE
+		tmp = remove_ignored_devices(tmp);
+#endif
 
 		if (tmp) {
 			if (!tmp->manufacturer_string && udev_hwdb_new) {

@@ -9,6 +9,8 @@ if(HAVE_LIBUDEV_H)
         CASES
             ble_feature_report
             usb_feature_report
+            info_of_filtered_device
+            enumerate_filtered_usages
     )
 endif()
 

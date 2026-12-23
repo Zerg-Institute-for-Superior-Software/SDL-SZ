@@ -369,6 +369,9 @@ static int FakeIoctl(int fd, unsigned long request, ...)
 
 /* A gamepad, a keyboard and a device with both of them */
 static const Uint8 gamepad_descriptor[] = { 0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0 };
+static const Uint8 keyboard_descriptor[] = { 0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0 };
+static const Uint8 combined_descriptor[] = { 0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0, 0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0,
+                                             0x05, 0x01, 0x09, 0x04, 0xA1, 0x01, 0xC0 };
 
 static FakeDevice *PlugDevice(int i, const char *uevent, const Uint8 *descriptor, size_t descriptor_size)
 {
@@ -478,9 +481,67 @@ static void usb_feature_report(void)
     CloseDevice(dev);
 }
 
+static void info_of_filtered_device(void)
+{
+    FakeDevice *device = PlugDevice(0, "HID_ID=0005:0000046D:0000B342\nHID_NAME=Keyboard\nHID_UNIQ=k1\n", keyboard_descriptor, sizeof(keyboard_descriptor));
+    SDL_hid_device *dev;
+    SDL_hid_device_info *info;
+    wchar_t string[32];
+
+    /* It isn't enumerated because it isn't a controller */
+    dev = OpenDevice(device);
+    CHECK(SDL_hid_enumerate(0, 0) == NULL);
+    CHECK(SDL_hid_enumerate(0x046D, 0xB342) == NULL);
+
+    info = SDL_hid_get_device_info(dev);
+    REQUIRE(info != NULL);
+    CHECK(SDL_strcmp(info->path, device->node) == 0);
+    CHECK_INT(info->vendor_id, 0x046D);
+    CHECK_INT(info->product_id, 0xB342);
+    CHECK_INT(info->usage, 6);
+    CHECK_INT(SDL_hid_get_product_string(dev, string, SDL_arraysize(string)), 0);
+    CHECK(SDL_wcscmp(string, L"Keyboard") == 0);
+    CHECK_INT(SDL_hid_get_serial_number_string(dev, string, SDL_arraysize(string)), 0);
+    CHECK(SDL_wcscmp(string, L"k1") == 0);
+    CloseDevice(dev);
+}
+
+/* The filter still works for each of the usages of a device */
+static void enumerate_filtered_usages(void)
+{
+    SDL_hid_device_info *devs;
+
+    PlugDevice(0, "HID_ID=0005:0000046D:0000B342\nHID_NAME=Keyboard\nHID_UNIQ=k1\n", keyboard_descriptor, sizeof(keyboard_descriptor));
+    PlugDevice(1, "HID_ID=0005:0000046D:0000C216\nHID_NAME=Both\nHID_UNIQ=b1\n", combined_descriptor, sizeof(combined_descriptor));
+    InitHIDAPI();
+
+    devs = SDL_hid_enumerate(0, 0);
+    REQUIRE(devs != NULL && devs->next != NULL);
+    CHECK_INT(devs->product_id, 0xC216);
+    CHECK_INT(devs->usage, 5);
+    CHECK_INT(devs->next->product_id, 0xC216);
+    CHECK_INT(devs->next->usage, 4);
+    CHECK(devs->next->next == NULL);
+    SDL_hid_free_enumeration(devs);
+
+    SDL_SetHint(SDL_HINT_HIDAPI_IGNORE_DEVICES, "0x046d/0xc216");
+    CHECK(SDL_hid_enumerate(0, 0) == NULL);
+    SDL_ResetHint(SDL_HINT_HIDAPI_IGNORE_DEVICES);
+
+    SDL_SetHint(SDL_HINT_HIDAPI_ENUMERATE_ONLY_CONTROLLERS, "0");
+    devs = SDL_hid_enumerate(0x046D, 0xB342);
+    REQUIRE(devs != NULL);
+    CHECK_INT(devs->usage, 6);
+    CHECK(devs->next == NULL);
+    SDL_hid_free_enumeration(devs);
+    QuitHIDAPI();
+}
+
 static const RegressionCase cases[] = {
     { "ble_feature_report", ble_feature_report },
     { "usb_feature_report", usb_feature_report },
+    { "info_of_filtered_device", info_of_filtered_device },
+    { "enumerate_filtered_usages", enumerate_filtered_usages },
     { NULL, NULL }
 };
 
