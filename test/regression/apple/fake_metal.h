@@ -27,6 +27,8 @@ typedef struct FakeMetal
 
     /* What the driver did */
     int num_errors; /* things that a real device doesn't allow */
+    int num_dispatches;
+    const uint8_t *compute_buffers[31]; /* what the last dispatch had in the buffer argument table */
 } FakeMetal;
 
 extern FakeMetal fake_metal;

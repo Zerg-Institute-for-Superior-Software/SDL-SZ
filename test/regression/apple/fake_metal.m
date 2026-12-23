@@ -21,7 +21,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-FakeMetal fake_metal = { ULONG_MAX, NO, 0 };
+FakeMetal fake_metal = { ULONG_MAX };
+
+/* Follows the memory of every buffer */
+#define GUARD_SIZE 16384
+#define GUARD_BYTE 0xA5
 
 static MTLRenderPassDescriptor *last_render_pass;
 
@@ -213,15 +217,24 @@ static void ReportError(const char *message)
 - (instancetype)initWithLength:(NSUInteger)size
 {
     length = size;
-    memory = (uint8_t *)calloc(1, size);
+    memory = (uint8_t *)calloc(1, size + GUARD_SIZE);
     if (!memory) {
         abort();
     }
+    memset(memory + size, GUARD_BYTE, GUARD_SIZE);
     return self;
 }
 
 - (void)dealloc
 {
+    size_t i;
+
+    for (i = 0; i < GUARD_SIZE; ++i) {
+        if (memory[length + i] != GUARD_BYTE) {
+            ReportError("something was written behind a buffer");
+            break;
+        }
+    }
     free(memory);
 }
 
@@ -428,7 +441,9 @@ static void ReportError(const char *message)
 @interface FakeMetalComputeEncoder : FakeMetalEncoder <MTLComputeCommandEncoder>
 @end
 
-@implementation FakeMetalComputeEncoder
+@implementation FakeMetalComputeEncoder {
+    const uint8_t *buffer_table[31];
+}
 
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state
 {
@@ -436,6 +451,7 @@ static void ReportError(const char *message)
 
 - (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)i
 {
+    buffer_table[i] = (const uint8_t *)[buffer contents] + offset;
 }
 
 - (void)setBuffers:(const id<MTLBuffer> __unsafe_unretained[])buffers offsets:(const NSUInteger[])offsets withRange:(NSRange)range
@@ -452,6 +468,8 @@ static void ReportError(const char *message)
 
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)threads
 {
+    ++fake_metal.num_dispatches;
+    memcpy(fake_metal.compute_buffers, buffer_table, sizeof(buffer_table));
 }
 
 - (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset threadsPerThreadgroup:(MTLSize)threads

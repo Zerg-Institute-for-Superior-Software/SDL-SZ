@@ -3460,8 +3460,13 @@ static void METAL_INTERNAL_PushUniformData(
     const void *data,
     Uint32 length)
 {
+    MetalRenderer *renderer = metalCommandBuffer->renderer;
     MetalUniformBuffer *metalUniformBuffer;
     Uint32 alignedDataLength;
+
+    if (length > UNIFORM_BUFFER_SIZE) {
+        SET_STRING_ERROR_AND_RETURN("Uniform data is too large!", );
+    }
 
     if (shaderStage == SDL_GPU_SHADERSTAGE_VERTEX) {
         if (metalCommandBuffer->vertexUniformBuffers[slotIndex] == NULL) {

@@ -123,6 +123,26 @@ static void ClearTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture, bool cy
     CHECK(SDL_SubmitGPUCommandBuffer(cmd));
 }
 
+static SDL_GPUComputePipeline *CreateComputePipeline(SDL_GPUDevice *device, Uint32 num_uniform_buffers)
+{
+    static const Uint8 code[] = "kernel void main0() {}";
+    SDL_GPUComputePipelineCreateInfo info;
+    SDL_GPUComputePipeline *pipeline;
+
+    SDL_zero(info);
+    info.code = code;
+    info.code_size = sizeof(code) - 1;
+    info.entrypoint = "main0";
+    info.format = SDL_GPU_SHADERFORMAT_MSL;
+    info.num_uniform_buffers = num_uniform_buffers;
+    info.threadcount_x = 1;
+    info.threadcount_y = 1;
+    info.threadcount_z = 1;
+    pipeline = SDL_CreateGPUComputePipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+    return pipeline;
+}
+
 /* The first color target of the last render pass */
 static const void *GetColorTarget(void)
 {
@@ -214,10 +234,64 @@ static void failed_texture_cycle(void)
     DestroyDevice(device);
 }
 
+/* Uniform data that is larger than the buffers for it */
+static void large_uniform_data(void)
+{
+    static const Uint32 bad_lengths[] = { UNIFORM_BUFFER_SIZE + 1, UNIFORM_BUFFER_SIZE + 8192, SDL_MAX_UINT32 };
+    static Uint8 large_data[UNIFORM_BUFFER_SIZE + 8192];
+    static const Uint32 data[] = { 0x11111111, 0x22222222, 0x33333333, 0x44444444 };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device, SDL_arraysize(data));
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUComputePass *pass;
+    Uint32 i, slot;
+
+    SDL_memset(large_data, 0xDD, sizeof(large_data));
+    for (slot = 0; slot < SDL_arraysize(data); ++slot) {
+        SDL_PushGPUComputeUniformData(cmd, slot, &data[slot], sizeof(data[slot]));
+    }
+    pass = SDL_BeginGPUComputePass(cmd, NULL, 0, NULL, 0);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+
+    for (i = 0; i < SDL_arraysize(bad_lengths); ++i) {
+        SDL_ClearError();
+        SDL_PushGPUComputeUniformData(cmd, 1, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUVertexUniformData(cmd, 1, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUFragmentUniformData(cmd, 1, large_data, bad_lengths[i]);
+        CHECK(*SDL_GetError() != '\0');
+
+        /* The old data stays */
+        SDL_DispatchGPUCompute(pass, 1, 1, 1);
+        CHECK_INT(fake_metal.num_dispatches, i + 1);
+        for (slot = 0; slot < SDL_arraysize(data); ++slot) {
+            CHECK(SDL_memcmp(fake_metal.compute_buffers[slot], &data[slot], sizeof(data[slot])) == 0);
+        }
+    }
+
+    /* The whole buffer can be used */
+    SDL_ClearError();
+    SDL_PushGPUComputeUniformData(cmd, 1, large_data, UNIFORM_BUFFER_SIZE);
+    CHECK(*SDL_GetError() == '\0');
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    CHECK(SDL_memcmp(fake_metal.compute_buffers[0], &data[0], sizeof(data[0])) == 0);
+    CHECK(SDL_memcmp(fake_metal.compute_buffers[1], large_data, UNIFORM_BUFFER_SIZE) == 0);
+    CHECK(SDL_memcmp(fake_metal.compute_buffers[2], &data[2], sizeof(data[2])) == 0);
+
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
     { "failed_texture_cycle", failed_texture_cycle },
+    { "large_uniform_data", large_uniform_data },
     { NULL, NULL }
 };
 
