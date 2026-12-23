@@ -109,7 +109,9 @@ static void SDLCALL CleanupHintProperty(void *userdata, void *value)
         entry = entry->next;
         SDL_free(freeable);
     }
-    SDL_free(hint);
+    if (!hint->iterators) {
+        SDL_free(hint);  // otherwise the outermost loop does this
+    }
 }
 
 static void CallHintCallbacks(SDL_Hint *hint, const char *name, const char *old_value, const char *new_value)
@@ -126,8 +128,9 @@ static void CallHintCallbacks(SDL_Hint *hint, const char *name, const char *old_
         iterator.next = entry->next;
         entry->callback(entry->userdata, name, old_value, new_value);
     }
-    if (!iterator.hint_destroyed) {
-        hint->iterators = iterator.outer;
+    hint->iterators = iterator.outer;
+    if (iterator.hint_destroyed && !iterator.outer) {
+        SDL_free(hint);
     }
 }
 

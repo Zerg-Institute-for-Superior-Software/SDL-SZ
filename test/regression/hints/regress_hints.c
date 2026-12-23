@@ -15,6 +15,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "checkedmemory.h"
 #include "regression.h"
 
 #define NUM_HINTS 6
@@ -201,12 +202,58 @@ static void reset_all_quit_in_callback(void)
     SDL_Quit();
 }
 
+/* Sets the hint to the next lower number, and at 0 it calls SDL_Quit() */
+static void SDLCALL CountDownToQuit(void *userdata, const char *name, const char *old_value, const char *new_value)
+{
+    int *calls = (int *)userdata;
+    ++*calls;
+    if (!SameValue(old_value, new_value)) {
+        const int count = SDL_atoi(new_value);
+        if (count > 0) {
+            char value[16];
+            SDL_snprintf(value, sizeof(value), "%d", count - 1);
+            CHECK(SDL_SetHint(name, value));
+        } else {
+            SDL_Quit();
+        }
+    }
+}
+
+static void quit_in_nested_callback(void)
+{
+    REQUIRE(InstallCheckedMemory());
+    for (int depth = 0; depth < 4; ++depth) {
+        int calls[3];
+        char value[16];
+
+        REQUIRE(SDL_SetHint(HintName(0), "start"));
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(SDL_AddHintCallback(HintName(0), CountDownToQuit, &calls[i]));
+        }
+        SDL_zeroa(calls);
+
+        /* SDL_Quit() ends all of the loops that are running, so only the newest callback is ever called */
+        SDL_snprintf(value, sizeof(value), "%d", depth);
+        CHECK(SDL_SetHint(HintName(0), value));
+        CHECK_INT(calls[2], depth + 1);
+        CHECK_INT(calls[1], 0);
+        CHECK_INT(calls[0], 0);
+        CHECK(SDL_GetHint(HintName(0)) == NULL);
+        SDL_Quit();
+
+        /* The hint was freed, and only once */
+        CHECK_INT(GetNumCheckedBlocks(), 0);
+        CHECK_INT(checked_memory.num_double_frees, 0);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "reset_all_updates_value_first", reset_all_updates_value_first },
     { "reset_all_callback_removes_next", reset_all_callback_removes_next },
     { "reset_all_callback_sets_hint", reset_all_callback_sets_hint },
     { "quit_in_callback", quit_in_callback },
     { "reset_all_quit_in_callback", reset_all_quit_in_callback },
+    { "quit_in_nested_callback", quit_in_nested_callback },
     { NULL, NULL }
 };
 
