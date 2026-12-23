@@ -1645,6 +1645,35 @@ static bool IsSupportedFormat(SDL_Renderer *renderer, SDL_PixelFormat format)
     return false;
 }
 
+// Check whether the application wants to use its own texture with this renderer
+static bool HasApplicationTexture(SDL_Renderer *renderer, SDL_PropertiesID props)
+{
+    static const struct
+    {
+        const char *renderer;
+        const char *property;
+    } textures[] = {
+        { "direct3d11", SDL_PROP_TEXTURE_CREATE_D3D11_TEXTURE_POINTER },
+        { "direct3d12", SDL_PROP_TEXTURE_CREATE_D3D12_TEXTURE_POINTER },
+        { "metal", SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER },
+        { "metal", SDL_PROP_TEXTURE_CREATE_METAL_TEXTURE_POINTER },
+        { "opengl", SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_NUMBER },
+        { "opengles2", SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER },
+        { "vulkan", SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER },
+        { SDL_GPU_RENDERER, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER }
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        if (SDL_strcmp(renderer->name, textures[i].renderer) == 0 &&
+            (SDL_GetPointerProperty(props, textures[i].property, NULL) ||
+             SDL_GetNumberProperty(props, textures[i].property, 0))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static SDL_PixelFormat GetClosestSupportedFormat(SDL_Renderer *renderer, SDL_PixelFormat format, bool hasAlpha)
 {
     int i;
@@ -1725,6 +1754,7 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     int h = (int)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 0);
     SDL_Palette *palette = (SDL_Palette *)SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_PALETTE_POINTER, NULL);
     SDL_Colorspace default_colorspace;
+    bool supported_format;
     bool texture_is_fourcc_and_target;
     bool draw_as_srgb;
 
@@ -1754,6 +1784,17 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     CHECK_PARAM(max_texture_size && (w > max_texture_size || h > max_texture_size)) {
         SDL_SetError("Texture dimensions are limited to %dx%d", max_texture_size, max_texture_size);
         return NULL;
+    }
+
+    supported_format = IsSupportedFormat(renderer, format);
+    if (!supported_format && HasApplicationTexture(renderer, props)) {
+        // The pixels of a texture that belongs to the application can't be converted.
+        // The GPU renderer only lists formats that also work for render targets, and checks the other ones itself.
+        if (access == SDL_TEXTUREACCESS_TARGET || SDL_strcmp(renderer->name, SDL_GPU_RENDERER) != 0) {
+            SDL_SetError("Existing %s textures are not supported by the %s renderer", SDL_GetPixelFormatName(format), renderer->name);
+            return NULL;
+        }
+        supported_format = true;
     }
 
     default_colorspace = SDL_GetDefaultColorspaceForFormat(format);
@@ -1805,7 +1846,7 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     // The software renderer can't convert colors to HDR10, so it draws to a native texture that is sRGB
     draw_as_srgb = (renderer->software && access == SDL_TEXTUREACCESS_TARGET);
 
-    if (!texture_is_fourcc_and_target && IsSupportedFormat(renderer, format) &&
+    if (!texture_is_fourcc_and_target && supported_format &&
         !(draw_as_srgb && SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_TRANSFER_CHARACTERISTICS_PQ)) {
         if (!renderer->CreateTexture(renderer, texture, props)) {
             SDL_DestroyTexture(texture);

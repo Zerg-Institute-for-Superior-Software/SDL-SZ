@@ -932,6 +932,57 @@ static void LoadAppFunctions(void)
     REQUIRE(AppGenTextures && AppBindTexture && AppPixelStorei && AppTexImage2D && AppGetError);
 }
 
+static void CheckWrappedFormats(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB4444, SDL_PIXELFORMAT_RGBA64_FLOAT };
+    const bool opengl = (SDL_strcmp(driver, "opengl") == 0);
+    const char *property = opengl ? SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_NUMBER : SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER;
+    const char *result_property = opengl ? SDL_PROP_TEXTURE_OPENGL_TEXTURE_NUMBER : SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_NUMBER;
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    LoadAppFunctions();
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_Texture *texture;
+        GLuint app_texture = 0;
+
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, formats[i]);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+
+        /* The property of another renderer has no effect */
+        SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, renderer);
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+        CHECK(texture != NULL);
+        SDL_DestroyTexture(texture);
+
+        AppGenTextures(1, &app_texture);
+        REQUIRE(app_texture != 0);
+        SDL_SetNumberProperty(props, property, app_texture);
+        SDL_ClearError();
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+        printf("%s: %s\n", SDL_GetPixelFormatName(formats[i]), texture ? "created" : SDL_GetError());
+        if (formats[i] == SDL_PIXELFORMAT_RGBA32) {
+            REQUIRE(texture != NULL);
+            CHECK_INT((int)SDL_GetNumberProperty(SDL_GetTextureProperties(texture), result_property, 0), (int)app_texture);
+        } else {
+            CHECK(texture == NULL);
+            CHECK(*SDL_GetError() != '\0');
+        }
+        SDL_DestroyTexture(texture);
+        SDL_DestroyProperties(props);
+    }
+
+    DestroyRenderer(renderer);
+}
+
+/* The texture of the application was ignored without an error if the renderer doesn't support its format */
+static void wrap_texture_with_other_format(void)
+{
+    RunWithDrivers(OPENGL | OPENGLES2, CheckWrappedFormats);
+}
+
 /* Creates a texture like an application or a video decoder does */
 static GLuint CreateAppTexture(const WrappedPlane *plane)
 {
@@ -1789,6 +1840,7 @@ int main(int argc, char *argv[])
         { "vsync_of_two_renderers", vsync_of_two_renderers },
         { "switch_to_known_palette", switch_to_known_palette },
         { "wrap_existing_texture", wrap_existing_texture },
+        { "wrap_texture_with_other_format", wrap_texture_with_other_format },
         { "same_clip_rect_on_target", same_clip_rect_on_target },
         { "new_texture_in_old_memory", new_texture_in_old_memory },
         { "texture_without_alpha_on_target", texture_without_alpha_on_target },

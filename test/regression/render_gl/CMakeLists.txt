@@ -20,6 +20,7 @@ add_sdl_regression_test(render_gl
         vsync_of_two_renderers
         switch_to_known_palette
         wrap_existing_texture
+        wrap_texture_with_other_format
         same_clip_rect_on_target
         new_texture_in_old_memory
         texture_without_alpha_on_target

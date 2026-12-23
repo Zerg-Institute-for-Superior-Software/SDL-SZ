@@ -284,6 +284,56 @@ static void render_target_formats(void)
     DestroyRenderer(renderer);
 }
 
+/* A texture of the application was replaced by another one if its format can only be sampled */
+static void wrap_existing_texture(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB4444 };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_GPUDevice *device = SDL_GetGPURendererDevice(renderer);
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_GPUTextureCreateInfo info;
+        SDL_GPUTexture *gpu_texture;
+        SDL_Texture *texture;
+
+        printf("%s\n", SDL_GetPixelFormatName(formats[i]));
+        SDL_zero(info);
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GetGPUTextureFormatFromPixelFormat(formats[i]);
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width = 4;
+        info.height = 4;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        gpu_texture = SDL_CreateGPUTexture(device, &info);
+        REQUIRE(gpu_texture != NULL);
+
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, formats[i]);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 4);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 4);
+        SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, gpu_texture);
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+        REQUIRE(texture != NULL);
+        CHECK(SDL_GetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL) == gpu_texture);
+        DrawRect(renderer, texture, 1.0f, 2.0f);
+        CHECK(SDL_RenderPresent(renderer));
+        SDL_DestroyTexture(texture);
+
+        if (formats[i] == SDL_PIXELFORMAT_ARGB4444) {
+            /* It can't be a render target */
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_TARGET);
+            CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+        }
+        SDL_DestroyProperties(props);
+        SDL_ReleaseGPUTexture(device, gpu_texture);
+    }
+    CHECK_INT(fake.num_errors, 0);
+
+    DestroyRenderer(renderer);
+}
+
 /* Textures with an alpha channel must not be drawn with the shader for those without one */
 static void texture_alpha(void)
 {
@@ -450,6 +500,7 @@ static const RegressionCase cases[] = {
     { "planar_texture_properties", planar_texture_properties },
     { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
     { "render_target_formats", render_target_formats },
+    { "wrap_existing_texture", wrap_existing_texture },
     { "texture_alpha", texture_alpha },
     { "clip_rect_in_viewport", clip_rect_in_viewport },
     { "viewport_after_clip_rect", viewport_after_clip_rect },
