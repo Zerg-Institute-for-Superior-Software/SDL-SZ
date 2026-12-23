@@ -14877,7 +14877,6 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         true);
 
     if (!SDL_Vulkan_LoadLibrary(NULL)) {
-        SDL_assert(!"This should have failed in PrepareDevice first!");
         return NULL;
     }
 
@@ -14915,7 +14914,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         }
 
         if (!SDL_OpenXR_LoadLibrary()) {
-            SDL_assert(!"This should have failed in PrepareDevice first!");
+            SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Vulkan: Failed to load OpenXR: %s", SDL_GetError());
             SDL_free(renderer);
             SDL_Vulkan_UnloadLibrary();
             return NULL;
@@ -15290,10 +15289,24 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     return result;
 }
 
+static SDL_GPUDevice *VULKAN_TryCreateDevice(SDL_VideoDevice *_this, bool debugMode, bool preferLowPower, SDL_PropertiesID props)
+{
+    if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, false)) {
+        return NULL;
+    }
+
+    if (_this->Vulkan_CreateSurface == NULL) {
+        return NULL;
+    }
+
+    return VULKAN_CreateDevice(debugMode, preferLowPower, props);
+}
+
 SDL_GPUBootstrap VulkanDriver = {
     "vulkan",
     VULKAN_PrepareDriver,
-    VULKAN_CreateDevice
+    VULKAN_CreateDevice,
+    VULKAN_TryCreateDevice
 };
 
 #endif // SDL_GPU_VULKAN

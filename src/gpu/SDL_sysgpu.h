@@ -1277,6 +1277,7 @@ typedef struct SDL_GPUBootstrap
     const char *name;
     bool (*PrepareDriver)(SDL_VideoDevice *_this, SDL_PropertiesID props);
     SDL_GPUDevice *(*CreateDevice)(bool debug_mode, bool prefer_low_power, SDL_PropertiesID props);
+    SDL_GPUDevice *(*TryCreateDevice)(SDL_VideoDevice *_this, bool debug_mode, bool prefer_low_power, SDL_PropertiesID props);
 } SDL_GPUBootstrap;
 
 #ifdef __cplusplus

@@ -80,6 +80,7 @@ static struct
     int num_errors; /* invalid use of the API */
     int num_draws;
     int num_dispatches;
+    int num_instances_created;
     int libraries_loaded;
     bool in_render_pass;
     FakeObject *framebuffer;   /* of the last render pass */
@@ -621,6 +622,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateInstance(const VkInstanceCrea
     if (FakeFails("vkCreateInstance")) {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
+    ++fake.num_instances_created;
     *instance = (VkInstance)FakeCreate(VK_OBJECT_TYPE_INSTANCE);
     return VK_SUCCESS;
 }

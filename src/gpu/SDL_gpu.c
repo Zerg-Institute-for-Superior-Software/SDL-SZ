@@ -812,40 +812,97 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
 #ifndef SDL_GPU_DISABLED
     bool debug_mode;
     bool preferLowPower;
+    const char *gpudriver;
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
     SDL_GPUDevice *result = NULL;
-    const SDL_GPUBootstrap *selectedBackend;
+    const SDL_GPUBootstrap *selectedBackend = NULL;
+    SDL_Mutex *blit_pipeline_lock;
+    Uint32 i;
 
-    selectedBackend = SDL_GPUSelectBackend(props);
-    if (selectedBackend != NULL) {
+    if (_this == NULL) {
+        SDL_SetError("Video subsystem not initialized");
+        return NULL;
+    }
+
+#ifndef HAVE_GPU_OPENXR
+    if (SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_XR_ENABLE_BOOLEAN, false)) {
+        SDL_SetError("OpenXR is not enabled in this build of SDL");
+        return NULL;
+    }
+#endif
+
+    blit_pipeline_lock = SDL_CreateMutex();
+    if (blit_pipeline_lock == NULL) {
+        return NULL;
+    }
+
+    debug_mode = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
+    preferLowPower = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, false);
+
+    gpudriver = SDL_GetHint(SDL_HINT_GPU_DRIVER);
+    if (gpudriver == NULL) {
+        gpudriver = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, NULL);
+    }
+
+    if (gpudriver != NULL) {
+        bool matched = false;
+        for (i = 0; backends[i]; i += 1) {
+            if (SDL_strcasecmp(gpudriver, backends[i]->name) == 0) {
+                matched = true;
+                SDL_ClearError();
+                if (backends[i]->TryCreateDevice != NULL) {
+                    result = backends[i]->TryCreateDevice(_this, debug_mode, preferLowPower, props);
+                    if (result != NULL) {
+                        selectedBackend = backends[i];
+                    }
+                } else if (backends[i]->PrepareDriver(_this, props)) {
+                    selectedBackend = backends[i];
+                    result = backends[i]->CreateDevice(debug_mode, preferLowPower, props);
+                }
+                break;
+            }
+        }
+        if (result == NULL && (!matched || !*SDL_GetError())) {
+            SDL_SetError("SDL_HINT_GPU_DRIVER %s unsupported!", gpudriver);
+        }
+    } else {
+        for (i = 0; backends[i]; i += 1) {
+            if (backends[i]->TryCreateDevice != NULL) {
+                result = backends[i]->TryCreateDevice(_this, debug_mode, preferLowPower, props);
+                if (result != NULL) {
+                    selectedBackend = backends[i];
+                    break;
+                }
+            } else if (backends[i]->PrepareDriver(_this, props)) {
+                selectedBackend = backends[i];
+                result = backends[i]->CreateDevice(debug_mode, preferLowPower, props);
+                break;
+            }
+        }
+        if (result == NULL && selectedBackend == NULL) {
+            SDL_SetError("No supported SDL_GPU backend found!");
+        }
+    }
+
+    if (result != NULL) {
         SDL_DebugLogBackend("gpu", selectedBackend->name);
-        debug_mode = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
-        preferLowPower = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, false);
-
-        SDL_Mutex *blit_pipeline_lock = SDL_CreateMutex();
-        if (blit_pipeline_lock == NULL) {
-            return NULL;
-        }
-
-        result = selectedBackend->CreateDevice(debug_mode, preferLowPower, props);
-        if (result != NULL) {
-            result->blit_pipeline_lock = blit_pipeline_lock;
-            result->backend = selectedBackend->name;
-            result->debug_mode = debug_mode;
-            if (SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, true)) {
-                result->default_enable_depth_clip = false;
-            } else {
-                result->default_enable_depth_clip = true;
-                result->validate_feature_depth_clamp_disabled = true;
-            }
-            if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, true)) {
-                result->validate_feature_anisotropy_disabled = true;
-            }
-            if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, true)) {
-                result->validate_feature_vertex_storage_write_disabled = true;
-            }
+        result->blit_pipeline_lock = blit_pipeline_lock;
+        result->backend = selectedBackend->name;
+        result->debug_mode = debug_mode;
+        if (SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, true)) {
+            result->default_enable_depth_clip = false;
         } else {
-            SDL_DestroyMutex(blit_pipeline_lock);
+            result->default_enable_depth_clip = true;
+            result->validate_feature_depth_clamp_disabled = true;
         }
+        if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, true)) {
+            result->validate_feature_anisotropy_disabled = true;
+        }
+        if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, true)) {
+            result->validate_feature_vertex_storage_write_disabled = true;
+        }
+    } else {
+        SDL_DestroyMutex(blit_pipeline_lock);
     }
     return result;
 #else

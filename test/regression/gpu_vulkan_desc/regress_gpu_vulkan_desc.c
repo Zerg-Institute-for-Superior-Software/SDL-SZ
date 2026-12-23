@@ -2281,6 +2281,35 @@ static void documented_glsl_declarations(void)
     SDL_Quit();
 }
 
+static void single_instance_creation(void)
+{
+    SDL_GPUDevice *device;
+
+    FakeVulkan_Init();
+    fake.num_instances_created = 0;
+
+    /* Named Vulkan device creation must create only one VkInstance */
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
+    REQUIRE(device != NULL);
+    CHECK_INT(fake.num_instances_created, 1);
+    CHECK_INT(fake.libraries_loaded, 1);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.libraries_loaded, 0);
+
+    /* Auto-selected SPIR-V device creation (without explicit name) must also create only one VkInstance */
+    fake.num_instances_created = 0;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, NULL);
+    REQUIRE(device != NULL);
+    CHECK_INT(fake.num_instances_created, 1);
+    CHECK_INT(fake.libraries_loaded, 1);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.libraries_loaded, 0);
+
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -2312,6 +2341,7 @@ static const RegressionCase cases[] = {
     { "cycled_resources_without_memory", cycled_resources_without_memory },
     { "defragmentation_without_memory", defragmentation_without_memory },
     { "documented_glsl_declarations", documented_glsl_declarations },
+    { "single_instance_creation", single_instance_creation },
     { NULL, NULL }
 };
 

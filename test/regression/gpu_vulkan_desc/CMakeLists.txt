@@ -32,4 +32,5 @@ add_sdl_regression_test(gpu_vulkan_desc
         cycled_resources_without_memory
         defragmentation_without_memory
         documented_glsl_declarations
+        single_instance_creation
 )
