@@ -3373,12 +3373,9 @@ static bool VULKAN_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, S
         }
 #endif // SDL_PLATFORM_ANDROID
     } else if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
-        if (texture->format == SDL_PIXELFORMAT_YV12 ||
-            texture->format == SDL_PIXELFORMAT_IYUV ||
-            texture->format == SDL_PIXELFORMAT_NV12 ||
+        if (texture->format == SDL_PIXELFORMAT_NV12 ||
             texture->format == SDL_PIXELFORMAT_NV21 ||
-            texture->format == SDL_PIXELFORMAT_P010 ||
-            texture->format == SDL_PIXELFORMAT_I0FL) {
+            texture->format == SDL_PIXELFORMAT_P010) {
             // Pad width/height to multiple of 2
             width = (width + 1) & ~1;
             height = (height + 1) & ~1;
@@ -3387,8 +3384,8 @@ static bool VULKAN_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, S
             texture->format == SDL_PIXELFORMAT_IYUV ||
             texture->format == SDL_PIXELFORMAT_I0FL) {
             // YUV 4:2:0 formats
-            chromaWidth = (width / 2);
-            chromaHeight = (height / 2);
+            chromaWidth = (width + 1) / 2;
+            chromaHeight = (height + 1) / 2;
         }
 
         int bits_per_pixel;
@@ -3765,7 +3762,22 @@ static bool VULKAN_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         return SDL_Unsupported();
     }
 
+    const Uint8 *lastColumn = Yplane + (rect->w - 1) * SDL_BYTESPERPIXEL(texture->format);
+    const int lastRow = (rect->h - 1) * Ypitch;
+    // If the size was rounded up, filtering at the edge reads the extra pixels, so they repeat the last ones
+    const bool extraColumn = (texture->w < (int)textureData->width && rect->x + rect->w == texture->w);
+    const bool extraRow = (texture->h < (int)textureData->height && rect->y + rect->h == texture->h);
+
     if (!VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, rect->x, rect->y, rect->w, rect->h, Yplane, Ypitch, &textureData->images[0].imageLayout)) {
+        return false;
+    }
+    if (extraColumn && !VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, texture->w, rect->y, 1, rect->h, lastColumn, Ypitch, &textureData->images[0].imageLayout)) {
+        return false;
+    }
+    if (extraRow && !VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, rect->x, texture->h, rect->w, 1, Yplane + lastRow, Ypitch, &textureData->images[0].imageLayout)) {
+        return false;
+    }
+    if (extraColumn && extraRow && !VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, texture->w, texture->h, 1, 1, lastColumn + lastRow, Ypitch, &textureData->images[0].imageLayout)) {
         return false;
     }
 
@@ -4008,8 +4020,8 @@ static bool VULKAN_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd,
     VULKAN_VertexPositionColor *verts = (VULKAN_VertexPositionColor *)SDL_AllocateRenderVertices(renderer, count * sizeof(VULKAN_VertexPositionColor), 0, &cmd->data.draw.first);
     bool convert_color = SDL_RenderingLinearSpace(renderer);
     VULKAN_TextureData *textureData = texture ? (VULKAN_TextureData *)texture->internal : NULL;
-    float u_scale = textureData ? (float)texture->w / textureData->width : 0.0f;
-    float v_scale = textureData ? (float)texture->h / textureData->height : 0.0f;
+    float u_scale = (textureData && texture->format == SDL_PIXELFORMAT_EXTERNAL_OES) ? (float)texture->w / textureData->width : 1.0f;
+    float v_scale = (textureData && texture->format == SDL_PIXELFORMAT_EXTERNAL_OES) ? (float)texture->h / textureData->height : 1.0f;
 
     if (!verts) {
         return false;
@@ -4348,7 +4360,11 @@ static void VULKAN_SetupShaderConstants(SDL_Renderer *renderer, const SDL_Render
 
         if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
             constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
-            constants->texture_type == TEXTURETYPE_RGB_PIXELART) {
+            constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
+            constants->texture_type == TEXTURETYPE_NV12 ||
+            constants->texture_type == TEXTURETYPE_NV21 ||
+            (constants->texture_type == TEXTURETYPE_YUV &&
+             texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
             constants->texture_width = texture->w;
             constants->texture_height = texture->h;
             constants->texel_width = 1.0f / constants->texture_width;

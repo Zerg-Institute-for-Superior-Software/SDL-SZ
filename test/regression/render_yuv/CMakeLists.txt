@@ -10,6 +10,7 @@ add_sdl_regression_test(render_yuv
         software
         opengl
         opengles2
+        vulkan
         gpu
         direct3d
         direct3d11
