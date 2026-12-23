@@ -8,6 +8,7 @@ add_sdl_regression_test(cpuinfo
     DEFINITIONS ${cpuinfo_definitions}
     CASES
         interrupted_detection
+        cpuid_preserves_state
         ${cpuinfo_fork_cases}
 )
 

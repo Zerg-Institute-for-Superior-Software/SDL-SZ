@@ -158,30 +158,14 @@ static int CPU_haveCPUID(void)
 "        jz      1f                  # Processor=80486                 \n"
 "        movl    $1,%0               # We have CPUID support           \n"
 "1:                                                                    \n"
-    : "=m" (has_CPUID)
+    : "+r" (has_CPUID)
     :
-    : "%eax", "%ecx"
+    : "%eax", "%ecx", "cc"
     );
 #elif (defined(__GNUC__) || defined(__llvm__)) && defined(__x86_64__) && !defined(__arm64ec__)
-/* Technically, if this is being compiled under __x86_64__ then it has
-   CPUid by definition.  But it's nice to be able to prove it.  :)      */
-    __asm__ (
-"        pushfq                      # Get original EFLAGS             \n"
-"        popq    %%rax                                                 \n"
-"        movq    %%rax,%%rcx                                           \n"
-"        xorl    $0x200000,%%eax     # Flip ID bit in EFLAGS           \n"
-"        pushq   %%rax               # Save new EFLAGS value on stack  \n"
-"        popfq                       # Replace current EFLAGS value    \n"
-"        pushfq                      # Get new EFLAGS                  \n"
-"        popq    %%rax               # Store new EFLAGS in EAX         \n"
-"        xorl    %%ecx,%%eax         # Can not toggle ID bit,          \n"
-"        jz      1f                  # Processor=80486                 \n"
-"        movl    $1,%0               # We have CPUID support           \n"
-"1:                                                                    \n"
-    : "=m" (has_CPUID)
-    :
-    : "%rax", "%rcx"
-    );
+    /* Every x86-64 CPU implements CPUID by architectural definition.
+       Avoid pushfq/popq inline asm, which clobbers the System V AMD64 red zone. */
+    has_CPUID = 1;
 #elif defined(_MSC_VER) && defined(_M_IX86)
     __asm {
         pushfd                      ; Get original EFLAGS
@@ -215,20 +199,7 @@ done:
 "1:                            \n"
     );
 #elif defined(__sun) && defined(__amd64)
-    __asm (
-"       pushfq                 \n"
-"       popq    %rax           \n"
-"       movq    %rax,%rcx      \n"
-"       xorl    $0x200000,%eax \n"
-"       pushq   %rax           \n"
-"       popfq                  \n"
-"       pushfq                 \n"
-"       popq    %rax           \n"
-"       xorl    %ecx,%eax      \n"
-"       jz      1f             \n"
-"       movl    $1,-8(%rbp)    \n"
-"1:                            \n"
-    );
+    has_CPUID = 1;
 #endif
 #endif // !SDL_PLATFORM_EMSCRIPTEN
 /* *INDENT-ON* */ // clang-format on
@@ -236,25 +207,25 @@ done:
 }
 
 #if (defined(__GNUC__) || defined(__llvm__)) && defined(__i386__)
-#define cpuid(func, a, b, c, d)              \
-    __asm__ __volatile__(                    \
-        "        pushl %%ebx        \n"      \
-        "        xorl %%ecx,%%ecx   \n"      \
-        "        cpuid              \n"      \
-        "        movl %%ebx, %%esi  \n"      \
-        "        popl %%ebx         \n"      \
-        : "=a"(a), "=S"(b), "=c"(c), "=d"(d) \
-        : "a"(func))
+#define cpuid(func, a, b, c, d)               \
+    __asm__ __volatile__(                     \
+        "        movl %%ebx, %%esi  \n"       \
+        "        xorl %%ecx, %%ecx  \n"       \
+        "        cpuid              \n"       \
+        "        xchgl %%ebx, %%esi \n"       \
+        : "=a"(a), "=&S"(b), "=c"(c), "=d"(d) \
+        : "a"(func)                           \
+        : "cc")
 #elif (defined(__GNUC__) || defined(__llvm__)) && defined(__x86_64__) && !defined(__arm64ec__)
-#define cpuid(func, a, b, c, d)              \
-    __asm__ __volatile__(                    \
-        "        pushq %%rbx        \n"      \
-        "        xorq %%rcx,%%rcx   \n"      \
-        "        cpuid              \n"      \
-        "        movq %%rbx, %%rsi  \n"      \
-        "        popq %%rbx         \n"      \
-        : "=a"(a), "=S"(b), "=c"(c), "=d"(d) \
-        : "a"(func))
+#define cpuid(func, a, b, c, d)               \
+    __asm__ __volatile__(                     \
+        "        movq %%rbx, %%rsi  \n"       \
+        "        xorl %%ecx, %%ecx  \n"       \
+        "        cpuid              \n"       \
+        "        xchgq %%rbx, %%rsi \n"       \
+        : "=a"(a), "=&S"(b), "=c"(c), "=d"(d) \
+        : "a"(func)                           \
+        : "cc")
 #elif defined(_MSC_VER) && defined(_M_IX86)
 #define cpuid(func, a, b, c, d) \
     __asm { \

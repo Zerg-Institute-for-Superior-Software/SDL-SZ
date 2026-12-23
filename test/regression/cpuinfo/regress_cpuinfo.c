@@ -227,12 +227,47 @@ static void first_detection_in_all_threads(void)
 
 #endif /* TEST_USES_FORK */
 
+static void cpuid_preserves_state(void)
+{
+#if (defined(__x86_64__) && !defined(__arm64ec__)) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    Uint64 guard_before[16];
+    Uint64 guard_after[16];
+    int a1 = 0, b1 = 0, c1 = 0, d1 = 0;
+    int a2 = 0, b2 = 0, c2 = 0, d2 = 0;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(guard_before); ++i) {
+        guard_before[i] = 0x5A5A5A5A5A5A5A5AULL ^ (Uint64)(i + 1);
+        guard_after[i] = 0xA5A5A5A5A5A5A5A5ULL ^ (Uint64)(i + 1);
+    }
+
+    CHECK_INT(CPU_haveCPUID(), 1);
+    cpuid(0, a1, b1, c1, d1);
+    cpuid(0, a2, b2, c2, d2);
+
+    REQUIRE(a1 > 0);
+    CHECK_INT(a1, a2);
+    CHECK_INT(b1, b2);
+    CHECK_INT(c1, c2);
+    CHECK_INT(d1, d2);
+    REQUIRE((b1 | c1 | d1) != 0);
+
+    for (i = 0; i < (int)SDL_arraysize(guard_before); ++i) {
+        REQUIRE(guard_before[i] == (0x5A5A5A5A5A5A5A5AULL ^ (Uint64)(i + 1)));
+        REQUIRE(guard_after[i] == (0xA5A5A5A5A5A5A5A5ULL ^ (Uint64)(i + 1)));
+    }
+#else
+    SKIP("CPUID check only applies to x86/x86-64");
+#endif
+}
+
 static const RegressionCase cases[] = {
 #ifdef TEST_USES_FORK
     /* Before the others, which already read the registers */
     { "first_detection_in_all_threads", first_detection_in_all_threads },
 #endif
     { "interrupted_detection", interrupted_detection },
+    { "cpuid_preserves_state", cpuid_preserves_state },
     { NULL, NULL }
 };
 
