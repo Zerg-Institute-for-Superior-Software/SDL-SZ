@@ -954,6 +954,11 @@ static void *SDL_HIDAPI_HapticDriverLg4ff_Open(SDL_Joystick *joystick)
     SDL_snprintf(ctx->thread_name_buf, sizeof(ctx->thread_name_buf), "SDL_hidapihaptic_lg4ff %d %04x:%04x", SDL_GetJoystickID(joystick), USB_VENDOR_ID_LOGITECH, ctx->product_id);
     SDL_SetAtomicInt(&ctx->stop_thread, 0);
     ctx->thread = SDL_CreateThread(SDL_HIDAPI_HapticDriverLg4ff_ThreadFunction, ctx->thread_name_buf, ctx);
+    if (ctx->thread == NULL) {
+        SDL_DestroyMutex(ctx->mutex);
+        SDL_free(ctx);
+        return NULL;
+    }
 
     if (ctx->product_id == USB_DEVICE_ID_LOGITECH_WHEEL &&
             (ctx->release_number >> 8) == 0x21 &&

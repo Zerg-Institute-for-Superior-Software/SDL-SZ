@@ -885,6 +885,38 @@ static void full_object_table(void)
     CloseWheel();
 }
 
+/* The haptic device can be registered, but not the driver's thread, which sends all forces to the wheel */
+static void no_thread(void)
+{
+    SDL_HapticEffect effect;
+    int allocations = 0;
+    int i;
+
+    OpenWheel();
+    SDL_CloseHaptic(haptic);
+
+    FillObjectTable(1);
+    for (i = 0; i < 3; ++i) {
+        object_table.num_failures = 0;
+        SDL_ClearError();
+        REQUIRE(OpenHapticOnly() == NULL);
+        CHECK(*SDL_GetError() != '\0');
+        CHECK_INT(object_table.num_failures, 1);
+        if (i == 0) {
+            allocations = object_table.num_allocations;
+        }
+        CHECK_INT(object_table.num_allocations, allocations);
+    }
+    EmptyObjectTable();
+
+    haptic = OpenHapticOnly();
+    REQUIRE(haptic != NULL);
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x4000);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -903,6 +935,7 @@ static const RegressionCase cases[] = {
     { "update_after_start", update_after_start },
     { "instance_ids", instance_ids },
     { "full_object_table", full_object_table },
+    { "no_thread", no_thread },
     { NULL, NULL }
 };
 

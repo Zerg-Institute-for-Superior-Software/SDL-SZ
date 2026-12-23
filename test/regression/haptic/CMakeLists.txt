@@ -42,5 +42,6 @@ if(SDL_HIDAPI_JOYSTICK)
             update_after_start
             instance_ids
             full_object_table
+            no_thread
     )
 endif()
