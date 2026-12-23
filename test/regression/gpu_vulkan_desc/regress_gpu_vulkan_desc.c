@@ -1811,6 +1811,28 @@ static void FailAllAllocations(bool fail)
     allocations_left = fail ? 0 : -1;
 }
 
+static void UseResources(SDL_GPUCommandBuffer *command_buffer, const UsedResources *used)
+{
+    SDL_GPURenderPass *render_pass;
+    SDL_GPUTextureSamplerBinding sampler_binding;
+    SDL_GPUBufferBinding buffer_binding;
+    int i;
+
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_zero(sampler_binding);
+        sampler_binding.texture = used->textures[i];
+        sampler_binding.sampler = used->samplers[i];
+        SDL_zero(buffer_binding);
+        buffer_binding.buffer = used->vertex_buffers[i];
+        render_pass = BeginRenderPass(command_buffer, used->targets[i]);
+        SDL_BindGPUGraphicsPipeline(render_pass, used->pipelines[i]);
+        SDL_BindGPUFragmentSamplers(render_pass, 0, &sampler_binding, 1);
+        SDL_BindGPUVertexBuffers(render_pass, 0, &buffer_binding, 1);
+        SDL_EndGPURenderPass(render_pass);
+        WriteBuffer(command_buffer, used->storage_buffers[i], false, used->compute_pipelines[i]);
+    }
+}
+
 /* What was released must exist until the command buffer that uses it is done, even if there is no memory
    to remember that it is used */
 static void released_resources_without_memory(void)
@@ -1819,9 +1841,6 @@ static void released_resources_without_memory(void)
     UsedResources used;
     SDL_GPUDevice *device;
     SDL_GPUCommandBuffer *command_buffer;
-    SDL_GPURenderPass *render_pass;
-    SDL_GPUTextureSamplerBinding sampler_binding;
-    SDL_GPUBufferBinding buffer_binding;
     int counts[SDL_arraysize(used_objects)];
     int i, cancel;
 
@@ -1837,19 +1856,7 @@ static void released_resources_without_memory(void)
         command_buffer = SDL_AcquireGPUCommandBuffer(device);
         REQUIRE(command_buffer != NULL);
         FailAllAllocations(true);
-        for (i = 0; i < NUM_USED; ++i) {
-            SDL_zero(sampler_binding);
-            sampler_binding.texture = used.textures[i];
-            sampler_binding.sampler = used.samplers[i];
-            SDL_zero(buffer_binding);
-            buffer_binding.buffer = used.vertex_buffers[i];
-            render_pass = BeginRenderPass(command_buffer, used.targets[i]);
-            SDL_BindGPUGraphicsPipeline(render_pass, used.pipelines[i]);
-            SDL_BindGPUFragmentSamplers(render_pass, 0, &sampler_binding, 1);
-            SDL_BindGPUVertexBuffers(render_pass, 0, &buffer_binding, 1);
-            SDL_EndGPURenderPass(render_pass);
-            WriteBuffer(command_buffer, used.storage_buffers[i], false, used.compute_pipelines[i]);
-        }
+        UseResources(command_buffer, &used);
         /* The command buffer couldn't give back the last of these uniform buffers */
         for (i = 0; i < 4; ++i) {
             SDL_PushGPUVertexUniformData(command_buffer, i, data, sizeof(data));
@@ -1873,6 +1880,85 @@ static void released_resources_without_memory(void)
         for (i = 0; i < SDL_arraysize(used_objects); ++i) {
             CHECK_INT(CountObjects(used_objects[i].type), counts[i] - used_objects[i].count);
         }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+    UninstallFailingAllocator();
+}
+
+/* The application can't see a failure of the release functions, so they have to work without memory */
+static void release_without_memory(void)
+{
+    UsedResources resources[8];
+    const int in_use = 3; /* the resources that a command buffer uses */
+    SDL_GPUShader *shaders[8 * NUM_USED];
+    SDL_GPUShaderCreateInfo2 shader_info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUDevice *device;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPURenderPass *render_pass;
+    int counts[SDL_arraysize(used_objects)];
+    int i, cancel, num_modules;
+
+    InstallFailingAllocator();
+    device = CreateDevice();
+    CHECK(SDL_WaitForGPUIdle(device));
+    for (i = 0; i < SDL_arraysize(used_objects); ++i) {
+        counts[i] = CountObjects(used_objects[i].type);
+    }
+    num_modules = CountObjects(VK_OBJECT_TYPE_SHADER_MODULE);
+
+    for (cancel = 0; cancel < 2; ++cancel) {
+        for (i = 0; i < SDL_arraysize(resources); ++i) {
+            CreateUsedResources(device, &resources[i]);
+        }
+        SDL_zero(shader_info);
+        for (i = 0; i < SDL_arraysize(shaders); ++i) {
+            shader_info.stage = (i % 2) ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
+            shaders[i] = CreateShader(device, &shader_info);
+            REQUIRE(shaders[i] != NULL);
+        }
+        pipeline = CreatePipelineWithShaders(device, shaders[20], shaders[21]);
+        REQUIRE(pipeline != NULL);
+        CHECK(SDL_WaitForGPUIdle(device));
+
+        command_buffer = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffer != NULL);
+        UseResources(command_buffer, &resources[in_use]);
+        render_pass = BeginRenderPass(command_buffer, resources[in_use].targets[0]);
+        SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
+        SDL_EndGPURenderPass(render_pass);
+
+        FailAllAllocations(true);
+        for (i = 0; i < SDL_arraysize(resources); ++i) {
+            ReleaseUsedResources(device, &resources[i]);
+        }
+        for (i = 0; i < SDL_arraysize(shaders); ++i) {
+            SDL_ReleaseGPUShader(device, shaders[i]);
+        }
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+        CHECK(SDL_WaitForGPUIdle(device)); /* this also releases the framebuffers */
+        for (i = 0; i < SDL_arraysize(used_objects); ++i) {
+            const int num_pipelines = (used_objects[i].type == VK_OBJECT_TYPE_PIPELINE) ? 1 : 0;
+            CHECK_INT(CountObjects(used_objects[i].type), counts[i] + used_objects[i].count + num_pipelines);
+        }
+        /* A graphics pipeline keeps two shaders, and a compute pipeline has one */
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_SHADER_MODULE), num_modules + 3 * NUM_USED + 2);
+
+        if (cancel) {
+            CHECK(SDL_CancelGPUCommandBuffer(command_buffer));
+        } else {
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        }
+        CHECK(SDL_WaitForGPUIdle(device));
+        FailAllAllocations(false);
+        for (i = 0; i < SDL_arraysize(used_objects); ++i) {
+            CHECK_INT(CountObjects(used_objects[i].type), counts[i]);
+        }
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_SHADER_MODULE), num_modules);
     }
 
     SDL_DestroyGPUDevice(device);
@@ -2222,6 +2308,7 @@ static const RegressionCase cases[] = {
     { "memory_block_with_gap", memory_block_with_gap },
     { "framebuffers_of_released_texture", framebuffers_of_released_texture },
     { "released_resources_without_memory", released_resources_without_memory },
+    { "release_without_memory", release_without_memory },
     { "cycled_resources_without_memory", cycled_resources_without_memory },
     { "defragmentation_without_memory", defragmentation_without_memory },
     { "documented_glsl_declarations", documented_glsl_declarations },

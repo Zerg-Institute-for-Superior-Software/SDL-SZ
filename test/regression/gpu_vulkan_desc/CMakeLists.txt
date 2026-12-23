@@ -28,6 +28,7 @@ add_sdl_regression_test(gpu_vulkan_desc
         memory_block_with_gap
         framebuffers_of_released_texture
         released_resources_without_memory
+        release_without_memory
         cycled_resources_without_memory
         defragmentation_without_memory
         documented_glsl_declarations

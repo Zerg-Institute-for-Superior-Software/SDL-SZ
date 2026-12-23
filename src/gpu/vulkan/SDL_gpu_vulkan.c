@@ -534,6 +534,7 @@ struct VulkanBuffer
     VkDeviceSize size;
 
     SDL_AtomicInt referenceCount;
+    VulkanBuffer *nextToDestroy;
     bool transitioned;
     bool markedForDestroy; // so that defrag doesn't double-free
 };
@@ -564,6 +565,7 @@ typedef struct VulkanSampler
 {
     VkSampler sampler;
     SDL_AtomicInt referenceCount;
+    struct VulkanSampler *nextToDestroy;
 } VulkanSampler;
 
 typedef struct VulkanShader
@@ -578,6 +580,7 @@ typedef struct VulkanShader
     Uint32 numReadWriteStorageBuffers;
     Uint32 numUniformBuffers;
     SDL_AtomicInt referenceCount;
+    struct VulkanShader *nextToDestroy;
 } VulkanShader;
 
 /* Textures are made up of individual subresources.
@@ -621,6 +624,7 @@ struct VulkanTexture
     bool markedForDestroy; // so that defrag doesn't double-free
     bool externallyManaged; // true for XR swapchain images
     SDL_AtomicInt referenceCount;
+    VulkanTexture *nextToDestroy;
 };
 
 struct VulkanTextureContainer
@@ -676,6 +680,7 @@ typedef struct VulkanFramebuffer
 {
     VkFramebuffer framebuffer;
     SDL_AtomicInt referenceCount;
+    struct VulkanFramebuffer *nextToDestroy;
 } VulkanFramebuffer;
 
 typedef struct WindowData
@@ -854,6 +859,7 @@ typedef struct VulkanGraphicsPipeline
     VulkanShader *fragmentShader;
 
     SDL_AtomicInt referenceCount;
+    struct VulkanGraphicsPipeline *nextToDestroy;
 } VulkanGraphicsPipeline;
 
 typedef struct ComputePipelineResourceLayoutHashTableKey
@@ -894,6 +900,7 @@ typedef struct VulkanComputePipeline
     VkPipeline pipeline;
     VulkanComputePipelineResourceLayout *resourceLayout;
     SDL_AtomicInt referenceCount;
+    struct VulkanComputePipeline *nextToDestroy;
 } VulkanComputePipeline;
 
 typedef struct RenderPassColorTargetDescription
@@ -1235,35 +1242,15 @@ struct VulkanRenderer
     Uint32 minUBOAlignment;
     Uint32 maxUBORange;
 
-    // Deferred resource destruction
+    // Deferred resource destruction, these are linked lists because releasing can't fail
 
-    VulkanTexture **texturesToDestroy;
-    Uint32 texturesToDestroyCount;
-    Uint32 texturesToDestroyCapacity;
-
-    VulkanBuffer **buffersToDestroy;
-    Uint32 buffersToDestroyCount;
-    Uint32 buffersToDestroyCapacity;
-
-    VulkanSampler **samplersToDestroy;
-    Uint32 samplersToDestroyCount;
-    Uint32 samplersToDestroyCapacity;
-
-    VulkanGraphicsPipeline **graphicsPipelinesToDestroy;
-    Uint32 graphicsPipelinesToDestroyCount;
-    Uint32 graphicsPipelinesToDestroyCapacity;
-
-    VulkanComputePipeline **computePipelinesToDestroy;
-    Uint32 computePipelinesToDestroyCount;
-    Uint32 computePipelinesToDestroyCapacity;
-
-    VulkanShader **shadersToDestroy;
-    Uint32 shadersToDestroyCount;
-    Uint32 shadersToDestroyCapacity;
-
-    VulkanFramebuffer **framebuffersToDestroy;
-    Uint32 framebuffersToDestroyCount;
-    Uint32 framebuffersToDestroyCapacity;
+    VulkanTexture *texturesToDestroy;
+    VulkanBuffer *buffersToDestroy;
+    VulkanSampler *samplersToDestroy;
+    VulkanGraphicsPipeline *graphicsPipelinesToDestroy;
+    VulkanComputePipeline *computePipelinesToDestroy;
+    VulkanShader *shadersToDestroy;
+    VulkanFramebuffer *framebuffersToDestroy;
 
     SDL_Mutex *allocatorLock;
     SDL_Mutex *disposeLock;
@@ -3225,15 +3212,8 @@ static void VULKAN_INTERNAL_ReleaseFramebuffer(
 {
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->framebuffersToDestroy,
-        VulkanFramebuffer *,
-        renderer->framebuffersToDestroyCount + 1,
-        renderer->framebuffersToDestroyCapacity,
-        renderer->framebuffersToDestroyCapacity * 2);
-
-    renderer->framebuffersToDestroy[renderer->framebuffersToDestroyCount] = framebuffer;
-    renderer->framebuffersToDestroyCount += 1;
+    framebuffer->nextToDestroy = renderer->framebuffersToDestroy;
+    renderer->framebuffersToDestroy = framebuffer;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -5414,13 +5394,6 @@ static void VULKAN_DestroyDevice(
 
     SDL_free(renderer->memoryAllocator);
 
-    SDL_free(renderer->texturesToDestroy);
-    SDL_free(renderer->buffersToDestroy);
-    SDL_free(renderer->graphicsPipelinesToDestroy);
-    SDL_free(renderer->computePipelinesToDestroy);
-    SDL_free(renderer->shadersToDestroy);
-    SDL_free(renderer->samplersToDestroy);
-    SDL_free(renderer->framebuffersToDestroy);
     SDL_free(renderer->allocationsToDefrag);
 
     SDL_DestroyMutex(renderer->allocatorLock);
@@ -7679,15 +7652,8 @@ static void VULKAN_INTERNAL_ReleaseTexture(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->texturesToDestroy,
-        VulkanTexture *,
-        renderer->texturesToDestroyCount + 1,
-        renderer->texturesToDestroyCapacity,
-        renderer->texturesToDestroyCapacity * 2);
-
-    renderer->texturesToDestroy[renderer->texturesToDestroyCount] = vulkanTexture;
-    renderer->texturesToDestroyCount += 1;
+    vulkanTexture->nextToDestroy = renderer->texturesToDestroy;
+    renderer->texturesToDestroy = vulkanTexture;
 
     vulkanTexture->markedForDestroy = true;
 
@@ -7727,15 +7693,8 @@ static void VULKAN_ReleaseSampler(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->samplersToDestroy,
-        VulkanSampler *,
-        renderer->samplersToDestroyCount + 1,
-        renderer->samplersToDestroyCapacity,
-        renderer->samplersToDestroyCapacity * 2);
-
-    renderer->samplersToDestroy[renderer->samplersToDestroyCount] = vulkanSampler;
-    renderer->samplersToDestroyCount += 1;
+    vulkanSampler->nextToDestroy = renderer->samplersToDestroy;
+    renderer->samplersToDestroy = vulkanSampler;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -7750,15 +7709,8 @@ static void VULKAN_INTERNAL_ReleaseBuffer(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->buffersToDestroy,
-        VulkanBuffer *,
-        renderer->buffersToDestroyCount + 1,
-        renderer->buffersToDestroyCapacity,
-        renderer->buffersToDestroyCapacity * 2);
-
-    renderer->buffersToDestroy[renderer->buffersToDestroyCount] = vulkanBuffer;
-    renderer->buffersToDestroyCount += 1;
+    vulkanBuffer->nextToDestroy = renderer->buffersToDestroy;
+    renderer->buffersToDestroy = vulkanBuffer;
 
     vulkanBuffer->markedForDestroy = true;
     vulkanBuffer->container = NULL;
@@ -7822,15 +7774,8 @@ static void VULKAN_ReleaseShader(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->shadersToDestroy,
-        VulkanShader *,
-        renderer->shadersToDestroyCount + 1,
-        renderer->shadersToDestroyCapacity,
-        renderer->shadersToDestroyCapacity * 2);
-
-    renderer->shadersToDestroy[renderer->shadersToDestroyCount] = vulkanShader;
-    renderer->shadersToDestroyCount += 1;
+    vulkanShader->nextToDestroy = renderer->shadersToDestroy;
+    renderer->shadersToDestroy = vulkanShader;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -7844,15 +7789,8 @@ static void VULKAN_ReleaseComputePipeline(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->computePipelinesToDestroy,
-        VulkanComputePipeline *,
-        renderer->computePipelinesToDestroyCount + 1,
-        renderer->computePipelinesToDestroyCapacity,
-        renderer->computePipelinesToDestroyCapacity * 2);
-
-    renderer->computePipelinesToDestroy[renderer->computePipelinesToDestroyCount] = vulkanComputePipeline;
-    renderer->computePipelinesToDestroyCount += 1;
+    vulkanComputePipeline->nextToDestroy = renderer->computePipelinesToDestroy;
+    renderer->computePipelinesToDestroy = vulkanComputePipeline;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -7866,15 +7804,8 @@ static void VULKAN_ReleaseGraphicsPipeline(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->graphicsPipelinesToDestroy,
-        VulkanGraphicsPipeline *,
-        renderer->graphicsPipelinesToDestroyCount + 1,
-        renderer->graphicsPipelinesToDestroyCapacity,
-        renderer->graphicsPipelinesToDestroyCapacity * 2);
-
-    renderer->graphicsPipelinesToDestroy[renderer->graphicsPipelinesToDestroyCount] = vulkanGraphicsPipeline;
-    renderer->graphicsPipelinesToDestroyCount += 1;
+    vulkanGraphicsPipeline->nextToDestroy = renderer->graphicsPipelinesToDestroy;
+    renderer->graphicsPipelinesToDestroy = vulkanGraphicsPipeline;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -12034,87 +11965,29 @@ static VulkanFenceHandle *VULKAN_INTERNAL_AcquireFenceFromPool(
     return handle;
 }
 
+#define DESTROY_UNREFERENCED(type, list, destroyFunction)                        \
+    for (type **next = &renderer->list; *next != NULL;) {                        \
+        type *resource = *next;                                                  \
+        if (VULKAN_INTERNAL_IsReferenced(renderer, &resource->referenceCount)) { \
+            next = &resource->nextToDestroy;                                     \
+        } else {                                                                 \
+            *next = resource->nextToDestroy;                                     \
+            destroyFunction(renderer, resource);                                 \
+        }                                                                        \
+    }
+
 static void VULKAN_INTERNAL_PerformPendingDestroys(
     VulkanRenderer *renderer)
 {
     SDL_LockMutex(renderer->disposeLock);
 
-    for (Sint32 i = renderer->texturesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->texturesToDestroy[i]->referenceCount)) {
-            VULKAN_INTERNAL_DestroyTexture(
-                renderer,
-                renderer->texturesToDestroy[i]);
-
-            renderer->texturesToDestroy[i] = renderer->texturesToDestroy[renderer->texturesToDestroyCount - 1];
-            renderer->texturesToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->buffersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->buffersToDestroy[i]->referenceCount)) {
-            VULKAN_INTERNAL_DestroyBuffer(
-                renderer,
-                renderer->buffersToDestroy[i]);
-
-            renderer->buffersToDestroy[i] = renderer->buffersToDestroy[renderer->buffersToDestroyCount - 1];
-            renderer->buffersToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->graphicsPipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->graphicsPipelinesToDestroy[i]->referenceCount)) {
-            VULKAN_INTERNAL_DestroyGraphicsPipeline(
-                renderer,
-                renderer->graphicsPipelinesToDestroy[i]);
-
-            renderer->graphicsPipelinesToDestroy[i] = renderer->graphicsPipelinesToDestroy[renderer->graphicsPipelinesToDestroyCount - 1];
-            renderer->graphicsPipelinesToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->computePipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->computePipelinesToDestroy[i]->referenceCount)) {
-            VULKAN_INTERNAL_DestroyComputePipeline(
-                renderer,
-                renderer->computePipelinesToDestroy[i]);
-
-            renderer->computePipelinesToDestroy[i] = renderer->computePipelinesToDestroy[renderer->computePipelinesToDestroyCount - 1];
-            renderer->computePipelinesToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->shadersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->shadersToDestroy[i]->referenceCount) == 0) {
-            VULKAN_INTERNAL_DestroyShader(
-                renderer,
-                renderer->shadersToDestroy[i]);
-
-            renderer->shadersToDestroy[i] = renderer->shadersToDestroy[renderer->shadersToDestroyCount - 1];
-            renderer->shadersToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->samplersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->samplersToDestroy[i]->referenceCount)) {
-            VULKAN_INTERNAL_DestroySampler(
-                renderer,
-                renderer->samplersToDestroy[i]);
-
-            renderer->samplersToDestroy[i] = renderer->samplersToDestroy[renderer->samplersToDestroyCount - 1];
-            renderer->samplersToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->framebuffersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->framebuffersToDestroy[i]->referenceCount)) {
-            VULKAN_INTERNAL_DestroyFramebuffer(
-                renderer,
-                renderer->framebuffersToDestroy[i]);
-
-            renderer->framebuffersToDestroy[i] = renderer->framebuffersToDestroy[renderer->framebuffersToDestroyCount - 1];
-            renderer->framebuffersToDestroyCount -= 1;
-        }
-    }
+    DESTROY_UNREFERENCED(VulkanTexture, texturesToDestroy, VULKAN_INTERNAL_DestroyTexture)
+    DESTROY_UNREFERENCED(VulkanBuffer, buffersToDestroy, VULKAN_INTERNAL_DestroyBuffer)
+    DESTROY_UNREFERENCED(VulkanGraphicsPipeline, graphicsPipelinesToDestroy, VULKAN_INTERNAL_DestroyGraphicsPipeline)
+    DESTROY_UNREFERENCED(VulkanComputePipeline, computePipelinesToDestroy, VULKAN_INTERNAL_DestroyComputePipeline)
+    DESTROY_UNREFERENCED(VulkanShader, shadersToDestroy, VULKAN_INTERNAL_DestroyShader)
+    DESTROY_UNREFERENCED(VulkanSampler, samplersToDestroy, VULKAN_INTERNAL_DestroySampler)
+    DESTROY_UNREFERENCED(VulkanFramebuffer, framebuffersToDestroy, VULKAN_INTERNAL_DestroyFramebuffer)
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -15344,56 +15217,6 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     renderer->fencePool.availableFences = SDL_malloc(
         renderer->fencePool.availableFenceCapacity * sizeof(VulkanFenceHandle *));
 
-    // Deferred destroy storage
-
-    renderer->texturesToDestroyCapacity = 16;
-    renderer->texturesToDestroyCount = 0;
-
-    renderer->texturesToDestroy = (VulkanTexture **)SDL_malloc(
-        sizeof(VulkanTexture *) *
-        renderer->texturesToDestroyCapacity);
-
-    renderer->buffersToDestroyCapacity = 16;
-    renderer->buffersToDestroyCount = 0;
-
-    renderer->buffersToDestroy = SDL_malloc(
-        sizeof(VulkanBuffer *) *
-        renderer->buffersToDestroyCapacity);
-
-    renderer->samplersToDestroyCapacity = 16;
-    renderer->samplersToDestroyCount = 0;
-
-    renderer->samplersToDestroy = SDL_malloc(
-        sizeof(VulkanSampler *) *
-        renderer->samplersToDestroyCapacity);
-
-    renderer->graphicsPipelinesToDestroyCapacity = 16;
-    renderer->graphicsPipelinesToDestroyCount = 0;
-
-    renderer->graphicsPipelinesToDestroy = SDL_malloc(
-        sizeof(VulkanGraphicsPipeline *) *
-        renderer->graphicsPipelinesToDestroyCapacity);
-
-    renderer->computePipelinesToDestroyCapacity = 16;
-    renderer->computePipelinesToDestroyCount = 0;
-
-    renderer->computePipelinesToDestroy = SDL_malloc(
-        sizeof(VulkanComputePipeline *) *
-        renderer->computePipelinesToDestroyCapacity);
-
-    renderer->shadersToDestroyCapacity = 16;
-    renderer->shadersToDestroyCount = 0;
-
-    renderer->shadersToDestroy = SDL_malloc(
-        sizeof(VulkanShader *) *
-        renderer->shadersToDestroyCapacity);
-
-    renderer->framebuffersToDestroyCapacity = 16;
-    renderer->framebuffersToDestroyCount = 0;
-    renderer->framebuffersToDestroy = SDL_malloc(
-        sizeof(VulkanFramebuffer *) *
-        renderer->framebuffersToDestroyCapacity);
-
     // Defrag state
 
     renderer->defragInProgress = 0;
@@ -15427,13 +15250,6 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         !renderer->descriptorSetLayoutHashTable ||
         !renderer->fencePool.lock ||
         !renderer->fencePool.availableFences ||
-        !renderer->texturesToDestroy ||
-        !renderer->buffersToDestroy ||
-        !renderer->samplersToDestroy ||
-        !renderer->graphicsPipelinesToDestroy ||
-        !renderer->computePipelinesToDestroy ||
-        !renderer->shadersToDestroy ||
-        !renderer->framebuffersToDestroy ||
         !renderer->allocationsToDefrag) {
         outOfMemory = true;
     }
