@@ -2532,6 +2532,47 @@ static void use_streams_during_quit(void)
     }
 }
 
+static int num_completed;
+
+static void SDLCALL UseStreamsWhenComplete(void *userdata, const void *buf, int buflen)
+{
+    ++num_completed;
+    DestroyEffect();
+    CreateStream();  /* this belongs to the audio subsystem, too */
+}
+
+/* SDL_QuitAudio() destroys a stream with data, and the completion callback destroys a stream of the app, and creates another one. */
+static void complete_data_during_quit(void)
+{
+    static const Uint8 data[64];
+    int expected;
+    int i;
+
+    StartAudio();
+    SDL_Quit();
+    expected = SDL_GetAtomicInt(&num_allocations);
+    for (i = 0; i < 2; ++i) {
+        SDL_AudioStream *stream = NULL;
+
+        StartAudio();
+        CreateStream();
+        /* SDL can get to either stream first */
+        if (i == 0) {
+            stream = CreateStream();
+        }
+        effect = CreateStream();
+        CHECK(SDL_SetBooleanProperty(SDL_GetAudioStreamProperties(effect), SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN, false));
+        if (i == 1) {
+            stream = CreateStream();
+        }
+        num_completed = 0;
+        CHECK(SDL_PutAudioStreamDataNoCopy(stream, data, sizeof(data), UseStreamsWhenComplete, NULL));
+        SDL_Quit();
+        CHECK_INT(num_completed, 1);
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -2565,6 +2606,7 @@ static const RegressionCase cases[] = {
     { "open_better_format_in_callback", open_better_format_in_callback },
     { "use_other_device_during_quit", use_other_device_during_quit },
     { "use_streams_during_quit", use_streams_during_quit },
+    { "complete_data_during_quit", complete_data_during_quit },
     { NULL, NULL }
 };
 

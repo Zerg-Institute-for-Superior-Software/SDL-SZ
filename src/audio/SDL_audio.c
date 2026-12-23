@@ -1298,10 +1298,10 @@ void SDL_QuitAudio(void)
 
     CloseAllAudioDevices();  // callbacks might use anything that we destroy below.
 
-    // Destroy any audio streams that still exist...unless app asked to keep it.
-    SDL_AudioStream *next = NULL;
-    for (SDL_AudioStream *i = current_audio.existing_streams; i; i = next) {
-        next = i->next;
+    // Destroy any audio streams that still exist...unless app asked to keep it. Both ways remove it from the list. This always takes the
+    //  first one, as the completion callbacks of the queued data can destroy or create other streams.
+    while (current_audio.existing_streams) {
+        SDL_AudioStream *i = current_audio.existing_streams;
         if (i->simplified || SDL_GetBooleanProperty(i->props, SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN, true)) {
             SDL_DestroyAudioStream(i);
         } else {

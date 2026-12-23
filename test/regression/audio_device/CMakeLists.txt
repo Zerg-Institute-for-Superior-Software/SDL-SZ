@@ -34,4 +34,5 @@ add_sdl_regression_test(audio_device
         open_better_format_in_callback
         use_other_device_during_quit
         use_streams_during_quit
+        complete_data_during_quit
 )
