@@ -8,6 +8,13 @@ add_sdl_regression_test(gamepad
         hidapi_sdl2_mapping
 )
 
+add_sdl_regression_test(gamepad/bus
+    SOURCES regress_gamepad_bus.c
+    CASES
+        bluetooth_with_usb_mapping
+        usb_with_bluetooth_mapping
+)
+
 add_sdl_regression_test(gamepad/xinput
     SOURCES regress_gamepad_xinput.c
     CASES

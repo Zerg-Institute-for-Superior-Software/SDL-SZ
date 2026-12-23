@@ -4593,7 +4593,7 @@ bool SDL_IsJoystickSteamTriton(Uint16 vendor_id, Uint16 product_id)
     return eType == k_eControllerType_SteamControllerTriton;
 }
 
-static Uint8 SDL_GetJoystickGUIDDriverSignature(SDL_GUID guid)
+Uint8 SDL_GetJoystickGUIDDriverSignature(SDL_GUID guid)
 {
     if (guid.data[6] && guid.data[13]) {
         // This has the first 11 characters of the joystick name, and no driver signature.

@@ -1627,6 +1627,14 @@ static GamepadMapping_t *SDL_PrivateFindGamepadMappingForGUID(SDL_GUID guid)
     return NULL;
 }
 
+#if defined(SDL_JOYSTICK_IOKIT) || defined(SDL_JOYSTICK_DINPUT) || defined(SDL_JOYSTICK_ANDROID)
+// SDL_GetJoystickGUIDBus() doesn't know the bus if the GUID has a name instead of a vendor ID
+static bool SDL_IsGamepadGUIDOnBus(SDL_GUID guid, Uint16 bus)
+{
+    return guid.data[0] == (bus & 0xFF) && guid.data[1] == (bus >> 8);
+}
+#endif
+
 static GamepadMapping_t *SDL_PrivateGetGamepadMappingForGUID(SDL_GUID guid, bool adding_mapping)
 {
     GamepadMapping_t *mapping;
@@ -1642,7 +1650,7 @@ static GamepadMapping_t *SDL_PrivateGetGamepadMappingForGUID(SDL_GUID guid, bool
 
 #if defined(SDL_JOYSTICK_IOKIT) || defined(SDL_JOYSTICK_DINPUT)
     // IOKit and DirectInput used to report Bluetooth gamepads on the USB bus, so fall back to existing mappings for those
-    if (SDL_GetJoystickGUIDBus(guid) == SDL_HARDWARE_BUS_BLUETOOTH && guid.data[14] == 0) {
+    if (SDL_IsGamepadGUIDOnBus(guid, SDL_HARDWARE_BUS_BLUETOOTH) && SDL_GetJoystickGUIDDriverSignature(guid) == 0) {
         SDL_GUID usb_guid = guid;
 
         SDL_SetJoystickGUIDBus(&usb_guid, SDL_HARDWARE_BUS_USB);
@@ -1655,7 +1663,7 @@ static GamepadMapping_t *SDL_PrivateGetGamepadMappingForGUID(SDL_GUID guid, bool
 
 #ifdef SDL_JOYSTICK_ANDROID
     // Android used to report all gamepads on the Bluetooth bus, so fall back to existing mappings for those
-    if (SDL_GetJoystickGUIDBus(guid) == SDL_HARDWARE_BUS_USB &&
+    if (SDL_IsGamepadGUIDOnBus(guid, SDL_HARDWARE_BUS_USB) &&
         !SDL_IsJoystickHIDAPI(guid) && !SDL_IsJoystickVIRTUAL(guid)) {
         SDL_GUID bluetooth_guid = guid;
 
