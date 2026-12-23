@@ -76,9 +76,43 @@ static void missing_product_name(void)
     CheckName("Wheel", "USB Wheel", FAKE_IOKIT_BAD_STRING, "");
 }
 
+/* Whether SDL finds a haptic mouse among the devices, and opens the right device */
+static void CheckMouse(const FakeHIDDevice *devices, int num_devices, const char *expected)
+{
+    SDL_Haptic *haptic;
+    const char *name;
+
+    InitHaptics(devices, num_devices);
+    CHECK_INT(SDL_IsMouseHaptic(), (expected != NULL));
+    haptic = SDL_OpenHapticFromMouse();
+    name = SDL_GetHapticName(haptic);
+    printf("%d devices, mouse '%s'\n", num_devices, name ? name : "(null)");
+    CHECK_INT((haptic != NULL), (expected != NULL));
+    if (haptic && expected) {
+        CHECK(name && SDL_strcmp(name, expected) == 0);
+    }
+    if (haptic) {
+        SDL_CloseHaptic(haptic);
+    }
+    QuitHaptics();
+}
+
+static void mouse(void)
+{
+    const FakeHIDDevice haptic_mouse = { "Mouse", "USB Mouse", kHIDPage_GenericDesktop, kHIDUsage_GD_Mouse };
+    const FakeHIDDevice devices[] = { wheel, wheel, haptic_mouse };
+
+    CheckMouse(devices, 0, NULL);
+    CheckMouse(devices, 1, NULL);
+    CheckMouse(devices, 2, NULL);
+    CheckMouse(devices, 3, "Mouse");
+    CheckMouse(&haptic_mouse, 1, "Mouse");
+}
+
 static const RegressionCase cases[] = {
     { "product_name", product_name },
     { "missing_product_name", missing_product_name },
+    { "mouse", mouse },
     { NULL, NULL }
 };
 

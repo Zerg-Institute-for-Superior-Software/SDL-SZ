@@ -582,7 +582,7 @@ int SDL_SYS_HapticMouse(void)
         ++device_index;
     }
 
-    return 0;
+    return -1;
 }
 
 /*

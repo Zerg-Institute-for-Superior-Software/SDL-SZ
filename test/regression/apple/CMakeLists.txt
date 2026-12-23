@@ -10,6 +10,7 @@ if(SDL_HAPTIC)
         CASES
             product_name
             missing_product_name
+            mouse
     )
 endif()
 
