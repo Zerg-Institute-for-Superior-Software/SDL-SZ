@@ -231,10 +231,49 @@ static void short_notification(void)
     hid_close(dev);
 }
 
+/* The controller gets the report without its ID, and nothing that is behind it */
+static void CheckFeatureReport(hid_device *dev, size_t length)
+{
+    Uint8 data[128];
+    size_t i;
+
+    for (i = 0; i < sizeof(data); ++i) {
+        data[i] = (i < length) ? (Uint8)(i + 1) : GUARD_BYTE;
+    }
+    fake_bluetooth_written_value = nil;
+    CHECK_INT(hid_send_feature_report(dev, data, length), length);
+    REQUIRE(fake_bluetooth_written_value != nil);
+    CHECK([fake_bluetooth_written_uuid isEqualToString:VALVE_REPORT_CHAR]);
+    CHECK_INT(fake_bluetooth_written_value.length, length - 1);
+    CHECK(length == 1 || SDL_memcmp(fake_bluetooth_written_value.bytes, data + 1, length - 1) == 0);
+}
+
+static void feature_report_length(void)
+{
+    hid_device *dev = OpenController(D0G_BLE2_PID);
+    Uint8 unused = 0;
+
+    CheckFeatureReport(dev, 20); /* the size that SDL's driver uses */
+    CheckFeatureReport(dev, 5);
+    CheckFeatureReport(dev, 1);
+
+    /* The ID is missing */
+    fake_bluetooth_written_value = nil;
+    CHECK_INT(hid_send_feature_report(dev, &unused, 0), -1);
+    CHECK(fake_bluetooth_written_value == nil);
+    hid_close(dev);
+
+    dev = OpenController(TRITON_BLE_PID);
+    CheckFeatureReport(dev, 64); /* the size that SDL's driver uses */
+    CheckFeatureReport(dev, 65);
+    hid_close(dev);
+}
+
 static const RegressionCase cases[] = {
     { "read_into_small_buffer", read_into_small_buffer },
     { "small_string_buffers", small_string_buffers },
     { "short_notification", short_notification },
+    { "feature_report_length", feature_report_length },
     { NULL, NULL }
 };
 

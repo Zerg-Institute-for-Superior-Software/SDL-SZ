@@ -620,6 +620,11 @@ static void process_pending_events(void)
 
 - (int)send_feature_report:(hidFeatureReport *)report length:(size_t)length
 {
+	if ( length == 0 )
+	{
+		return -1;
+	}
+
 #if FEATURE_REPORT_LOGGING
 	uint8_t *reportBytes = (uint8_t *)report;
 
@@ -633,7 +638,7 @@ static void process_pending_events(void)
 #if 1
 	// fire-and-forget - we are going to not wait for the response here because all Steam Controller BLE send_feature_report's are ignored,
 	//  except errors.
-	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length, 64)] forCharacteristic:_bleCharacteristicReport type:CBCharacteristicWriteWithResponse];
+	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length - 1, 64)] forCharacteristic:_bleCharacteristicReport type:CBCharacteristicWriteWithResponse];
 
 	// pretend we received a result anybody cares about
 	return (int)length;
@@ -642,7 +647,7 @@ static void process_pending_events(void)
 	// this is technically the correct send_feature_report logic if you want to make sure it gets through and is
 	// acknowledged or errors out
 	_waitStateForWriteFeatureReport = BLEDeviceWaitState_Waiting;
-	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length, 64)
+	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length - 1, 64)
 									 ] forCharacteristic:_bleCharacteristicReport type:CBCharacteristicWriteWithResponse];
 
 	while ( _connected && _waitStateForWriteFeatureReport == BLEDeviceWaitState_Waiting )
