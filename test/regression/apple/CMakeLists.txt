@@ -71,6 +71,8 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
                 symbols_after_disconnect
                 trigger_rumble
                 close_during_rumble
+                disconnect_during_rumble
+                disconnect_siri_remote
         )
     endif()
 else()

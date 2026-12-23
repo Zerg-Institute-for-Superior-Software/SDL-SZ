@@ -343,24 +343,23 @@ static void IOS_InitializeController(GCController *controller)
     }
 }
 
+static void IOS_JoystickClose(SDL_Joystick *joystick);
+
 static void IOS_FreeJoystickDevice(SDL_JoystickDevice *device)
 {
     SDL_JoystickDeviceItem *data = (SDL_JoystickDeviceItem *)device->internal;
+    SDL_Joystick *joystick = data->joystick;
 
-    if (data->joystick) {
-        data->joystick->hwdata = NULL;
+    if (joystick) {
+        // Do this now, there is no hwdata anymore when the app closes the joystick
+        IOS_JoystickClose(joystick);
+        joystick->hwdata = NULL;
     }
 
     @autoreleasepool {
         // These were explicitly retained in the struct, so they should be explicitly released before freeing the struct.
         if (data->controller) {
-            GCController *controller = CFBridgingRelease((__bridge CFTypeRef)(data->controller));
-            if (data->joystick) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                controller.controllerPausedHandler = nil;
-#pragma clang diagnostic pop
-            }
+            CFRelease((__bridge CFTypeRef)data->controller);
             data->controller = nil;
         }
         if (data->axes) {

@@ -31,6 +31,7 @@
 #include "regression.h"
 
 #include "fake_gamecontroller.h"
+#include "objc_runtime.h"
 
 static bool (*prepare_device)(SDL_JoystickDevice *device);
 
@@ -206,10 +207,83 @@ static void close_during_rumble(void)
     QuitJoysticks();
 }
 
+static void CheckNoRumble(void)
+{
+    CheckMotors(0, 0, 0, 0);
+    CHECK_INT(fake_running_engines, 0);
+    CHECK_INT(FakeObjC_CountObjects("CHHapticEngine"), 0);
+    CHECK_INT(FakeObjC_CountObjects("SDL3_RumbleContext"), 0);
+    CHECK_INT(FakeObjC_CountObjects("SDL3_RumbleMotor"), 0);
+}
+
+/* The controller goes away before the app closes the joystick, or after that */
+static void disconnect_during_rumble(void)
+{
+    int close_first;
+
+    InitJoysticks();
+    for (close_first = 1; close_first >= 0; --close_first) {
+        printf("%s\n", close_first ? "closed first" : "disconnected first");
+        @autoreleasepool {
+            GCController *controller = FakeGC_ConnectGamepad(YES);
+            const SDL_JoystickID id = AddController();
+            SDL_Joystick *joystick = SDL_OpenJoystick(id);
+
+            REQUIRE(joystick != NULL);
+            CHECK(SDL_RumbleJoystick(joystick, 0xFFFF, 0xFFFF, 60000));
+            CHECK(SDL_RumbleJoystickTriggers(joystick, 0xFFFF, 0xFFFF, 60000));
+            CheckMotors(100, 100, 100, 100);
+            if (close_first) {
+                SDL_CloseJoystick(joystick);
+                RemoveController(controller, id);
+            } else {
+                RemoveController(controller, id);
+                CHECK(!SDL_JoystickConnected(joystick));
+                CHECK(!SDL_RumbleJoystick(joystick, 0, 0, 0));
+                SDL_CloseJoystick(joystick);
+            }
+            /* The menu button works in the system again */
+            CHECK_INT(controller.physicalInputProfile.buttons[GCInputButtonMenu].preferredSystemGestureState, GCSystemGestureStateEnabled);
+        }
+        CheckNoRumble();
+        CHECK_INT(FakeObjC_CountObjects("GCController"), 0);
+    }
+    QuitJoysticks();
+}
+
+/* The remote is a keyboard for the app while it isn't opened as a joystick */
+static void disconnect_siri_remote(void)
+{
+    GCController *controller;
+    SDL_Joystick *joystick;
+    SDL_JoystickID id;
+
+    InitJoysticks();
+    controller = FakeGC_ConnectSiriRemote();
+    id = AddController();
+    CHECK_INT(SDL_AppleTVRemoteOpenedAsJoystick, 0);
+    joystick = SDL_OpenJoystick(id);
+    REQUIRE(joystick != NULL);
+    CHECK_INT(SDL_AppleTVRemoteOpenedAsJoystick, 1);
+    SDL_CloseJoystick(joystick);
+    CHECK_INT(SDL_AppleTVRemoteOpenedAsJoystick, 0);
+
+    joystick = SDL_OpenJoystick(id);
+    REQUIRE(joystick != NULL);
+    CHECK_INT(SDL_AppleTVRemoteOpenedAsJoystick, 1);
+    RemoveController(controller, id);
+    CHECK_INT(SDL_AppleTVRemoteOpenedAsJoystick, 0);
+    SDL_CloseJoystick(joystick);
+    CHECK_INT(SDL_AppleTVRemoteOpenedAsJoystick, 0);
+    QuitJoysticks();
+}
+
 static const RegressionCase cases[] = {
     { "symbols_after_disconnect", symbols_after_disconnect },
     { "trigger_rumble", trigger_rumble },
     { "close_during_rumble", close_during_rumble },
+    { "disconnect_during_rumble", disconnect_during_rumble },
+    { "disconnect_siri_remote", disconnect_siri_remote },
     { NULL, NULL }
 };
 
