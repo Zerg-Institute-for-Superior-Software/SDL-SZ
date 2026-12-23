@@ -14052,6 +14052,105 @@ static int SDLCALL surface_test16BitTo32BitNarrow(void *arg)
 }
 
 
+/**
+ * Tests 8888<->8888 and 24<->8888 pixel swizzle conversion across unaligned pointers,
+ * unaligned pitches, and widths exercising both SIMD vector loops and scalar tails.
+ */
+static int SDLCALL surface_testConvertUnalignedSwizzle(void *arg)
+{
+    static const struct {
+        SDL_PixelFormat src_format;
+        SDL_PixelFormat dst_format;
+    } pairs[] = {
+        { SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_ARGB8888 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA32 },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ABGR8888 },
+        { SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_XRGB8888 },
+        { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_ABGR8888 },
+        { SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_RGB24 }
+    };
+    const int height = 3;
+    const int max_width = 19;
+    const int guard = 16;
+    int p, w, src_off, dst_off, row_pad;
+
+    for (p = 0; p < SDL_arraysize(pairs); ++p) {
+        const SDL_PixelFormat src_fmt = pairs[p].src_format;
+        const SDL_PixelFormat dst_fmt = pairs[p].dst_format;
+        const int src_bpp = SDL_BYTESPERPIXEL(src_fmt);
+        const int dst_bpp = SDL_BYTESPERPIXEL(dst_fmt);
+
+        for (w = 1; w <= max_width; ++w) {
+            const int aligned_src_pitch = w * src_bpp;
+            const int aligned_dst_pitch = w * dst_bpp;
+            Uint8 aligned_src[19 * 4 * 3];
+            Uint8 aligned_dst[19 * 4 * 3];
+            int k;
+
+            for (k = 0; k < aligned_src_pitch * height; ++k) {
+                aligned_src[k] = (Uint8)((k * 37 + w * 13 + p * 7 + 1) & 0xFF);
+            }
+            SDL_memset(aligned_dst, 0x33, sizeof(aligned_dst));
+            CHECK_FUNC(SDL_ConvertPixels, (w, height, src_fmt, aligned_src, aligned_src_pitch, dst_fmt, aligned_dst, aligned_dst_pitch));
+
+            for (src_off = 0; src_off < 4; ++src_off) {
+                for (dst_off = 0; dst_off < 4; ++dst_off) {
+                    for (row_pad = 0; row_pad <= 3; row_pad += 3) {
+                        const int src_pitch = aligned_src_pitch + row_pad;
+                        const int dst_pitch = aligned_dst_pitch + row_pad;
+                        Uint8 src_buf[16 + 3 + (19 * 4 + 3) * 3 + 16];
+                        Uint8 dst_buf[16 + 3 + (19 * 4 + 3) * 3 + 16];
+                        Uint8 *src_ptr = src_buf + guard + src_off;
+                        Uint8 *dst_ptr = dst_buf + guard + dst_off;
+                        int y;
+                        bool ok = true;
+
+                        SDL_memset(src_buf, 0xA5, sizeof(src_buf));
+                        SDL_memset(dst_buf, 0xA5, sizeof(dst_buf));
+                        for (y = 0; y < height; ++y) {
+                            SDL_memcpy(src_ptr + y * src_pitch, aligned_src + y * aligned_src_pitch, aligned_src_pitch);
+                        }
+
+                        CHECK_FUNC(SDL_ConvertPixels, (w, height, src_fmt, src_ptr, src_pitch, dst_fmt, dst_ptr, dst_pitch));
+
+                        for (k = 0; k < guard + dst_off; ++k) {
+                            if (dst_buf[k] != 0xA5) {
+                                ok = false;
+                            }
+                        }
+                        for (y = 0; y < height; ++y) {
+                            const Uint8 *row = dst_ptr + y * dst_pitch;
+                            if (SDL_memcmp(row, aligned_dst + y * aligned_dst_pitch, aligned_dst_pitch) != 0) {
+                                ok = false;
+                            }
+                            for (k = 0; k < row_pad; ++k) {
+                                if (row[aligned_dst_pitch + k] != 0xA5) {
+                                    ok = false;
+                                }
+                            }
+                        }
+                        for (k = guard + dst_off + dst_pitch * height; k < (int)sizeof(dst_buf); ++k) {
+                            if (dst_buf[k] != 0xA5) {
+                                ok = false;
+                            }
+                        }
+                        if (!ok) {
+                            SDLTest_AssertCheck(false, "Unaligned swizzle %s -> %s (w=%d, src_off=%d, dst_off=%d, pad=%d) mismatched or corrupted guard bytes",
+                                                SDL_GetPixelFormatName(src_fmt), SDL_GetPixelFormatName(dst_fmt), w, src_off, dst_off, row_pad);
+                            return TEST_COMPLETED;
+                        }
+                    }
+                }
+            }
+        }
+        SDLTest_AssertPass("Verified unaligned swizzle %s -> %s for widths 1..%d across offsets 0..3",
+                           SDL_GetPixelFormatName(src_fmt), SDL_GetPixelFormatName(dst_fmt), max_width);
+    }
+
+    return TEST_COMPLETED;
+}
+
+
 /* ================= Test References ================== */
 
 /* Surface test cases */
@@ -14775,6 +14874,10 @@ static const SDLTest_TestCaseReference surfaceTest16BitTo32BitNarrow = {
     surface_test16BitTo32BitNarrow, "surface_test16BitTo32BitNarrow", "Test conversion from 16-bit to 32-bit pixels for narrow surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertUnalignedSwizzle = {
+    surface_testConvertUnalignedSwizzle, "surface_testConvertUnalignedSwizzle", "Test unaligned 8888 and 24-bit pixel swizzle conversions across vector and tail lengths.", TEST_ENABLED
+};
+
 /* Sequence of Surface test cases */
 static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestInvalidFormat,
@@ -14957,6 +15060,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestScaleNULLPixelsSettings,
     &surfaceTest16BitTo32Bit,
     &surfaceTest16BitTo32BitNarrow,
+    &surfaceTestConvertUnalignedSwizzle,
     NULL
 };
 

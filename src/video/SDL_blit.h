@@ -114,6 +114,7 @@ extern bool SDL_PixelsAligned(SDL_PixelFormat format, const void *pixels, int pi
 extern SDL_BlitFunc SDL_CalculateBlit0(SDL_Surface *surface);
 extern SDL_BlitFunc SDL_CalculateBlit1(SDL_Surface *surface);
 extern SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface);
+extern bool SDL_BlitNIsUnalignedSafe(SDL_BlitFunc func);
 extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
 
 /*

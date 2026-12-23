@@ -70,6 +70,19 @@ static Uint8 *SDL_AllocateRows(int length, int rows)
     return (Uint8 *)SDL_malloc(size);
 }
 
+static bool SDL_BlitSupportsUnaligned(SDL_BlitFunc RunBlit)
+{
+    if (RunBlit == SDL_BlitCopy) {
+        return true;
+    }
+#ifdef SDL_HAVE_BLIT_N
+    if (SDL_BlitNIsUnalignedSafe(RunBlit)) {
+        return true;
+    }
+#endif
+    return false;
+}
+
 // The blitters need aligned pixels, and many of them step over whole pixels to get to the next row
 static bool SDL_RunBlit(SDL_BlitFunc RunBlit, SDL_BlitInfo *info)
 {
@@ -77,7 +90,7 @@ static bool SDL_RunBlit(SDL_BlitFunc RunBlit, SDL_BlitInfo *info)
     bool dst_aligned = true;
 
     // Multiples of 4 are aligned for all formats
-    if ((((uintptr_t)info->src | (uintptr_t)info->src_pitch | (uintptr_t)info->dst | (uintptr_t)info->dst_pitch) & 3) != 0 && RunBlit != SDL_BlitCopy) {
+    if ((((uintptr_t)info->src | (uintptr_t)info->src_pitch | (uintptr_t)info->dst | (uintptr_t)info->dst_pitch) & 3) != 0 && !SDL_BlitSupportsUnaligned(RunBlit)) {
         src_aligned = SDL_PixelsAligned(info->src_fmt->format, info->src, info->src_pitch);
         dst_aligned = SDL_PixelsAligned(info->dst_fmt->format, info->dst, info->dst_pitch);
     }

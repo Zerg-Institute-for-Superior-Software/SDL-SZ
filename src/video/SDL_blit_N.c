@@ -2235,9 +2235,9 @@ static void BlitNtoNKey(SDL_BlitInfo *info)
             /* *INDENT-OFF* */ // clang-format off
             DUFFS_LOOP(
             {
-                Uint32 *src32 = (Uint32 *)src;
-
-                if ((*src32 & rgbmask) != ckey) {
+                Uint32 src32;
+                SDL_memcpy(&src32, src, sizeof(src32));
+                if ((src32 & rgbmask) != ckey) {
                     dst[0] = src[p0];
                     dst[1] = src[p1];
                     dst[2] = src[p2];
@@ -2486,8 +2486,9 @@ static void BlitNtoNKeyCopyAlpha(SDL_BlitInfo *info)
             /* *INDENT-OFF* */ // clang-format off
             DUFFS_LOOP(
             {
-                Uint32 *src32 = (Uint32 *)src;
-                if ((*src32 & rgbmask) != ckey) {
+                Uint32 src32;
+                SDL_memcpy(&src32, src, sizeof(src32));
+                if ((src32 & rgbmask) != ckey) {
                     dst[0] = src[p0];
                     dst[1] = src[p1];
                     dst[2] = src[p2];
@@ -2539,6 +2540,22 @@ static void BlitNtoNKeyCopyAlpha(SDL_BlitInfo *info)
               dstAmask;                                                 \
     } while (0)
 
+#if (defined(__GNUC__) && (__GNUC__ >= 7)) || (defined(__clang__) && (__clang_major__ >= 8))
+#ifdef SDL_SSE4_1_INTRINSICS
+typedef __m128i_u SDL_m128i_u;
+#endif
+#ifdef SDL_AVX2_INTRINSICS
+typedef __m256i_u SDL_m256i_u;
+#endif
+#else
+#ifdef SDL_SSE4_1_INTRINSICS
+typedef __m128i SDL_m128i_u;
+#endif
+#ifdef SDL_AVX2_INTRINSICS
+typedef __m256i SDL_m256i_u;
+#endif
+#endif
+
 #ifdef SDL_SSE4_1_INTRINSICS
 
 static void SDL_TARGETING("sse4.1") Blit8888to8888PixelSwizzleSSE41(SDL_BlitInfo *info)
@@ -2577,7 +2594,7 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelSwizzleSSE41(SDL_BlitInfo
 
         for (; i + 4 <= width; i += 4) {
             // Load 4 src pixels
-            __m128i src128 = _mm_loadu_si128((__m128i *)src);
+            __m128i src128 = _mm_loadu_si128((const SDL_m128i_u *)src);
 
             // Convert to dst format
             // This is an SSSE3 instruction
@@ -2589,21 +2606,22 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelSwizzleSSE41(SDL_BlitInfo
             }
 
             // Save the result
-            _mm_storeu_si128((__m128i *)dst, src128);
+            _mm_storeu_si128((SDL_m128i_u *)dst, src128);
 
             src += 16;
             dst += 16;
         }
 
         for (; i < width; ++i) {
-            Uint32 src32 = *(Uint32 *)src;
+            Uint32 src32;
             Uint32 dst32;
+            SDL_memcpy(&src32, src, sizeof(src32));
             if (fill_alpha) {
                 SWIZZLE_8888_DST_ALPHA(src32, dst32, srcfmt, dstfmt, dstAmask);
             } else {
                 SWIZZLE_8888_SRC_ALPHA(src32, dst32, srcfmt, dstfmt);
             }
-            *(Uint32 *)dst = dst32;
+            SDL_memcpy(dst, &dst32, sizeof(dst32));
             src += 4;
             dst += 4;
         }
@@ -2653,7 +2671,7 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
 
         for (; i + 8 <= width; i += 8) {
             // Load 8 src pixels
-            __m256i src256 = _mm256_loadu_si256((__m256i *)src);
+            __m256i src256 = _mm256_loadu_si256((const SDL_m256i_u *)src);
 
             // Convert to dst format
             src256 = _mm256_shuffle_epi8(src256, convert_mask);
@@ -2664,21 +2682,22 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
             }
 
             // Save the result
-            _mm256_storeu_si256((__m256i *)dst, src256);
+            _mm256_storeu_si256((SDL_m256i_u *)dst, src256);
 
             src += 32;
             dst += 32;
         }
 
         for (; i < width; ++i) {
-            Uint32 src32 = *(Uint32 *)src;
+            Uint32 src32;
             Uint32 dst32;
+            SDL_memcpy(&src32, src, sizeof(src32));
             if (fill_alpha) {
                 SWIZZLE_8888_DST_ALPHA(src32, dst32, srcfmt, dstfmt, dstAmask);
             } else {
                 SWIZZLE_8888_SRC_ALPHA(src32, dst32, srcfmt, dstfmt);
             }
-            *(Uint32 *)dst = dst32;
+            SDL_memcpy(dst, &dst32, sizeof(dst32));
             src += 4;
             dst += 4;
         }
@@ -2747,8 +2766,11 @@ static void Blit8888to8888PixelSwizzleNEON(SDL_BlitInfo *info)
 
         // Process 1 pixel per iteration, max 3 iterations, same calculations as above
         for (; i < width; ++i) {
+            Uint32 src_pixel;
+            Uint32 dst_pixel;
+            SDL_memcpy(&src_pixel, src, sizeof(src_pixel));
             // Top 32-bits will be not used in src32
-            uint8x8_t src32 = vreinterpret_u8_u32(vld1_dup_u32((Uint32 *)src));
+            uint8x8_t src32 = vreinterpret_u8_u32(vdup_n_u32(src_pixel));
 
             // Convert to dst format
             src32 = vtbl1_u8(src32, vget_low_u8(convert_mask));
@@ -2759,7 +2781,8 @@ static void Blit8888to8888PixelSwizzleNEON(SDL_BlitInfo *info)
             }
 
             // Save the result, only low 32-bits
-            vst1_lane_u32((Uint32 *)dst, vreinterpret_u32_u8(src32), 0);
+            dst_pixel = vget_lane_u32(vreinterpret_u32_u8(src32), 0);
+            SDL_memcpy(dst, &dst_pixel, sizeof(dst_pixel));
 
             src += 4;
             dst += 4;
@@ -2825,7 +2848,7 @@ static void SDL_TARGETING("sse4.1") Blit24to8888PixelSwizzleSSE41(SDL_BlitInfo *
         mask[i * 4 + dstGindex] = (Uint8)(i * 3 + srcGindex);
         mask[i * 4 + dstBindex] = (Uint8)(i * 3 + srcBindex);
     }
-    const __m128i convert_mask = _mm_loadu_si128((const __m128i *)mask);
+    const __m128i convert_mask = _mm_loadu_si128((const SDL_m128i_u *)mask);
     const __m128i alpha_fill_mask = _mm_set1_epi32((int)dstAmask);
 
     while (height--) {
@@ -2833,9 +2856,9 @@ static void SDL_TARGETING("sse4.1") Blit24to8888PixelSwizzleSSE41(SDL_BlitInfo *
 
         for (; i + 16 <= width; i += 16) {
             // Load 16 src pixels
-            __m128i a = _mm_loadu_si128((const __m128i *)(src + 0));
-            __m128i b = _mm_loadu_si128((const __m128i *)(src + 16));
-            __m128i c = _mm_loadu_si128((const __m128i *)(src + 32));
+            __m128i a = _mm_loadu_si128((const SDL_m128i_u *)(src + 0));
+            __m128i b = _mm_loadu_si128((const SDL_m128i_u *)(src + 16));
+            __m128i c = _mm_loadu_si128((const SDL_m128i_u *)(src + 32));
 
             // Line up each group of 4 pixels at the start of a register
             __m128i p0 = a;
@@ -2850,10 +2873,10 @@ static void SDL_TARGETING("sse4.1") Blit24to8888PixelSwizzleSSE41(SDL_BlitInfo *
             p3 = _mm_or_si128(_mm_shuffle_epi8(p3, convert_mask), alpha_fill_mask);
 
             // Save the result
-            _mm_storeu_si128((__m128i *)(dst + 0), p0);
-            _mm_storeu_si128((__m128i *)(dst + 16), p1);
-            _mm_storeu_si128((__m128i *)(dst + 32), p2);
-            _mm_storeu_si128((__m128i *)(dst + 48), p3);
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 0), p0);
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 16), p1);
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 32), p2);
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 48), p3);
 
             src += 48;
             dst += 64;
@@ -2897,22 +2920,22 @@ static void SDL_TARGETING("sse4.1") Blit8888to24PixelSwizzleSSE41(SDL_BlitInfo *
         mask[i * 3 + dstGindex] = (Uint8)(i * 4 + srcGindex);
         mask[i * 3 + dstBindex] = (Uint8)(i * 4 + srcBindex);
     }
-    const __m128i convert_mask = _mm_loadu_si128((const __m128i *)mask);
+    const __m128i convert_mask = _mm_loadu_si128((const SDL_m128i_u *)mask);
 
     while (height--) {
         i = 0;
 
         for (; i + 16 <= width; i += 16) {
             // Load 16 src pixels and convert each group of 4 to dst format
-            __m128i p0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + 0)), convert_mask);
-            __m128i p1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + 16)), convert_mask);
-            __m128i p2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + 32)), convert_mask);
-            __m128i p3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + 48)), convert_mask);
+            __m128i p0 = _mm_shuffle_epi8(_mm_loadu_si128((const SDL_m128i_u *)(src + 0)), convert_mask);
+            __m128i p1 = _mm_shuffle_epi8(_mm_loadu_si128((const SDL_m128i_u *)(src + 16)), convert_mask);
+            __m128i p2 = _mm_shuffle_epi8(_mm_loadu_si128((const SDL_m128i_u *)(src + 32)), convert_mask);
+            __m128i p3 = _mm_shuffle_epi8(_mm_loadu_si128((const SDL_m128i_u *)(src + 48)), convert_mask);
 
             // Pack the 12 byte groups together and save the result
-            _mm_storeu_si128((__m128i *)(dst + 0), _mm_or_si128(p0, _mm_slli_si128(p1, 12)));
-            _mm_storeu_si128((__m128i *)(dst + 16), _mm_or_si128(_mm_srli_si128(p1, 4), _mm_slli_si128(p2, 8)));
-            _mm_storeu_si128((__m128i *)(dst + 32), _mm_or_si128(_mm_srli_si128(p2, 8), _mm_slli_si128(p3, 4)));
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 0), _mm_or_si128(p0, _mm_slli_si128(p1, 12)));
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 16), _mm_or_si128(_mm_srli_si128(p1, 4), _mm_slli_si128(p2, 8)));
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 32), _mm_or_si128(_mm_srli_si128(p2, 8), _mm_slli_si128(p3, 4)));
 
             src += 64;
             dst += 48;
@@ -3535,6 +3558,39 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
     }
 
     return NULL;
+}
+
+bool SDL_BlitNIsUnalignedSafe(SDL_BlitFunc func)
+{
+#ifdef SDL_AVX2_INTRINSICS
+    if (func == Blit8888to8888PixelSwizzleAVX2) {
+        return true;
+    }
+#endif
+#ifdef SDL_SSE4_1_INTRINSICS
+    if (func == Blit8888to8888PixelSwizzleSSE41) {
+        return true;
+    }
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+    if (func == Blit24to8888PixelSwizzleSSE41 ||
+        func == Blit8888to24PixelSwizzleSSE41) {
+        return true;
+    }
+#endif
+#endif
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
+    if (func == Blit8888to8888PixelSwizzleNEON) {
+        return true;
+    }
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+    if (func == Blit24to8888PixelSwizzleNEON ||
+        func == Blit8888to24PixelSwizzleNEON) {
+        return true;
+    }
+#endif
+#endif
+    (void)func;
+    return false;
 }
 
 #endif // SDL_HAVE_BLIT_N
