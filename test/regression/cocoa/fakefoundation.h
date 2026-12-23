@@ -331,8 +331,15 @@ typedef enum
 #define kCFStringEncodingUTF8 0x08000100
 #define CFSTR(string) ((__bridge CFStringRef)@"" string)
 
-#define CFBridgingRetain(object)  ((__bridge_retained CFTypeRef)(object))
-#define CFBridgingRelease(object) ((__bridge_transfer id)(object))
+static inline CFTypeRef CFBridgingRetain(id object)
+{
+    return (__bridge_retained CFTypeRef)object;
+}
+
+static inline id CFBridgingRelease(CFTypeRef object)
+{
+    return (__bridge_transfer id)object;
+}
 
 extern CFTypeRef CFRetain(CFTypeRef object);
 extern void CFRelease(CFTypeRef object);

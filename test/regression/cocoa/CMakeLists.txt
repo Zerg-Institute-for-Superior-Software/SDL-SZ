@@ -17,7 +17,13 @@ foreach(header
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/${header}" CONTENT "#include \"fakecocoa.h\"\n")
 endforeach()
 
-file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/UIKit/UIKit.h" CONTENT "#include \"fakeuikit.h\"\n")
+foreach(header
+    Metal/Metal.h
+    QuartzCore/CAMetalLayer.h
+    UIKit/UIKit.h
+)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/${header}" CONTENT "#include \"fakeuikit.h\"\n")
+endforeach()
 
 # Makes a header with some functions of a source file. The tests that include it have to list it in their sources.
 function(extract_functions HEADER SOURCE FUNCTIONS)
@@ -108,4 +114,11 @@ if(SDL_DUMMYVIDEO)
             display_defaults
     )
     set_property(SOURCE regress_cocoa_uikit_visionos.m APPEND PROPERTY COMPILE_OPTIONS "-ftrivial-auto-var-init=pattern;-Wno-unused-variable")
+endif()
+
+if(SDL_VULKAN)
+    add_cocoa_regression_test(uikit_vulkan
+        CASES
+            bundled_library
+    )
 endif()
