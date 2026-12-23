@@ -12158,6 +12158,71 @@ static int SDLCALL surface_testRotateManyTurns(void *arg)
 }
 
 /**
+ * Helper: Blit a surface with 11x11 pixels or more to a gray surface, and return the red value of the pixel at its center or top left corner
+ */
+static int BlitToGray(SDL_Surface *surface, bool center)
+{
+    SDL_Surface *gray = SDL_CreateSurface(surface->w, surface->h, SDL_PIXELFORMAT_XRGB8888);
+    Uint8 r = 0;
+
+    CHECK_FUNC(SDL_FillSurfaceRect, (gray, NULL, 0x646464));
+    CHECK_FUNC(SDL_BlitSurface, (surface, NULL, gray, NULL));
+    CHECK_FUNC(SDL_ReadSurfacePixel, (gray, center ? gray->w / 2 : 0, center ? gray->h / 2 : 0, &r, NULL, NULL, NULL));
+    SDL_DestroySurface(gray);
+    return r;
+}
+
+/**
+ * Tests that a rotated surface with a multiplying blend mode has the same effect as the surface itself, and none outside of it
+ */
+static int SDLCALL surface_testRotateMultiply(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA8888 };
+    const SDL_BlendMode modes[] = { SDL_BLENDMODE_MOD, SDL_BLENDMODE_MUL };
+    const float angles[] = { 0.0f, 45.0f, 90.0f };
+    int i, j, k, color, alpha;
+
+    for (i = 0; i < SDL_arraysize(formats) * SDL_arraysize(modes); ++i) {
+        const SDL_BlendMode mode = modes[i % SDL_arraysize(modes)];
+
+        for (j = 0; j < 9; ++j) {
+            SDL_Surface *surface = SDL_CreateSurface(11, 11, formats[i / SDL_arraysize(modes)]);
+            int expected;
+
+            SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface()");
+            if (!surface) {
+                return TEST_ABORTED;
+            }
+            color = (j / 3) * 127 + (j / 6);
+            alpha = (j % 3) * 127 + (j % 3) / 2;
+            CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, SDL_MapSurfaceRGBA(surface, (Uint8)color, (Uint8)color, (Uint8)color, (Uint8)alpha)));
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, mode));
+            expected = BlitToGray(surface, true);
+
+            for (k = 0; k < SDL_arraysize(angles); ++k) {
+                SDL_Surface *rotated = SDL_RotateSurface(surface, angles[k]);
+                int actual;
+
+                SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface(%g)", angles[k]);
+                if (rotated) {
+                    actual = BlitToGray(rotated, true);
+                    SDLTest_AssertCheck(SDL_abs(actual - expected) <= 1, "Color %d with alpha %d and blend mode 0x%x, rotated by %g degrees, on gray, expected: %d, got: %d",
+                                        color, alpha, (unsigned int)mode, angles[k], expected, actual);
+                    if (angles[k] == 45.0f) {
+                        actual = BlitToGray(rotated, false);
+                        SDLTest_AssertCheck(actual == 0x64, "The corner with blend mode 0x%x on gray, expected: 100, got: %d", (unsigned int)mode, actual);
+                    }
+                    SDL_DestroySurface(rotated);
+                }
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Returns the value of a pixel with 1 to 4 bytes
  */
 static Uint32 GetPixelValue(SDL_Surface *surface, int x, int y)
@@ -14027,6 +14092,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateManyTurns = {
     surface_testRotateManyTurns, "surface_testRotateManyTurns", "Tests rotating a surface by many turns.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateMultiply = {
+    surface_testRotateMultiply, "surface_testRotateMultiply", "Tests rotating surfaces with multiplying blend modes.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestRotateColorkey = {
     surface_testRotateColorkey, "surface_testRotateColorkey", "Test rotating surfaces with a colorkey.", TEST_ENABLED
 };
@@ -14246,6 +14315,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateNULLPixels,
     &surfaceTestRotateProperty,
     &surfaceTestRotateManyTurns,
+    &surfaceTestRotateMultiply,
     &surfaceTestRotateColorkey,
     &surfaceTestDuplicateIdentical,
     &surfaceTestPixelColorspace,

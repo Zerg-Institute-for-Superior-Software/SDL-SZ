@@ -630,16 +630,8 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
         }
     }
 
-    /* SDLgfx_rotateSurface is going to make decisions depending on the blend mode.
-     * For the MOD and MUL blend modes it uses a white colorkey for the pixels outside of the rotated area.
-     * But a white pixel that isn't opaque does change the destination with the MUL blend mode. Pixels
-     * that are all zero, as for the BLEND blend mode, don't.
-     */
-    if (blendmode == SDL_BLENDMODE_MUL && SDL_ISPIXELFORMAT_ALPHA(src_clone->format)) {
-        SDL_SetSurfaceBlendMode(src_clone, SDL_BLENDMODE_BLEND);
-    } else {
-        SDL_SetSurfaceBlendMode(src_clone, blendmode);
-    }
+    // SDLgfx_rotateSurface is going to make decisions depending on the blend mode.
+    SDL_SetSurfaceBlendMode(src_clone, blendmode);
 
     if (result) {
         const int smooth = (scaleMode == SDL_SCALEMODE_NEAREST || scaleMode == SDL_SCALEMODE_PIXELART) ? 0 : 1;
@@ -674,9 +666,6 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
              * Other blend modes or opaque surfaces can be blitted directly.
              */
             if (blendmode != SDL_BLENDMODE_NONE || isOpaque) {
-                if (blendmode == SDL_BLENDMODE_MUL) {
-                    SDL_SetSurfaceBlendMode(src_rotated, blendmode);
-                }
                 if (applyModulation == false) {
                     // If the modulation wasn't already applied, make it happen now.
                     SDL_SetSurfaceAlphaMod(src_rotated, alphaMod);
