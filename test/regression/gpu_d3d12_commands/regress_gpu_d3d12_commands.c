@@ -3365,6 +3365,93 @@ static void claim_window_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Returns true if this is the name of the object, and false if it has none. */
+static bool HasName(ID3D12Object *object, const WCHAR *expected)
+{
+    static const GUID debug_name = { 0x4cca5fd8, 0x921f, 0x42c8, { 0x85, 0x66, 0x70, 0xca, 0xf2, 0xa9, 0xb7, 0x41 } }; /* WKPDID_D3DDebugObjectNameW */
+    WCHAR name[32];
+    UINT size = sizeof(name) - sizeof(name[0]);
+
+    SDL_zeroa(name);
+    if (FAILED(ID3D12Object_GetPrivateData(object, &debug_name, &size, name))) {
+        return false;
+    }
+    CHECK(SDL_wcscmp(name, expected) == 0);
+    return true;
+}
+
+/* The names are only for debuggers, so everything works without them. */
+static void names_out_of_memory(void)
+{
+    static const char source[] =
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.Store(0, 1234);\n"
+        "}\n";
+    SDL_GPUDevice *device;
+    SDL_GPUComputePipelineCreateInfo info;
+    ID3DBlob *code;
+    bool failed;
+    int i = 0;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    code = CompileShader(source, "cs_5_1");
+    SDL_zero(info);
+    info.code = (const Uint8 *)ID3D10Blob_GetBufferPointer(code);
+    info.code_size = ID3D10Blob_GetBufferSize(code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_DXBC;
+    info.num_readwrite_storage_buffers = 1;
+    info.threadcount_x = 1;
+    info.threadcount_y = 1;
+    info.threadcount_z = 1;
+    info.props = SDL_CreateProperties();
+    CHECK(SDL_SetStringProperty(info.props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING, "pipeline name"));
+
+    do {
+        SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(Uint32));
+        SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1, 1);
+        SDL_GPUComputePipeline *pipeline;
+        int num_names = 0;
+
+        allocations_until_failure = ++i;
+        SDL_SetGPUBufferName(device, buffer, "buffer name");
+        SDL_SetGPUTextureName(device, texture, "texture name");
+        pipeline = SDL_CreateGPUComputePipeline(device, &info);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+
+        num_names += HasName((ID3D12Object *)((D3D12BufferContainer *)buffer)->activeBuffer->handle, L"buffer name");
+        num_names += HasName((ID3D12Object *)((D3D12TextureContainer *)texture)->activeTexture->resource, L"texture name");
+        if (pipeline) {
+            SDL_GPUCommandBuffer *commands = AcquireCommandBuffer(device);
+            Uint32 result = 0;
+
+            num_names += HasName((ID3D12Object *)((D3D12ComputePipeline *)pipeline)->pipelineState, L"pipeline name");
+            WriteStorageBuffer(commands, buffer, pipeline);
+            CHECK(SDL_SubmitGPUCommandBuffer(commands));
+            ReadBuffer(device, buffer, &result, sizeof(result));
+            CHECK_INT(result, 1234);
+            SDL_ReleaseGPUComputePipeline(device, pipeline);
+        } else {
+            CHECK(failed);
+            ++num_names;
+        }
+        /* The other ones are not affected. */
+        CHECK(num_names >= (failed ? 2 : 3));
+        SDL_ReleaseGPUBuffer(device, buffer);
+        SDL_ReleaseGPUTexture(device, texture);
+    } while (failed);
+    CHECK(i > 3 * 2);
+
+    SDL_DestroyProperties(info.props);
+    ID3D10Blob_Release(code);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -3411,6 +3498,7 @@ static const RegressionCase cases[] = {
     { "recording_out_of_memory", recording_out_of_memory },
     { "submission_out_of_memory", submission_out_of_memory },
     { "claim_window_out_of_memory", claim_window_out_of_memory },
+    { "names_out_of_memory", names_out_of_memory },
     { NULL, NULL }
 };
 

@@ -2251,10 +2251,12 @@ static void D3D12_INTERNAL_SetPipelineStateName(
 ) {
     if (text != NULL) {
         WCHAR *wchar_text = WIN_UTF8ToStringW(text);
-        ID3D12PipelineState_SetName(
-            pipelineState,
-            wchar_text);
-        SDL_free(wchar_text);
+        if (wchar_text) {
+            ID3D12PipelineState_SetName(
+                pipelineState,
+                wchar_text);
+            SDL_free(wchar_text);
+        }
     }
 }
 
@@ -2265,10 +2267,12 @@ static void D3D12_INTERNAL_SetResourceName(
 ) {
     if (text != NULL) {
         WCHAR *wchar_text = WIN_UTF8ToStringW(text);
-        ID3D12Resource_SetName(
-            resource,
-            wchar_text);
-        SDL_free(wchar_text);
+        if (wchar_text) {
+            ID3D12Resource_SetName(
+                resource,
+                wchar_text);
+            SDL_free(wchar_text);
+        }
     }
 }
 

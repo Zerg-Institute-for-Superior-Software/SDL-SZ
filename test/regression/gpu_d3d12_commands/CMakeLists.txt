@@ -50,4 +50,5 @@ add_sdl_regression_test(gpu_d3d12_commands
         recording_out_of_memory
         submission_out_of_memory
         claim_window_out_of_memory
+        names_out_of_memory
 )
