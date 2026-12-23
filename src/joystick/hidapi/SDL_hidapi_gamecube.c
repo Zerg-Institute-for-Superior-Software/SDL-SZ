@@ -661,6 +661,12 @@ static void HIDAPI_DriverGameCube_CloseJoystick(SDL_HIDAPI_Device *device, SDL_J
         ctx->rumbleActive = false;
         HIDAPI_DriverGameCube_SendPCRumble(device, ctx);
     }
+
+    // The rumble thread doesn't write this anymore if the application quits now.
+    // HIDAPI_JoystickClose() has only waited for the rumble before this.
+    for (int i = 0; i < 3 && SDL_GetAtomicInt(&device->rumble_pending) > 0; ++i) {
+        SDL_Delay(10);
+    }
 }
 
 static void HIDAPI_DriverGameCube_FreeDevice(SDL_HIDAPI_Device *device)

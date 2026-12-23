@@ -1060,6 +1060,9 @@ static void wii_player_led_hint(void)
 /* The first two bytes of each slot in the reports of the adapter: 0x10 for a controller, and its buttons */
 static Uint8 gamecube_slots[4][2];
 
+/* Which motors the last rumble report has turned on, one byte for each slot */
+static SDL_AtomicInt gamecube_rumble;
+
 static void SendGameCubeReport(FakeHidDevice *adapter)
 {
     Uint8 report[37] = { 0x21 };
@@ -1078,7 +1081,20 @@ static void HandleGameCubeWrite(FakeHidDevice *adapter, const Uint8 *data, int s
 {
     if (data[0] == 0x13) { /* The adapter starts to send reports */
         SendGameCubeReport(adapter);
+    } else if (data[0] == 0x11 && size == 5) {
+        SDL_SetAtomicInt(&gamecube_rumble, (data[1] << 24) | (data[2] << 16) | (data[3] << 8) | data[4]);
     }
+}
+
+static void InitWithGameCubeAdapter(FakeHidDevice *adapter)
+{
+    adapter->path = "fake-gamecube-adapter";
+    adapter->name = L"WUP-028";
+    adapter->vendor_id = 0x057e;
+    adapter->product_id = 0x0337;
+    adapter->HandleWrite = HandleGameCubeWrite;
+    FakeHid_Plug(adapter);
+    InitJoysticks();
 }
 
 /* Opens the controllers in the first slots that have one, and returns their number */
@@ -1105,15 +1121,9 @@ static void gamecube_reconnect_adapter(void)
     SDL_Gamepad *gamepads[2];
     int i, num_opens;
 
-    adapter.path = "fake-gamecube-adapter";
-    adapter.name = L"WUP-028";
-    adapter.vendor_id = 0x057e;
-    adapter.product_id = 0x0337;
-    adapter.HandleWrite = HandleGameCubeWrite;
     gamecube_slots[1][0] = 0x10;
     gamecube_slots[2][0] = 0x10;
-    FakeHid_Plug(&adapter);
-    InitJoysticks();
+    InitWithGameCubeAdapter(&adapter);
     REQUIRE(OpenGameCubeControllers(&adapter, gamepads, 2) == 2);
 
     Replug(&adapter);
@@ -1148,6 +1158,32 @@ static void gamecube_reconnect_adapter(void)
     CHECK(WaitForJoystick(adapter.path) != 0);
 }
 
+static void gamecube_stop_rumble_on_quit(void)
+{
+    static FakeHidDevice adapter;
+    SDL_Gamepad *gamepads[2];
+    int i;
+
+    /* The adapter has power for the motors */
+    gamecube_slots[0][0] = 0x14;
+    gamecube_slots[1][0] = 0x14;
+    InitWithGameCubeAdapter(&adapter);
+    REQUIRE(OpenGameCubeControllers(&adapter, gamepads, 2) == 2);
+
+    for (i = 0; i < 2; ++i) {
+        CHECK(SDL_RumbleGamepad(gamepads[i], 0xFFFF, 0xFFFF, 10000));
+    }
+    SDL_UpdateGamepads();
+    CHECK(WaitForValue(&gamecube_rumble, 0x01010000));
+
+    /* The motors would stay on until the adapter is unplugged */
+    for (i = 0; i < 2; ++i) {
+        SDL_CloseGamepad(gamepads[i]);
+    }
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    CHECK_INT(SDL_GetAtomicInt(&gamecube_rumble), 0);
+}
+
 static const RegressionCase cases[] = {
     { "reconnect_open_joystick", reconnect_open_joystick },
     { "reconnect_before_opening", reconnect_before_opening },
@@ -1175,6 +1211,7 @@ static const RegressionCase cases[] = {
     { "wii_interrupted_connection", wii_interrupted_connection },
     { "wii_player_led_hint", wii_player_led_hint },
     { "gamecube_reconnect_adapter", gamecube_reconnect_adapter },
+    { "gamecube_stop_rumble_on_quit", gamecube_stop_rumble_on_quit },
     { NULL, NULL }
 };
 
