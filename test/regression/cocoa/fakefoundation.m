@@ -460,6 +460,15 @@ struct ConstantString
 
 @end
 
+@implementation NSThread
+
++ (BOOL)isMainThread
+{
+    return YES;
+}
+
+@end
+
 CFTypeRef CFRetain(CFTypeRef object)
 {
     return (__bridge_retained CFTypeRef)(__bridge id)object;

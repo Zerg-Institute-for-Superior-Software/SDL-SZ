@@ -258,6 +258,15 @@ typedef NSUInteger NSStringEncoding;
 @interface NSProcessInfo : NSObject
 @end
 
+/* The runtime only works on one thread */
+@interface NSThread : NSObject
++ (BOOL)isMainThread;
+@end
+
+typedef struct FakeQueue *dispatch_queue_t;
+static inline dispatch_queue_t dispatch_get_main_queue(void) { return NULL; }
+static inline void dispatch_sync(dispatch_queue_t queue, void (^block)(void)) { block(); }
+
 @interface NSProcessInfo (NotFaked)
 + (NSProcessInfo *)processInfo;
 - (NSString *)processName;

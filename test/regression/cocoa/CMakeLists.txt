@@ -58,6 +58,11 @@ add_cocoa_regression_test(keyboard
         option_as_alt_hint
 )
 
+add_cocoa_regression_test(messagebox
+    CASES
+        no_buttons
+)
+
 add_cocoa_regression_test(tray
     CASES
         entry_enabled

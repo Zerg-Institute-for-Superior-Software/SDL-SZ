@@ -219,7 +219,11 @@ typedef void *NSModalSession;
 - (void)activateIgnoringOtherApps:(BOOL)flag;
 @end
 
+typedef NSInteger NSModalResponse;
+
 @interface NSApplication (NotFaked)
+- (NSModalResponse)runModalForWindow:(NSWindow *)window;
+- (void)stopModalWithCode:(NSModalResponse)code;
 - (NSEvent *)currentEvent;
 @end
 
@@ -268,10 +272,12 @@ extern NSApplication *NSApp;
 @end
 
 @interface NSButton : NSView
+@property(copy) NSString *title;
 @property(copy) NSString *toolTip;
 @property(strong) NSImage *image;
 @property(weak) id target;
 @property SEL action;
+@property(copy) NSString *keyEquivalent;
 - (NSInteger)sendActionOn:(NSEventMask)mask;
 @end
 
@@ -314,6 +320,34 @@ enum
 - (BOOL)makeFirstResponder:(NSResponder *)responder;
 - (NSPoint)convertPointToScreen:(NSPoint)point;
 - (NSRect)convertRectToScreen:(NSRect)rect;
+@end
+
+/* Alerts */
+
+typedef enum
+{
+    NSAlertStyleWarning = 0,
+    NSAlertStyleInformational = 1,
+    NSAlertStyleCritical = 2
+} NSAlertStyle;
+
+#define NSAlertFirstButtonReturn 1000
+
+/* An alert has a button "OK" if none were added */
+@interface NSAlert : NSObject
+{
+    NSMutableArray *buttons;
+}
++ (void)setFakeClickedButton:(NSString *)title; /* The button that the user is going to click */
+@property NSAlertStyle alertStyle;
+@property(copy) NSString *messageText;
+@property(copy) NSString *informativeText;
+- (NSButton *)addButtonWithTitle:(NSString *)title;
+- (NSModalResponse)runModal;
+@end
+
+@interface NSAlert (NotFaked)
+- (void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSModalResponse code))handler;
 @end
 
 /* Menus */

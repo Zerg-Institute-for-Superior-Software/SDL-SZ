@@ -299,6 +299,44 @@ static NSArray<NSScreen *> *fake_screens;
 
 @end
 
+static NSString *fake_clicked_button;
+
+@implementation NSAlert
+
++ (void)setFakeClickedButton:(NSString *)title
+{
+    fake_clicked_button = title;
+}
+
+- (NSButton *)addButtonWithTitle:(NSString *)title
+{
+    NSButton *button = [[NSButton alloc] init];
+
+    button.title = title;
+    if (!buttons) {
+        buttons = [NSMutableArray new];
+    }
+    [buttons addObject:button];
+    return button;
+}
+
+- (NSModalResponse)runModal
+{
+    NSUInteger i;
+
+    if (!buttons) {
+        [self addButtonWithTitle:@"OK"];
+    }
+    for (i = 0; i < [buttons count]; ++i) {
+        if ([[[buttons objectAtIndex:i] title] isEqualToString:fake_clicked_button]) {
+            return NSAlertFirstButtonReturn + i;
+        }
+    }
+    FakeFoundation_Raise("NotFaked", "there is no such button in the alert");
+}
+
+@end
+
 @implementation NSMenuItem
 
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key
