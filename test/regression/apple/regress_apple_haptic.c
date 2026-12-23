@@ -191,11 +191,24 @@ static void effect_duration(void)
     QuitHaptics();
 }
 
+static void effect_repeat_interval(void)
+{
+    SDL_Haptic *haptic = OpenWheel();
+
+    CheckTimes(haptic, 1000, 50, 1, 1000000, 50000, 1000);
+    CheckTimes(haptic, 1000, 50, 250, 1000000, 50000, 250000);
+    CheckTimes(haptic, 1000, 50, 0xFFFF, 1000000, 50000, 65535000);
+
+    SDL_CloseHaptic(haptic);
+    QuitHaptics();
+}
+
 static const RegressionCase cases[] = {
     { "product_name", product_name },
     { "missing_product_name", missing_product_name },
     { "mouse", mouse },
     { "effect_duration", effect_duration },
+    { "effect_repeat_interval", effect_repeat_interval },
     { NULL, NULL }
 };
 

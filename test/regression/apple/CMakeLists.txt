@@ -12,6 +12,7 @@ if(SDL_HAPTIC)
             missing_product_name
             mouse
             effect_duration
+            effect_repeat_interval
     )
 endif()
 

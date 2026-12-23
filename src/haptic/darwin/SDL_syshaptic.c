@@ -852,7 +852,7 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         // Generics
         dest->dwDuration = FFGetDuration(hap_constant->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_constant->button);
-        dest->dwTriggerRepeatInterval = hap_constant->interval;
+        dest->dwTriggerRepeatInterval = hap_constant->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_constant->delay * 1000; // In microseconds.
 
         // Direction.
@@ -896,7 +896,7 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         // Generics
         dest->dwDuration = FFGetDuration(hap_periodic->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_periodic->button);
-        dest->dwTriggerRepeatInterval = hap_periodic->interval;
+        dest->dwTriggerRepeatInterval = hap_periodic->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_periodic->delay * 1000; // In microseconds.
 
         // Direction.
@@ -949,7 +949,7 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         // Generics
         dest->dwDuration = FFGetDuration(hap_condition->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_condition->button);
-        dest->dwTriggerRepeatInterval = hap_condition->interval;
+        dest->dwTriggerRepeatInterval = hap_condition->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_condition->delay * 1000; // In microseconds.
 
         // Direction.
@@ -979,7 +979,7 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         // Generics
         dest->dwDuration = FFGetDuration(hap_ramp->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_ramp->button);
-        dest->dwTriggerRepeatInterval = hap_ramp->interval;
+        dest->dwTriggerRepeatInterval = hap_ramp->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_ramp->delay * 1000; // In microseconds.
 
         // Direction.
@@ -1022,7 +1022,7 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         // Generics
         dest->dwDuration = FFGetDuration(hap_custom->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_custom->button);
-        dest->dwTriggerRepeatInterval = hap_custom->interval;
+        dest->dwTriggerRepeatInterval = hap_custom->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_custom->delay * 1000; // In microseconds.
 
         // Direction.
