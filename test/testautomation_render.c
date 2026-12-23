@@ -6801,6 +6801,97 @@ static int SDLCALL render_testSoftware10BitColors(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Draw everything that the software renderer supports */
+static void drawForUnalignedPitch(SDL_Renderer *software, SDL_BlendMode blendmode)
+{
+    const SDL_FPoint points[] = { { 0.0f, 0.0f }, { 5.0f, 3.0f }, { 14.0f, 11.0f } };
+    const SDL_FRect fill = { 9.0f, 1.0f, 5.0f, 4.0f };
+    const SDL_FRect rect = { 1.0f, 6.0f, 6.0f, 5.0f };
+    const SDL_FRect dstrect = { 8.0f, 6.0f, 4.0f, 4.0f };
+    const SDL_Vertex vertices[] = {
+        { { 9.0f, 6.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f } },
+        { { 14.0f, 7.0f }, { 0.0f, 1.0f, 0.0f, 0.5f }, { 0.0f, 0.0f } },
+        { { 10.0f, 11.0f }, { 0.0f, 0.0f, 1.0f, 1.0f }, { 0.0f, 0.0f } }
+    };
+    const Uint32 pixels[] = { 0xFF102030, 0x80FF0000, 0x4000FF00, 0xFFFFFFFF };
+    SDL_Texture *texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 2, 2);
+
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 40, 80, 120, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    /* The next commands run separately, and most of these pixels have to stay */
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, blendmode))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 128, 64, 128))
+    CHECK_FUNC(SDL_RenderPoints, (software, points, SDL_arraysize(points)))
+    CHECK_FUNC(SDL_RenderLine, (software, 1.0f, 1.0f, 7.0f, 1.0f))
+    CHECK_FUNC(SDL_RenderLine, (software, 7.0f, 2.0f, 7.0f, 9.0f))
+    CHECK_FUNC(SDL_RenderLine, (software, 1.0f, 2.0f, 5.0f, 6.0f))
+    CHECK_FUNC(SDL_RenderLine, (software, 0.0f, 11.0f, 13.0f, 5.0f))
+    CHECK_FUNC(SDL_RenderFillRect, (software, &fill))
+    CHECK_FUNC(SDL_RenderRect, (software, &rect))
+    SDLTest_AssertCheck(texture != NULL, "Check SDL_CreateTexture result: %s", texture != NULL ? "success" : SDL_GetError());
+    if (texture) {
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, 2 * sizeof(pixels[0])))
+        CHECK_FUNC(SDL_SetTextureBlendMode, (texture, blendmode))
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &dstrect))
+        CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &dstrect, 30.0, NULL, SDL_FLIP_NONE))
+    }
+    CHECK_FUNC(SDL_RenderGeometry, (software, NULL, vertices, SDL_arraysize(vertices), NULL, 0))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    SDL_DestroyTexture(texture);
+}
+
+/**
+ * Tests drawing to surfaces with a pitch that isn't a multiple of the pixel size
+ */
+static int SDLCALL render_testSoftwareUnalignedPitch(void *arg)
+{
+    enum { WIDTH = 15, HEIGHT = 12, PADDING = 3 };
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB1555, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888 };
+    const SDL_BlendMode blendmodes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    Uint32 memory[HEIGHT * (WIDTH + 1)];
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int length = WIDTH * SDL_BYTESPERPIXEL(formats[i]);
+        const int pitch = length + PADDING;
+
+        for (j = 0; j < SDL_arraysize(blendmodes); ++j) {
+            SDL_Surface *surfaces[2];
+            int n, wrong_rows = 0, wrong_bytes = 0;
+
+            SDL_memset(memory, 0xA5, sizeof(memory));
+            surfaces[0] = SDL_CreateSurface(WIDTH, HEIGHT, formats[i]);
+            surfaces[1] = SDL_CreateSurfaceFrom(WIDTH, HEIGHT, formats[i], memory, pitch);
+            for (n = 0; n < 2; ++n) {
+                SDL_Renderer *software = surfaces[n] ? SDL_CreateSoftwareRenderer(surfaces[n]) : NULL;
+                SDLTest_AssertCheck(software != NULL, "Check SDL_CreateSoftwareRenderer result: %s", software != NULL ? "success" : SDL_GetError());
+                if (software) {
+                    drawForUnalignedPitch(software, blendmodes[j]);
+                    SDL_DestroyRenderer(software);
+                }
+            }
+            if (surfaces[0] && surfaces[1]) {
+                SDLTest_AssertCheck(surfaces[1]->pixels == memory && surfaces[1]->pitch == pitch, "The surface must still have its pixels and pitch");
+                for (y = 0; y < HEIGHT; ++y) {
+                    const Uint8 *row = (const Uint8 *)memory + y * pitch;
+                    wrong_rows += (SDL_memcmp(row, (const Uint8 *)surfaces[0]->pixels + y * surfaces[0]->pitch, length) != 0);
+                    for (x = length; x < pitch; ++x) {
+                        wrong_bytes += (row[x] != 0xA5);
+                    }
+                }
+                SDLTest_AssertCheck(wrong_rows == 0 && wrong_bytes == 0,
+                                    "Draw to %s with blend mode %d, expected: 0 wrong rows and 0 changed bytes between them, got: %d and %d",
+                                    SDL_GetPixelFormatName(formats[i]), (int)blendmodes[j], wrong_rows, wrong_bytes);
+            }
+            SDL_DestroySurface(surfaces[0]);
+            SDL_DestroySurface(surfaces[1]);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests that the software renderer draws the right colors to render targets that are HDR10 or linear by default
  *
@@ -9011,6 +9102,10 @@ static const SDLTest_TestCaseReference renderTestSoftware10BitColors = {
     render_testSoftware10BitColors, "render_testSoftware10BitColors", "Tests the colors of images on surfaces with 10 bits per channel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareUnalignedPitch = {
+    render_testSoftwareUnalignedPitch, "render_testSoftwareUnalignedPitch", "Tests drawing to surfaces with a pitch that isn't a multiple of the pixel size", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware10BitTargets = {
     render_testSoftware10BitTargets, "render_testSoftware10BitTargets", "Tests the colors of render targets with 10 bits per channel", TEST_ENABLED
 };
@@ -9109,6 +9204,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
     &renderTestSoftware10BitTargets,
+    &renderTestSoftwareUnalignedPitch,
     NULL
 };
 

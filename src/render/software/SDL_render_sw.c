@@ -909,14 +909,9 @@ static void SW_InvalidateCachedState(SDL_Renderer *renderer)
 }
 
 
-static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
+static void SW_RunCommands(SDL_Renderer *renderer, SDL_Surface *surface, SDL_RenderCommand *cmd, void *vertices)
 {
-    SDL_Surface *surface = SW_ActivateRenderer(renderer);
     SW_DrawStateCache drawstate;
-
-    if (!SDL_SurfaceValid(surface)) {
-        return false;
-    }
 
     drawstate.viewport = NULL;
     drawstate.cliprect = NULL;
@@ -1191,8 +1186,48 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
 
         cmd = cmd->next;
     }
+}
 
-    return true;
+static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
+{
+    SDL_Surface *surface = SW_ActivateRenderer(renderer);
+
+    if (!SDL_SurfaceValid(surface)) {
+        return false;
+    }
+
+    if (surface->w == 0 || !surface->pixels || SDL_PixelsAligned(surface->format, NULL, surface->pitch)) {
+        SW_RunCommands(renderer, surface, cmd, vertices);
+        return true;
+    }
+
+    // The functions that draw lines and rects can only step over whole pixels, so use a copy with another pitch
+    void *pixels = surface->pixels;
+    const int pitch = surface->pitch;
+    size_t copy_size, copy_pitch;
+    void *copy;
+    bool result = false;
+
+    if (!SDL_CalculateSurfaceSize(surface->format, surface->w, surface->h, &copy_size, &copy_pitch, false)) {
+        return false;
+    }
+    if (copy_pitch > SDL_MAX_SINT32) {
+        return SDL_SetError("pitch would overflow");
+    }
+    copy = SDL_malloc(copy_size);
+    if (!copy) {
+        return false;
+    }
+    if (SDL_ConvertPixels(surface->w, surface->h, surface->format, pixels, pitch, surface->format, copy, (int)copy_pitch)) {
+        surface->pixels = copy;
+        surface->pitch = (int)copy_pitch;
+        SW_RunCommands(renderer, surface, cmd, vertices);
+        surface->pixels = pixels;
+        surface->pitch = pitch;
+        result = SDL_ConvertPixels(surface->w, surface->h, surface->format, copy, (int)copy_pitch, surface->format, pixels, pitch);
+    }
+    SDL_free(copy);
+    return result;
 }
 
 static SDL_Surface *SW_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
