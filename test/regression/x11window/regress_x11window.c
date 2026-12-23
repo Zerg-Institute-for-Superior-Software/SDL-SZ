@@ -20,6 +20,7 @@
 #include "SDL_internal.h"
 
 #include "video/x11/SDL_x11video.h"
+#include "video/x11/SDL_x11xfixes.h"
 
 #include "regression.h"
 
@@ -375,12 +376,145 @@ static void net_wm_state_format(void)
     QuitPeer();
 }
 
+/* A window that the application has created itself, without SDL */
+static Window CreatePeerWindow(void)
+{
+    const Window result = X11_XCreateWindow(peer, root, 10, 10, 320, 240, 0, CopyFromParent, InputOutput, CopyFromParent, 0, NULL);
+
+    X11_XMapRaised(peer, result);
+    X11_XSync(peer, False);
+    return result;
+}
+
+static SDL_Window *WrapPeerWindow(Window w)
+{
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Window *result;
+
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER, (Sint64)w);
+    result = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(result != NULL);
+    return result;
+}
+
+#ifdef SDL_VIDEO_DRIVER_X11_XFIXES
+/* The pointer barriers that exist */
+static PointerBarrier barriers[8];
+static int barrier_count;
+static int unknown_barriers;    /* how many were destroyed that didn't exist */
+static SDL_DYNX11FN_XFixesCreatePointerBarrier real_XFixesCreatePointerBarrier;
+static SDL_DYNX11FN_XFixesDestroyPointerBarrier real_XFixesDestroyPointerBarrier;
+
+static PointerBarrier CountingCreatePointerBarrier(Display *display, Window w, int x1, int y1, int x2, int y2, int directions, int num_devices, int *devices)
+{
+    const PointerBarrier barrier = real_XFixesCreatePointerBarrier(display, w, x1, y1, x2, y2, directions, num_devices, devices);
+
+    REQUIRE(barrier_count < SDL_arraysize(barriers));
+    barriers[barrier_count++] = barrier;
+    return barrier;
+}
+
+static void CountingDestroyPointerBarrier(Display *display, PointerBarrier barrier)
+{
+    int i;
+
+    for (i = 0; i < barrier_count; ++i) {
+        if (barriers[i] == barrier) {
+            barriers[i] = barriers[--barrier_count];
+            real_XFixesDestroyPointerBarrier(display, barrier);
+            return;
+        }
+    }
+    ++unknown_barriers;
+}
+
+/* Must run after StartPeer() */
+static void CountBarriers(void)
+{
+    real_XFixesCreatePointerBarrier = X11_XFixesCreatePointerBarrier;
+    X11_XFixesCreatePointerBarrier = CountingCreatePointerBarrier;
+    real_XFixesDestroyPointerBarrier = X11_XFixesDestroyPointerBarrier;
+    X11_XFixesDestroyPointerBarrier = CountingDestroyPointerBarrier;
+}
+
+/* Overwrites the data of a window when it is freed, and keeps the memory, so using it later always has the same effect */
+static SDL_WindowData *watched_data;
+static SDL_WindowData *freed_data;
+static SDL_free_func watched_free;
+
+static void SDLCALL OverwritingFree(void *mem)
+{
+    if (mem && mem == watched_data) {
+        SDL_memset(mem, 0xDD, sizeof(*watched_data));
+        freed_data = watched_data;
+        watched_data = NULL;
+        return;
+    }
+    watched_free(mem);
+}
+
+static void WatchWindowData(SDL_Window *w)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &watched_free);
+    SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, OverwritingFree);
+    watched_data = w->internal;
+}
+#endif
+
+/* A window is destroyed while the mouse is confined to a part of it */
+static void destroy_confined_window(void)
+{
+#ifndef SDL_VIDEO_DRIVER_X11_XFIXES
+    SKIP("SDL was built without XFixes");
+#else
+    const SDL_Rect rect = { 10, 10, 100, 100 };
+    Window confined_xwindow, other_xwindow;
+    SDL_Window *confined, *other;
+
+    StartPeer();
+    CountBarriers();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    if (!X11_XfixesIsInitialized()) {
+        SKIP("the X server has no pointer barriers");
+    }
+
+    /* SDL hides its own windows before it destroys them, and that already removes the barriers */
+    other_xwindow = CreatePeerWindow();
+    confined_xwindow = CreatePeerWindow();
+    X11_XSetInputFocus(peer, confined_xwindow, RevertToNone, CurrentTime);
+    X11_XSync(peer, False);
+    other = WrapPeerWindow(other_xwindow);
+    confined = WrapPeerWindow(confined_xwindow);
+    REQUIRE(SDL_GetWindowFlags(confined) & SDL_WINDOW_INPUT_FOCUS);
+
+    CHECK(SDL_SetWindowMouseRect(confined, &rect));
+    CHECK_INT(barrier_count, 4);
+
+    SDL_DestroyWindow(other);
+    CHECK_INT(barrier_count, 4);
+
+    WatchWindowData(confined);
+    SDL_DestroyWindow(confined);
+    CHECK(freed_data != NULL);
+    CHECK_INT(barrier_count, 0);
+    CHECK_INT(unknown_barriers, 0);
+
+    QuitPeer();
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
     { "framebuffer_memory_functions", framebuffer_memory_functions },
     { "workarea_format", workarea_format },
     { "net_wm_state_format", net_wm_state_format },
+    { "destroy_confined_window", destroy_confined_window },
     { NULL, NULL }
 };
 

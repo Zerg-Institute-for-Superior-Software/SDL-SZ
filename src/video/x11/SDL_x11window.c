@@ -2274,18 +2274,18 @@ void X11_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
         X11_TermResizeSync(window);
 #endif /* SDL_VIDEO_DRIVER_X11_XSYNC */
 
-        if (!(window->flags & SDL_WINDOW_EXTERNAL)) {
-            X11_XDestroyWindow(display, data->xwindow);
-            X11_XFlush(display);
-        }
-        SDL_free(data);
-
 #ifdef SDL_VIDEO_DRIVER_X11_XFIXES
         // If the pointer barriers are active for this, deactivate it.
         if (videodata->active_cursor_confined_window == window) {
             X11_DestroyPointerBarrier(_this, window);
         }
 #endif // SDL_VIDEO_DRIVER_X11_XFIXES
+
+        if (!(window->flags & SDL_WINDOW_EXTERNAL)) {
+            X11_XDestroyWindow(display, data->xwindow);
+            X11_XFlush(display);
+        }
+        SDL_free(data);
     }
     window->internal = NULL;
 }

@@ -10,6 +10,7 @@ add_sdl_regression_test(x11window
         framebuffer_memory_functions
         workarea_format
         net_wm_state_format
+        destroy_confined_window
 )
 
 # The cases change the input focus and the settings of the X server, so they can't run at the same time
