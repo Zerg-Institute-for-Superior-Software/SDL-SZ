@@ -153,7 +153,7 @@ bool UIKit_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
     return true;
 
 fail:
-    _this->vulkan_config.loader_handle = NULL;
+    UIKit_Vulkan_UnloadLibrary(_this);
     return false;
 }
 

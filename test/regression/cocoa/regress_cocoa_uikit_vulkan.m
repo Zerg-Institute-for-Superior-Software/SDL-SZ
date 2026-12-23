@@ -172,8 +172,40 @@ static void test_bundled_library(void)
     CHECK_INT(num_unloads, 1);
 }
 
+/* A library that can't be used is unloaded again. */
+static void test_unusable_library(void)
+{
+    SDL_VideoDevice device;
+
+    /* It isn't a Vulkan loader */
+    setup(&device);
+    library_has_vulkan = false;
+    CHECK(!UIKit_Vulkan_LoadLibrary(&device, "libvulkan.dylib"));
+    CHECK(device.vulkan_config.loader_handle == NULL);
+    CHECK_INT(num_loads, 1);
+    CHECK_INT(num_unloads, 1);
+
+    /* It doesn't have the extension for surfaces */
+    setup(&device);
+    extensions[1] = "VK_KHR_display";
+    CHECK(!UIKit_Vulkan_LoadLibrary(&device, "libvulkan.dylib"));
+    CHECK(device.vulkan_config.loader_handle == NULL);
+    CHECK_INT(num_loads, 1);
+    CHECK_INT(num_unloads, 1);
+
+    /* The same when it's linked to the application, there is nothing to unload */
+    setup(&device);
+    vulkan_is_linked = true;
+    extensions[1] = "VK_KHR_display";
+    CHECK(!UIKit_Vulkan_LoadLibrary(&device, NULL));
+    CHECK(device.vulkan_config.loader_handle == NULL);
+    CHECK_INT(num_loads, 0);
+    CHECK_INT(num_unloads, 0);
+}
+
 static const RegressionCase cases[] = {
     { "bundled_library", test_bundled_library },
+    { "unusable_library", test_unusable_library },
     { NULL, NULL }
 };
 
