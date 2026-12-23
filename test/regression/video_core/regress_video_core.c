@@ -23,11 +23,11 @@
 #define DESKTOP_W 1024
 #define DESKTOP_H 768
 
-/* The monitors are side by side and never move */
+/* The monitors are side by side at first */
 typedef struct Monitor
 {
     SDL_DisplayID id;
-    int x;
+    int x, y;
     int w, h; /* The size of the mode that the monitor is in */
 } Monitor;
 
@@ -69,7 +69,7 @@ static bool TEST_GetDisplayBounds(SDL_VideoDevice *_this, SDL_VideoDisplay *disp
         return false;
     }
     rect->x = monitor->x;
-    rect->y = 0;
+    rect->y = monitor->y;
     rect->w = monitor->w;
     rect->h = monitor->h;
     return true;
@@ -699,6 +699,53 @@ static void desktop_change_with_emulated_mode(void)
     SDL_Quit();
 }
 
+static SDL_DisplayID GetDisplayForPosition(int x, int y)
+{
+    SDL_Point point;
+
+    point.x = x;
+    point.y = y;
+    return SDL_GetDisplayForPoint(&point);
+}
+
+/* Any position has a closest display. The monitors go from 0 to 1023 and from 1024 to 2047. */
+static void closest_display_of_far_position(void)
+{
+    static const SDL_Rect right = { SDL_MAX_SINT32 - 10, 0, 100, 100 };
+    static const SDL_Rect below = { 10, SDL_MAX_SINT32 - 10, 100, 100 };
+    SDL_Window *window;
+
+    StartVideo();
+    CHECK_INT(GetDisplayForPosition(500, 500), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(1500, 500), monitors[1].id);
+    CHECK_INT(GetDisplayForPosition(-30000, -30000), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(30000, 30000), monitors[1].id);
+
+    CHECK_INT(GetDisplayForPosition(-32500, -32500), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(-46000, 10), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(48000, 10), monitors[1].id);
+    CHECK_INT(GetDisplayForPosition(SDL_MIN_SINT32, SDL_MIN_SINT32), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(SDL_MAX_SINT32, SDL_MAX_SINT32), monitors[1].id);
+    CHECK_INT(SDL_GetDisplayForRect(&right), monitors[1].id);
+
+    window = CreateTestWindow();
+    CHECK(SDL_SetWindowPosition(window, -46000, 10));
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+
+    /* The second monitor goes from 768 to 1535 if it's below the first one */
+    monitors[1].x = 0;
+    monitors[1].y = DESKTOP_H;
+    CHECK_INT(GetDisplayForPosition(10, -30000), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(10, 30000), monitors[1].id);
+    CHECK_INT(GetDisplayForPosition(10, -46000), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(10, 47500), monitors[1].id);
+    CHECK_INT(GetDisplayForPosition(SDL_MIN_SINT32, SDL_MIN_SINT32), monitors[0].id);
+    CHECK_INT(GetDisplayForPosition(SDL_MAX_SINT32, SDL_MAX_SINT32), monitors[1].id);
+    CHECK_INT(SDL_GetDisplayForRect(&below), monitors[1].id);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -712,6 +759,7 @@ static const RegressionCase cases[] = {
     { "set_fullscreen_mode_reports_failure", set_fullscreen_mode_reports_failure },
     { "desktop_mode_data_while_fullscreen", desktop_mode_data_while_fullscreen },
     { "desktop_change_with_emulated_mode", desktop_change_with_emulated_mode },
+    { "closest_display_of_far_position", closest_display_of_far_position },
     { NULL, NULL }
 };
 

@@ -1625,14 +1625,15 @@ static void SDL_GetClosestPointOnRect(const SDL_Rect *rect, SDL_Point *point)
 
 static SDL_DisplayID GetDisplayForRect(int x, int y, int w, int h)
 {
-    int i, dist;
+    int i;
     SDL_DisplayID closest = 0;
-    int closest_dist = 0x7FFFFFFF;
+    Uint64 dist;
+    Uint64 closest_dist = SDL_MAX_UINT64;
+    Sint64 delta_x, delta_y;
     SDL_Point closest_point_on_display;
-    SDL_Point delta;
     SDL_Point center;
-    center.x = x + w / 2;
-    center.y = y + h / 2;
+    center.x = (int)SDL_clamp((Sint64)x + w / 2, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    center.y = (int)SDL_clamp((Sint64)y + h / 2, SDL_MIN_SINT32, SDL_MAX_SINT32);
 
     if (_this) {
         for (i = 0; i < _this->num_displays; ++i) {
@@ -1649,9 +1650,9 @@ static SDL_DisplayID GetDisplayForRect(int x, int y, int w, int h)
             closest_point_on_display = center;
             SDL_GetClosestPointOnRect(&display_rect, &closest_point_on_display);
 
-            delta.x = center.x - closest_point_on_display.x;
-            delta.y = center.y - closest_point_on_display.y;
-            dist = (delta.x * delta.x + delta.y * delta.y);
+            delta_x = (Sint64)center.x - closest_point_on_display.x;
+            delta_y = (Sint64)center.y - closest_point_on_display.y;
+            dist = (Uint64)(delta_x * delta_x) + (Uint64)(delta_y * delta_y);
             if (dist < closest_dist) {
                 closest = display->id;
                 closest_dist = dist;
