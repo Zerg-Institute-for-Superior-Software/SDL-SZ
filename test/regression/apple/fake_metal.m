@@ -201,6 +201,37 @@ static void ReportError(const char *message)
 
 @end
 
+@interface FakeMetalCounter : NSObject <MTLCounter>
+@end
+
+@implementation FakeMetalCounter
+
+- (NSString *)name
+{
+    return MTLCommonCounterTimestamp;
+}
+
+@end
+
+@interface FakeMetalCounterSet : NSObject <MTLCounterSet>
+@end
+
+@implementation FakeMetalCounterSet
+
+- (NSString *)name
+{
+    return MTLCommonCounterSetTimestamp;
+}
+
+- (NSArray<id<MTLCounter>> *)counters
+{
+    NSMutableArray<id<MTLCounter>> *counters = [NSMutableArray array];
+    [counters addObject:[FakeMetalCounter new]];
+    return counters;
+}
+
+@end
+
 /* Buffers and textures */
 
 @interface FakeMetalBuffer : NSObject <MTLBuffer>
@@ -536,6 +567,7 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 
 @implementation FakeMetalCommandBuffer {
     NSUInteger current_status; /* atomic */
+    void (^completed_handler)(id<MTLCommandBuffer>);
 }
 
 - (MTLCommandBufferStatus)status
@@ -561,6 +593,10 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
         ReportError("waiting for a command buffer that was not committed");
     }
     __atomic_store_n(&current_status, MTLCommandBufferStatusCompleted, __ATOMIC_SEQ_CST);
+    if (completed_handler) {
+        completed_handler(self);
+        completed_handler = nil;
+    }
     if (fake_metal.wait_hook) {
         fake_metal.wait_hook();
     }
@@ -568,6 +604,7 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 
 - (void)addCompletedHandler:(void (^)(id<MTLCommandBuffer>))handler
 {
+    completed_handler = handler;
 }
 
 - (void)presentDrawable:(id<MTLDrawable>)drawable
@@ -659,7 +696,13 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 
 - (NSArray<id<MTLCounterSet>> *)counterSets
 {
-    return nil;
+    NSMutableArray<id<MTLCounterSet>> *sets = nil;
+
+    if (fake_metal.has_timestamps) {
+        sets = [NSMutableArray array];
+        [sets addObject:[FakeMetalCounterSet new]];
+    }
+    return sets;
 }
 
 - (BOOL)supportsFamily:(MTLGPUFamily)family
@@ -679,12 +722,16 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 
 - (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)point
 {
-    return NO;
+    return fake_metal.has_timestamps;
 }
 
 - (void)sampleTimestamps:(MTLTimestamp *)cpu gpuTimestamp:(MTLTimestamp *)gpu
 {
-    *cpu = *gpu = 0;
+    static MTLTimestamp now;
+
+    now += 1000;
+    *cpu = 2 * now;
+    *gpu = now;
 }
 
 - (id<MTLCommandQueue>)newCommandQueue
@@ -798,8 +845,9 @@ NSArray<id<MTLDevice>> *MTLCopyAllDevices(void)
 int FakeMetal_CountObjects(void)
 {
     static const char *const names[] = {
-        "FakeMetalObject", "FakeMetalLibrary", "FakeMetalBuffer", "FakeMetalTexture", "FakeMetalBlitEncoder", "FakeMetalRenderEncoder",
-        "FakeMetalComputeEncoder", "FakeMetalCommandBuffer", "FakeMetalCommandQueue", "FakeMetalDrawable", "CAMetalLayer"
+        "FakeMetalObject", "FakeMetalLibrary", "FakeMetalCounter", "FakeMetalCounterSet", "FakeMetalBuffer", "FakeMetalTexture",
+        "FakeMetalBlitEncoder", "FakeMetalRenderEncoder", "FakeMetalComputeEncoder", "FakeMetalCommandBuffer", "FakeMetalCommandQueue",
+        "FakeMetalDevice", "FakeMetalDrawable", "CAMetalLayer"
     };
     int count = 0;
     size_t i;

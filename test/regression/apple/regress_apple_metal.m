@@ -674,6 +674,27 @@ static void buffer_name_after_cycle(void)
     DestroyDevice(device);
 }
 
+/* Nothing is left of a device, which DestroyDevice() checks */
+static void released_device(void)
+{
+    SDL_GPUDevice *device;
+
+    device = CreateDevice();
+    CHECK(SDL_GetGPUTimestampFrequency(device) == 0.0f);
+    DestroyDevice(device);
+
+    /* A cancelled command buffer goes back to the pool, but the one of Metal can't be used again */
+    device = CreateDevice();
+    CHECK(SDL_CancelGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    DestroyDevice(device);
+
+    /* There are more objects if the device supports timestamps */
+    fake_metal.has_timestamps = YES;
+    device = CreateDevice();
+    CHECK(SDL_GetGPUTimestampFrequency(device) == 2.0f);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -686,6 +707,7 @@ static const RegressionCase cases[] = {
     { "window_claimed_twice", window_claimed_twice },
     { "cube_array_formats", cube_array_formats },
     { "buffer_name_after_cycle", buffer_name_after_cycle },
+    { "released_device", released_device },
     { NULL, NULL }
 };
 

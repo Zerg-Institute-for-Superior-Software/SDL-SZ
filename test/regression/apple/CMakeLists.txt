@@ -34,6 +34,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             window_claimed_twice
             cube_array_formats
             buffer_name_after_cycle
+            released_device
     )
 else()
     message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")

@@ -24,6 +24,7 @@ typedef struct FakeMetal
     /* What the test can change */
     NSUInteger max_buffer_length; /* larger buffers can't be created */
     BOOL fail_textures;           /* textures can't be created */
+    BOOL has_timestamps;
     void (*wait_hook)(void);      /* called at the end of a wait for a command buffer, which is completed then */
 
     /* What the driver did */

@@ -760,9 +760,11 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
     // Release the blit resources
     METAL_INTERNAL_DestroyBlitResources(device->driverData);
 
-    // Release timestamp counter sample buffer
+    // Release timestamp objects
     if (@available(macOS 11.0, iOS 14, tvOS 14, *)) {
         renderer->timestampCounterSampleBuffer = nil;
+        renderer->timestampCounterSet = nil;
+        renderer->resolveTimestampHackSharedEvent = nil;
     }
 
     // Release uniform buffers
@@ -805,8 +807,9 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
     SDL_DestroyMutex(renderer->fenceLock);
     SDL_DestroyMutex(renderer->windowLock);
 
-    // Release the command queue
+    // Release the command queue and the device
     renderer->queue = nil;
+    renderer->device = nil;
 
     // Release properties
     SDL_DestroyProperties(renderer->props);
@@ -3991,6 +3994,9 @@ static void METAL_INTERNAL_CleanCommandBuffer(
         [commandBuffer->blitEncoder endEncoding];
         commandBuffer->blitEncoder = nil;
     }
+
+    // A cancelled command buffer still has this
+    commandBuffer->handle = nil;
 
     // Uniform buffers are now available
 
