@@ -20,4 +20,5 @@ add_sdl_regression_test(hid_drivers
         ultimate3_trigger_rumble_property
         8bitdo_short_reports
         sinput_short_reports
+        ps5_short_reports
 )

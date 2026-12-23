@@ -715,6 +715,27 @@ static void short_reports_sinput(void)
     CheckShortReports(report, sizeof(report), 0);
 }
 
+static void short_reports_ps5(void)
+{
+    /* The sticks in the middle, the triggers released, the cross button pressed and the D-pad released */
+    Uint8 report[64] = { 0x01, 0x80, 0x80, 0x80, 0x80, 0, 0, 0, 0x28 };
+    /* The same as a Bluetooth controller reports it at first */
+    static const Uint8 simple_report[10] = { 0x01, 0x80, 0x80, 0x80, 0x80, 0x28 };
+    SDL_Joystick *joystick;
+
+    report[33] = 0x80; /* No fingers on the touchpad */
+    report[37] = 0x80;
+    report[53] = 0x05; /* The battery */
+    FakeHid_Plug(0x054c, 0x0ce6, 0, 0, 0);
+    CheckShortReports(report, sizeof(report), sizeof(simple_report));
+
+    joystick = OpenJoystick();
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SendReport(simple_report, sizeof(simple_report));
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SDL_CloseJoystick(joystick);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -729,6 +750,7 @@ static const RegressionCase cases[] = {
     { "ultimate3_trigger_rumble_property", ultimate3_trigger_rumble_property },
     { "8bitdo_short_reports", short_reports_8bitdo },
     { "sinput_short_reports", short_reports_sinput },
+    { "ps5_short_reports", short_reports_ps5 },
     { NULL, NULL }
 };
 

@@ -1562,7 +1562,14 @@ static bool HIDAPI_DriverPS5_IsPacketValid(SDL_DriverPS5_Context *ctx, Uint8 *da
                 return false;
             }
         }
-        return true;
+        if (size == 10) {
+            // This is non-enhanced mode, this packet is fine
+            return true;
+        }
+        if (size >= (1 + (ctx->use_alternate_report ? sizeof(PS5StatePacketAlt_t) : sizeof(PS5StatePacket_t)))) {
+            return true;
+        }
+        break;
 
     case k_EPS5ReportIdBluetoothState:
         if (size >= 78 && VerifyCRC(data, size)) {
