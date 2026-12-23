@@ -1401,6 +1401,77 @@ static void add_mouse_out_of_memory(void)
     CHECK_INT(i, 4); /* The list of mice, the copy of the name, and the table */
 }
 
+static bool SDLCALL QuitVideoOnEventType(void *userdata, SDL_Event *event)
+{
+    const SDL_EventType trigger = *(const SDL_EventType *)userdata;
+    if (event->type == trigger) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+    return true;
+}
+
+static void remove_touch_device_watcher_changes_devices(void)
+{
+    SDL_Window *window;
+    SDL_EventType trigger;
+    int count = 0;
+    SDL_TouchID *devices;
+
+    PoisonFreedMemory();
+
+    /* An event watcher disables mouse-to-touch emulation while SDL_QuitTouch() removes all devices */
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"));
+    AddTouchDevices();
+    SendTouch(TOUCHSCREEN, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    CHECK(SDL_AddEventWatch(DisableTouchEmulation, NULL));
+    SDL_QuitTouch();
+    SDL_RemoveEventWatch(DisableTouchEmulation, NULL);
+    devices = SDL_GetTouchDevices(&count);
+    REQUIRE(devices != NULL);
+    CHECK_INT(count, 0);
+    SDL_free(devices);
+    SDL_Quit();
+
+    /* An event watcher quits the video subsystem on SDL_EVENT_FINGER_CANCELED during SDL_DelTouch() */
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+    SendTouch(TOUCHPAD, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    SendTouch(TOUCHPAD, 6, window, SDL_EVENT_FINGER_DOWN, 0.25f, 0.75f);
+    CHECK_TOUCH_EVENTS(2, 0, 0, 1, 0);
+    trigger = SDL_EVENT_FINGER_CANCELED;
+    CHECK(SDL_AddEventWatch(QuitVideoOnEventType, &trigger));
+    SDL_DelTouch(TOUCHPAD);
+    SDL_RemoveEventWatch(QuitVideoOnEventType, &trigger);
+    CHECK(!SDL_WasInit(SDL_INIT_VIDEO));
+    SDL_Quit();
+
+    /* An event watcher quits the video subsystem on the synthetic mouse release during SDL_DelTouch() */
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+    SendTouch(TOUCHPAD, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    trigger = SDL_EVENT_MOUSE_BUTTON_UP;
+    CHECK(SDL_AddEventWatch(QuitVideoOnEventType, &trigger));
+    SDL_DelTouch(TOUCHPAD);
+    SDL_RemoveEventWatch(QuitVideoOnEventType, &trigger);
+    CHECK(!SDL_WasInit(SDL_INIT_VIDEO));
+    SDL_Quit();
+
+    /* Touch and mouse emulation still work after re-initializing video */
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+    CheckTap(TOUCHPAD, window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -1428,6 +1499,7 @@ static const RegressionCase cases[] = {
     { "add_keyboard_without_video", add_keyboard_without_video },
     { "replace_keymap", replace_keymap },
     { "add_mouse_out_of_memory", add_mouse_out_of_memory },
+    { "remove_touch_device_watcher_changes_devices", remove_touch_device_watcher_changes_devices },
     { NULL, NULL }
 };
 

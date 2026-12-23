@@ -27,4 +27,5 @@ add_sdl_regression_test(input
         add_keyboard_without_video
         replace_keymap
         add_mouse_out_of_memory
+        remove_touch_device_watcher_changes_devices
 )
