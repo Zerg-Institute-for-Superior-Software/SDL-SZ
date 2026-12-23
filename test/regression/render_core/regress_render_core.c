@@ -561,6 +561,96 @@ static void window_shape_with_gpu_state(void)
     SDL_DestroySurface(shape);
 }
 
+static SDL_Surface *DrawRotated(SDL_Renderer *renderer, SDL_Texture *texture, double angle, SDL_FlipMode flip)
+{
+    const SDL_FRect dstrect = { 3.0f, 9.0f, 24.0f, 12.0f };
+    const SDL_FPoint center = { 10.0f, 7.0f };
+    SDL_Surface *picture;
+
+    REQUIRE(SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE));
+    REQUIRE(SDL_RenderClear(renderer));
+    REQUIRE(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrect, angle, &center, flip));
+    picture = SDL_RenderReadPixels(renderer, NULL);
+    REQUIRE(picture != NULL);
+    return picture;
+}
+
+static int CountDifferentPixels(const SDL_Surface *a, const SDL_Surface *b)
+{
+    int count = 0;
+    int x, y;
+
+    REQUIRE(a->w == b->w && a->h == b->h && a->format == b->format);
+    REQUIRE(SDL_BYTESPERPIXEL(a->format) == 4);
+    for (y = 0; y < a->h; ++y) {
+        const Uint32 *row_a = (const Uint32 *)((const Uint8 *)a->pixels + y * a->pitch);
+        const Uint32 *row_b = (const Uint32 *)((const Uint8 *)b->pixels + y * b->pitch);
+        for (x = 0; x < a->w; ++x) {
+            if (row_a[x] != row_b[x]) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+/* The angle of a texture was converted to float with all of its full turns */
+static void rotation_by_many_turns(void)
+{
+    static const double directions[] = { 0.0, 30.0, 90.0, 135.5, 270.0, 359.75 };
+    static const double turns[] = { 1.0, -1.0, 100000.0, -100000.0, 10000000.0, 4294967296.0, -4294967296.0 };
+    static const SDL_FlipMode flips[] = { SDL_FLIP_NONE, SDL_FLIP_HORIZONTAL };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Surface *surface = SDL_CreateSurface(24, 12, SDL_PIXELFORMAT_XRGB8888);
+    SDL_Texture *texture;
+    int i, j, k, x, y;
+
+    REQUIRE(surface != NULL);
+    for (y = 0; y < surface->h; ++y) {
+        for (x = 0; x < surface->w; ++x) {
+            REQUIRE(SDL_WriteSurfacePixel(surface, x, y, (Uint8)(50 + x * 8), (Uint8)(50 + y * 16), 100, SDL_ALPHA_OPAQUE));
+        }
+    }
+    texture = SDL_CreateTextureFromSurface(renderer, surface);
+    REQUIRE(texture != NULL);
+
+    /* Renderers without QueueCopyEx() get a rotated texture as triangles */
+    for (i = 0; i < 2; ++i) {
+        SDL_Surface *last = NULL;
+
+        printf("%s\n", i == 0 ? "with QueueCopyEx()" : "without QueueCopyEx()");
+        if (i == 1) {
+            renderer->QueueCopyEx = NULL;
+        }
+        for (j = 0; j < (int)(SDL_arraysize(directions) * SDL_arraysize(flips)); ++j) {
+            const double direction = directions[j / SDL_arraysize(flips)];
+            const SDL_FlipMode flip = flips[j % SDL_arraysize(flips)];
+            SDL_Surface *expected = DrawRotated(renderer, texture, direction, flip);
+
+            if (last) {
+                CHECK(CountDifferentPixels(expected, last) > 0);
+            }
+            for (k = 0; k < (int)SDL_arraysize(turns); ++k) {
+                SDL_Surface *picture = DrawRotated(renderer, texture, direction + 360.0 * turns[k], flip);
+                const int different = CountDifferentPixels(picture, expected);
+
+                if (different != 0) {
+                    printf("%g degrees and %.0f turns with flip %d:\n", direction, turns[k], (int)flip);
+                }
+                CHECK_INT(different, 0);
+                SDL_DestroySurface(picture);
+            }
+            SDL_DestroySurface(last);
+            last = expected;
+        }
+        SDL_DestroySurface(last);
+    }
+
+    SDL_DestroyTexture(texture);
+    SDL_DestroySurface(surface);
+    DestroyRenderer(renderer);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -570,6 +660,7 @@ int main(int argc, char *argv[])
         { "failed_render_target", failed_render_target },
         { "failed_texture_update", failed_texture_update },
         { "window_shape_with_gpu_state", window_shape_with_gpu_state },
+        { "rotation_by_many_turns", rotation_by_many_turns },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

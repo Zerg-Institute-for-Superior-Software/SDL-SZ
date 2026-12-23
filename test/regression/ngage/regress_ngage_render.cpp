@@ -555,6 +555,54 @@ static void clip_direct_drawing(void)
     SDL_Quit();
 }
 
+static void draw_rotated(SDL_Texture *texture, double angle)
+{
+    const SDL_FRect dstrect = { 40.0f, 50.0f, 16.0f, 16.0f };
+
+    CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE));
+    CHECK(SDL_RenderClear(renderer));
+    CHECK(SDL_RenderTextureRotated(renderer, texture, NULL, &dstrect, angle, NULL, SDL_FLIP_NONE));
+    CHECK(SDL_FlushRenderer(renderer));
+}
+
+/* The angle is stored as a 16.16 fixed point number, so it has to stay below 32768 degrees */
+static void rotation_by_many_turns(void)
+{
+    static const double directions[] = { 0.0, 30.0, 90.0, 180.0, 270.0, 300.0, -30.0, -90.0 };
+    static const double turns[] = { 1.0, 90.0, 100.0, 100000.0 };
+    static Uint16 pixels[16 * 16];
+    SDL_Texture *texture;
+    int i, j, x, y;
+
+    for (i = 0; i < (int)SDL_arraysize(pixels); ++i) {
+        pixels[i] = (Uint16)(0xF008 | ((i & 15) << 8) | ((i >> 4) << 4));
+    }
+
+    create_renderer();
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB4444, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    REQUIRE(texture != NULL);
+    CHECK(SDL_UpdateTexture(texture, NULL, pixels, 16 * sizeof(Uint16)));
+
+    for (i = 0; i < (int)SDL_arraysize(directions); ++i) {
+        for (j = 0; j < (int)SDL_arraysize(turns); ++j) {
+            const double full_turns = (directions[i] < 0.0) ? -360.0 * turns[j] : 360.0 * turns[j];
+
+            printf("%g degrees and %g turns\n", directions[i], turns[j]);
+            draw_rotated(texture, directions[i]);
+            for (y = 0; y < NGAGE_SCREEN_HEIGHT; ++y) {
+                for (x = 0; x < NGAGE_SCREEN_WIDTH; ++x) {
+                    expected[y][x] = *gRenderer->GetCurrentBitmap()->FakePixel(x, y) & 0x0FFF;
+                }
+            }
+            CHECK(expected[58][48] != 0);
+
+            draw_rotated(texture, directions[i] + full_turns);
+            check_pixels();
+        }
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "fill_rects_in_viewport", fill_rects_in_viewport },
     { "read_pixels", read_pixels },
@@ -564,6 +612,7 @@ static const RegressionCase cases[] = {
     { "triangles_off_screen", triangles_off_screen },
     { "clip_rect", clip_rect },
     { "clip_direct_drawing", clip_direct_drawing },
+    { "rotation_by_many_turns", rotation_by_many_turns },
     { NULL, NULL }
 };
 

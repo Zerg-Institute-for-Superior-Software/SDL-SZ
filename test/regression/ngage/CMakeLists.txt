@@ -50,6 +50,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             triangles_off_screen
             clip_rect
             clip_direct_drawing
+            rotation_by_many_turns
     )
     target_compile_options(regress_ngage_render PRIVATE -Wno-unused-private-field)
 endif()

@@ -4616,13 +4616,16 @@ bool SDL_RenderTextureAffine(SDL_Renderer *renderer, SDL_Texture *texture,
 
 bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
                       const SDL_FRect *srcrect, const SDL_FRect *dstrect,
-                      const double angle, const SDL_FPoint *center, const SDL_FlipMode flip)
+                      double angle, const SDL_FPoint *center, const SDL_FlipMode flip)
 {
     SDL_FRect real_srcrect;
     SDL_FPoint real_center;
     bool result;
 
-    if (flip == SDL_FLIP_NONE && (int)(angle / 360) == angle / 360) { // fast path when we don't need rotation or flipping
+    // Remove full turns while the angle is still precise, the renderers convert it to smaller types
+    angle = SDL_fmod(angle, 360.0);
+
+    if (flip == SDL_FLIP_NONE && angle == 0.0) { // fast path when we don't need rotation or flipping
         return SDL_RenderTexture(renderer, texture, srcrect, dstrect);
     }
 
