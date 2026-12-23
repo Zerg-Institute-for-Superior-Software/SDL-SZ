@@ -10624,7 +10624,7 @@ static SDL_GPUTextureFormat* D3D12_GetXRSwapchainFormats(
 
     *num_formats = num_found_formats;
 
-    SDL_stack_free(supported_formats);
+    SDL_stack_free(sdl_formats);
 
     return retval;
 #else
