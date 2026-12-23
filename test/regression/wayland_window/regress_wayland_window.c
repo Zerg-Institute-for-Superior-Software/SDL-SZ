@@ -971,6 +971,82 @@ static void context_without_window(void)
     stop_video();
 }
 
+/* The compositor only configures toplevel windows itself. */
+static void configure_popup(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    static bool configured;
+
+    if (!configured && strcmp(interface, "wl_surface") == 0 && strcmp(request, "commit") == 0 && CountObjects("xdg_popup") == 1) {
+        configured = true;
+        SendEvent(FindObject("xdg_popup", 0), "configure", 10, 10, 100, 100);
+        SendEvent(FindObject("xdg_surface", 1), "configure", NextSerial());
+    }
+}
+
+static void set_app_active(SDL_Window *window, bool active)
+{
+    struct wl_array keys;
+
+    wl_array_init(&keys);
+    LockCompositor();
+    if (active) {
+        SendEvent(FindObject("wl_keyboard", 0), "enter", NextSerial(), get_surface(window), &keys);
+    } else {
+        SendEvent(FindObject("wl_keyboard", 0), "leave", NextSerial(), get_surface(window));
+    }
+    UnlockCompositor();
+    settle();
+}
+
+static void show_first_frame(SDL_Window *window)
+{
+    draw(window);
+    LockCompositor();
+    HoldFrames(false);
+    UnlockCompositor();
+    settle();
+}
+
+/* A popup menu loses the keyboard focus while another application is active. */
+static void unfocusable_popup_of_inactive_app(void)
+{
+    SDL_Window *window;
+    SDL_Window *popup;
+
+    AddSeat("seat0", SEAT_KEYBOARD, 8);
+    SetRequestHook(configure_popup);
+    start_video();
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    show_first_frame(window);
+    set_app_active(window, true);
+    CHECK(SDL_GetKeyboardFocus() == window);
+
+    popup = SDL_CreatePopupWindow(window, 10, 10, 100, 100, SDL_WINDOW_POPUP_MENU);
+    REQUIRE(popup != NULL);
+    show_first_frame(popup);
+    CHECK(SDL_GetKeyboardFocus() == popup);
+
+    /* The popup gets the focus back, as long as it's focusable. */
+    set_app_active(window, false);
+    CHECK(SDL_GetKeyboardFocus() == NULL);
+    set_app_active(window, true);
+    CHECK(SDL_GetKeyboardFocus() == popup);
+
+    set_app_active(window, false);
+    CHECK(SDL_SetWindowFocusable(popup, false));
+    CHECK(SDL_GetKeyboardFocus() == NULL);
+    set_app_active(window, true);
+    CHECK(SDL_GetKeyboardFocus() == window);
+
+    CHECK(SDL_SetWindowFocusable(popup, true));
+    CHECK(SDL_GetKeyboardFocus() == popup);
+    CHECK(SDL_SetWindowFocusable(popup, false));
+    CHECK(SDL_GetKeyboardFocus() == window);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -997,6 +1073,7 @@ static const RegressionCase cases[] = {
     { "tearing_hint_of_second_window", tearing_hint_of_second_window },
     { "disconnect_before_swap", disconnect_before_swap },
     { "context_without_window", context_without_window },
+    { "unfocusable_popup_of_inactive_app", unfocusable_popup_of_inactive_app },
     { NULL, NULL }
 };
 

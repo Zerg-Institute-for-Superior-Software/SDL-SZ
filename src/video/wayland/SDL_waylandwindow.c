@@ -919,16 +919,18 @@ static void UpdateWindowFullscreen(SDL_Window *window, bool fullscreen)
     }
 }
 
-static void SetKeyboardFocus(SDL_Window *window, bool set_focus)
+static SDL_Window *GetToplevelParent(SDL_Window *window)
 {
-    SDL_Window *toplevel = window;
-
-    // Find the toplevel parent
-    while (SDL_WINDOW_IS_POPUP(toplevel)) {
-        toplevel = toplevel->parent;
+    while (SDL_WINDOW_IS_POPUP(window)) {
+        window = window->parent;
     }
 
-    toplevel->keyboard_focus = window;
+    return window;
+}
+
+static void SetKeyboardFocus(SDL_Window *window, bool set_focus)
+{
+    GetToplevelParent(window)->keyboard_focus = window;
 
     if (set_focus && !window->is_hiding && !window->is_destroying) {
         SDL_SetKeyboardFocus(window);
@@ -3775,7 +3777,8 @@ bool Wayland_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool
 {
     if (window->flags & SDL_WINDOW_POPUP_MENU) {
         if (!(window->flags & SDL_WINDOW_HIDDEN)) {
-            if (!focusable && (window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            // If the application isn't active, the popup doesn't have the focus now, but it would get it back later.
+            if (!focusable && GetToplevelParent(window)->keyboard_focus == window) {
                 SDL_Window *new_focus;
                 const bool set_focus = SDL_ShouldRelinquishPopupFocus(window, &new_focus);
                 SetKeyboardFocus(new_focus, set_focus);
