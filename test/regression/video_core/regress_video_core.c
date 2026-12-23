@@ -43,6 +43,9 @@ static SDL_FullscreenResult result_without_display;
 /* Lets the driver find out that the window has just left fullscreen when its mode has to be changed */
 static bool left_fullscreen;
 
+/* Lets the driver find out that a monitor is gone when it changes a mode */
+static SDL_DisplayID display_to_unplug;
+
 /* Lets the driver fail to change the mode of a monitor */
 static bool refuse_modes;
 
@@ -103,6 +106,10 @@ static bool TEST_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *displa
     }
     monitor->w = mode->w;
     monitor->h = mode->h;
+    if (display_to_unplug) {
+        SDL_DelVideoDisplay(display_to_unplug, true);
+        display_to_unplug = 0;
+    }
     return true;
 }
 
@@ -111,6 +118,7 @@ static SDL_FullscreenResult TEST_SetWindowFullscreen(SDL_VideoDevice *_this, SDL
 {
     SDL_Rect rect = window->windowed;
 
+    CHECK(SDL_GetVideoDisplay(display->id) == display); /* It exists */
     if (display_to_remove) {
         SDL_DelVideoDisplay(display_to_remove, true);
         display_to_remove = 0;
@@ -426,7 +434,7 @@ static void leave_fullscreen_on_removed_display(void)
 }
 
 /* Keeps the memory of a display after it was freed, to see whether something is written to it */
-#define FREED_BYTE 0xDD
+static Uint8 freed_byte = 0xDD;
 
 static SDL_free_func original_free;
 static void *watched_display;
@@ -439,7 +447,7 @@ static bool watched_data_freed;
 static void SDLCALL WatchedFree(void *mem)
 {
     if (mem && mem == watched_display) {
-        SDL_memset(mem, FREED_BYTE, sizeof(SDL_VideoDisplay));
+        SDL_memset(mem, freed_byte, sizeof(SDL_VideoDisplay));
         watched_display_freed = true;
         return;
     }
@@ -486,7 +494,7 @@ static bool FreedDisplayWasChanged(void)
 
     REQUIRE(watched_display_freed);
     for (i = 0; i < sizeof(SDL_VideoDisplay); ++i) {
-        if (bytes[i] != FREED_BYTE) {
+        if (bytes[i] != freed_byte) {
             changed = true;
         }
     }
@@ -540,6 +548,84 @@ static void remove_display_while_changing_fullscreen(void)
     CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
 
     SDL_Quit();
+}
+
+static void PlugInSecondMonitor(void)
+{
+    const SDL_DisplayMode mode = *SDL_GetDesktopDisplayMode(monitors[0].id);
+
+    monitors[1].id = SDL_AddBasicVideoDisplay(&mode);
+    REQUIRE(monitors[1].id != 0);
+    monitors[1].w = DESKTOP_W;
+    monitors[1].h = DESKTOP_H;
+}
+
+static void RemoveDisplayWhileChangingMode(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+
+    /* The window goes to that monitor */
+    REQUIRE(SetFullscreenMode(window, 1, 640, 480));
+    WatchDisplay(1);
+    display_to_unplug = monitors[1].id;
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK(!FreedDisplayWasChanged());
+    CHECK(!IsFullscreen(window));
+    CHECK(!native_fullscreen);
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+
+    /* It leaves fullscreen there */
+    PlugInSecondMonitor();
+    REQUIRE(SetFullscreenMode(window, 1, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(SDL_GetDisplayForWindow(window) == monitors[1].id);
+    WatchDisplay(1);
+    display_to_unplug = monitors[1].id;
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(!FreedDisplayWasChanged());
+    CHECK(!IsFullscreen(window));
+    CHECK(!native_fullscreen);
+
+    /* It goes from there to the other monitor */
+    PlugInSecondMonitor();
+    REQUIRE(SetFullscreenMode(window, 1, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    WatchDisplay(1);
+    display_to_unplug = monitors[1].id;
+    CHECK(SetFullscreenMode(window, 0, 640, 480));
+    CHECK(!FreedDisplayWasChanged());
+    CHECK(IsFullscreen(window));
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+    CHECK_INT(monitors[0].w, 640);
+
+    /* It leaves the other monitor and goes there, and ends up with the desktop mode where it was */
+    PlugInSecondMonitor();
+    WatchDisplay(1);
+    display_to_unplug = monitors[1].id;
+    CHECK(SetFullscreenMode(window, 1, 640, 480));
+    CHECK(!FreedDisplayWasChanged());
+    CHECK(IsFullscreen(window));
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[0].id);
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(!IsFullscreen(window));
+
+    SDL_Quit();
+}
+
+/* The second monitor is unplugged while the mode of a monitor changes. macOS and Windows tell SDL about it before the
+   function of the system returns. */
+static void remove_display_while_changing_mode(void)
+{
+    RemoveDisplayWhileChangingMode();
+
+    /* With zeros, the freed display looks like one without a fullscreen window */
+    freed_byte = 0;
+    RemoveDisplayWhileChangingMode();
+    freed_byte = 0xDD;
 }
 
 /* Creating a renderer can replace the native window, but the app doesn't notice. */
@@ -1373,6 +1459,7 @@ static const RegressionCase cases[] = {
     { "remove_display_of_fullscreen_window", remove_display_of_fullscreen_window },
     { "leave_fullscreen_on_removed_display", leave_fullscreen_on_removed_display },
     { "remove_display_while_changing_fullscreen", remove_display_while_changing_fullscreen },
+    { "remove_display_while_changing_mode", remove_display_while_changing_mode },
     { "recreate_window_keeps_relative_mouse_mode", recreate_window_keeps_relative_mouse_mode },
     { "recreate_window_fails", recreate_window_fails },
     { "set_fullscreen_mode_reports_failure", set_fullscreen_mode_reports_failure },

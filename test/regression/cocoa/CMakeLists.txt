@@ -70,6 +70,7 @@ add_sdl_regression_test(cocoa/fullscreen_space
     SOURCES regress_cocoa_fullscreen_space.c
     CASES
         desktop_change
+        remove_display_while_changing_mode
 )
 
 add_cocoa_regression_test(filesystem
@@ -141,6 +142,7 @@ if(SDL_DUMMYVIDEO)
             desktop_mode_change
             fullscreen_mode_change
             removed_display
+            remove_display_while_changing_mode
             add_display_without_memory
     )
 

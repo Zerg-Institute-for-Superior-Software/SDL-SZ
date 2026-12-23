@@ -1586,6 +1586,7 @@ bool SDL_SetDisplayModeForDisplay(SDL_VideoDisplay *display, SDL_DisplayMode *mo
 
     // Actually change the display mode
     if (_this->SetDisplayMode) {
+        const SDL_DisplayID displayID = display->id;
         bool result;
 
         _this->setting_display_mode = true;
@@ -1593,6 +1594,11 @@ bool SDL_SetDisplayModeForDisplay(SDL_VideoDisplay *display, SDL_DisplayMode *mo
         _this->setting_display_mode = false;
         if (!result) {
             return false;
+        }
+
+        // Drivers can handle events in this call, so the display may be gone.
+        if (!DisplayExists(displayID)) {
+            return SDL_SetError("The display was removed");
         }
     }
 
@@ -2035,8 +2041,15 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
                 for (i = 0; i < _this->num_displays; ++i) {
                     SDL_VideoDisplay *last_display = _this->displays[i];
                     if (last_display->fullscreen_window == window) {
+                        const SDL_DisplayID displayID = display->id;
+                        const SDL_DisplayID last_displayID = last_display->id;
                         last_display->fullscreen_active = false;
                         SDL_SetDisplayModeForDisplay(last_display, NULL);
+
+                        // Drivers can handle events in this call, so the displays may be gone. Start again then.
+                        if (!DisplayExists(displayID) || !DisplayExists(last_displayID)) {
+                            return SDL_UpdateFullscreenMode(window, fullscreen, commit);
+                        }
                         if (_this->SetWindowFullscreen) {
                             _this->SetWindowFullscreen(_this, window, last_display, false);
                         }
@@ -2053,12 +2066,20 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
 #endif
 
     if (display) {
+        const SDL_DisplayID displayID = display->id;
+
         // Restore the video mode on other displays if needed
         for (i = 0; i < _this->num_displays; ++i) {
             SDL_VideoDisplay *other = _this->displays[i];
             if (other != display && other->fullscreen_window == window) {
+                const SDL_DisplayID otherID = other->id;
                 other->fullscreen_active = false;
                 SDL_SetDisplayModeForDisplay(other, NULL);
+
+                // Drivers can handle events in this call, so the displays may be gone. Start again then.
+                if (!DisplayExists(displayID) || !DisplayExists(otherID)) {
+                    return SDL_UpdateFullscreenMode(window, fullscreen, commit);
+                }
                 other->fullscreen_window = NULL;
             }
         }
@@ -2082,14 +2103,16 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
 
         display->fullscreen_active = window->fullscreen_exclusive;
 
+        const SDL_DisplayID displayID = display->id;
         if (!SDL_SetDisplayModeForDisplay(display, mode)) {
-            display->fullscreen_active = false;
+            if (DisplayExists(displayID)) {
+                display->fullscreen_active = false;
+            }
             goto error;
         }
         if (commit) {
             SDL_FullscreenResult ret = SDL_FULLSCREEN_SUCCEEDED;
             if (_this->SetWindowFullscreen) {
-                const SDL_DisplayID displayID = display->id;
                 ret = _this->SetWindowFullscreen(_this, window, display, fullscreen);
 
                 // Drivers can handle events in this call, so the display may be gone.
@@ -2157,9 +2180,11 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
 
         // Restore the desktop mode
         if (display) {
+            const SDL_DisplayID displayID = display->id;
             display->fullscreen_active = false;
 
             SDL_SetDisplayModeForDisplay(display, NULL);
+            display = SDL_GetVideoDisplay(displayID);
         }
         if (commit) {
             SDL_FullscreenResult ret = SDL_FULLSCREEN_SUCCEEDED;

@@ -30,6 +30,15 @@
 /* Whether the window is in a fullscreen Space */
 static bool in_space;
 
+/* The value of the hint SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES */
+static bool allow_spaces = true;
+
+/* Whether the window covers a screen without a Space */
+static bool covers_screen;
+
+/* This one is gone when the mode of a monitor has changed */
+static SDL_DisplayID display_to_unplug;
+
 /* The width of the mode that the monitor is in */
 static int monitor_w;
 
@@ -51,7 +60,7 @@ bool Cocoa_IsShowingModalDialog(SDL_Window *window)
 bool Cocoa_SetWindowFullscreenSpace(SDL_Window *window, bool state, bool blocking)
 {
     /* A window that has set a mode is never in a Space */
-    if (state ? window->fullscreen_exclusive : (window->last_fullscreen_exclusive_display != 0)) {
+    if (!allow_spaces || (state ? window->fullscreen_exclusive : (window->last_fullscreen_exclusive_display != 0))) {
         return false;
     }
     if (state != in_space) {
@@ -63,6 +72,8 @@ bool Cocoa_SetWindowFullscreenSpace(SDL_Window *window, bool state, bool blockin
 
 static SDL_FullscreenResult Test_SetWindowFullscreen(SDL_VideoDevice *device, SDL_Window *window, SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
 {
+    CHECK(SDL_GetVideoDisplay(display->id) == display); /* It exists */
+    covers_screen = (fullscreen != SDL_FULLSCREEN_OP_LEAVE);
     SDL_SendWindowEvent(window, fullscreen ? SDL_EVENT_WINDOW_ENTER_FULLSCREEN : SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, 0, 0);
     return SDL_FULLSCREEN_SUCCEEDED;
 }
@@ -70,7 +81,16 @@ static SDL_FullscreenResult Test_SetWindowFullscreen(SDL_VideoDevice *device, SD
 static bool Test_SetDisplayMode(SDL_VideoDevice *device, SDL_VideoDisplay *display, SDL_DisplayMode *mode)
 {
     monitor_w = mode->w;
+    if (display_to_unplug) {
+        SDL_DelVideoDisplay(display_to_unplug, true);
+        display_to_unplug = 0;
+    }
     return true;
+}
+
+static bool Test_SetWindowPosition(SDL_VideoDevice *device, SDL_Window *window)
+{
+    return true; /* Fullscreen windows don't move */
 }
 
 static void create_mode(SDL_DisplayMode *mode, int w, int h)
@@ -121,6 +141,7 @@ static SDL_VideoDevice *Test_CreateDevice(void)
         device->GetDisplayModes = Test_GetDisplayModes;
         device->SetDisplayMode = Test_SetDisplayMode;
         device->SetWindowFullscreen = Test_SetWindowFullscreen;
+        device->SetWindowPosition = Test_SetWindowPosition;
         device->PumpEvents = Test_PumpEvents;
         device->free = Test_DeleteDevice;
         device->device_caps = VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS;
@@ -189,8 +210,96 @@ static void test_desktop_change(void)
     SDL_Quit();
 }
 
+/* Keeps the memory of a display after it was freed, to see whether something is written to it */
+static Uint8 freed_byte;
+
+static SDL_free_func original_free;
+static void *watched_display;
+static bool watched_display_freed;
+
+static void SDLCALL WatchedFree(void *mem)
+{
+    if (mem && mem == watched_display) {
+        SDL_memset(mem, freed_byte, sizeof(SDL_VideoDisplay));
+        watched_display_freed = true;
+        return;
+    }
+    original_free(mem);
+}
+
+static bool FreedDisplayWasChanged(void)
+{
+    const Uint8 *bytes = (const Uint8 *)watched_display;
+    bool changed = false;
+
+    REQUIRE(watched_display_freed);
+    for (size_t i = 0; i < sizeof(SDL_VideoDisplay); ++i) {
+        if (bytes[i] != freed_byte) {
+            changed = true;
+        }
+    }
+    watched_display_freed = false;
+    watched_display = NULL;
+    original_free((void *)bytes);
+    return changed;
+}
+
+/* The app switches from a fullscreen mode to the size of the desktop. A monitor is unplugged while the mode changes: the
+   one with the mode, or the one where the window shall go. */
+static void test_remove_display_while_changing_mode(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, WatchedFree));
+
+    for (int i = 0; i < 8; ++i) {
+        const bool unplug_target = (i & 1) != 0;
+        SDL_DisplayID first, second;
+        SDL_DisplayMode mode;
+        SDL_Window *window;
+
+        allow_spaces = (i & 2) == 0;
+        freed_byte = (i & 4) ? 0 : 0xDD; /* With zeros, the freed display looks like one without a fullscreen window */
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "cocoa", SDL_HINT_OVERRIDE);
+        REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+        first = SDL_GetPrimaryDisplay();
+        create_mode(&mode, DESKTOP_W, DESKTOP_H);
+        second = SDL_AddBasicVideoDisplay(&mode);
+        REQUIRE(second != 0);
+        window = SDL_CreateWindow("test", 200, 100, 0);
+        REQUIRE(window != NULL);
+
+        REQUIRE(SDL_GetClosestFullscreenDisplayMode(unplug_target ? first : second, 640, 480, 0.0f, false, &mode));
+        REQUIRE(SDL_SetWindowFullscreenMode(window, &mode));
+        REQUIRE(SDL_SetWindowFullscreen(window, true));
+        REQUIRE(covers_screen && !in_space && monitor_w == 640);
+        if (unplug_target) {
+            REQUIRE(SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(second), SDL_WINDOWPOS_CENTERED_DISPLAY(second)));
+        }
+
+        watched_display = SDL_GetVideoDisplay(second);
+        display_to_unplug = second;
+        CHECK(SDL_SetWindowFullscreenMode(window, NULL));
+        CHECK(display_to_unplug == 0);
+        CHECK(!FreedDisplayWasChanged());
+        CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+        CHECK_INT(in_space, allow_spaces);
+        CHECK_INT(SDL_GetDisplayForWindow(window), first);
+        CHECK_INT(monitor_w, DESKTOP_W);
+
+        CHECK(SDL_SetWindowFullscreen(window, false));
+        CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+        CHECK(!in_space);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change", test_desktop_change },
+    { "remove_display_while_changing_mode", test_remove_display_while_changing_mode },
     { NULL, NULL }
 };
 

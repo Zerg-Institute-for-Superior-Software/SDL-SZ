@@ -9,6 +9,7 @@ add_sdl_regression_test(video_core
         remove_display_of_fullscreen_window
         leave_fullscreen_on_removed_display
         remove_display_while_changing_fullscreen
+        remove_display_while_changing_mode
         recreate_window_keeps_relative_mouse_mode
         recreate_window_fails
         set_fullscreen_mode_reports_failure

@@ -23,6 +23,8 @@
 #include "../checkedmemory.h"
 #include "../../testautomation_memory.h"
 
+#include <malloc.h>
+
 @implementation SDL_CocoaVideoData
 
 @end
@@ -212,6 +214,8 @@ CFArrayRef CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDictionaryR
     return (__bridge_retained CFArrayRef)get_display(display)->modes;
 }
 
+static CGDirectDisplayID display_to_unplug; /* This one is gone when the next mode change is done */
+
 /* The callback is also called for the changes that the application makes, before this returns. */
 CGError CGDisplaySetDisplayMode(CGDirectDisplayID display, CGDisplayModeRef mode, CFDictionaryRef options)
 {
@@ -227,6 +231,13 @@ CGError CGDisplaySetDisplayMode(CGDirectDisplayID display, CGDisplayModeRef mode
             if (reconfiguration_callback) {
                 mode_in_use = mode;
                 send_change(display, kCGDisplaySetModeFlag);
+                if (display_to_unplug) {
+                    const CGDirectDisplayID unplugged = display_to_unplug;
+
+                    display_to_unplug = 0;
+                    displays[unplugged - 1].online = false;
+                    send_change(unplugged, kCGDisplayRemoveFlag);
+                }
                 mode_in_use = NULL;
             }
             return kCGErrorSuccess;
@@ -525,6 +536,86 @@ static void test_removed_display(void)
     quit_video();
 }
 
+static SDL_free_func original_free;
+
+/* Whoever still uses the freed memory finds pointers there that crash. */
+static void SDLCALL overwriting_free(void *mem)
+{
+    if (mem) {
+        SDL_memset(mem, 0xDD, malloc_usable_size(mem));
+        original_free(mem);
+    }
+}
+
+/* Creates a window that uses a mode of the second display when it's fullscreen. */
+static SDL_Window *create_window_for_second_display(void)
+{
+    SDL_Window *window;
+    SDL_DisplayMode mode;
+    SDL_DisplayID *ids;
+
+    init_video();
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    ids = SDL_GetDisplays(NULL);
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(ids[1], 640, 480, 0.0f, false, &mode));
+    SDL_free(ids);
+    REQUIRE(SDL_SetWindowFullscreenMode(window, &mode));
+    return window;
+}
+
+static bool is_fullscreen(SDL_Window *window)
+{
+    return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
+/* The display of a fullscreen window is unplugged while the system changes its mode. */
+static void test_remove_display_while_changing_mode(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_Window *window;
+    SDL_DisplayMode mode;
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, overwriting_free));
+
+    /* The window becomes fullscreen there */
+    window = create_window_for_second_display();
+    display_to_unplug = 2;
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK(display_to_unplug == 0);
+    CHECK(!is_fullscreen(window));
+    CHECK_INT(displays[0].current_mode, 0);
+    quit_video();
+
+    /* It leaves fullscreen */
+    window = create_window_for_second_display();
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(displays[1].current_mode == 2);
+    display_to_unplug = 2;
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(display_to_unplug == 0);
+    CHECK(!is_fullscreen(window));
+    CHECK_INT(displays[1].current_mode, 0);
+    quit_video();
+
+    /* It gets a mode of the other display */
+    window = create_window_for_second_display();
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(displays[1].current_mode == 2);
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), 1280, 720, 0.0f, false, &mode));
+    display_to_unplug = 2;
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK(display_to_unplug == 0);
+    CHECK(is_fullscreen(window));
+    CHECK_INT(displays[0].current_mode, 1);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK_INT(displays[0].current_mode, 0);
+    quit_video();
+}
+
 static int count_displays(void)
 {
     int count = 0;
@@ -580,6 +671,7 @@ static const RegressionCase cases[] = {
     { "desktop_mode_change", test_desktop_mode_change },
     { "fullscreen_mode_change", test_fullscreen_mode_change },
     { "removed_display", test_removed_display },
+    { "remove_display_while_changing_mode", test_remove_display_while_changing_mode },
     { "add_display_without_memory", test_add_display_without_memory },
     { NULL, NULL }
 };
