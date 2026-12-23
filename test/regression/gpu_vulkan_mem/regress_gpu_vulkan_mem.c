@@ -216,14 +216,25 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdDispatch(VkCommandBuffer command_buf
     TrackDescriptorSet(command_buffer, fake.bound_sets[2], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, "vkCmdDispatch");
 }
 
-/* The offsets of the uniform buffers that are bound */
-static Uint32 dynamic_offsets[4];
+/* The offsets of the uniform buffers that are bound, for each descriptor set */
+static Uint32 dynamic_offsets[4][4];
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdBindDescriptorSets(VkCommandBuffer command_buffer, VkPipelineBindPoint bind_point, VkPipelineLayout layout, uint32_t first, uint32_t count, const VkDescriptorSet *sets, uint32_t num_offsets, const uint32_t *offsets)
 {
-    REQUIRE(num_offsets <= SDL_arraysize(dynamic_offsets));
-    SDL_memcpy(dynamic_offsets, offsets, num_offsets * sizeof(*offsets));
+    Uint32 i, j, num_used = 0;
+
     fake_vkCmdBindDescriptorSets(command_buffer, bind_point, layout, first, count, sets, num_offsets, offsets);
+    REQUIRE(first + count <= SDL_arraysize(dynamic_offsets));
+    for (i = first; i < first + count; ++i) {
+        const FakeObject *set = fake.bound_sets[i];
+        for (j = 0; set && j < set->num_bindings; ++j) {
+            if (set->bindings[j].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+                REQUIRE(j < SDL_arraysize(dynamic_offsets[i]) && num_used < num_offsets);
+                dynamic_offsets[i][j] = offsets[num_used++];
+            }
+        }
+    }
+    CHECK_INT(num_used, num_offsets);
 }
 
 static Uint32 num_begun_queries;
@@ -739,24 +750,30 @@ static void textures_created_during_defragmentation(void)
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "first use", 0);
 }
 
-/* What a shader reads from a uniform buffer of the last dispatch */
-static const Uint8 *GetUniformMemory(Uint32 slot, VkDeviceSize size)
+/* The descriptor sets of the uniform buffers */
+#define VERTEX_UNIFORM_SET 1
+#define FRAGMENT_UNIFORM_SET 3
+#define COMPUTE_UNIFORM_SET 2
+
+/* What a shader reads from a uniform buffer of the last draw or dispatch */
+static const Uint8 *GetUniformMemory(Uint32 set_index, Uint32 slot, VkDeviceSize size)
 {
-    const FakeObject *set = fake.bound_sets[2];
+    const FakeObject *set = fake.bound_sets[set_index];
     const FakeObject *buffer;
     VkDeviceSize offset;
 
     REQUIRE(set != NULL && slot < set->num_bindings);
     buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(set->buffer_infos[slot].buffer));
     REQUIRE(buffer != NULL && buffer->bound_memory != NULL && buffer->bound_memory->memory != NULL);
-    offset = set->buffer_infos[slot].offset + dynamic_offsets[slot];
-    REQUIRE(offset + size <= buffer->size);
+    offset = set->buffer_infos[slot].offset + dynamic_offsets[set_index][slot];
+    REQUIRE(offset + set->buffer_infos[slot].range <= buffer->size);
+    REQUIRE(size <= set->buffer_infos[slot].range);
     return (const Uint8 *)buffer->bound_memory->memory + buffer->memory_offset + offset;
 }
 
 static Uint32 GetUniformData(Uint32 slot)
 {
-    return *(const Uint32 *)GetUniformMemory(slot, sizeof(Uint32));
+    return *(const Uint32 *)GetUniformMemory(COMPUTE_UNIFORM_SET, slot, sizeof(Uint32));
 }
 
 /* Data that was pushed to a command buffer stays there, whatever happens until the command buffer is submitted */
@@ -873,7 +890,7 @@ static void large_uniform_data(void)
     SDL_PushGPUComputeUniformData(command_buffer, 1, large_data, UNIFORM_BUFFER_SIZE);
     CHECK(*SDL_GetError() == '\0');
     SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
-    CHECK(SDL_memcmp(GetUniformMemory(1, UNIFORM_BUFFER_SIZE), large_data, UNIFORM_BUFFER_SIZE) == 0);
+    CHECK(SDL_memcmp(GetUniformMemory(COMPUTE_UNIFORM_SET, 1, UNIFORM_BUFFER_SIZE), large_data, UNIFORM_BUFFER_SIZE) == 0);
     for (slot = 0; slot < SDL_arraysize(data); ++slot) {
         if (slot != 1) {
             CHECK_INT(GetUniformData(slot), data[slot]);
@@ -952,8 +969,8 @@ static void compute_storage_textures_bound_again(void)
     DestroyDevice(device);
 }
 
-/* Creates a pipeline whose shaders both have one sampler */
-static SDL_GPUGraphicsPipeline *CreateSamplingPipeline(SDL_GPUDevice *device)
+/* Creates a pipeline whose shaders both have the same bindings */
+static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, Uint32 num_samplers, Uint32 num_uniform_buffers)
 {
     SDL_GPUShader *shaders[2];
     SDL_GPUColorTargetDescription target;
@@ -969,7 +986,8 @@ static SDL_GPUGraphicsPipeline *CreateSamplingPipeline(SDL_GPUDevice *device)
         shader_info.entrypoint = "main";
         shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
         shader_info.stage = i ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
-        shader_info.num_samplers = 1;
+        shader_info.num_samplers = num_samplers;
+        shader_info.num_uniform_buffers = num_uniform_buffers;
         shaders[i] = SDL_CreateGPUShader(device, &shader_info);
         REQUIRE(shaders[i] != NULL);
     }
@@ -1002,13 +1020,128 @@ static SDL_GPURenderPass *BeginRenderPass(SDL_GPUCommandBuffer *command_buffer, 
     return render_pass;
 }
 
+static void FillUniformData(Uint8 *data, Uint32 length, Uint32 seed)
+{
+    Uint32 i;
+    for (i = 0; i < length; ++i) {
+        data[i] = (Uint8)((i >> 8) + i * 7 + seed * 31 + 1);
+    }
+}
+
+/* Pushes 16 KiB in small pieces and returns how many buffers they needed */
+static int CountUniformBuffers(SDL_GPUCommandBuffer *command_buffer, SDL_GPUComputePipeline *pipeline)
+{
+    SDL_GPUComputePass *compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+    Uint64 buffer, last_buffer = 0;
+    Uint32 i;
+    int num_buffers = 0;
+
+    SDL_BindGPUComputePipeline(compute_pass, pipeline);
+    SDL_PushGPUComputeUniformData(command_buffer, 0, &num_buffers, sizeof(num_buffers));
+    for (i = 0; i < 64; ++i) {
+        SDL_PushGPUComputeUniformData(command_buffer, 1, &i, sizeof(i));
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+        CHECK_INT(GetUniformData(1), i);
+        buffer = FAKE_HANDLE(fake.bound_sets[COMPUTE_UNIFORM_SET]->buffer_infos[1].buffer);
+        if (buffer != last_buffer) {
+            last_buffer = buffer;
+            ++num_buffers;
+        }
+    }
+    SDL_EndGPUComputePass(compute_pass);
+    fake.num_dispatches = 0;
+    return num_buffers;
+}
+
+/* Shaders can read all data that was pushed, as far as the device allows it */
+static void uniform_data_range(void)
+{
+    static const Uint32 limits[] = { SDL_MAX_UINT32, 65536, UNIFORM_BUFFER_SIZE, 16384 }; /* 16384 is the smallest one that Vulkan allows */
+    static const Uint32 lengths[] = { 4, 4096, 4097, UNIFORM_BUFFER_SIZE, 16, 16384, UNIFORM_BUFFER_SIZE, UNIFORM_BUFFER_SIZE - 1, 20000, 256, 8192 };
+    static const Uint32 sets[] = { VERTEX_UNIFORM_SET, FRAGMENT_UNIFORM_SET, COMPUTE_UNIFORM_SET };
+    static Uint8 data[UNIFORM_BUFFER_SIZE];
+    Uint32 pushed_lengths[SDL_arraysize(sets)][2], seeds[SDL_arraysize(sets)][2];
+    Uint32 i, j, stage, slot, seed = 0;
+
+    for (i = 0; i < SDL_arraysize(limits); ++i) {
+        SDL_GPUDevice *device;
+        SDL_GPUComputePipelineCreateInfo bindings;
+        SDL_GPUComputePipeline *compute_pipeline;
+        SDL_GPUGraphicsPipeline *graphics_pipeline;
+        SDL_GPUCommandBuffer *command_buffer;
+        SDL_GPUTexture *texture;
+        SDL_GPURenderPass *render_pass;
+        SDL_GPUComputePass *compute_pass;
+
+        fake.max_uniform_buffer_range = limits[i];
+        device = CreateDevice();
+        SDL_zero(bindings);
+        bindings.num_uniform_buffers = 2;
+        compute_pipeline = CreateComputePipeline(device, &bindings);
+        graphics_pipeline = CreateGraphicsPipeline(device, 0, 2);
+        texture = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        command_buffer = AcquireCommandBuffer(device);
+        CHECK_INT(CountUniformBuffers(command_buffer, compute_pipeline), 1);
+
+        for (j = 0; j < 100; ++j) {
+            for (stage = 0; stage < SDL_arraysize(sets); ++stage) {
+                /* The first slot changes less often */
+                for (slot = (j % 4) ? 1 : 0; slot < 2; ++slot) {
+                    const Uint32 length = lengths[(j + stage + slot * 2) % SDL_arraysize(lengths)];
+
+                    FillUniformData(data, length, ++seed);
+                    if (sets[stage] == VERTEX_UNIFORM_SET) {
+                        SDL_PushGPUVertexUniformData(command_buffer, slot, data, length);
+                    } else if (sets[stage] == FRAGMENT_UNIFORM_SET) {
+                        SDL_PushGPUFragmentUniformData(command_buffer, slot, data, length);
+                    } else {
+                        SDL_PushGPUComputeUniformData(command_buffer, slot, data, length);
+                    }
+                    pushed_lengths[stage][slot] = length;
+                    seeds[stage][slot] = seed;
+                }
+            }
+
+            for (stage = 0; stage < SDL_arraysize(sets); ++stage) {
+                if (stage == 0) {
+                    render_pass = BeginRenderPass(command_buffer, texture);
+                    SDL_BindGPUGraphicsPipeline(render_pass, graphics_pipeline);
+                    SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+                    SDL_EndGPURenderPass(render_pass);
+                } else if (sets[stage] == COMPUTE_UNIFORM_SET) {
+                    compute_pass = SDL_BeginGPUComputePass(command_buffer, NULL, 0, NULL, 0);
+                    SDL_BindGPUComputePipeline(compute_pass, compute_pipeline);
+                    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+                    SDL_EndGPUComputePass(compute_pass);
+                }
+                for (slot = 0; slot < 2; ++slot) {
+                    const Uint32 length = SDL_min(pushed_lengths[stage][slot], limits[i]);
+
+                    FillUniformData(data, length, seeds[stage][slot]);
+                    CHECK(SDL_memcmp(GetUniformMemory(sets[stage], slot, length), data, length) == 0);
+                }
+            }
+        }
+        CHECK_INT(fake.num_draws, 100);
+        CHECK_INT(fake.num_dispatches, 100);
+        fake.num_draws = 0;
+        CHECK(CountUniformBuffers(command_buffer, compute_pipeline) <= 2); /* the first one can be almost full */
+
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        SDL_ReleaseGPUTexture(device, texture);
+        SDL_ReleaseGPUGraphicsPipeline(device, graphics_pipeline);
+        SDL_ReleaseGPUComputePipeline(device, compute_pipeline);
+        DestroyDevice(device);
+    }
+}
+
 /* A compute shader can sample a texture that was just written, and the next write waits for it */
 static void sampled_textures_in_compute_pass(void)
 {
     SDL_GPUDevice *device = CreateDevice();
     SDL_GPUComputePipelineCreateInfo bindings;
     SDL_GPUComputePipeline *compute_pipeline;
-    SDL_GPUGraphicsPipeline *graphics_pipeline = CreateSamplingPipeline(device);
+    SDL_GPUGraphicsPipeline *graphics_pipeline = CreateGraphicsPipeline(device, 1, 0);
     SDL_GPUSamplerCreateInfo sampler_info;
     SDL_GPUTextureSamplerBinding sampled;
     SDL_GPUTexture *source = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER);
@@ -1982,6 +2115,7 @@ static const RegressionCase cases[] = {
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "uniform_data_during_defragmentation", uniform_data_during_defragmentation },
     { "large_uniform_data", large_uniform_data },
+    { "uniform_data_range", uniform_data_range },
     { "compute_storage_textures_bound_again", compute_storage_textures_bound_again },
     { "sampled_textures_in_compute_pass", sampled_textures_in_compute_pass },
     { "copy_texture_to_buffer", copy_texture_to_buffer },

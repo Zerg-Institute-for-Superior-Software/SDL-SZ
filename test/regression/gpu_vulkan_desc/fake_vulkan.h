@@ -72,6 +72,7 @@ static struct
     VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
     VkDeviceSize buffer_image_granularity;
+    Uint32 max_uniform_buffer_range; /* 0 for the default */
     PFN_vkVoidFunction (*get_function)(const char *name); /* returns functions to use instead of those below, or NULL */
 
     /* What the driver has seen */
@@ -389,6 +390,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkBindImageMemory(VkDevice device, Vk
 
 /* Descriptor sets */
 
+static Uint32 FakeMaxUniformBufferRange(void)
+{
+    return fake.max_uniform_buffer_range ? fake.max_uniform_buffer_range : 65536;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAllocateDescriptorSets(VkDevice device, const VkDescriptorSetAllocateInfo *info, VkDescriptorSet *sets)
 {
     Uint32 i, j;
@@ -437,6 +443,10 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkUpdateDescriptorSets(VkDevice device, u
             FakeError("a descriptor is written to a binding of another type");
         } else if (writes[i].pBufferInfo) {
             set->buffer_infos[j] = *writes[i].pBufferInfo;
+            if (writes[i].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC &&
+                (set->buffer_infos[j].range == 0 || set->buffer_infos[j].range > FakeMaxUniformBufferRange())) {
+                FakeError("the range of a uniform buffer is not valid");
+            }
             FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(set->buffer_infos[j].buffer));
         } else if (writes[i].pImageInfo) {
             set->image_infos[j] = *writes[i].pImageInfo;
@@ -723,6 +733,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceProperties(VkPhysicalD
     properties->apiVersion = VK_API_VERSION_1_0;
     properties->deviceType = fake.device_types[index];
     properties->limits.bufferImageGranularity = fake.buffer_image_granularity;
+    properties->limits.maxUniformBufferRange = FakeMaxUniformBufferRange();
     properties->limits.minUniformBufferOffsetAlignment = 256;
     properties->limits.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     SDL_snprintf(properties->deviceName, sizeof(properties->deviceName), "Fake GPU %d", index);

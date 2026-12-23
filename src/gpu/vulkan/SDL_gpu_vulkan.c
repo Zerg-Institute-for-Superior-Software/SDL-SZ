@@ -70,7 +70,6 @@ typedef struct VulkanExtensions
 #define SMALL_ALLOCATION_THRESHOLD    2097152  // 2   MiB
 #define SMALL_ALLOCATION_SIZE         16777216 // 16  MiB
 #define LARGE_ALLOCATION_INCREMENT    67108864 // 64  MiB
-#define MAX_UBO_SECTION_SIZE          4096     // 4   KiB
 #define DESCRIPTOR_POOL_SIZE          128
 #define WINDOW_PROPERTY_DATA          "SDL.internal.gpu.vulkan.data"
 
@@ -1230,6 +1229,7 @@ struct VulkanRenderer
     SDL_AtomicInt allResourcesReferenceCount; // adds to the reference count of every resource
 
     Uint32 minUBOAlignment;
+    Uint32 maxUBORange;
 
     // Deferred resource destruction
 
@@ -5757,7 +5757,7 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
 
             bufferInfos[bufferInfoCount].buffer = commandBuffer->vertexUniformBuffers[i]->buffer->buffer;
             bufferInfos[bufferInfoCount].offset = 0;
-            bufferInfos[bufferInfoCount].range = MAX_UBO_SECTION_SIZE;
+            bufferInfos[bufferInfoCount].range = renderer->maxUBORange;
 
             currentWriteDescriptorSet->pBufferInfo = &bufferInfos[bufferInfoCount];
 
@@ -5933,7 +5933,7 @@ static bool VULKAN_INTERNAL_BindGraphicsDescriptorSets(
 
             bufferInfos[bufferInfoCount].buffer = commandBuffer->fragmentUniformBuffers[i]->buffer->buffer;
             bufferInfos[bufferInfoCount].offset = 0;
-            bufferInfos[bufferInfoCount].range = MAX_UBO_SECTION_SIZE;
+            bufferInfos[bufferInfoCount].range = renderer->maxUBORange;
 
             currentWriteDescriptorSet->pBufferInfo = &bufferInfos[bufferInfoCount];
 
@@ -8430,7 +8430,7 @@ static VulkanUniformBuffer *VULKAN_INTERNAL_AcquireUniformBufferFromPool(
 
             uniformBuffer = VULKAN_INTERNAL_CreateUniformBuffer(
                 renderer,
-                UNIFORM_BUFFER_SIZE);
+                UNIFORM_BUFFER_SIZE + renderer->maxUBORange);
             if (uniformBuffer != NULL) {
                 renderer->uniformBufferPoolCapacity += 1;
             }
@@ -8512,7 +8512,7 @@ static void VULKAN_INTERNAL_PushUniformData(
     }
 
     // If there is no more room, acquire a new uniform buffer
-    if (uniformBuffer->writeOffset + blockSize + MAX_UBO_SECTION_SIZE >= uniformBuffer->buffer->size) {
+    if (uniformBuffer->writeOffset + blockSize + renderer->maxUBORange > uniformBuffer->buffer->size) {
         uniformBuffer = VULKAN_INTERNAL_AcquireUniformBufferFromPool(commandBuffer);
 
         if (uniformBufferStage == VULKAN_UNIFORM_BUFFER_STAGE_VERTEX) {
@@ -9747,7 +9747,7 @@ static bool VULKAN_INTERNAL_BindComputeDescriptorSets(
 
             bufferInfos[bufferInfoCount].buffer = commandBuffer->computeUniformBuffers[i]->buffer->buffer;
             bufferInfos[bufferInfoCount].offset = 0;
-            bufferInfos[bufferInfoCount].range = MAX_UBO_SECTION_SIZE;
+            bufferInfos[bufferInfoCount].range = renderer->maxUBORange;
 
             currentWriteDescriptorSet->pBufferInfo = &bufferInfos[bufferInfoCount];
 
@@ -15212,6 +15212,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     // Device limits
 
     renderer->minUBOAlignment = (Uint32)renderer->physicalDeviceProperties.properties.limits.minUniformBufferOffsetAlignment;
+    renderer->maxUBORange = SDL_min(renderer->physicalDeviceProperties.properties.limits.maxUniformBufferRange, UNIFORM_BUFFER_SIZE);
 
     // Initialize caches
 
@@ -15370,7 +15371,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     while (!outOfMemory && renderer->uniformBufferPoolCount < renderer->uniformBufferPoolCapacity) {
         VulkanUniformBuffer *uniformBuffer = VULKAN_INTERNAL_CreateUniformBuffer(
             renderer,
-            UNIFORM_BUFFER_SIZE);
+            UNIFORM_BUFFER_SIZE + renderer->maxUBORange);
 
         if (uniformBuffer) {
             renderer->uniformBufferPool[renderer->uniformBufferPoolCount] = uniformBuffer;
