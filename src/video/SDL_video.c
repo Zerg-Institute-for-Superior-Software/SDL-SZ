@@ -2627,6 +2627,12 @@ SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props)
 
     window = (SDL_Window *)SDL_calloc(1, sizeof(*window));
     if (!window) {
+        if (flags & SDL_WINDOW_OPENGL) {
+            SDL_GL_UnloadLibrary();
+        }
+        if (flags & SDL_WINDOW_VULKAN) {
+            SDL_Vulkan_UnloadLibrary();
+        }
         return NULL;
     }
     SDL_SetObjectValid(window, SDL_OBJECT_TYPE_WINDOW, true);

@@ -864,6 +864,87 @@ static void leave_fullscreen_to_other_display(void)
     SDL_Quit();
 }
 
+/* The number of times that the driver has loaded a library, minus the number of times that it unloaded one */
+static int loaded_libraries;
+
+static bool TEST_LoadLibrary(SDL_VideoDevice *_this, const char *path)
+{
+    ++loaded_libraries;
+    return true;
+}
+
+static void TEST_UnloadLibrary(SDL_VideoDevice *_this)
+{
+    --loaded_libraries;
+}
+
+static SDL_GLContext TEST_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    return NULL;
+}
+
+static bool TEST_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window, VkInstance instance, const struct VkAllocationCallbacks *allocator, VkSurfaceKHR *surface)
+{
+    return false;
+}
+
+static SDL_calloc_func original_calloc;
+static bool no_memory_for_windows;
+
+static void *SDLCALL WindowCalloc(size_t count, size_t size)
+{
+    if (no_memory_for_windows && size == sizeof(SDL_Window)) {
+        return NULL;
+    }
+    return original_calloc(count, size);
+}
+
+/* The library that was loaded for the window isn't needed. */
+static void no_memory_for_window(void)
+{
+    static const SDL_WindowFlags flags[] = { SDL_WINDOW_OPENGL, SDL_WINDOW_VULKAN };
+    SDL_malloc_func malloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_VideoDevice *device;
+    SDL_Window *window;
+    int i;
+
+    SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &free_func);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, WindowCalloc, realloc_func, free_func));
+    StartVideo();
+    device = SDL_GetVideoDevice();
+    device->GL_LoadLibrary = TEST_LoadLibrary;
+    device->GL_UnloadLibrary = TEST_UnloadLibrary;
+    device->GL_CreateContext = TEST_CreateContext;
+    device->Vulkan_LoadLibrary = TEST_LoadLibrary;
+    device->Vulkan_UnloadLibrary = TEST_UnloadLibrary;
+    device->Vulkan_CreateSurface = TEST_CreateSurface;
+
+    for (i = 0; i < SDL_arraysize(flags); ++i) {
+        window = SDL_CreateWindow("test", 200, 100, flags[i]);
+        REQUIRE(window != NULL);
+        CHECK_INT(loaded_libraries, 1);
+
+        /* The first window still needs the library */
+        no_memory_for_windows = true;
+        CHECK(SDL_CreateWindow("test", 200, 100, flags[i]) == NULL);
+        CHECK_INT(loaded_libraries, 1);
+        SDL_DestroyWindow(window);
+        CHECK_INT(loaded_libraries, 0);
+
+        CHECK(SDL_CreateWindow("test", 200, 100, flags[i]) == NULL);
+        CHECK_INT(loaded_libraries, 0);
+        no_memory_for_windows = false;
+        loaded_libraries = 0;
+        device->gl_config.driver_loaded = 0;
+        device->vulkan_config.loader_loaded = 0;
+    }
+
+    SDL_Quit();
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func));
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -881,6 +962,7 @@ static const RegressionCase cases[] = {
     { "icc_profile_of_invalid_window", icc_profile_of_invalid_window },
     { "rejected_popup_window", rejected_popup_window },
     { "leave_fullscreen_to_other_display", leave_fullscreen_to_other_display },
+    { "no_memory_for_window", no_memory_for_window },
     { NULL, NULL }
 };
 
