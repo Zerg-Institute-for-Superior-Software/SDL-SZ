@@ -1185,7 +1185,7 @@ static bool GuessIfAxesAreDigitalHat(struct input_absinfo *absinfo_x, struct inp
 
 static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
 {
-    int i, t;
+    int i;
     unsigned long keybit[NBITS(KEY_MAX)] = { 0 };
     unsigned long absbit[NBITS(ABS_MAX)] = { 0 };
     unsigned long relbit[NBITS(REL_MAX)] = { 0 };
@@ -1284,18 +1284,19 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
                 correct->minimum = absinfo.minimum;
                 correct->maximum = absinfo.maximum;
                 if (correct->minimum != correct->maximum) {
+                    // An axis can use all 32 bits, so its range doesn't always fit in an int
+                    const Sint64 minimum = correct->minimum;
+                    const Sint64 maximum = correct->maximum;
+
                     if (use_deadzones) {
+                        const Sint64 flat = absinfo.flat;
+
                         correct->use_deadzones = true;
-                        correct->coef[0] = (absinfo.maximum + absinfo.minimum) - 2 * absinfo.flat;
-                        correct->coef[1] = (absinfo.maximum + absinfo.minimum) + 2 * absinfo.flat;
-                        t = ((absinfo.maximum - absinfo.minimum) - 4 * absinfo.flat);
-                        if (t != 0) {
-                            correct->coef[2] = (1 << 28) / t;
-                        } else {
-                            correct->coef[2] = 0;
-                        }
+                        correct->coef[0] = (maximum + minimum) - 2 * flat;
+                        correct->coef[1] = (maximum + minimum) + 2 * flat;
+                        correct->coef[2] = (maximum - minimum) - 4 * flat;
                     } else {
-                        float value_range = (correct->maximum - correct->minimum);
+                        float value_range = (maximum - minimum);
                         float output_range = (SDL_JOYSTICK_AXIS_MAX - SDL_JOYSTICK_AXIS_MIN);
 
                         correct->scale = (output_range / value_range);
@@ -1734,19 +1735,23 @@ static int AxisCorrect(SDL_Joystick *joystick, int which, int value)
     correct = &joystick->hwdata->abs_correct[which];
     if (correct->minimum != correct->maximum) {
         if (correct->use_deadzones) {
-            value *= 2;
-            if (value > correct->coef[0]) {
-                if (value < correct->coef[1]) {
+            Sint64 position = (Sint64)value * 2;
+            if (position > correct->coef[0]) {
+                if (position < correct->coef[1]) {
                     return 0;
                 }
-                value -= correct->coef[1];
+                position -= correct->coef[1];
             } else {
-                value -= correct->coef[0];
+                position -= correct->coef[0];
             }
-            value *= correct->coef[2];
-            value >>= 13;
+            if (correct->coef[2] == 0) {
+                return 0;
+            }
+            position = position * 32768 / correct->coef[2];
+            value = (int)SDL_clamp(position, SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX);
         } else {
-            value = (int)SDL_floorf((value - correct->minimum) * correct->scale + SDL_JOYSTICK_AXIS_MIN + 0.5f);
+            float position = SDL_floorf(((Sint64)value - correct->minimum) * correct->scale + SDL_JOYSTICK_AXIS_MIN + 0.5f);
+            value = (int)SDL_clamp(position, SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX);
         }
     }
 

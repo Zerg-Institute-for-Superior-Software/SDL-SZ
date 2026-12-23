@@ -552,6 +552,131 @@ static void last_button_and_axis_classic(void)
     CloseJoystick(joystick);
 }
 
+/* The position that SDL reports for a value of the first axis */
+static int AxisPosition(SDL_Joystick *joystick, FakeDevice *device, int value)
+{
+    SendEvent(device, EV_ABS, ABS_X, value);
+    return SDL_GetJoystickAxis(joystick, 0);
+}
+
+static SDL_Joystick *OpenAxis(FakeDevice *device, int minimum, int maximum, int flat)
+{
+    SDL_Joystick *joystick;
+
+    /* It starts at the minimum. SDL reports it only after a movement. */
+    AddAxis(device, ABS_X, minimum, maximum, minimum);
+    device->abs[ABS_X].flat = flat;
+    joystick = OpenJoystick();
+    AxisPosition(joystick, device, maximum);
+    return joystick;
+}
+
+static void axis_range(void)
+{
+    static const struct
+    {
+        int minimum;
+        int maximum;
+    } ranges[] = {
+        { SDL_MIN_SINT32, SDL_MAX_SINT32 },
+        { -SDL_MAX_SINT32, SDL_MAX_SINT32 },
+        { -0x60000000, 0x60000000 },
+        { -0x40000000, 0x3fffffff },
+        { 0, SDL_MAX_SINT32 },
+        { SDL_MAX_SINT32 - 256, SDL_MAX_SINT32 },
+        { SDL_MIN_SINT32, SDL_MIN_SINT32 + 256 },
+        { 0, 1023 },
+        { -32768, 32767 }
+    };
+    FakeDevice *device = PlugGamepad();
+    int i;
+
+    for (i = 0; i < SDL_arraysize(ranges); ++i) {
+        const int minimum = ranges[i].minimum;
+        const int maximum = ranges[i].maximum;
+        const Sint64 range = (Sint64)maximum - minimum;
+        SDL_Joystick *joystick = OpenAxis(device, minimum, maximum, 0);
+
+        CHECK_INT(AxisPosition(joystick, device, minimum), -32768);
+        CHECK(SDL_abs(AxisPosition(joystick, device, (int)(minimum + range / 4)) + 16384) <= 64);
+        CHECK(SDL_abs(AxisPosition(joystick, device, (int)(minimum + range / 2))) <= 128);
+        CHECK(SDL_abs(AxisPosition(joystick, device, (int)(minimum + range / 4 * 3)) - 16384) <= 256);
+        CHECK_INT(AxisPosition(joystick, device, maximum), 32767);
+        CloseJoystick(joystick);
+    }
+}
+
+static void axis_value_out_of_range(void)
+{
+    FakeDevice *device = PlugGamepad();
+    SDL_Joystick *joystick = OpenAxis(device, 0, 1, 0);
+
+    CHECK_INT(AxisPosition(joystick, device, 0), -32768);
+    CHECK_INT(AxisPosition(joystick, device, 100000), 32767);
+    CHECK_INT(AxisPosition(joystick, device, -100000), -32768);
+    CHECK_INT(AxisPosition(joystick, device, SDL_MAX_SINT32), 32767);
+    CHECK_INT(AxisPosition(joystick, device, SDL_MIN_SINT32), -32768);
+    CloseJoystick(joystick);
+}
+
+static void axis_range_with_deadzone(void)
+{
+    static const struct
+    {
+        int minimum;
+        int maximum;
+        int flat;
+    } ranges[] = {
+        { SDL_MIN_SINT32, SDL_MAX_SINT32, 0x10000000 },
+        { -0x60000000, 0x60000000, 0x0c000000 },
+        { -0x20000000, 0x1fffffff, 0x04000000 },
+        { 0, SDL_MAX_SINT32, 0x08000000 },
+        { SDL_MAX_SINT32 - 4096, SDL_MAX_SINT32, 256 },
+        { 0, 4096, 256 },
+        { -32768, 32767, 4096 }
+    };
+    FakeDevice *device = PlugGamepad();
+    int i;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_LINUX_DEADZONES, "1");
+    for (i = 0; i < SDL_arraysize(ranges); ++i) {
+        const int minimum = ranges[i].minimum;
+        const int maximum = ranges[i].maximum;
+        const int flat = ranges[i].flat;
+        const Sint64 range = (Sint64)maximum - minimum;
+        const int center = (int)(minimum + range / 2);
+        SDL_Joystick *joystick = OpenAxis(device, minimum, maximum, flat);
+
+        /* A 16th of the range on both sides of the center is ignored, and a 16th at both ends too */
+        CHECK_INT(AxisPosition(joystick, device, minimum), -32768);
+        CHECK_INT(AxisPosition(joystick, device, center), 0);
+        CHECK_INT(AxisPosition(joystick, device, center - flat + 1), 0);
+        CHECK_INT(AxisPosition(joystick, device, center + flat - 1), 0);
+        CHECK_INT(AxisPosition(joystick, device, maximum), 32767);
+        CHECK(SDL_abs(AxisPosition(joystick, device, (int)(center + range * 7 / 32)) - 13653) <= 32);
+        CHECK(SDL_abs(AxisPosition(joystick, device, (int)(center - range * 7 / 32)) + 13653) <= 32);
+
+        /* A device can send any value */
+        CHECK_INT(AxisPosition(joystick, device, SDL_MAX_SINT32), 32767);
+        CHECK_INT(AxisPosition(joystick, device, SDL_MIN_SINT32), -32768);
+        CloseJoystick(joystick);
+    }
+}
+
+/* The ignored parts are the whole range */
+static void axis_with_only_deadzone(void)
+{
+    FakeDevice *device = PlugGamepad();
+    SDL_Joystick *joystick;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_LINUX_DEADZONES, "1");
+    joystick = OpenAxis(device, 0, 1024, 256);
+    CHECK_INT(AxisPosition(joystick, device, 0), 0);
+    CHECK_INT(AxisPosition(joystick, device, 512), 0);
+    CHECK_INT(AxisPosition(joystick, device, 1024), 0);
+    CloseJoystick(joystick);
+}
+
 /* Makes SDL check whether the device is a gamepad while the joystick is open */
 static SDL_Joystick *OpenAndCheckMapping(void)
 {
@@ -608,6 +733,10 @@ static const RegressionCase cases[] = {
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
     { "last_button_and_axis", last_button_and_axis },
     { "last_button_and_axis_classic", last_button_and_axis_classic },
+    { "axis_range", axis_range },
+    { "axis_value_out_of_range", axis_value_out_of_range },
+    { "axis_range_with_deadzone", axis_range_with_deadzone },
+    { "axis_with_only_deadzone", axis_with_only_deadzone },
     { "unplug_after_mapping_check", unplug_after_mapping_check },
     { "close_after_mapping_check", close_after_mapping_check },
     { NULL, NULL }

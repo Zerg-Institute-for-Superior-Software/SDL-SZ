@@ -74,8 +74,8 @@ struct joystick_hwdata
     {
         bool use_deadzones;
 
-        // Deadzone coefficients
-        int coef[3];
+        // Deadzone coefficients, these can be larger than the range of an axis
+        Sint64 coef[3];
 
         // Raw coordinate scale
         int minimum;
