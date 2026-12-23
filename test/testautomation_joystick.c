@@ -1875,6 +1875,73 @@ static int SDLCALL joystick_testPlayerIndexForInvalidID(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that reading a control that doesn't exist is an error.
+ *
+ * \sa SDL_GetJoystickAxis
+ * \sa SDL_GetJoystickAxisInitialState
+ * \sa SDL_GetJoystickHat
+ * \sa SDL_GetJoystickButton
+ * \sa SDL_GetJoystickBall
+ */
+static int SDLCALL joystick_testInvalidControlIndex(void *arg)
+{
+    static const int indices[] = { 2, -1, SDL_MAX_SINT32, SDL_MIN_SINT32 };
+    SDL_VirtualJoystickDesc desc;
+    SDL_JoystickID device_id;
+    SDL_Joystick *joystick;
+    int i;
+
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
+    desc.naxes = 2;
+    desc.nballs = 2;
+    desc.nbuttons = 2;
+    desc.nhats = 2;
+    desc.name = "Test Device";
+    device_id = SDL_AttachVirtualJoystick(&desc);
+    SDLTest_AssertCheck(device_id != 0, "SDL_AttachVirtualJoystick()");
+    joystick = SDL_OpenJoystick(device_id);
+    SDLTest_AssertCheck(joystick != NULL, "SDL_OpenJoystick()");
+    if (joystick) {
+        /* A bad read may return the right value by chance, but it doesn't set an error */
+        for (i = 0; i < SDL_arraysize(indices); ++i) {
+            const int index = indices[i];
+            int value;
+
+            SDL_ClearError();
+            value = SDL_GetJoystickAxis(joystick, index);
+            SDLTest_AssertCheck(value == 0 && SDL_strcmp(SDL_GetError(), "Joystick only has 2 axes") == 0,
+                                "SDL_GetJoystickAxis(%d) -> %d with error '%s'", index, value, SDL_GetError());
+
+            SDL_ClearError();
+            value = SDL_GetJoystickAxisInitialState(joystick, index, NULL);
+            SDLTest_AssertCheck(value == 0 && SDL_strcmp(SDL_GetError(), "Joystick only has 2 axes") == 0,
+                                "SDL_GetJoystickAxisInitialState(%d) -> %d with error '%s'", index, value, SDL_GetError());
+
+            SDL_ClearError();
+            value = SDL_GetJoystickHat(joystick, index);
+            SDLTest_AssertCheck(value == 0 && SDL_strcmp(SDL_GetError(), "Joystick only has 2 hats") == 0,
+                                "SDL_GetJoystickHat(%d) -> %d with error '%s'", index, value, SDL_GetError());
+
+            SDL_ClearError();
+            value = SDL_GetJoystickButton(joystick, index);
+            SDLTest_AssertCheck(value == 0 && SDL_strcmp(SDL_GetError(), "Joystick only has 2 buttons") == 0,
+                                "SDL_GetJoystickButton(%d) -> %d with error '%s'", index, value, SDL_GetError());
+
+            SDL_ClearError();
+            value = SDL_GetJoystickBall(joystick, index, NULL, NULL);
+            SDLTest_AssertCheck(value == 0 && SDL_strcmp(SDL_GetError(), "Joystick only has 2 balls") == 0,
+                                "SDL_GetJoystickBall(%d) -> %d with error '%s'", index, value, SDL_GetError());
+        }
+        SDL_CloseJoystick(joystick);
+    }
+    SDL_DetachVirtualJoystick(device_id);
+    SDL_ClearError();
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1966,6 +2033,9 @@ static const SDLTest_TestCaseReference joystickTestPlayerIndexAfterRemoval = {
 static const SDLTest_TestCaseReference joystickTestPlayerIndexForInvalidID = {
     joystick_testPlayerIndexForInvalidID, "joystick_testPlayerIndexForInvalidID", "Test the player index of an invalid joystick ID", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestInvalidControlIndex = {
+    joystick_testInvalidControlIndex, "joystick_testInvalidControlIndex", "Test reading joystick controls that do not exist", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1998,6 +2068,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestMappingForNameGUID,
     &joystickTestPlayerIndexAfterRemoval,
     &joystickTestPlayerIndexForInvalidID,
+    &joystickTestInvalidControlIndex,
     NULL
 };
 
