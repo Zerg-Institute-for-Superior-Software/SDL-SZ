@@ -2597,9 +2597,6 @@ static bool D3D12_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
     int count = indices ? num_indices : num_vertices;
     D3D12_VertexPositionColor *verts = (D3D12_VertexPositionColor *)SDL_AllocateRenderVertices(renderer, count * sizeof(D3D12_VertexPositionColor), 0, &cmd->data.draw.first);
     bool convert_color = SDL_RenderingLinearSpace(renderer);
-    D3D12_TextureData *textureData = texture ? (D3D12_TextureData *)texture->internal : NULL;
-    float u_scale = textureData ? (float)texture->w / textureData->w : 0.0f;
-    float v_scale = textureData ? (float)texture->h / textureData->h : 0.0f;
 
     if (!verts) {
         return false;
@@ -2632,8 +2629,8 @@ static bool D3D12_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 
         if (texture) {
             float *uv_ = (float *)((char *)uv + j * uv_stride);
-            verts->tex.x = uv_[0] * u_scale;
-            verts->tex.y = uv_[1] * v_scale;
+            verts->tex.x = uv_[0];
+            verts->tex.y = uv_[1];
         } else {
             verts->tex.x = 0.0f;
             verts->tex.y = 0.0f;
@@ -2895,6 +2892,8 @@ static void D3D12_SetupShaderConstants(SDL_Renderer *renderer, const SDL_RenderC
         if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
             constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
             constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
+            constants->texture_type == TEXTURETYPE_NV12 ||
+            constants->texture_type == TEXTURETYPE_NV21 ||
             (constants->texture_type == TEXTURETYPE_YUV &&
              texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
             constants->texture_width = texture->w;

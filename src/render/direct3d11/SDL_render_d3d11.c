@@ -124,7 +124,6 @@ typedef struct
 // Per-texture data
 typedef struct
 {
-    int w, h;
     ID3D11Texture2D *mainTexture;
     ID3D11ShaderResourceView *mainTextureResourceView;
     ID3D11RenderTargetView *mainTextureRenderTargetView;
@@ -1305,8 +1304,6 @@ static bool D3D11_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         textureDesc.Width = (textureDesc.Width + 1) & ~1;
         textureDesc.Height = (textureDesc.Height + 1) & ~1;
     }
-    textureData->w = (int)textureDesc.Width;
-    textureData->h = (int)textureDesc.Height;
 
     if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
         textureDesc.Usage = D3D11_USAGE_DYNAMIC;
@@ -2056,9 +2053,6 @@ static bool D3D11_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
     int count = indices ? num_indices : num_vertices;
     D3D11_VertexPositionColor *verts = (D3D11_VertexPositionColor *)SDL_AllocateRenderVertices(renderer, count * sizeof(D3D11_VertexPositionColor), 0, &cmd->data.draw.first);
     bool convert_color = SDL_RenderingLinearSpace(renderer);
-    D3D11_TextureData *textureData = texture ? (D3D11_TextureData *)texture->internal : NULL;
-    float u_scale = textureData ? (float)texture->w / textureData->w : 0.0f;
-    float v_scale = textureData ? (float)texture->h / textureData->h : 0.0f;
 
     if (!verts) {
         return false;
@@ -2091,8 +2085,8 @@ static bool D3D11_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 
         if (texture) {
             float *uv_ = (float *)((char *)uv + j * uv_stride);
-            verts->tex.x = uv_[0] * u_scale;
-            verts->tex.y = uv_[1] * v_scale;
+            verts->tex.x = uv_[0];
+            verts->tex.y = uv_[1];
         } else {
             verts->tex.x = 0.0f;
             verts->tex.y = 0.0f;
@@ -2382,6 +2376,8 @@ static void D3D11_SetupShaderConstants(SDL_Renderer *renderer, const SDL_RenderC
         if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
             constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
             constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
+            constants->texture_type == TEXTURETYPE_NV12 ||
+            constants->texture_type == TEXTURETYPE_NV21 ||
             (constants->texture_type == TEXTURETYPE_YUV &&
              texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
             constants->texture_width = texture->w;

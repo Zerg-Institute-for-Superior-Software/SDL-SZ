@@ -231,9 +231,11 @@ float4 GetInputColor(PixelShaderInput input)
         float2 uv = GetPixelArtUV(input.tex);
         rgba = SamplePaletteLinear(uv);
     } else if (texture_type == TEXTURETYPE_NV12) {
+        // Both planes are in one texture, so the Y plane is padded to an even size too
+        float2 uv = GetChromaUV(input.tex);
         float3 yuv;
-        yuv.x = texture0.Sample(sampler0, input.tex).r;
-        yuv.yz = texture1.Sample(sampler0, input.tex).rg;
+        yuv.x = texture0.Sample(sampler0, uv).r;
+        yuv.yz = texture1.Sample(sampler0, uv).rg;
 
         yuv += Yoffset.xyz;
         rgba.r = dot(yuv, Rcoeff.xyz);
@@ -241,9 +243,10 @@ float4 GetInputColor(PixelShaderInput input)
         rgba.b = dot(yuv, Bcoeff.xyz);
         rgba.a = 1.0;
     } else if (texture_type == TEXTURETYPE_NV21) {
+        float2 uv = GetChromaUV(input.tex);
         float3 yuv;
-        yuv.x = texture0.Sample(sampler0, input.tex).r;
-        yuv.yz = texture1.Sample(sampler0, input.tex).gr;
+        yuv.x = texture0.Sample(sampler0, uv).r;
+        yuv.yz = texture1.Sample(sampler0, uv).gr;
 
         yuv += Yoffset.xyz;
         rgba.r = dot(yuv, Rcoeff.xyz);

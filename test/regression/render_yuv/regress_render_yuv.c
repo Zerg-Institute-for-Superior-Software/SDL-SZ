@@ -265,15 +265,6 @@ static SDL_Surface *CreateExpectedImage(SDL_PixelFormat format, Size size)
     return surface;
 }
 
-/* The Direct3D 11 and 12 renderers pad these textures to an even size and repeat the padding too */
-static bool RepeatsPadding(SDL_PixelFormat format, Size size)
-{
-    const char *name = SDL_GetRendererName(renderer);
-
-    return (SDL_strcmp(name, "direct3d11") == 0 || SDL_strcmp(name, "direct3d12") == 0) &&
-           HasInterleavedChroma(format) && ((size.w & 1) || (size.h & 1));
-}
-
 static void CheckSize(SDL_PixelFormat format, Size size)
 {
     const Size all = { OUTPUT_WIDTH, OUTPUT_HEIGHT };
@@ -299,9 +290,7 @@ static void CheckSize(SDL_PixelFormat format, Size size)
         SDL_DestroySurface(surface);
     }
     CheckPicture(Draw(texture, SDL_SCALEMODE_NEAREST, NULL, &image), expected, all, all.w, all.h, 3, DESCRIBE("original size"));
-    if (!RepeatsPadding(format, size)) {
-        CheckPicture(DrawWrapped(texture, size.w, size.h, 3), expected, size, size.w * 3, size.h * 3, 3, DESCRIBE("wrapped"));
-    }
+    CheckPicture(DrawWrapped(texture, size.w, size.h, 3), expected, size, size.w * 3, size.h * 3, 3, DESCRIBE("wrapped"));
     SDL_DestroySurface(expected);
 
     expected = Draw(even_texture, SDL_SCALEMODE_LINEAR, &image, &scaled);
