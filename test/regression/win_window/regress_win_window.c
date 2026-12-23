@@ -1155,6 +1155,63 @@ static void unfocusable_popup_while_inactive(void)
     SDL_Quit();
 }
 
+/* The native window gets a letter and an emoji, and SDL sends the text to a window, or to none if it is NULL. */
+static void CheckTextInput(SDL_Window *native, SDL_Window *expected)
+{
+    static const WCHAR emoji[] = { 0xD83D, 0xDE00 };
+    const HWND hwnd = native->internal->hwnd;
+    SDL_Event event;
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SendMessageW(hwnd, WM_CHAR, 'a', 1);
+    SendMessageW(hwnd, WM_CHAR, emoji[0], 1);
+    SendMessageW(hwnd, WM_CHAR, emoji[1], 1);
+    SendMessageW(hwnd, WM_UNICHAR, 0x1F600, 1);
+    for (int i = 0; expected && i < 3; ++i) {
+        const bool found = SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_TEXT_INPUT, SDL_EVENT_TEXT_INPUT) == 1;
+        CHECK(found);
+        if (found) {
+            CHECK(event.text.windowID == SDL_GetWindowID(expected));
+            CHECK(SDL_strcmp(event.text.text, (i == 0) ? "a" : "\xF0\x9F\x98\x80") == 0);
+        }
+    }
+    CHECK(!SDL_HasEvent(SDL_EVENT_TEXT_INPUT));
+}
+
+/* A popup menu with the keyboard focus isn't the active window of the system, so its parent gets the messages. */
+static void text_input_in_popup_menu(void)
+{
+    SDL_Window *parent, *menu, *submenu;
+
+    InitVideo();
+    parent = CreateTestWindow(0, NULL);
+    menu = CreateTestWindow(SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE, parent);
+    submenu = CreateTestWindow(SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE, menu);
+    SDL_SetKeyboardFocus(parent);
+    CheckTextInput(parent, NULL);
+
+    CHECK(SDL_SetWindowFocusable(menu, true));
+    CHECK(SDL_GetKeyboardFocus() == menu);
+    CheckTextInput(parent, NULL);
+    CHECK(SDL_StartTextInput(menu));
+    CheckTextInput(parent, menu);
+
+    CHECK(SDL_SetWindowFocusable(submenu, true));
+    CHECK(SDL_GetKeyboardFocus() == submenu);
+    CheckTextInput(parent, NULL);
+    CHECK(SDL_StartTextInput(submenu));
+    CheckTextInput(parent, submenu);
+
+    /* The parent gets the focus back, but it doesn't want any text yet */
+    CHECK(SDL_HideWindow(menu));
+    CHECK(SDL_GetKeyboardFocus() == parent);
+    CheckTextInput(parent, NULL);
+    CHECK(SDL_StartTextInput(parent));
+    CheckTextInput(parent, parent);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1170,6 +1227,7 @@ static const RegressionCase cases[] = {
     { "two_modal_windows", two_modal_windows },
     { "focusable_external_window", focusable_external_window },
     { "unfocusable_popup_while_inactive", unfocusable_popup_while_inactive },
+    { "text_input_in_popup_menu", text_input_in_popup_menu },
     { NULL, NULL }
 };
 

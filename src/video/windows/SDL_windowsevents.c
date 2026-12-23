@@ -1312,6 +1312,13 @@ static bool DispatchModalLoopMessageHook(HWND *hwnd, UINT *msg, WPARAM *wParam, 
     return false;
 }
 
+// The keyboard focus may be on a child popup, but its toplevel parent is active and gets the messages
+static bool WIN_TextInputActive(SDL_WindowData *data)
+{
+    SDL_Window *focus = SDL_GetKeyboardFocus();
+    return SDL_TextInputActive(focus ? focus : data->window);
+}
+
 LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     SDL_WindowData *data;
@@ -1790,7 +1797,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (wParam == UNICODE_NOCHAR) {
             returnCode = 1;
         } else {
-            if (SDL_TextInputActive(data->window)) {
+            if (WIN_TextInputActive(data)) {
                 char text[5];
                 char *end = SDL_UCS4ToUTF8((Uint32)wParam, text);
                 *end = '\0';
@@ -1801,7 +1808,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         break;
 
     case WM_CHAR:
-        if (SDL_TextInputActive(data->window)) {
+        if (WIN_TextInputActive(data)) {
             /* Characters outside Unicode Basic Multilingual Plane (BMP)
              * are coded as so called "surrogate pair" in two separate UTF-16 character events.
              * Cache high surrogate until next character event. */
