@@ -607,11 +607,14 @@ bool SDL_SYS_JoystickIsHaptic(SDL_Joystick *joystick)
 bool SDL_SYS_JoystickSameHaptic(SDL_Haptic *haptic, SDL_Joystick *joystick)
 {
 #ifdef SDL_JOYSTICK_IOKIT
+    SDL_hapticlist_item *item;
+
     if (joystick->driver != &SDL_DARWIN_JoystickDriver) {
         return false;
     }
-    if (IOObjectIsEqualTo((io_object_t)((size_t)haptic->hwdata->device),
-                          joystick->hwdata->ffservice)) {
+    item = HapticByInstanceID(haptic->instance_id);
+    if (item && IOObjectIsEqualTo((io_object_t)item->dev,
+                                  joystick->hwdata->ffservice)) {
         return true;
     }
 #endif

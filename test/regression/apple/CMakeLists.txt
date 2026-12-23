@@ -13,6 +13,7 @@ if(SDL_HAPTIC)
             mouse
             effect_duration
             effect_repeat_interval
+            open_from_joystick_twice
     )
 endif()
 

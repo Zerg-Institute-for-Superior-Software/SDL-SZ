@@ -13,12 +13,16 @@
 /* The haptic driver for macOS, on a fake IOKit. Its functions replace the ones of the host in the library. */
 #include "SDL_internal.h"
 
-#define SDL_HAPTIC_IOKIT 1
+#define SDL_HAPTIC_IOKIT   1
+#define SDL_JOYSTICK_IOKIT 1
 #include "haptic/darwin/SDL_syshaptic.c"
 
 #include "regression.h"
 
 #include "fake_iokit.h"
+
+/* Only its address is used, to tell the joysticks of the driver from others */
+SDL_JoystickDriver SDL_DARWIN_JoystickDriver;
 
 static const FakeHIDDevice wheel = { "Wheel", "USB Wheel", kHIDPage_GenericDesktop, kHIDUsage_GD_Joystick };
 
@@ -203,12 +207,74 @@ static void effect_repeat_interval(void)
     QuitHaptics();
 }
 
+/* The joystick and the haptic device of a wheel are the same device, which is opened only once */
+static void open_from_joystick_twice(void)
+{
+    const FakeHIDDevice devices[] = { wheel, wheel };
+    SDL_VirtualJoystickDesc desc;
+    SDL_Joystick *joystick;
+    SDL_JoystickDriver *driver;
+    struct joystick_hwdata *hwdata, darwin_hwdata;
+    SDL_HapticID *haptics;
+    SDL_Haptic *haptic, *other_haptic;
+
+    InitHaptics(devices, SDL_arraysize(devices));
+    haptics = SDL_GetHaptics(NULL);
+    REQUIRE(haptics != NULL && haptics[0] != 0 && haptics[1] != 0);
+
+    /* Make the driver believe that a virtual joystick is the second wheel */
+    REQUIRE(SDL_Init(SDL_INIT_JOYSTICK));
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_WHEEL;
+    desc.naxes = 2;
+    joystick = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&desc));
+    REQUIRE(joystick != NULL);
+    driver = joystick->driver;
+    hwdata = joystick->hwdata;
+    SDL_zero(darwin_hwdata);
+    darwin_hwdata.ffservice = FakeIOKit_GetService(1);
+    joystick->driver = &SDL_DARWIN_JoystickDriver;
+    joystick->hwdata = &darwin_hwdata;
+    CHECK(SDL_IsJoystickHaptic(joystick));
+
+    other_haptic = SDL_OpenHaptic(haptics[0]);
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL && other_haptic != NULL);
+    CHECK(haptic != other_haptic);
+    CHECK_INT(SDL_GetHapticID(haptic), haptics[1]);
+    CHECK_INT(fake_iokit.num_ff_devices, 2);
+
+    CHECK(SDL_OpenHapticFromJoystick(joystick) == haptic);
+    CHECK(SDL_OpenHaptic(haptics[1]) == haptic);
+    CHECK_INT(fake_iokit.num_ff_devices, 2);
+    SDL_CloseHaptic(haptic);
+    SDL_CloseHaptic(haptic);
+    SDL_CloseHaptic(haptic);
+    CHECK_INT(fake_iokit.num_ff_devices, 1);
+
+    /* It's also the same if it was opened as a haptic device first */
+    haptic = SDL_OpenHaptic(haptics[1]);
+    CHECK(SDL_OpenHapticFromJoystick(joystick) == haptic);
+    CHECK_INT(fake_iokit.num_ff_devices, 2);
+    SDL_CloseHaptic(haptic);
+    SDL_CloseHaptic(haptic);
+    SDL_CloseHaptic(other_haptic);
+    CHECK_INT(fake_iokit.num_ff_devices, 0);
+
+    joystick->driver = driver;
+    joystick->hwdata = hwdata;
+    SDL_CloseJoystick(joystick);
+    SDL_free(haptics);
+    QuitHaptics();
+}
+
 static const RegressionCase cases[] = {
     { "product_name", product_name },
     { "missing_product_name", missing_product_name },
     { "mouse", mouse },
     { "effect_duration", effect_duration },
     { "effect_repeat_interval", effect_repeat_interval },
+    { "open_from_joystick_twice", open_from_joystick_twice },
     { NULL, NULL }
 };
 
