@@ -17,6 +17,7 @@ add_sdl_regression_test(testlib/memory
         realloc_of_earlier_block
         realloc_fails
         realloc_address_reused_by_thread
+        report_out_of_memory
 )
 
 if(NOT WIN32)

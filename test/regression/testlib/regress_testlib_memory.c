@@ -24,6 +24,9 @@
 #define THREAD_SIZE  3333
 #define OTHER_SIZE   2222
 
+static SDL_AtomicInt num_blocks;
+static int successful_reallocs = -1;    /* realloc() fails after this number of calls, unless it is negative */
+
 static int failed_assertions;
 static const char *wanted;
 static int found;
@@ -42,11 +45,13 @@ static void *SDLCALL TestMalloc(size_t size)
         released_block = NULL;
         return mem;
     }
+    SDL_AddAtomicInt(&num_blocks, 1);
     return malloc(size);
 }
 
 static void *SDLCALL TestCalloc(size_t nmemb, size_t size)
 {
+    SDL_AddAtomicInt(&num_blocks, 1);
     return calloc(nmemb, size);
 }
 
@@ -55,9 +60,13 @@ static void *SDLCALL TestRealloc(void *mem, size_t size)
     if (mem && mem == failing_block) {
         return NULL;
     }
+    if (successful_reallocs >= 0 && successful_reallocs-- == 0) {
+        return NULL;
+    }
     if (mem && mem == moving_block) {
         void *new_mem = malloc(size);
         REQUIRE(new_mem != NULL);
+        SDL_AddAtomicInt(&num_blocks, 1);
         memcpy(new_mem, mem, SDL_min(size, FIRST_SIZE));
         moving_block = NULL;
         released_block = mem;
@@ -65,11 +74,17 @@ static void *SDLCALL TestRealloc(void *mem, size_t size)
         SDL_WaitSemaphoreTimeout(block_reused, 5000);
         return new_mem;
     }
+    if (!mem) {
+        SDL_AddAtomicInt(&num_blocks, 1);
+    }
     return realloc(mem, size);
 }
 
 static void SDLCALL TestFree(void *mem)
 {
+    if (mem) {
+        SDL_AddAtomicInt(&num_blocks, -1);
+    }
     free(mem);
 }
 
@@ -226,10 +241,44 @@ static void realloc_address_reused_by_thread(void)
     SDL_DestroySemaphore(block_reused);
 }
 
+/* There is no report if it can't be allocated, and nothing is left of it */
+static void report_out_of_memory(void)
+{
+    bool failed = true;
+    void *mem;
+    int i;
+
+    SDLTest_TrackAllocations();
+    mem = SDL_malloc(FIRST_SIZE);
+    REQUIRE(mem != NULL);
+
+    /* The first call may also initialize something that is kept */
+    CHECK_INT(CountBlocks(FIRST_SIZE), 1);
+
+    for (i = 0; failed; ++i) {
+        const int before = SDL_GetAtomicInt(&num_blocks);
+        int reports;
+
+        successful_reallocs = i;
+        reports = CountBlocks(FIRST_SIZE);
+        failed = (successful_reallocs < 0);
+        successful_reallocs = -1;
+
+        printf("realloc() call %d %s\n", i, failed ? "failed" : "was not made");
+        CHECK_INT(reports, failed ? 0 : 1);
+        CHECK_INT(SDL_GetAtomicInt(&num_blocks), before);
+    }
+
+    /* At least for the empty report, the title, the block and the total */
+    CHECK(i > 4);
+    SDL_free(mem);
+}
+
 static const RegressionCase cases[] = {
     { "realloc_of_earlier_block", realloc_of_earlier_block },
     { "realloc_fails", realloc_fails },
     { "realloc_address_reused_by_thread", realloc_address_reused_by_thread },
+    { "report_out_of_memory", report_out_of_memory },
     { NULL, NULL }
 };
 

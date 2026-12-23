@@ -410,6 +410,7 @@ void SDLTest_LogAllocations(void)
     message_size += (SDL_strlen(line) + 1);                \
     tmp = (char *)SDL_realloc_orig(message, message_size); \
     if (!tmp) {                                            \
+        SDL_free_orig(message);                            \
         return;                                            \
     }                                                      \
     message = tmp;                                         \
