@@ -121,6 +121,7 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
                 temp.driver = drivers[i];
                 temp.joystick = joystick;
                 temp.driver->Close(&temp);
+                SDL_free(ctx);
                 return SDL_OutOfMemory();
             }
 
@@ -132,6 +133,7 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
             list_node = SDL_malloc(sizeof(haptic_list_node));
             if (list_node == NULL) {
                 device->driver->Close(device);
+                SDL_free(ctx);
                 SDL_free(device);
                 return SDL_OutOfMemory();
             }
@@ -149,6 +151,7 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
             if (haptic->effects == NULL) {
                 SDL_free(list_node);
                 device->driver->Close(device);
+                SDL_free(ctx);
                 SDL_free(device);
                 return SDL_OutOfMemory();
             }

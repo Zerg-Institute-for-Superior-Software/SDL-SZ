@@ -43,5 +43,6 @@ if(SDL_HIDAPI_JOYSTICK)
             instance_ids
             full_object_table
             no_thread
+            open_out_of_memory
     )
 endif()

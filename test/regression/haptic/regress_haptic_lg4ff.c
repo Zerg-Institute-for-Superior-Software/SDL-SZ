@@ -36,9 +36,11 @@ static Uint64 GetFakeTicks(void)
 #define SDL_GetTicks GetFakeTicks
 #include "haptic/hidapi/SDL_hidapihaptic_lg4ff.c"
 
+#include "checkedmemory.h"
 #include "fakehid.h"
 #include "objecttable.h"
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 static SDL_Joystick *joystick;
 static SDL_Haptic *haptic;
@@ -917,6 +919,66 @@ static void no_thread(void)
     CloseWheel();
 }
 
+/* A block that is still used after this doesn't work any more */
+static void SDLCALL OverwriteAndFree(void *mem)
+{
+    if (mem) {
+        const CheckedBlock *block = (const CheckedBlock *)((const Uint8 *)mem - CHECKED_BLOCK_HEADER_SIZE);
+
+        if (block->in_use) {
+            SDL_memset(mem, 0xDD, block->size);
+        }
+    }
+    CheckedFree(mem);
+}
+
+/* Each allocation fails once. Nothing is left of a device that isn't opened. */
+static void open_out_of_memory(void)
+{
+    SDL_HapticEffect effect;
+    SDL_JoystickID joystick_id;
+    bool failed = true;
+    int num_blocks, i;
+
+    REQUIRE(InstallCheckedMemory());
+    REQUIRE(SDL_SetMemoryFunctions(CheckedMalloc, CheckedCalloc, CheckedRealloc, OverwriteAndFree));
+    OpenWheel();
+    joystick_id = SDL_GetJoystickID(joystick);
+    SDL_CloseHaptic(haptic);
+    num_blocks = GetNumCheckedBlocks();
+
+    for (i = 0; failed; ++i) {
+        SDL_ClearError();
+        FailAllocation(i);
+        haptic = OpenHapticOnly();
+        failed = RestoreAllocations();
+        printf("allocation %d: %s\n", i, haptic ? "opened" : "not opened");
+        fflush(stdout);
+        if (haptic) {
+            SDL_CloseHaptic(haptic);
+        } else {
+            CHECK(failed);
+            CHECK(*SDL_GetError() != '\0');
+        }
+        CHECK_INT(GetNumCheckedBlocks(), num_blocks);
+        num_blocks = GetNumCheckedBlocks();
+    }
+    CHECK(i > 5); /* there were allocations that could fail */
+
+    haptic = OpenHapticOnly();
+    REQUIRE(haptic != NULL);
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x4000);
+    SDL_CloseHaptic(haptic);
+
+    /* That was the last reference to the joystick */
+    SDL_CloseJoystick(joystick);
+    CHECK(SDL_GetJoystickFromID(joystick_id) == NULL);
+    SDL_QuitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    CHECK_INT(checked_memory.num_double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -936,6 +998,7 @@ static const RegressionCase cases[] = {
     { "instance_ids", instance_ids },
     { "full_object_table", full_object_table },
     { "no_thread", no_thread },
+    { "open_out_of_memory", open_out_of_memory },
     { NULL, NULL }
 };
 
