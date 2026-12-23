@@ -25,6 +25,7 @@
 typedef struct FakeSwapchain
 {
     Uint64 surface;
+    VkPresentModeKHR present_mode;
     Uint32 num_images;
     Uint32 next_image;
     Uint32 acquired_images; /* a bit for each image that has to be presented */
@@ -38,6 +39,7 @@ static struct
     int surface_calls;       /* if this isn't 0, a surface is lost when it is used this many times */
     bool minimized;          /* the surfaces have no size, like those of a minimized window with some drivers */
     bool busy;               /* submissions don't finish on their own */
+    bool device_lost;        /* the queue doesn't work anymore */
     void (*after_view_is_destroyed)(void);
 
     /* What the driver has seen */
@@ -159,8 +161,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfacePresentMode
     }
     if (modes) {
         modes[0] = VK_PRESENT_MODE_FIFO_KHR;
+        modes[1] = VK_PRESENT_MODE_IMMEDIATE_KHR;
     }
-    *count = 1;
+    *count = 2;
     return VK_SUCCESS;
 }
 
@@ -194,6 +197,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
         abort();
     }
     data->surface = FAKE_HANDLE(info->surface);
+    data->present_mode = info->presentMode;
     data->num_images = info->minImageCount;
     object = FakeCreate(VK_OBJECT_TYPE_SWAPCHAIN_KHR);
     object->memory = data;
@@ -335,6 +339,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue
 {
     Uint32 i, j;
 
+    if (fake_queue.device_lost) {
+        return VK_ERROR_DEVICE_LOST;
+    }
     if (FakeFails("vkQueueSubmit")) {
         return VK_ERROR_OUT_OF_DEVICE_MEMORY; /* the semaphores and fences stay as they are */
     }
@@ -362,6 +369,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkDeviceWaitIdle(VkDevice device)
 {
+    if (fake_queue.device_lost) {
+        return VK_ERROR_DEVICE_LOST;
+    }
     while (fake_queue.num_submissions > 0) {
         FakeFinishSubmission();
     }

@@ -5331,6 +5331,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ClaimWindowForGPUDevice(
 /**
  * Unclaims a window, destroying its swapchain structure.
  *
+ * Every command buffer that has acquired a swapchain texture of this window
+ * must be submitted before calling this function.
+ *
  * \param device a GPU context.
  * \param window an SDL_Window that has been claimed.
  *
@@ -5352,6 +5355,9 @@ extern SDL_DECLSPEC void SDLCALL SDL_ReleaseWindowFromGPUDevice(
  *
  * SDL_GPU_PRESENTMODE_VSYNC with SDL_GPU_SWAPCHAINCOMPOSITION_SDR is always
  * supported.
+ *
+ * This function can also fail if a command buffer that has acquired a
+ * swapchain texture of this window hasn't been submitted yet.
  *
  * \param device a GPU context.
  * \param window an SDL_Window that has been claimed.
@@ -5387,6 +5393,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetGPUSwapchainParameters(
  * prevent synchronization issues.
  *
  * The minimum value of allowed frames in flight is 1, and the maximum is 3.
+ *
+ * This function can fail if a command buffer that has acquired a swapchain
+ * texture hasn't been submitted yet.
  *
  * \param device a GPU context.
  * \param allowed_frames_in_flight the maximum number of frames that can be

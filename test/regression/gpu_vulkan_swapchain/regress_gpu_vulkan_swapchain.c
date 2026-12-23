@@ -43,32 +43,40 @@ static SDL_Window *CreateClaimedWindow(SDL_GPUDevice *device)
     return window;
 }
 
+static void ClearTexture(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture)
+{
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *render_pass;
+
+    SDL_zero(target);
+    target.texture = texture;
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    render_pass = SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL);
+    REQUIRE(render_pass != NULL);
+    SDL_EndGPURenderPass(render_pass);
+}
+
 /* Clears a window */
 static FrameResult PresentFrame(SDL_GPUDevice *device, SDL_Window *window)
 {
     SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
     const int num_presents = fake_queue.num_presents;
-    SDL_GPUColorTargetInfo target;
-    SDL_GPURenderPass *render_pass;
+    SDL_GPUTexture *texture = NULL;
     bool acquired;
 
     REQUIRE(command_buffer != NULL);
-    SDL_zero(target);
-    acquired = SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &target.texture, NULL, NULL);
-    if (target.texture) {
-        target.load_op = SDL_GPU_LOADOP_CLEAR;
-        target.store_op = SDL_GPU_STOREOP_STORE;
-        render_pass = SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL);
-        REQUIRE(render_pass != NULL);
-        SDL_EndGPURenderPass(render_pass);
+    acquired = SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &texture, NULL, NULL);
+    if (texture) {
+        ClearTexture(command_buffer, texture);
     }
     CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
-    CHECK_INT(fake_queue.num_presents - num_presents, target.texture ? 1 : 0);
+    CHECK_INT(fake_queue.num_presents - num_presents, texture ? 1 : 0);
     if (!acquired) {
-        CHECK(target.texture == NULL);
+        CHECK(texture == NULL);
         return FRAME_FAILED;
     }
-    return target.texture ? FRAME_PRESENTED : FRAME_SKIPPED;
+    return texture ? FRAME_PRESENTED : FRAME_SKIPPED;
 }
 
 static struct
@@ -823,6 +831,261 @@ static void failed_submission(void)
     SDL_Quit();
 }
 
+/* Starts a frame that has to be submitted */
+static SDL_GPUCommandBuffer *StartFrame(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTexture **texture)
+{
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+
+    REQUIRE(command_buffer != NULL);
+    *texture = NULL;
+    CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, texture, NULL, NULL));
+    REQUIRE(*texture != NULL);
+    return command_buffer;
+}
+
+static bool SetVSync(SDL_GPUDevice *device, SDL_Window *window, bool enabled)
+{
+    return SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, enabled ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE);
+}
+
+/* What the driver knows about the swapchain that was created last */
+static const FakeSwapchain *LastSwapchain(void)
+{
+    const FakeObject *object = FakeLast(VK_OBJECT_TYPE_SWAPCHAIN_KHR);
+    REQUIRE(object != NULL);
+    return (const FakeSwapchain *)object->memory;
+}
+
+/* The swapchain of a window can't be replaced while a command buffer that wasn't submitted yet uses one of its textures */
+static void change_swapchain_with_unfinished_frame(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *other_window = CreateClaimedWindow(device);
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *texture;
+    const FakeSwapchain *swapchain;
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        swapchain = LastSwapchain();
+        CHECK_INT(swapchain->present_mode, VK_PRESENT_MODE_FIFO_KHR);
+
+        /* The application notices that a setting has changed at the start of the frame or at its end */
+        command_buffer = StartFrame(device, window, &texture);
+        if (i == 1) {
+            ClearTexture(command_buffer, texture);
+        }
+        SDL_ClearError();
+        CHECK(!SetVSync(device, window, false));
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        CHECK(!SDL_SetGPUAllowedFramesInFlight(device, 3));
+        CHECK(*SDL_GetError() != '\0');
+        CHECK(SetVSync(device, window, true)); /* This changes nothing */
+        CHECK(LastSwapchain() == swapchain);
+        if (i != 1) {
+            ClearTexture(command_buffer, texture);
+        }
+
+        /* Other windows don't have to wait */
+        CHECK(SetVSync(device, other_window, false));
+        CHECK(SetVSync(device, other_window, true));
+        CHECK_INT(PresentFrame(device, other_window), FRAME_PRESENTED);
+
+        fake_queue.num_presents = 0;
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        CHECK_INT(fake_queue.num_presents, 1);
+        CHECK_INT(fake.num_errors, 0);
+
+        /* After the frame, everything can change */
+        CHECK(SetVSync(device, window, false));
+        CHECK_INT(LastSwapchain()->present_mode, VK_PRESENT_MODE_IMMEDIATE_KHR);
+        CHECK_INT(LastSwapchain()->num_images, 2);
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        CHECK(SDL_SetGPUAllowedFramesInFlight(device, 3));
+        CHECK_INT(LastSwapchain()->present_mode, VK_PRESENT_MODE_IMMEDIATE_KHR);
+        CHECK_INT(LastSwapchain()->num_images, 3);
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+        CHECK(SDL_SetGPUAllowedFramesInFlight(device, 2));
+        CHECK(SetVSync(device, window, true));
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 2);
+        CHECK_INT(fake.num_errors, 0);
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_DestroyWindow(other_window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+/* No texture of the window is in use, but during another frame there is one */
+static void CheckUnusedWindow(SDL_GPUDevice *device, SDL_Window *window)
+{
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *texture;
+    int i;
+
+    CHECK(SDL_SetGPUAllowedFramesInFlight(device, 2));
+    CHECK(SetVSync(device, window, false));
+    CHECK(SetVSync(device, window, true));
+    CHECK_INT(LastSwapchain()->present_mode, VK_PRESENT_MODE_FIFO_KHR);
+    for (i = 0; i < 2; ++i) {
+        command_buffer = StartFrame(device, window, &texture);
+        CHECK(!SetVSync(device, window, false));
+        CHECK(!SDL_SetGPUAllowedFramesInFlight(device, 2));
+        ClearTexture(command_buffer, texture);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    }
+    CHECK(SDL_SetGPUAllowedFramesInFlight(device, 2));
+    CHECK(SetVSync(device, window, false));
+    CHECK(SetVSync(device, window, true));
+    CHECK_INT(fake.num_errors, 0);
+}
+
+/* However a frame ends, the swapchain can be replaced again */
+static void change_swapchain_after_frame(void)
+{
+    static const char *const functions[] = { "vkEndCommandBuffer", "vkResetFences", "vkQueueSubmit", "vkQueuePresentKHR" };
+    static const VkResult results[] = { VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR, VK_ERROR_SURFACE_LOST_KHR };
+    SDL_GPUDevice *device;
+    SDL_Window *windows[2];
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *texture;
+    SDL_GPUFence *fence;
+    int i, j, calls;
+
+    FakeSwapchain_Init();
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan"); /* The debug mode doesn't let the driver cancel a frame */
+    REQUIRE(device != NULL);
+    windows[0] = CreateClaimedWindow(device);
+    windows[1] = CreateClaimedWindow(device);
+
+    printf("submitted frames\n");
+    CHECK_INT(PresentFrame(device, windows[0]), FRAME_PRESENTED);
+    CheckUnusedWindow(device, windows[0]);
+    fake_queue.busy = true;
+    command_buffer = StartFrame(device, windows[0], &texture);
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(command_buffer);
+    REQUIRE(fence != NULL);
+    CheckUnusedWindow(device, windows[0]);
+    SDL_ReleaseGPUFence(device, fence);
+    fake_queue.busy = false;
+
+    printf("failed submissions\n");
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        for (calls = 0; calls < 2; ++calls) {
+            CHECK(SDL_WaitForGPUIdle(device));
+            command_buffer = StartFrame(device, windows[0], &texture);
+            for (j = 1; j < SDL_arraysize(windows); ++j) {
+                CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, windows[j], &texture, NULL, NULL));
+                CHECK(texture != NULL);
+            }
+            fake.failing_function = functions[i];
+            fake.failing_after = calls;
+            /* Only the images are presented one after the other */
+            CHECK_INT(SDL_SubmitGPUCommandBuffer(command_buffer), calls > 0 && i < 3);
+            fake.failing_function = NULL;
+            CheckUnusedWindow(device, windows[0]);
+            CheckUnusedWindow(device, windows[1]);
+        }
+    }
+
+    printf("windows that changed before the frame was presented\n");
+    for (i = 0; i < SDL_arraysize(results); ++i) {
+        fake_queue.present_result = results[i];
+        CHECK_INT(PresentFrame(device, windows[0]), FRAME_PRESENTED);
+        CheckUnusedWindow(device, windows[0]);
+    }
+
+    printf("frames without a texture\n");
+    fake.failing_function = "vkCreateSwapchainKHR";
+    fake_queue.acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
+    CHECK_INT(PresentFrame(device, windows[0]), FRAME_FAILED);
+    fake.failing_function = NULL;
+    CheckUnusedWindow(device, windows[0]);
+    fake_queue.acquire_result = VK_ERROR_SURFACE_LOST_KHR;
+    CHECK_INT(PresentFrame(device, windows[0]), FRAME_SKIPPED);
+    CheckUnusedWindow(device, windows[0]);
+
+    printf("minimized window\n");
+    fake_queue.minimized = true;
+    fake_queue.acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
+    CHECK_INT(PresentFrame(device, windows[0]), FRAME_SKIPPED);
+    CHECK(SetVSync(device, windows[0], false));
+    CHECK_INT(PresentFrame(device, windows[0]), FRAME_SKIPPED);
+    fake_queue.minimized = false;
+    CheckUnusedWindow(device, windows[0]);
+
+    printf("hidden window\n");
+    CHECK(SDL_HideWindow(windows[0]));
+    CHECK_INT(PresentFrame(device, windows[0]), FRAME_SKIPPED);
+    CHECK(SetVSync(device, windows[0], false));
+    CHECK(SDL_ShowWindow(windows[0]));
+    CheckUnusedWindow(device, windows[0]);
+
+    printf("released window\n");
+    CHECK_INT(PresentFrame(device, windows[0]), FRAME_PRESENTED);
+    SDL_ReleaseWindowFromGPUDevice(device, windows[0]);
+    CHECK(SetVSync(device, windows[1], false));
+    CHECK(SDL_SetGPUAllowedFramesInFlight(device, 1));
+    CHECK(SDL_ClaimWindowForGPUDevice(device, windows[0]));
+    CheckUnusedWindow(device, windows[0]);
+
+    /* This isn't allowed, but then the window should still be usable */
+    printf("canceled frame\n");
+    for (i = 0; i < 4; ++i) {
+        command_buffer = StartFrame(device, windows[0], &texture);
+        CHECK(SDL_CancelGPUCommandBuffer(command_buffer));
+        if (i % 2) {
+            CheckUnusedWindow(device, windows[0]);
+        }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(windows[0]);
+    SDL_DestroyWindow(windows[1]);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+/* If the device is lost, that is the error, and the window can be used with another device */
+static void change_swapchain_after_lost_device(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *texture;
+
+    command_buffer = StartFrame(device, window, &texture);
+    CHECK(!SetVSync(device, window, false));
+    fake_queue.device_lost = true;
+    CHECK(!SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ClearError();
+    CHECK(!SetVSync(device, window, false));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_DEVICE_LOST") != NULL);
+    SDL_ClearError();
+    CHECK(!SDL_SetGPUAllowedFramesInFlight(device, 1));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_DEVICE_LOST") != NULL);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+
+    fake_queue.device_lost = false;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CheckUnusedWindow(device, window);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -839,6 +1102,9 @@ static const RegressionCase cases[] = {
     { "surface_lost_during_recreation", surface_lost_during_recreation },
     { "swapchain_texture_names", swapchain_texture_names },
     { "failed_submission", failed_submission },
+    { "change_swapchain_with_unfinished_frame", change_swapchain_with_unfinished_frame },
+    { "change_swapchain_after_frame", change_swapchain_after_frame },
+    { "change_swapchain_after_lost_device", change_swapchain_after_lost_device },
     { NULL, NULL }
 };
 

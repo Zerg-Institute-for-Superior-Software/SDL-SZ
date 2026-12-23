@@ -713,6 +713,7 @@ typedef struct WindowData
     SDL_GPUFence *inFlightFences[MAX_FRAMES_IN_FLIGHT];
 
     Uint32 frameCounter;
+    Uint32 acquiredTextureCount; // Acquired by command buffers that weren't submitted yet
 } WindowData;
 
 typedef struct SwapchainSupportDetails
@@ -11800,6 +11801,7 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
 
     presentData = &vulkanCommandBuffer->presentDatas[vulkanCommandBuffer->presentDataCount];
     vulkanCommandBuffer->presentDataCount += 1;
+    windowData->acquiredTextureCount += 1;
 
     presentData->windowData = windowData;
     presentData->swapchainImageIndex = swapchainImageIndex;
@@ -11889,6 +11891,14 @@ static bool VULKAN_SetSwapchainParameters(
         SET_STRING_ERROR_AND_RETURN("Present mode not supported!", false);
     }
 
+    if (windowData->acquiredTextureCount > 0) {
+        if (swapchainComposition == windowData->swapchainComposition &&
+            presentMode == windowData->presentMode) {
+            return true;
+        }
+        SET_STRING_ERROR_AND_RETURN("Cannot set swapchain parameters before the acquired swapchain texture is submitted!", false);
+    }
+
     windowData->presentMode = presentMode;
     windowData->swapchainComposition = swapchainComposition;
 
@@ -11909,6 +11919,12 @@ static bool VULKAN_SetAllowedFramesInFlight(
     Uint32 allowedFramesInFlight)
 {
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+
+    for (Uint32 i = 0; i < renderer->claimedWindowCount; i += 1) {
+        if (renderer->claimedWindows[i]->acquiredTextureCount > 0) {
+            SET_STRING_ERROR_AND_RETURN("Cannot set allowed frames in flight before the acquired swapchain texture is submitted!", false);
+        }
+    }
 
     renderer->allowedFramesInFlight = allowedFramesInFlight;
 
@@ -12315,6 +12331,7 @@ static void VULKAN_INTERNAL_AbandonSwapchainImages(
     // An image that was acquired can't be given back without presenting it, only together with its swapchain.
     for (Uint32 i = firstPresentData; i < vulkanCommandBuffer->presentDataCount; i += 1) {
         vulkanCommandBuffer->presentDatas[i].windowData->needsSwapchainRecreate = true;
+        vulkanCommandBuffer->presentDatas[i].windowData->acquiredTextureCount -= 1;
     }
 }
 
@@ -12457,6 +12474,7 @@ static bool VULKAN_INTERNAL_Submit(
             CHECK_VULKAN_ERROR_AND_RETURN(presentResult, vkQueuePresentKHR, false);
         }
 
+        presentData->windowData->acquiredTextureCount -= 1;
         presentData->windowData->frameCounter =
             (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
     }
@@ -12549,7 +12567,7 @@ static bool VULKAN_Cancel(
     CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, false);
 
     SDL_LockMutex(renderer->submitLock);
-    VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
+    VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
     SDL_UnlockMutex(renderer->submitLock);
 
     return true;

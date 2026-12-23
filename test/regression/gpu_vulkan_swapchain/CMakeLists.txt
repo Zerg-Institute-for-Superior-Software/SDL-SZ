@@ -16,6 +16,9 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         surface_lost_during_recreation
         swapchain_texture_names
         failed_submission
+        change_swapchain_with_unfinished_frame
+        change_swapchain_after_frame
+        change_swapchain_after_lost_device
 )
 
 # SDL_stack_alloc() uses the heap here
