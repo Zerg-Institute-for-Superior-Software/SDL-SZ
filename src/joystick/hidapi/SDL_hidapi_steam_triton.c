@@ -345,7 +345,7 @@ static void HIDAPI_DriverSteamTriton_HandleState_Timestamp(SDL_HIDAPI_Device *de
 
     if (ctx->report_sensors && pTritonReport->imu.timestamp != ctx->last_sensor_tick16) {
         // The timestamp is in units of 32 microseconds
-        Uint32 delta_us = (Uint32)(pTritonReport->imu.timestamp - ctx->last_sensor_tick16) * 32;
+        Uint32 delta_us = (Uint32)(Uint16)(pTritonReport->imu.timestamp - ctx->last_sensor_tick16) * 32;
 
         ctx->sensor_timestamp_ns += SDL_US_TO_NS(delta_us);
 

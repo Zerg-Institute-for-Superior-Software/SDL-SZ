@@ -12,4 +12,5 @@ add_sdl_regression_test(hid_valve
         hori_short_reports
         triton_stick_range
         deck_stick_range
+        triton_sensor_timestamps
 )

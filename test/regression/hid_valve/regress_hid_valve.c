@@ -352,12 +352,52 @@ static void deck_stick_range(void)
     CheckStickRange(SendDeckState);
 }
 
+/* Sends a report with this time of the sensors, in units of 32 us, and returns the time in SDL's event in ns */
+static Uint64 GetTritonSensorTime(Uint16 timestamp)
+{
+    Uint8 report[1 + sizeof(TritonMTUNoQuat32TS_t)] = { ID_TRITON_CONTROLLER_STATE_TIMESTAMP };
+    TritonMTUNoQuat32TS_t *state = (TritonMTUNoQuat32TS_t *)&report[1];
+    SDL_Event event;
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    state->imu.timestamp = timestamp;
+    SendReport(report, sizeof(report));
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_GAMEPAD_SENSOR_UPDATE, SDL_EVENT_GAMEPAD_SENSOR_UPDATE) == 1);
+    return event.gsensor.sensor_timestamp;
+}
+
+static void triton_sensor_timestamps(void)
+{
+    /* It takes about two seconds until these start again at 0 */
+    static const Uint16 timestamps[] = { 1000, 1125, 34000, 65535, 0, 1, 65000, 100 };
+    SDL_Gamepad *gamepad;
+    Uint64 time;
+    int i;
+
+    PlugTriton();
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(FindJoystick());
+    REQUIRE(gamepad != NULL);
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+
+    time = GetTritonSensorTime(timestamps[0]);
+    for (i = 1; i < (int)SDL_arraysize(timestamps); ++i) {
+        const int ticks = (timestamps[i] - timestamps[i - 1] + 65536) % 65536;
+        const Uint64 next_time = GetTritonSensorTime(timestamps[i]);
+
+        CHECK_INT(next_time - time, ticks * SDL_US_TO_NS(32));
+        time = next_time;
+    }
+    SDL_CloseGamepad(gamepad);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
     { "hori_short_reports", hori_short_reports },
     { "triton_stick_range", triton_stick_range },
     { "deck_stick_range", deck_stick_range },
+    { "triton_sensor_timestamps", triton_sensor_timestamps },
     { NULL, NULL }
 };
 
