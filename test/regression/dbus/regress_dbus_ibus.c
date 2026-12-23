@@ -227,6 +227,26 @@ static void release_refused_connection(void)
     SDL_Quit();
 }
 
+/* Every call gets an error */
+static bool RefuseCall(DBusConnection *service, DBusMessage *call)
+{
+    (void)service;
+    (void)call;
+    return false;
+}
+
+/* The connection is useless if IBus doesn't create an input context */
+static void release_unused_connection(void)
+{
+    REQUIRE(StartTestService(IBUS_SERVICE, RefuseCall));
+    SDL_setenv_unsafe("IBUS_ADDRESS", getenv("DBUS_SESSION_BUS_ADDRESS"), 1);
+    CountConnections();
+    CHECK(!SDL_IBus_Init());
+    CHECK_INT(held_connections, 0);
+    SDL_Quit();
+    StopTestService();
+}
+
 static void modifiers(void)
 {
     static const struct
@@ -460,6 +480,7 @@ static const RegressionCase cases[] = {
     { "release_lost_connection", release_lost_connection },
     { "release_portal_connection", release_portal_connection },
     { "release_refused_connection", release_refused_connection },
+    { "release_unused_connection", release_unused_connection },
     { "signal_after_quit", signal_after_quit },
     { "text_with_wrong_struct_name", text_with_wrong_struct_name },
     { NULL, NULL }

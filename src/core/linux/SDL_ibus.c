@@ -500,6 +500,11 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
     }
     SDL_DBus_FreeReply(&reply);
 
+    if (!result) {
+        IBus_ReleaseConnection(dbus);
+        return false;
+    }
+
     SDL_Window *window = SDL_GetKeyboardFocus();
     if (SDL_TextInputActive(window)) {
         SDL_IBus_SetFocus(true);
@@ -507,7 +512,7 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
     } else {
         SDL_IBus_SetFocus(false);
     }
-    return result;
+    return true;
 }
 
 static bool IBus_CheckConnection(SDL_DBusContext *dbus)

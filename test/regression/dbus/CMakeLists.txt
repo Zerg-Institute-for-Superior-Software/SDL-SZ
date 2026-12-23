@@ -72,6 +72,7 @@ add_sdl_regression_test(dbus/ibus
         release_lost_connection
         release_portal_connection
         release_refused_connection
+        release_unused_connection
         signal_after_quit
         text_with_wrong_struct_name
 )
