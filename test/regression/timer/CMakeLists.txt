@@ -6,6 +6,7 @@ add_sdl_regression_test(timer
         remove_finished_timer
         remove_timer_while_another_is_added
         very_long_delays
+        first_ticks_in_two_threads
 )
 
 # The Windows code with fake system functions

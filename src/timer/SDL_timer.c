@@ -562,6 +562,7 @@ bool SDL_RemoveTimer(SDL_TimerID id)
 typedef unsigned __int128 Uint128;
 #endif
 
+static SDL_AtomicInt ticks_started; // Set when all of the values below are ready to use
 static Uint64 tick_start;
 #ifdef USE_128BIT_MATH
 static Uint64 tick_numerator_ns;
@@ -614,12 +615,13 @@ static void SDLCALL SDL_TimerResolutionChanged(void *userdata, const char *name,
 
 void SDL_InitTicks(void)
 {
+    static SDL_SpinLock lock;
     Uint64 tick_freq;
 #ifndef USE_128BIT_MATH
     Uint64 gcd;
 #endif
 
-    if (tick_start) {
+    if (SDL_GetAtomicInt(&ticks_started)) {
         return;
     }
 
@@ -631,23 +633,26 @@ void SDL_InitTicks(void)
     tick_freq = SDL_GetPerformanceFrequency();
     SDL_assert(tick_freq > 0 && tick_freq <= (Uint64)SDL_MAX_UINT32);
 
+    // Several threads may get here at the same time, all of them have to use the same start
+    SDL_LockSpinlock(&lock);
+    if (!SDL_GetAtomicInt(&ticks_started)) {
 #ifdef USE_128BIT_MATH
-    tick_numerator_ns = ((Uint64)SDL_NS_PER_SECOND << 32) / tick_freq;
-    tick_numerator_ms = ((Uint64)SDL_MS_PER_SECOND << 32) / tick_freq;
+        tick_numerator_ns = ((Uint64)SDL_NS_PER_SECOND << 32) / tick_freq;
+        tick_numerator_ms = ((Uint64)SDL_MS_PER_SECOND << 32) / tick_freq;
 #else
-    gcd = SDL_CalculateGCD(SDL_NS_PER_SECOND, tick_freq);
-    tick_numerator_ns = (Uint32)(SDL_NS_PER_SECOND / gcd);
-    tick_denominator_ns = (Uint32)(tick_freq / gcd);
+        gcd = SDL_CalculateGCD(SDL_NS_PER_SECOND, tick_freq);
+        tick_numerator_ns = (Uint32)(SDL_NS_PER_SECOND / gcd);
+        tick_denominator_ns = (Uint32)(tick_freq / gcd);
 
-    gcd = SDL_CalculateGCD(SDL_MS_PER_SECOND, tick_freq);
-    tick_numerator_ms = (Uint32)(SDL_MS_PER_SECOND / gcd);
-    tick_denominator_ms = (Uint32)(tick_freq / gcd);
+        gcd = SDL_CalculateGCD(SDL_MS_PER_SECOND, tick_freq);
+        tick_numerator_ms = (Uint32)(SDL_MS_PER_SECOND / gcd);
+        tick_denominator_ms = (Uint32)(tick_freq / gcd);
 #endif
 
-    tick_start = SDL_GetPerformanceCounter();
-    if (!tick_start) {
-        --tick_start;
+        tick_start = SDL_GetPerformanceCounter();
+        SDL_SetAtomicInt(&ticks_started, 1);
     }
+    SDL_UnlockSpinlock(&lock);
 }
 
 void SDL_QuitTicks(void)
@@ -657,14 +662,14 @@ void SDL_QuitTicks(void)
 
     SDL_SetSystemTimerResolutionMS(0); // always release our timer resolution request.
 
-    tick_start = 0;
+    SDL_SetAtomicInt(&ticks_started, 0);
 }
 
 Uint64 SDL_GetTicksNS(void)
 {
     Uint64 starting_value, value;
 
-    if (!tick_start) {
+    if (!SDL_GetAtomicInt(&ticks_started)) {
         SDL_InitTicks();
     }
 
@@ -682,7 +687,7 @@ Uint64 SDL_GetTicks(void)
 {
     Uint64 starting_value, value;
 
-    if (!tick_start) {
+    if (!SDL_GetAtomicInt(&ticks_started)) {
         SDL_InitTicks();
     }
 

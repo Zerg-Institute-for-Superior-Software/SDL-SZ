@@ -12,7 +12,8 @@
 
 /* Timers that are added, finished and removed by several threads at the same time. The
    hooks run in the middle of SDL's functions, as if the thread was interrupted there.
-   Also delays that don't end while the test runs. */
+   Also the first use of the time by two threads, and delays that don't end while the test
+   runs. */
 
 #include "SDL_internal.h"
 
@@ -24,6 +25,7 @@ typedef void (*Hook)(void);
 static SDL_ThreadID hooked_thread;
 static Hook after_signal;
 static Hook after_unlock;
+static Hook before_frequency;
 
 static void RunHook(Hook *hook)
 {
@@ -46,10 +48,18 @@ static void UnlockMutexAndRunHook(SDL_Mutex *mutex) SDL_NO_THREAD_SAFETY_ANALYSI
     RunHook(&after_unlock);
 }
 
+static Uint64 RunHookAndGetPerformanceFrequency(void)
+{
+    RunHook(&before_frequency);
+    return SDL_GetPerformanceFrequency();
+}
+
 #undef SDL_SignalSemaphore
 #define SDL_SignalSemaphore SignalSemaphoreAndRunHook
 #undef SDL_UnlockMutex
 #define SDL_UnlockMutex UnlockMutexAndRunHook
+#undef SDL_GetPerformanceFrequency
+#define SDL_GetPerformanceFrequency RunHookAndGetPerformanceFrequency
 
 #include "../../../src/timer/SDL_timer.c"
 
@@ -285,12 +295,73 @@ static void very_long_delays(void)
     }
 }
 
+/* The first use of the time by two threads */
+static struct
+{
+    SDL_Semaphore *interrupted;
+    SDL_Semaphore *other_ready;
+    SDL_Semaphore *resumed;
+    Uint64 before;
+    Uint64 after;
+} ticks;
+
+static int SDLCALL use_ticks_while_other_starts(void *data)
+{
+    REQUIRE(SDL_WaitSemaphoreTimeout(ticks.interrupted, TIMEOUT_MS));
+    CHECK(SDL_GetTicksNS() < 10 * SDL_NS_PER_SECOND);
+    SDL_DelayNS(20 * SDL_NS_PER_MS);
+    ticks.before = SDL_GetTicksNS();
+    SDL_SignalSemaphore(ticks.other_ready);
+
+    REQUIRE(SDL_WaitSemaphoreTimeout(ticks.resumed, TIMEOUT_MS));
+    ticks.after = SDL_GetTicksNS();
+    return 0;
+}
+
+static void wait_for_other_thread(void)
+{
+    SDL_SignalSemaphore(ticks.interrupted);
+    REQUIRE(SDL_WaitSemaphoreTimeout(ticks.other_ready, TIMEOUT_MS));
+}
+
+static void first_ticks_in_two_threads(void)
+{
+    SDL_Thread *thread;
+
+    ticks.interrupted = SDL_CreateSemaphore(0);
+    ticks.other_ready = SDL_CreateSemaphore(0);
+    ticks.resumed = SDL_CreateSemaphore(0);
+    thread = SDL_CreateThread(use_ticks_while_other_starts, "ticks", NULL);
+    REQUIRE(ticks.interrupted && ticks.other_ready && ticks.resumed && thread);
+
+    /* The time was already started for SDL_CreateThread(), unlike for the threads of other libraries */
+    SDL_QuitTicks();
+
+    hooked_thread = SDL_GetCurrentThreadID();
+    before_frequency = wait_for_other_thread;
+    CHECK(SDL_GetTicksNS() >= 20 * SDL_NS_PER_MS);
+    REQUIRE(before_frequency == NULL);
+    SDL_SignalSemaphore(ticks.resumed);
+    SDL_WaitThread(thread, NULL);
+
+    printf("The other thread read %" SDL_PRIu64 " ns, then %" SDL_PRIu64 " ns\n", ticks.before, ticks.after);
+    CHECK(ticks.before >= 20 * SDL_NS_PER_MS);
+    CHECK(ticks.after >= ticks.before);
+    CHECK(SDL_GetTicksNS() >= ticks.after);
+
+    SDL_DestroySemaphore(ticks.interrupted);
+    SDL_DestroySemaphore(ticks.other_ready);
+    SDL_DestroySemaphore(ticks.resumed);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "id_if_callback_removes_timer", id_if_callback_removes_timer },
     { "id_if_timer_is_reused", id_if_timer_is_reused },
     { "remove_finished_timer", remove_finished_timer },
     { "remove_timer_while_another_is_added", remove_timer_while_another_is_added },
     { "very_long_delays", very_long_delays },
+    { "first_ticks_in_two_threads", first_ticks_in_two_threads },
     { NULL, NULL }
 };
 
