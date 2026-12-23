@@ -65,10 +65,17 @@ static SDL_Environment *SDL_environment;
 
 SDL_Environment *SDL_GetEnvironment(void)
 {
-    if (!SDL_environment) {
-        SDL_environment = SDL_CreateEnvironment(true);
+    SDL_Environment *env = (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment);
+    if (!env) {
+        env = SDL_CreateEnvironment(true);
+
+        if (!SDL_CompareAndSwapAtomicPointer((void **)&SDL_environment, NULL, env)) {
+            // Somebody else created the environment before us, just use that
+            SDL_DestroyEnvironment(env);
+            env = (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment);
+        }
     }
-    return SDL_environment;
+    return env;
 }
 
 bool SDL_InitEnvironment(void)
