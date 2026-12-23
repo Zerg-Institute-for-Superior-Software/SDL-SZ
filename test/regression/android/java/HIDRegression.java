@@ -19,6 +19,7 @@ import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
+import android.content.Intent;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Handler;
@@ -195,10 +196,47 @@ public class HIDRegression {
         HIDDeviceManager.release(manager);
     }
 
+    /* Other applications can send an intent that has no device */
+    private static void broadcastWithoutDevice() {
+        final String ACTION_USB_PERMISSION = "org.libsdl.app.USB_PERMISSION";
+
+        HIDDeviceManager manager = startUSB();
+        usb.permission = false;
+        check(!manager.openDevice(DEVICE), "openDevice() has to wait for the permission");
+        checkEqual(countNativeCalls("HIDDeviceOpenPending"), 1, "number of pending devices");
+
+        for (String action : new String[] { ACTION_USB_PERMISSION, UsbManager.ACTION_USB_DEVICE_ATTACHED, UsbManager.ACTION_USB_DEVICE_DETACHED }) {
+            try {
+                checkEqual(context.sendBroadcast(new Intent(action)), 1, "number of receivers");
+            } catch (NullPointerException e) {
+                e.printStackTrace(System.out);
+                check(false, "no exception for " + action);
+            }
+        }
+        checkEqual(countNativeCalls("HIDDeviceOpenResult"), 0, "number of answers");
+        checkEqual(countNativeCalls("HIDDeviceConnected"), 1, "number of connected devices");
+        checkEqual(countNativeCalls("HIDDeviceDisconnected"), 0, "number of disconnected devices");
+
+        /* The real ones still work */
+        usb.permission = true;
+        context.sendBroadcast(new Intent(ACTION_USB_PERMISSION).putExtra(UsbManager.EXTRA_DEVICE, usbDevice).putExtra(UsbManager.EXTRA_PERMISSION_GRANTED, true));
+        checkEqual(countNativeCalls("HIDDeviceOpenResult"), 1, "number of answers");
+        checkEqual(manager.writeReport(DEVICE, makeReport(1, 16), true), 16, "result for a feature report");
+
+        context.sendBroadcast(new Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, usbDevice));
+        checkEqual(countNativeCalls("HIDDeviceDisconnected"), 1, "number of disconnected devices");
+        context.sendBroadcast(new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, usbDevice));
+        checkEqual(countNativeCalls("HIDDeviceConnected"), 2, "number of connected devices");
+        HIDDeviceManager.release(manager);
+    }
+
     public static void main(String[] args) {
         switch (args[0]) {
             case "ble_report_length":
                 bleReportLength();
+                break;
+            case "broadcast_without_device":
+                broadcastWithoutDevice();
                 break;
             case "usb_report_id":
                 usbReportID();
