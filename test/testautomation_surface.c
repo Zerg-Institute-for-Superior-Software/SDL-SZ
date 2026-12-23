@@ -4061,6 +4061,81 @@ static int SDLCALL surface_testConvertYUVOddPitch(void *arg)
 }
 
 /**
+ * Tests converting YUV formats with 16-bit samples if the pitch isn't a multiple of the sample size
+ */
+static int SDLCALL surface_testConvertYUVUnalignedPitch(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_P010, SDL_PIXELFORMAT_I0FL, SDL_PIXELFORMAT_I4FL };
+    const struct {
+        SDL_PixelFormat format;
+        SDL_Colorspace colorspace;
+    } outputs[] = {
+        { SDL_PIXELFORMAT_XBGR2101010, SDL_COLORSPACE_HDR10 },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB }
+    };
+    const struct {
+        int offset; /* Where the first row starts */
+        int padding;
+    } layouts[] = { { 0, 1 }, { 0, 3 }, { 1, 2 } };
+    enum { WIDTH = 5, HEIGHT = 4, PITCH = 12, SAMPLES = PITCH / 2 * HEIGHT * 3 };
+    const SDL_Colorspace colorspace = SDL_COLORSPACE_BT2020_FULL;
+    Uint16 yuv[SAMPLES], copied[SAMPLES];
+    Uint16 memory[SAMPLES * 2];
+    Uint32 rgb[WIDTH * HEIGHT], expected_rgb[WIDTH * HEIGHT];
+    int i, j, layout, differences;
+
+    for (layout = 0; layout < SDL_arraysize(layouts); ++layout) {
+        const int pitch = PITCH + layouts[layout].padding;
+        Uint8 *unaligned = (Uint8 *)memory + layouts[layout].offset;
+
+        /* Read rows with an odd number of bytes, or from an odd address */
+        for (i = 0; i < SDL_arraysize(formats); ++i) {
+            const int shift = (formats[i] == SDL_PIXELFORMAT_P010) ? 6 : 0;
+
+            for (j = 0; j < SAMPLES; ++j) {
+                yuv[j] = (Uint16)(((j * 97 + 200) & 1023) << shift);
+            }
+            CHECK_FUNC(SDL_ConvertPixels, (WIDTH, HEIGHT, formats[i], yuv, PITCH, formats[i], unaligned, pitch));
+            for (j = 0; j < SDL_arraysize(outputs); ++j) {
+                SDL_zeroa(rgb);
+                SDL_zeroa(expected_rgb);
+                CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (WIDTH, HEIGHT, formats[i], colorspace, 0, yuv, PITCH,
+                                                            outputs[j].format, outputs[j].colorspace, 0, expected_rgb, WIDTH * 4));
+                CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (WIDTH, HEIGHT, formats[i], colorspace, 0, unaligned, pitch,
+                                                            outputs[j].format, outputs[j].colorspace, 0, rgb, WIDTH * 4));
+                SDLTest_AssertCheck(SDL_memcmp(rgb, expected_rgb, sizeof(rgb)) == 0, "Convert %s with a pitch of %d and an offset of %d to %s, expected: the same pixels as with a pitch of %d",
+                                    SDL_GetPixelFormatName(formats[i]), pitch, layouts[layout].offset, SDL_GetPixelFormatName(outputs[j].format), PITCH);
+            }
+        }
+
+        /* Write the same kind of rows */
+        for (j = 0; j < WIDTH * HEIGHT; ++j) {
+            rgb[j] = (Uint32)j * 0x09E37799;
+        }
+        SDL_zeroa(yuv);
+        SDL_zeroa(copied);
+        SDL_memset(memory, 0xA5, sizeof(memory));
+        CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (WIDTH, HEIGHT, outputs[0].format, outputs[0].colorspace, 0, rgb, WIDTH * 4,
+                                                    SDL_PIXELFORMAT_P010, colorspace, 0, yuv, PITCH));
+        CHECK_FUNC(SDL_ConvertPixelsAndColorspace, (WIDTH, HEIGHT, outputs[0].format, outputs[0].colorspace, 0, rgb, WIDTH * 4,
+                                                    SDL_PIXELFORMAT_P010, colorspace, 0, unaligned, pitch));
+        CHECK_FUNC(SDL_ConvertPixels, (WIDTH, HEIGHT, SDL_PIXELFORMAT_P010, unaligned, pitch, SDL_PIXELFORMAT_P010, copied, PITCH));
+        SDLTest_AssertCheck(SDL_memcmp(copied, yuv, sizeof(yuv)) == 0, "Convert to P010 with a pitch of %d and an offset of %d, expected: the same samples as with a pitch of %d",
+                            pitch, layouts[layout].offset, PITCH);
+
+        differences = 0;
+        for (i = 0; i < HEIGHT; ++i) {
+            for (j = WIDTH * 2; j < pitch; ++j) {
+                differences += (unaligned[i * pitch + j] != 0xA5);
+            }
+        }
+        SDLTest_AssertCheck(differences == 0, "Bytes between the rows, expected: 0 changed, got: %d", differences);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that converting packed YUV formats with an odd width doesn't use the luma sample behind the last column
  */
 static int SDLCALL surface_testConvertPackedYUVOddWidth(void *arg)
@@ -14206,6 +14281,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertYUVOddPitch = {
     surface_testConvertYUVOddPitch, "surface_testConvertYUVOddPitch", "Tests converting parts of YUV images with an odd pitch.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestConvertYUVUnalignedPitch = {
+    surface_testConvertYUVUnalignedPitch, "surface_testConvertYUVUnalignedPitch", "Tests converting YUV formats with 16-bit samples if the pitch isn't a multiple of the sample size.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestConvertPackedYUVOddWidth = {
     surface_testConvertPackedYUVOddWidth, "surface_testConvertPackedYUVOddWidth", "Tests converting packed YUV pixels with an odd width to planar formats.", TEST_ENABLED
 };
@@ -14713,6 +14792,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestConvertYUVClampWide,
     &surfaceTestConvertYUVEmpty,
     &surfaceTestConvertYUVOddPitch,
+    &surfaceTestConvertYUVUnalignedPitch,
     &surfaceTestConvertPackedYUVOddWidth,
     &surfaceTestConvertYUVUnsupported,
     &surfaceTestBlitColorMod,

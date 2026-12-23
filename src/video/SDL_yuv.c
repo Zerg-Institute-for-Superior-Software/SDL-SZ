@@ -197,6 +197,17 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
 
 #ifdef SDL_HAVE_YUV
 
+// Check whether the samples of all rows can be accessed as 16-bit values, if the format has them
+static bool AreYUVSamplesAligned(SDL_PixelFormat format, const void *yuv, int pitch)
+{
+    if (SDL_BYTESPERPIXEL(format) != sizeof(Uint16) || IsPacked4Format(format)) {
+        return true;
+    }
+    return ((((uintptr_t)yuv | (uintptr_t)pitch) & (sizeof(Uint16) - 1)) == 0);
+}
+
+static bool SDL_ConvertPixels_YUV_to_YUV_Copy(int width, int height, SDL_PixelFormat format, const void *src, int src_pitch, void *dst, int dst_pitch);
+
 static int GetYUVBitsPerPixel(SDL_PixelFormat format)
 {
     switch (format) {
@@ -772,6 +783,25 @@ bool SDL_ConvertPixels_YUV_to_RGB(int width, int height,
         return true;
     }
 
+    // The conversion functions step over whole samples to get to the next row
+    if (!AreYUVSamplesAligned(src_format, src, src_pitch)) {
+        bool result;
+        void *tmp;
+        size_t tmp_size, tmp_pitch;
+
+        if (!SDL_CalculateYUVSize(src_format, width, height, &tmp_size, &tmp_pitch)) {
+            return false;
+        }
+        tmp = SDL_malloc(tmp_size);
+        if (!tmp) {
+            return false;
+        }
+        result = SDL_ConvertPixels_YUV_to_YUV_Copy(width, height, src_format, src, src_pitch, tmp, (int)tmp_pitch) &&
+                 SDL_ConvertPixels_YUV_to_RGB(width, height, src_format, src_colorspace, src_properties, tmp, (int)tmp_pitch, dst_format, dst_colorspace, dst_properties, dst, dst_pitch);
+        SDL_free(tmp);
+        return result;
+    }
+
     if (src_format == SDL_PIXELFORMAT_P010) {
         tmp_format = SDL_PIXELFORMAT_XBGR2101010;
     } else if (src_format == SDL_PIXELFORMAT_I0FL || src_format == SDL_PIXELFORMAT_I4FL) {
@@ -1310,6 +1340,25 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
 #endif
 
     const SDL_Colorspace rgb_colorspace = GetOutputRGBColorspace(dst_colorspace);
+
+    // The conversion functions step over whole samples to get to the next row
+    if (!AreYUVSamplesAligned(dst_format, dst, dst_pitch)) {
+        bool result;
+        void *tmp;
+        size_t tmp_size, tmp_pitch;
+
+        if (!SDL_CalculateYUVSize(dst_format, width, height, &tmp_size, &tmp_pitch)) {
+            return false;
+        }
+        tmp = SDL_malloc(tmp_size);
+        if (!tmp) {
+            return false;
+        }
+        result = SDL_ConvertPixels_RGB_to_YUV(width, height, src_format, src_colorspace, src_properties, src, src_pitch, dst_format, dst_colorspace, dst_properties, tmp, (int)tmp_pitch) &&
+                 SDL_ConvertPixels_YUV_to_YUV_Copy(width, height, dst_format, tmp, (int)tmp_pitch, dst, dst_pitch);
+        SDL_free(tmp);
+        return result;
+    }
 
     if (dst_format == SDL_PIXELFORMAT_P010) {
         if (src_format == SDL_PIXELFORMAT_XBGR2101010 && src_colorspace == rgb_colorspace) {
