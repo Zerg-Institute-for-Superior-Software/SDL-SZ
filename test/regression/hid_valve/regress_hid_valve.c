@@ -736,6 +736,52 @@ static void hori_serial_after_reopening(void)
     }
 }
 
+static void CheckBattery(SDL_Joystick *joystick, SDL_PowerState expected_state, int expected_percent)
+{
+    int percent = -2;
+
+    CHECK_INT(SDL_GetJoystickPowerInfo(joystick, &percent), expected_state);
+    CHECK_INT(percent, expected_percent);
+}
+
+static void hori_battery_range(void)
+{
+    Uint8 report[64];
+    SDL_Joystick *joystick;
+    int level;
+
+    FakeHid_Plug(USB_VENDOR_HORI, USB_PRODUCT_HORI_STEAM_CONTROLLER, 0, 0, 0);
+    InitJoysticks();
+    joystick = OpenJoystick();
+
+    SDL_memcpy(report, hori_report, sizeof(report));
+    for (level = 1; level < 16; ++level) {
+        report[24] = 0x10 | level;
+        SendReport(report, sizeof(report));
+        CheckBattery(joystick, SDL_POWERSTATE_CHARGING, SDL_min(level * 10, 100));
+    }
+    SDL_CloseJoystick(joystick);
+}
+
+static void triton_battery_range(void)
+{
+    static const Uint8 levels[] = { 0, 1, 57, 99, 100, 101, 255 };
+    SDL_Joystick *joystick;
+    int i;
+
+    PlugTriton();
+    InitJoysticks();
+    joystick = OpenJoystick();
+
+    for (i = 0; i < (int)SDL_arraysize(levels); ++i) {
+        Uint8 report[1 + sizeof(TritonBatteryStatus_t)] = { ID_TRITON_BATTERY_STATUS, k_EChargeStateDischarging, levels[i] };
+
+        SendReport(report, sizeof(report));
+        CheckBattery(joystick, SDL_POWERSTATE_ON_BATTERY, SDL_min(levels[i], 100));
+    }
+    SDL_CloseJoystick(joystick);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -750,6 +796,8 @@ static const RegressionCase cases[] = {
     { "triton_other_vendor", triton_other_vendor },
     { "hori_serial_leak", hori_serial_leak },
     { "hori_serial_after_reopening", hori_serial_after_reopening },
+    { "hori_battery_range", hori_battery_range },
+    { "triton_battery_range", triton_battery_range },
     { NULL, NULL }
 };
 

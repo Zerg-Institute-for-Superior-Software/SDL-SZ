@@ -314,7 +314,7 @@ static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_HIDAPI_Device *device, 
 
     if (ctx->last_state[24] != data[24]) {
         bool bCharging = (data[24] & 0x10) != 0;
-        int percent = (data[24] & 0xF) * 10;
+        int percent = SDL_min((data[24] & 0xF) * 10, 100);
         SDL_PowerState state;
 
         if (bCharging) {

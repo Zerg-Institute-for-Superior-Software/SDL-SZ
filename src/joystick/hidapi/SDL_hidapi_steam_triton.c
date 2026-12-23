@@ -384,7 +384,7 @@ static void HIDAPI_DriverSteamTriton_HandleBatteryStatus(SDL_HIDAPI_Device *devi
         state = SDL_POWERSTATE_UNKNOWN;
         break;
     }
-    SDL_SendJoystickPowerInfo(joystick, state, pTritonBatteryStatus->ucBatteryLevel);
+    SDL_SendJoystickPowerInfo(joystick, state, SDL_min(pTritonBatteryStatus->ucBatteryLevel, 100));
 }
 
 static bool HIDAPI_DriverSteamTriton_SetControllerConnected(SDL_HIDAPI_Device *device, bool connected)

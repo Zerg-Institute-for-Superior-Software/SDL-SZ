@@ -20,4 +20,6 @@ add_sdl_regression_test(hid_valve
         triton_other_vendor
         hori_serial_leak
         hori_serial_after_reopening
+        hori_battery_range
+        triton_battery_range
 )
