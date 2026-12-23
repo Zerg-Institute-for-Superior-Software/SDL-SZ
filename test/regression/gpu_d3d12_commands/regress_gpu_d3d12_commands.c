@@ -3054,6 +3054,219 @@ static void descriptors_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* What the frames of recording_out_of_memory() use */
+typedef struct FrameResources
+{
+    UsedResources used;
+    SDL_GPUTransferBuffer *used_results;
+    SDL_GPUComputePipeline *uniform_pipeline;
+    SDL_GPUBuffer *uniform_result;
+    SDL_GPUTransferBuffer *upload;
+    SDL_GPUBuffer *buffers[2];
+    SDL_GPUTexture *textures[2];
+    SDL_GPUTransferBuffer *results;
+    SDL_Window *windows[2];
+} FrameResources;
+
+#define FRAME_RESULT_BYTES (NUM_USED * SMALL_TEXTURE_BYTES + SMALL_TEXTURE_BYTES + sizeof(Uint32))
+
+static void ClearTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *transfer, int value, Uint32 size)
+{
+    void *mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
+
+    REQUIRE(mapped != NULL);
+    SDL_memset(mapped, value, size);
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+}
+
+static void CheckListCapacities(SDL_GPUCommandBuffer *command_buffer)
+{
+    const D3D12CommandBuffer *commands = (const D3D12CommandBuffer *)command_buffer;
+
+    CHECK(commands->usedTextureCount <= commands->usedTextureCapacity);
+    CHECK(commands->usedBufferCount <= commands->usedBufferCapacity);
+    CHECK(commands->usedSamplerCount <= commands->usedSamplerCapacity);
+    CHECK(commands->usedGraphicsPipelineCount <= commands->usedGraphicsPipelineCapacity);
+    CHECK(commands->usedComputePipelineCount <= commands->usedComputePipelineCapacity);
+    CHECK(commands->usedDescriptorHeapCount <= commands->usedDescriptorHeapCapacity);
+    CHECK(commands->usedUniformBufferCount <= commands->usedUniformBufferCapacity);
+    CHECK(commands->textureDownloadCount <= commands->textureDownloadCapacity);
+    CHECK(commands->presentDataCount <= commands->presentDataCapacity);
+}
+
+/* Uploads the value, copies it, draws, computes, downloads everything and presents to two windows.
+   Returns the number of windows that it could draw to. */
+static int RecordFrame(SDL_GPUDevice *device, SDL_GPUCommandBuffer *commands, const FrameResources *frame, Uint32 value)
+{
+    SDL_GPUTransferBufferLocation buffer_source;
+    SDL_GPUBufferRegion buffer_region;
+    SDL_GPUBufferLocation buffers[2];
+    SDL_GPUTextureTransferInfo texture_source;
+    SDL_GPUTextureRegion texture_region;
+    SDL_GPUTextureLocation textures[2];
+    SDL_GPUCopyPass *pass;
+    int num_windows = 0;
+    int i;
+
+    pass = SDL_BeginGPUCopyPass(commands);
+    buffer_source.transfer_buffer = frame->upload;
+    buffer_source.offset = 0;
+    buffer_region.buffer = frame->buffers[0];
+    buffer_region.offset = 0;
+    buffer_region.size = SMALL_TEXTURE_BYTES;
+    SDL_UploadToGPUBuffer(pass, &buffer_source, &buffer_region, false);
+    SDL_zero(texture_source);
+    texture_source.transfer_buffer = frame->upload;
+    SDL_zero(texture_region);
+    texture_region.texture = frame->textures[0];
+    texture_region.w = SMALL_TEXTURE_SIZE;
+    texture_region.h = SMALL_TEXTURE_SIZE;
+    texture_region.d = 1;
+    SDL_UploadToGPUTexture(pass, &texture_source, &texture_region, false);
+    SDL_zeroa(buffers);
+    SDL_zeroa(textures);
+    for (i = 0; i < 2; ++i) {
+        buffers[i].buffer = frame->buffers[i];
+        textures[i].texture = frame->textures[i];
+    }
+    SDL_CopyGPUBufferToBuffer(pass, &buffers[0], &buffers[1], SMALL_TEXTURE_BYTES, false);
+    SDL_CopyGPUTextureToTexture(pass, &textures[0], &textures[1], SMALL_TEXTURE_SIZE, SMALL_TEXTURE_SIZE, 1, false);
+    SDL_EndGPUCopyPass(pass);
+
+    for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; ++i) {
+        SDL_PushGPUVertexUniformData(commands, i, &value, sizeof(value));
+    }
+    SDL_PushGPUComputeUniformData(commands, 0, &value, sizeof(value));
+    WriteStorageBuffer(commands, frame->uniform_result, frame->uniform_pipeline);
+    UseResources(commands, &frame->used, frame->used_results);
+
+    pass = SDL_BeginGPUCopyPass(commands);
+    for (i = 0; i < NUM_USED; ++i) {
+        DownloadSmallTexture(pass, frame->textures[1], frame->results, i * SMALL_TEXTURE_BYTES);
+    }
+    DownloadBuffer(pass, frame->buffers[1], SMALL_TEXTURE_BYTES, frame->results, i * SMALL_TEXTURE_BYTES);
+    DownloadBuffer(pass, frame->uniform_result, sizeof(value), frame->results, (i + 1) * SMALL_TEXTURE_BYTES);
+    SDL_EndGPUCopyPass(pass);
+
+    for (i = 0; i < SDL_arraysize(frame->windows); ++i) {
+        SDL_GPUColorTargetInfo target_info;
+
+        SDL_zero(target_info);
+        target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+        target_info.store_op = SDL_GPU_STOREOP_STORE;
+        if (SDL_WaitAndAcquireGPUSwapchainTexture(commands, frame->windows[i], &target_info.texture, NULL, NULL)) {
+            REQUIRE(target_info.texture != NULL);
+            SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target_info, 1, NULL));
+            ++num_windows;
+        } else {
+            CHECK(target_info.texture == NULL);
+        }
+    }
+    CheckListCapacities(commands);
+    return num_windows;
+}
+
+/* Fails each allocation of a frame in turn. The next frame must be complete. */
+static void recording_out_of_memory(void)
+{
+    static const char source[] =
+        "cbuffer Data : register(b0, space2) { uint value; };\n"
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.Store(0, value);\n"
+        "}\n";
+    static Uint32 used_data[NUM_USED * (TEXTURE_BYTES / 4 + 1)];
+    static Uint8 data[FRAME_RESULT_BYTES];
+    SDL_GPUDevice *device;
+    FrameResources frame;
+    int expected_blocks = 0;
+    bool failed;
+    int i, j;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    test_renderer->UnrestrictedBufferTextureCopyPitchSupported = false;
+    CreateUsedResources(device, &frame.used);
+    frame.used_results = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, sizeof(used_data));
+    frame.uniform_pipeline = CreateComputePipeline(device, source, 0, 1, 1);
+    frame.uniform_result = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(Uint32));
+    frame.upload = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, SMALL_TEXTURE_BYTES);
+    for (i = 0; i < 2; ++i) {
+        frame.buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, SMALL_TEXTURE_BYTES);
+        frame.textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, SMALL_TEXTURE_SIZE, 1);
+        frame.windows[i] = CreateClaimedWindow(device, 64, 48);
+    }
+    frame.results = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, FRAME_RESULT_BYTES);
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    i = 0;
+    do {
+        const Uint8 value = (Uint8)(1 + i % 200);
+        SDL_GPUCommandBuffer *commands;
+        Uint32 uniform_result;
+        int blocks;
+
+        DestroyUnusedCommandBuffers();
+        commands = AcquireCommandBuffer(device);
+        allocations_until_failure = ++i;
+        RecordFrame(device, commands, &frame, value);
+        SDL_SubmitGPUCommandBuffer(commands);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        CHECK(SDL_WaitForGPUIdle(device));
+
+        ClearTransferBuffer(device, frame.upload, value + 1, SMALL_TEXTURE_BYTES);
+        ClearTransferBuffer(device, frame.results, 0, sizeof(data));
+        ClearTransferBuffer(device, frame.used_results, 0, sizeof(used_data));
+        for (j = 0; j < 2; ++j) {
+            D3D12WindowData *window_data = D3D12_INTERNAL_FetchWindowData(frame.windows[j]);
+
+            /* This can't be done if something still uses the textures of the window. */
+            CHECK_INT(window_data->acquiredTextureCount, 0);
+            window_data->needsSwapchainRecreate = true;
+        }
+        commands = AcquireCommandBuffer(device);
+        CHECK_INT(RecordFrame(device, commands, &frame, value + 1), 2);
+        CHECK(SDL_SubmitGPUCommandBuffer(commands));
+        CHECK(SDL_WaitForGPUIdle(device));
+        ReadTransferBuffer(device, frame.results, data, sizeof(data));
+        CHECK(HasOnly(data, sizeof(data) - sizeof(uniform_result), value + 1));
+        SDL_memcpy(&uniform_result, data + sizeof(data) - sizeof(uniform_result), sizeof(uniform_result));
+        CHECK_INT(uniform_result, value + 1);
+        ReadTransferBuffer(device, frame.used_results, used_data, sizeof(used_data));
+        for (j = 0; j < NUM_USED; ++j) {
+            CHECK_INT(SDL_Swap32LE(used_data[(j + 1) * TEXTURE_BYTES / 4 - 1]), 0x281E140A + j);
+            CHECK_INT(used_data[NUM_USED * TEXTURE_BYTES / 4 + j], 50 + j);
+        }
+
+        /* Without the fences, because more of them are needed after a frame with only one of the windows */
+        blocks = used_blocks - (int)test_renderer->availableFenceCapacity;
+        if (i == 1) {
+            expected_blocks = blocks;
+        }
+        CHECK_INT(blocks, expected_blocks);
+    } while (failed);
+    CHECK(i > 30);
+
+    ReleaseUsedResources(device, &frame.used);
+    for (i = 0; i < frame.used.num_objects; ++i) {
+        IUnknown_Release(frame.used.objects[i]);
+    }
+    SDL_ReleaseGPUTransferBuffer(device, frame.used_results);
+    SDL_ReleaseGPUComputePipeline(device, frame.uniform_pipeline);
+    SDL_ReleaseGPUBuffer(device, frame.uniform_result);
+    SDL_ReleaseGPUTransferBuffer(device, frame.upload);
+    for (i = 0; i < 2; ++i) {
+        SDL_ReleaseGPUBuffer(device, frame.buffers[i]);
+        SDL_ReleaseGPUTexture(device, frame.textures[i]);
+        DestroyClaimedWindow(device, frame.windows[i]);
+    }
+    SDL_ReleaseGPUTransferBuffer(device, frame.results);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -3097,6 +3310,7 @@ static const RegressionCase cases[] = {
     { "texture_downloads_out_of_memory", texture_downloads_out_of_memory },
     { "texture_uploads_out_of_memory", texture_uploads_out_of_memory },
     { "descriptors_out_of_memory", descriptors_out_of_memory },
+    { "recording_out_of_memory", recording_out_of_memory },
     { NULL, NULL }
 };
 

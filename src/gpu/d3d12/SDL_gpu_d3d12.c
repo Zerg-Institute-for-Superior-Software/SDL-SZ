@@ -9075,6 +9075,18 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
         windowData->inFlightFences[windowData->frameCounter] = NULL;
     }
 
+    // Make room for the present data, because that can't fail after the acquire
+    if (d3d12CommandBuffer->presentDataCount == d3d12CommandBuffer->presentDataCapacity) {
+        D3D12PresentData *presentDatas = (D3D12PresentData *)SDL_realloc(
+            d3d12CommandBuffer->presentDatas,
+            (d3d12CommandBuffer->presentDataCapacity + 1) * sizeof(D3D12PresentData));
+        if (!presentDatas) {
+            return false;
+        }
+        d3d12CommandBuffer->presentDatas = presentDatas;
+        d3d12CommandBuffer->presentDataCapacity += 1;
+    }
+
 #if (defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     // FIXME: Should this happen before the inFlightFences stuff above?
     windowData->frameToken = D3D12XBOX_FRAME_PIPELINE_TOKEN_NULL;
@@ -9093,12 +9105,6 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
 #endif
 
     // Set up presentation
-    if (d3d12CommandBuffer->presentDataCount == d3d12CommandBuffer->presentDataCapacity) {
-        d3d12CommandBuffer->presentDataCapacity += 1;
-        d3d12CommandBuffer->presentDatas = (D3D12PresentData *)SDL_realloc(
-            d3d12CommandBuffer->presentDatas,
-            d3d12CommandBuffer->presentDataCapacity * sizeof(D3D12PresentData));
-    }
     d3d12CommandBuffer->presentDatas[d3d12CommandBuffer->presentDataCount].windowData = windowData;
     d3d12CommandBuffer->presentDatas[d3d12CommandBuffer->presentDataCount].swapchainImageIndex = swapchainIndex;
     d3d12CommandBuffer->presentDataCount += 1;
