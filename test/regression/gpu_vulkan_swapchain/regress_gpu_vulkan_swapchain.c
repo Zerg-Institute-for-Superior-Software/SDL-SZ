@@ -430,6 +430,44 @@ static void incomplete_swapchain(void)
     SDL_Quit();
 }
 
+/* The name of a swapchain texture is freed with the swapchain */
+static void swapchain_texture_names(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    int i, allocations[2];
+
+    TrackAllocations();
+    device = CreateDevice();
+    window = SDL_CreateWindow("regression", 64, 64, 0);
+    REQUIRE(window != NULL);
+
+    /* Some of the memory for the first frame is used again for the second one */
+    for (i = 0; i < SDL_arraysize(allocations); ++i) {
+        SDL_GPUCommandBuffer *command_buffer;
+        SDL_GPUTexture *texture = NULL;
+
+        REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+        command_buffer = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffer != NULL);
+        REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &texture, NULL, NULL));
+        REQUIRE(texture != NULL);
+        SDL_SetGPUTextureName(device, texture, "Swapchain texture");
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        SDL_ReleaseWindowFromGPUDevice(device, window);
+        CheckNoWindowObjects();
+        CHECK(SDL_WaitForGPUIdle(device));
+        allocations[i] = SDL_GetAtomicInt(&num_allocations);
+    }
+    CHECK_INT(allocations[1], allocations[0]);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static void out_of_memory_swapchain(void)
 {
     SDL_GPUDevice *device;
@@ -799,6 +837,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_claim", out_of_memory_claim },
     { "out_of_memory_acquire", out_of_memory_acquire },
     { "surface_lost_during_recreation", surface_lost_during_recreation },
+    { "swapchain_texture_names", swapchain_texture_names },
     { "failed_submission", failed_submission },
     { NULL, NULL }
 };

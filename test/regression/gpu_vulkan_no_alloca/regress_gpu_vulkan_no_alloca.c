@@ -243,7 +243,7 @@ static XrResult CreateSwapchain(SDL_GPUDevice *device, XrSwapchain *swapchain, S
     return SDL_CreateGPUXRSwapchain(device, (XrSession)(uintptr_t)&fake_xr, &info, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, swapchain, textures);
 }
 
-static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
+static void CreateAndDestroySwapchain(SDL_GPUDevice *device, const char *name_of_images)
 {
     XrSwapchain swapchain;
     SDL_GPUTexture **textures = NULL;
@@ -252,11 +252,14 @@ static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
     REQUIRE(CreateSwapchain(device, &swapchain, &textures) == XR_SUCCESS);
     for (i = 0; i < SDL_arraysize(fake_xr.swapchain_images); ++i) {
         CHECK(textures[i] != NULL);
+        if (name_of_images) {
+            SDL_SetGPUTextureName(device, textures[i], name_of_images);
+        }
     }
     CHECK(SDL_DestroyGPUXRSwapchain(device, swapchain, textures) == XR_SUCCESS);
 }
 
-static void xr_swapchain_memory(void)
+static void CheckSwapchainMemory(const char *name_of_images)
 {
     SDL_GPUDevice *device;
 
@@ -264,15 +267,25 @@ static void xr_swapchain_memory(void)
     device = CreateXRDevice();
     REQUIRE(device != NULL);
 
-    CreateAndDestroySwapchain(device); /* the command buffers stay */
+    CreateAndDestroySwapchain(device, name_of_images); /* the command buffers stay */
     StartTracking();
-    CreateAndDestroySwapchain(device);
+    CreateAndDestroySwapchain(device, name_of_images);
     CHECK_INT(StopTracking(), 0);
 
     SDL_DestroyGPUDevice(device);
     CHECK(fake.objects == NULL);
     CHECK_INT(fake.num_errors, 0);
     SDL_Quit();
+}
+
+static void xr_swapchain_memory(void)
+{
+    CheckSwapchainMemory(NULL);
+}
+
+static void xr_swapchain_names(void)
+{
+    CheckSwapchainMemory("Image of the swapchain");
 }
 
 static int CountObjects(VkObjectType type)
@@ -309,7 +322,7 @@ static void xr_swapchain_failure(void)
     FakeVulkan_Init();
     device = CreateXRDevice();
     REQUIRE(device != NULL);
-    CreateAndDestroySwapchain(device); /* the command buffers stay */
+    CreateAndDestroySwapchain(device, NULL); /* the command buffers stay */
     num_images = CountObjects(VK_OBJECT_TYPE_IMAGE);
     num_views = CountObjects(VK_OBJECT_TYPE_IMAGE_VIEW);
 
@@ -337,7 +350,7 @@ static void xr_swapchain_failure(void)
             CHECK(SDL_WaitForGPUIdle(device)); /* nothing uses the memory that StopTracking() freed */
         }
     }
-    CreateAndDestroySwapchain(device);
+    CreateAndDestroySwapchain(device, NULL);
 
     SDL_DestroyGPUDevice(device);
     CHECK(fake.objects == NULL);
@@ -390,6 +403,11 @@ static void xr_swapchain_memory(void)
     SKIP("SDL was built without OpenXR");
 }
 
+static void xr_swapchain_names(void)
+{
+    SKIP("SDL was built without OpenXR");
+}
+
 static void xr_swapchain_failure(void)
 {
     SKIP("SDL was built without OpenXR");
@@ -407,6 +425,7 @@ static const RegressionCase cases[] = {
     { "xr_swapchain_formats", xr_swapchain_formats },
     { "xr_device_memory", xr_device_memory },
     { "xr_swapchain_memory", xr_swapchain_memory },
+    { "xr_swapchain_names", xr_swapchain_names },
     { "xr_swapchain_failure", xr_swapchain_failure },
     { NULL, NULL }
 };
