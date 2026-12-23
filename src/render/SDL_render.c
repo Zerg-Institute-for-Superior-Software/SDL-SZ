@@ -2546,7 +2546,7 @@ bool SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *p
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
             return true;
         }
     }
@@ -2718,7 +2718,7 @@ bool SDL_UpdateYUVTexture(SDL_Texture *texture, const SDL_Rect *rect,
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
             return true;
         }
     }
@@ -2780,7 +2780,7 @@ bool SDL_UpdateNVTexture(SDL_Texture *texture, const SDL_Rect *rect,
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
             return true;
         }
     }
@@ -2898,7 +2898,7 @@ bool SDL_LockTextureToSurface(SDL_Texture *texture, const SDL_Rect *rect, SDL_Su
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect) &&
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect) &&
             (real_rect.w < 0 || real_rect.h < 0)) {
             return SDL_InvalidParamError("rect");
         }
@@ -3603,7 +3603,7 @@ bool SDL_GetRenderSafeArea(SDL_Renderer *renderer, SDL_Rect *rect)
         if (!SDL_GetRenderViewport(renderer, &viewport)) {
             return false;
         }
-        if (!SDL_GetRectIntersection(rect, &viewport, rect)) {
+        if (!SDL_ClipRect(&viewport, rect, rect)) {
             return SDL_SetError("No safe area within viewport");
         }
     }
@@ -5899,7 +5899,7 @@ SDL_Surface *SDL_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
     }
 
     if (rect) {
-        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
             SDL_SetError("Can't read outside the current viewport");
             return NULL;
         }

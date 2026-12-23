@@ -7432,6 +7432,148 @@ static int SDLCALL render_testSoftwareHugeRects(void *arg)
 }
 
 /**
+ * Tests functions that clip a rectangle to the output or a texture with rectangles that are a lot larger
+ *
+ * \sa SDL_RenderReadPixels
+ * \sa SDL_UpdateTexture
+ * \sa SDL_LockTextureToSurface
+ * \sa SDL_GetRenderSafeArea
+ */
+static int SDLCALL render_testHugeClippedRects(void *arg)
+{
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12 };
+    const SDL_Rect rects[] = { { 0, 0, 8, 8 }, { 0, 0, 1000, 1000 }, { 0, 0, 1 << 30, 1 << 30 }, { 0, 0, SDL_MAX_SINT32, SDL_MAX_SINT32 } };
+    const SDL_Rect corner = { 5, 3, SDL_MAX_SINT32, SDL_MAX_SINT32 };
+    const SDL_Rect centered = { -(1 << 30), -(1 << 30), SDL_MAX_SINT32, SDL_MAX_SINT32 };
+    const SDL_Rect outside = { 1 << 30, 0, 1 << 30, 1 << 30 };
+    const SDL_Point pixel = { 5, 3 };
+    const SDL_FRect texture_rect = { 0.0f, 0.0f, 8.0f, 8.0f };
+    Uint32 black[8 * 8], green[8 * 8];
+    SDL_Surface *surface, *pixels;
+    SDL_Renderer *software = createSurfaceRenderer(YUV_PICTURE_SIZE, YUV_PICTURE_SIZE, &surface);
+    SDL_Renderer *window_renderer;
+    SDL_Window *other_window;
+    SDL_Texture *texture;
+    int i, j, k;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    /* Read all pixels, and the ones that start at the only blue one */
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+    CHECK_FUNC(SDL_RenderPoint, (software, (float)pixel.x, (float)pixel.y))
+    for (i = 0; i < 3; ++i) {
+        const SDL_Rect *rect = (i == 0) ? &rects[3] : (i == 1) ? &centered : &corner;
+        const int x = (i == 2) ? 0 : pixel.x;
+        const int y = (i == 2) ? 0 : pixel.y;
+        const int w = surface->w - ((i == 2) ? pixel.x : 0);
+        const int h = surface->h - ((i == 2) ? pixel.y : 0);
+
+        pixels = SDL_RenderReadPixels(software, rect);
+        SDLTest_AssertCheck(pixels != NULL, "Verify SDL_RenderReadPixels() result with %d,%d %dx%d: %s", rect->x, rect->y, rect->w, rect->h, pixels ? "success" : SDL_GetError());
+        if (pixels) {
+            SDLTest_AssertCheck(pixels->w == w && pixels->h == h, "Validate the size of the pixels, expected: %dx%d, got: %dx%d", w, h, pixels->w, pixels->h);
+            SDLTest_AssertCheck(countPixels(pixels, x, y, 1, 1, 0x0000FF) == 1, "Verify that the pixel at %d,%d is blue", x, y);
+            SDL_DestroySurface(pixels);
+        }
+    }
+    SDL_ClearError();
+    pixels = SDL_RenderReadPixels(software, &outside);
+    SDLTest_AssertCheck(pixels == NULL && *SDL_GetError(), "Verify that SDL_RenderReadPixels() fails with a rectangle outside of the output");
+    SDL_DestroySurface(pixels);
+
+    /* Update all pixels of a texture */
+    for (i = 0; i < SDL_arraysize(green); ++i) {
+        black[i] = 0xFF000000;
+        green[i] = 0xFF00FF00;
+    }
+    for (i = 0; i < SDL_arraysize(rects); ++i) {
+        int count;
+
+        texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 8, 8);
+        SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, black, 8 * sizeof(black[0])))
+        CHECK_FUNC(SDL_UpdateTexture, (texture, &rects[i], green, 8 * sizeof(green[0])))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &texture_rect))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        count = countPixels(surface, 0, 0, 8, 8, 0x00FF00);
+        SDLTest_AssertCheck(count == 64, "Validate the number of pixels of a texture updated with the size %dx%d, expected: 64, got: %d", rects[i].w, rects[i].h, count);
+        SDL_DestroyTexture(texture);
+    }
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(rects); ++j) {
+            for (k = 0; k < 2; ++k) {
+                YUVPicture picture, update;
+
+                initYUVPicture(&picture, formats[i], 8, 8, 0);
+                initYUVPicture(&update, formats[i], 8, 8, 20);
+                texture = createYUVTexture(software, SDL_TEXTUREACCESS_STATIC, &picture);
+                if (texture) {
+                    int count;
+                    CHECK_FUNC(updateYUVTexture, (texture, &rects[j], &update, 0, k == 1))
+                    count = compareYUVTexture(software, surface, texture, &update);
+                    SDLTest_AssertCheck(count == 0, "Validate the pixels of a %s texture updated with the size %dx%d and %s, expected: 0 wrong ones, got: %d",
+                                        SDL_GetPixelFormatName(formats[i]), rects[j].w, rects[j].h, (k == 1) ? "separate planes" : "SDL_UpdateTexture()", count);
+                    SDL_DestroyTexture(texture);
+                }
+            }
+        }
+    }
+
+    /* Lock all pixels of a texture, the ones that start at a pixel, and none */
+    texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 8, 8);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+    CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, green, 8 * sizeof(green[0])))
+    CHECK_FUNC(SDL_LockTextureToSurface, (texture, &rects[3], &pixels))
+    if (pixels) {
+        SDLTest_AssertCheck(pixels->w == 8 && pixels->h == 8, "Validate the size of the locked surface, expected: 8x8, got: %dx%d", pixels->w, pixels->h);
+        CHECK_FUNC(SDL_FillSurfaceRect, (pixels, NULL, 0xFF00FF00))
+        SDL_UnlockTexture(texture);
+    }
+    CHECK_FUNC(SDL_LockTextureToSurface, (texture, &corner, &pixels))
+    if (pixels) {
+        SDLTest_AssertCheck(pixels->w == 3 && pixels->h == 5, "Validate the size of the locked surface, expected: 3x5, got: %dx%d", pixels->w, pixels->h);
+        CHECK_FUNC(SDL_FillSurfaceRect, (pixels, NULL, 0xFFFF0000))
+        SDL_UnlockTexture(texture);
+    }
+    SDLTest_AssertCheck(!SDL_LockTextureToSurface(texture, &outside, &pixels), "Verify that SDL_LockTextureToSurface() fails with a rectangle outside of the texture");
+    CHECK_FUNC(SDL_RenderClear, (software))
+    CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &texture_rect))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+    i = countPixels(surface, 0, 0, 8, 8, 0x00FF00);
+    j = countPixels(surface, corner.x, corner.y, 3, 5, 0xFF0000);
+    SDLTest_AssertCheck(i == 49 && j == 15, "Validate the number of pixels outside and inside of the locked area, expected: 49 and 15, got: %d and %d", i, j);
+    SDL_DestroyTexture(texture);
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    /* The safe area is inside of the window and the viewport */
+    window_renderer = createWindowRenderer(64, 48, &other_window);
+    if (window_renderer) {
+        SDL_Rect expected = { 0, 0, 0, 0 };
+
+        CHECK_FUNC(SDL_GetRenderSafeArea, (window_renderer, &expected))
+        SDLTest_AssertCheck(expected.w > 0 && expected.h > 0, "Verify that there is a safe area, got: %dx%d", expected.w, expected.h);
+        for (i = 1; i < SDL_arraysize(rects); ++i) {
+            SDL_Rect safe = { 0, 0, 0, 0 };
+            CHECK_FUNC(SDL_SetRenderViewport, (window_renderer, &rects[i]))
+            CHECK_FUNC(SDL_GetRenderSafeArea, (window_renderer, &safe))
+            SDLTest_AssertCheck(SDL_RectsEqual(&safe, &expected), "Validate the safe area with a viewport of %dx%d, expected: %d,%d %dx%d, got: %d,%d %dx%d", rects[i].w, rects[i].h,
+                                expected.x, expected.y, expected.w, expected.h, safe.x, safe.y, safe.w, safe.h);
+        }
+        SDL_DestroyRenderer(window_renderer);
+        SDL_DestroyWindow(other_window);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Fill a clip rectangle or viewport of a square renderer and count the wrong pixels in the first row and column of it
  */
 static int countWrongScaledPixels(SDL_Renderer *software, SDL_Surface *surface, int logical, int position, int size, bool use_viewport)
@@ -8082,6 +8224,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareHugeRects = {
     render_testSoftwareHugeRects, "render_testSoftwareHugeRects", "Tests filling rectangles that are a lot larger than the output", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestHugeClippedRects = {
+    render_testHugeClippedRects, "render_testHugeClippedRects", "Tests reading and updating areas that are a lot larger than the output or the texture", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestLogicalSizeRounding = {
     render_testLogicalSizeRounding, "render_testLogicalSizeRounding", "Tests the rounding of viewports and clip rectangles with a logical size", TEST_ENABLED
 };
@@ -8186,6 +8332,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareWithoutOutput,
     &renderTestHugeClipRect,
     &renderTestSoftwareHugeRects,
+    &renderTestHugeClippedRects,
     &renderTestLogicalSizeRounding,
     &renderTestDrawColorConversion,
     &renderTestCreateWithoutMemory,
