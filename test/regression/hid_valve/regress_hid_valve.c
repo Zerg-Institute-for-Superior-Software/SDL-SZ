@@ -268,10 +268,96 @@ static void hori_short_reports(void)
     SDL_CloseJoystick(joystick);
 }
 
+/* Sends a report with these buttons and with this value for the Y axes of both sticks, where up is positive */
+typedef void (*StateSender)(Uint32 buttons, Sint16 y);
+
+static void SendTritonState(Uint32 buttons, Sint16 y)
+{
+    Uint8 report[1 + sizeof(TritonMTUNoQuat_t)] = { ID_TRITON_CONTROLLER_STATE };
+    TritonMTUNoQuat_t *state = (TritonMTUNoQuat_t *)&report[1];
+
+    state->buttons = buttons;
+    state->sLeftStickY = y;
+    state->sRightStickY = y;
+    SendReport(report, sizeof(report));
+}
+
+static void SendDeckState(Uint32 buttons, Sint16 y)
+{
+    Uint8 report[64] = { 0 };
+    ValveInReport_t *in_report = (ValveInReport_t *)report;
+
+    in_report->header.unReportVersion = k_ValveInReportMsgVersion;
+    in_report->header.ucType = ID_CONTROLLER_DECK_STATE;
+    in_report->header.ucLength = 64;
+    in_report->payload.deckState.ulButtonsL = buttons;
+    in_report->payload.deckState.sLeftStickY = y;
+    in_report->payload.deckState.sRightStickY = y;
+    SendReport(report, sizeof(report));
+}
+
+static void PlugTriton(void)
+{
+    FakeHid_Plug(USB_VENDOR_VALVE, USB_PRODUCT_VALVE_STEAM_TRITON, 0, 0, 0);
+    FakeHid_SetFeatureWriter(AcceptFeatureReport);
+}
+
+static void PlugDeck(void)
+{
+    static const Uint8 first_report[64] = { 0 };
+
+    FakeHid_Plug(USB_VENDOR_VALVE, 0x1205, 0, 0, 0);
+    FakeHid_SetFeatureWriter(AcceptFeatureReport);
+
+    /* The driver only takes the interface that has reports */
+    FakeHid_QueuePacket(first_report, sizeof(first_report));
+}
+
+static void CheckStickRange(StateSender send_state)
+{
+    static const struct
+    {
+        Sint16 value;
+        Sint16 expected;
+    } tests[] = {
+        { 0, 0 },
+        { 1000, -1000 },
+        { -1000, 1000 },
+        { 32767, -32767 },
+        { -32767, 32767 },
+        { -32768, 32767 }
+    };
+    SDL_Joystick *joystick;
+    int i;
+
+    InitJoysticks();
+    joystick = OpenJoystick();
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        send_state(0, tests[i].value);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_LEFTY), tests[i].expected);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY), tests[i].expected);
+    }
+    SDL_CloseJoystick(joystick);
+}
+
+static void triton_stick_range(void)
+{
+    PlugTriton();
+    CheckStickRange(SendTritonState);
+}
+
+static void deck_stick_range(void)
+{
+    PlugDeck();
+    CheckStickRange(SendDeckState);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
     { "hori_short_reports", hori_short_reports },
+    { "triton_stick_range", triton_stick_range },
+    { "deck_stick_range", deck_stick_range },
     { NULL, NULL }
 };
 

@@ -10,4 +10,6 @@ add_sdl_regression_test(hid_valve
         steam_ble_endless_answer
         steam_attributes_length
         hori_short_reports
+        triton_stick_range
+        deck_stick_range
 )
