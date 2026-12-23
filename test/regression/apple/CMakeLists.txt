@@ -19,6 +19,18 @@ if(SDL_HAPTIC)
     )
 endif()
 
+if(SDL_HIDAPI)
+    add_sdl_regression_test(apple/hid
+        SOURCES regress_apple_hid.c
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        CASES
+            info_of_filtered_device
+            enumerate_filtered_usages
+    )
+    # uint64_t is unsigned long long on macOS
+    target_compile_options(regress_apple_hid PRIVATE -Wno-format)
+endif()
+
 # The Objective-C code runs on the small runtime in objc_runtime.c. Only clang can compile it, because GCC has neither
 # automatic reference counting nor blocks. It's compiled as C with additional options, so that the build doesn't need
 # to enable the language.

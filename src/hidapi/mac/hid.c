@@ -569,7 +569,7 @@ static hid_bus_type get_bus_type(IOHIDDeviceRef dev)
 }
 #endif /* HIDAPI_IGNORE_DEVICE */
 
-static struct hid_device_info *create_device_info_with_usage(IOHIDDeviceRef dev, int32_t usage_page, int32_t usage)
+static struct hid_device_info *create_device_info_with_usage(IOHIDDeviceRef dev, int32_t usage_page, int32_t usage, bool enumerating)
 {
 	unsigned short dev_vid;
 	unsigned short dev_pid;
@@ -598,10 +598,12 @@ static struct hid_device_info *create_device_info_with_usage(IOHIDDeviceRef dev,
 
 #ifdef HIDAPI_IGNORE_DEVICE
 	/* See if there are any devices we should skip in enumeration */
-	if (HIDAPI_IGNORE_DEVICE(get_bus_type(dev), dev_vid, dev_pid, usage_page, usage, false, false)) {
+	if (enumerating && HIDAPI_IGNORE_DEVICE(get_bus_type(dev), dev_vid, dev_pid, usage_page, usage, false, false)) {
 		free(cur_dev);
 		return NULL;
 	}
+#else
+	(void) enumerating;
 #endif
 
 #ifdef HIDAPI_USING_SDL_RUNTIME
@@ -701,13 +703,13 @@ static struct hid_device_info *create_device_info_with_usage(IOHIDDeviceRef dev,
 	return cur_dev;
 }
 
-static struct hid_device_info *create_device_info(IOHIDDeviceRef device)
+static struct hid_device_info *create_device_info(IOHIDDeviceRef device, bool enumerating)
 {
 	const int32_t primary_usage_page = get_int_property(device, CFSTR(kIOHIDPrimaryUsagePageKey));
 	const int32_t primary_usage = get_int_property(device, CFSTR(kIOHIDPrimaryUsageKey));
 
 	/* Primary should always be first, to match previous behavior. */
-	struct hid_device_info *root = create_device_info_with_usage(device, primary_usage_page, primary_usage);
+	struct hid_device_info *root = create_device_info_with_usage(device, primary_usage_page, primary_usage, enumerating);
 	struct hid_device_info *cur = root;
 
 	CFArrayRef usage_pairs = get_usage_pairs(device);
@@ -734,7 +736,7 @@ static struct hid_device_info *create_device_info(IOHIDDeviceRef device)
 			if (usage_page == primary_usage_page && usage == primary_usage)
 				continue; /* Already added. */
 
-			next = create_device_info_with_usage(device, usage_page, usage);
+			next = create_device_info_with_usage(device, usage_page, usage, enumerating);
 			if (cur) {
 				if (next != NULL) {
 					cur->next = next;
@@ -808,7 +810,7 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 			continue;
 		}
 
-		struct hid_device_info *tmp = create_device_info(dev);
+		struct hid_device_info *tmp = create_device_info(dev, true);
 		if (tmp == NULL) {
 			continue;
 		}
@@ -1521,7 +1523,7 @@ int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *dev, wchar_t *s
 
 HID_API_EXPORT struct hid_device_info *HID_API_CALL hid_get_device_info(hid_device *dev) {
 	if (!dev->device_info) {
-		dev->device_info = create_device_info(dev->device_handle);
+		dev->device_info = create_device_info(dev->device_handle, false);
 		if (!dev->device_info) {
 			register_device_error(dev, "Failed to create hid_device_info");
 		}
