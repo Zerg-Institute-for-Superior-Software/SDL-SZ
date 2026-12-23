@@ -130,6 +130,33 @@ static HRESULT GetBuffer(IDXGISwapChain3 *swapchain, UINT index, REFIID riid, vo
 #undef IDXGISwapChain_GetBuffer
 #define IDXGISwapChain_GetBuffer(swapchain, index, riid, buffer) GetBuffer(swapchain, index, riid, buffer)
 
+/* Each barrier of this texture has to start with the state that the previous one left */
+static ID3D12Resource *checked_texture;
+static D3D12_RESOURCE_STATES checked_texture_state;
+static int checked_barriers;
+static int wrong_barriers;
+
+static void ResourceBarrier(ID3D12GraphicsCommandList *list, UINT count, const D3D12_RESOURCE_BARRIER *barriers)
+{
+    UINT i;
+
+    for (i = 0; i < count; ++i) {
+        const D3D12_RESOURCE_TRANSITION_BARRIER *transition = &barriers[i].Transition;
+
+        if (barriers[i].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && transition->pResource == checked_texture) {
+            if (checked_barriers > 0 && transition->StateBefore != checked_texture_state) {
+                ++wrong_barriers;
+            }
+            ++checked_barriers;
+            checked_texture_state = transition->StateAfter;
+        }
+    }
+    ID3D12GraphicsCommandList_ResourceBarrier(list, count, barriers);
+}
+
+#undef ID3D12GraphicsCommandList_ResourceBarrier
+#define ID3D12GraphicsCommandList_ResourceBarrier(list, count, barriers) ResourceBarrier(list, count, barriers)
+
 #include "gpu/d3d12/SDL_gpu_d3d12.c"
 
 #include "regression.h"
@@ -2872,6 +2899,86 @@ static void texture_downloads_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* An upload that has no memory does nothing, and the texture can still be used. */
+static void texture_uploads_out_of_memory(void)
+{
+    static Uint8 data[256 + TEXTURE_BYTES];
+    int misplaced;
+
+    CheckFreedMemory();
+    for (misplaced = 0; misplaced < 2; ++misplaced) {
+        /* The rows of the small texture aren't aligned like D3D12 wants it, and for the other one it is the offset. */
+        const Uint32 size = misplaced ? TEXTURE_SIZE : SMALL_TEXTURE_SIZE;
+        const Uint32 bytes = size * size * 4;
+        const Uint32 offset = misplaced ? 256 : 0;
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, size, 1);
+        SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, offset + bytes);
+        SDL_GPUTextureTransferInfo source;
+        SDL_GPUTextureRegion region;
+        SDL_GPUCommandBuffer *commands;
+        SDL_GPUCopyPass *pass;
+        void *mapped;
+        bool failed;
+        int i = 0;
+
+        test_renderer->UnrestrictedBufferTextureCopyPitchSupported = false;
+        SDL_memset(data, 11, sizeof(data));
+        UploadToTexture(device, texture, 0, size, data, bytes);
+        checked_texture = ((D3D12TextureContainer *)texture)->activeTexture->resource;
+        checked_barriers = 0;
+        wrong_barriers = 0;
+        mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
+        REQUIRE(mapped != NULL);
+        SDL_memset(mapped, 22, offset + bytes);
+        SDL_UnmapGPUTransferBuffer(device, transfer);
+
+        SDL_zero(source);
+        source.transfer_buffer = transfer;
+        source.offset = offset;
+        SDL_zero(region);
+        region.texture = texture;
+        region.w = size;
+        region.h = size;
+        region.d = 1;
+        do {
+            commands = AcquireCommandBuffer(device);
+            pass = SDL_BeginGPUCopyPass(commands);
+            allocations_until_failure = ++i;
+            SDL_UploadToGPUTexture(pass, &source, &region, false);
+            failed = (allocations_until_failure == 0);
+            allocations_until_failure = 0;
+            SDL_EndGPUCopyPass(pass);
+            CHECK(SDL_SubmitGPUCommandBuffer(commands));
+            ReadTexture(device, texture, 0, size, data, bytes);
+            CHECK(HasOnly(data, bytes, failed ? 11 : 22));
+        } while (failed);
+        CHECK(i > 1);
+        CHECK(checked_barriers > 0);
+        CHECK_INT(wrong_barriers, 0);
+
+        /* The commands don't use the texture either, so it can be destroyed before they are submitted. */
+        commands = AcquireCommandBuffer(device);
+        pass = SDL_BeginGPUCopyPass(commands);
+        checked_barriers = 0;
+        allocations_until_failure = 1;
+        SDL_UploadToGPUTexture(pass, &source, &region, false);
+        CHECK_INT(allocations_until_failure, 0);
+        SDL_EndGPUCopyPass(pass);
+        CHECK_INT(checked_barriers, 0);
+        checked_texture = NULL;
+        SDL_ReleaseGPUTexture(device, texture);
+        CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK(SDL_SubmitGPUCommandBuffer(commands));
+        CHECK(SDL_WaitForGPUIdle(device));
+
+        SDL_ReleaseGPUTransferBuffer(device, transfer);
+        DestroyDevice(device);
+    }
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -2913,6 +3020,7 @@ static const RegressionCase cases[] = {
     { "releasing_fences_without_memory", releasing_fences_without_memory },
     { "cycling_out_of_memory", cycling_out_of_memory },
     { "texture_downloads_out_of_memory", texture_downloads_out_of_memory },
+    { "texture_uploads_out_of_memory", texture_uploads_out_of_memory },
     { NULL, NULL }
 };
 

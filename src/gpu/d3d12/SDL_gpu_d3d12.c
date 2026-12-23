@@ -6749,16 +6749,7 @@ static void D3D12_UploadToTexture(
     bool needsRealignment;
     bool needsPlacementCopy;
 
-    // Note that the transfer buffer does not need a barrier, as it is synced by the client.
-
     D3D12TextureContainer *textureContainer = (D3D12TextureContainer *)destination->texture;
-    D3D12TextureSubresource *textureSubresource = D3D12_INTERNAL_PrepareTextureSubresourceForWrite(
-        d3d12CommandBuffer,
-        textureContainer,
-        destination->layer,
-        destination->mip_level,
-        cycle,
-        D3D12_RESOURCE_STATE_COPY_DEST);
 
     /* Unless the UnrestrictedBufferTextureCopyPitchSupported feature is supported, D3D12 requires
      * texture data row pitch to be 256 byte aligned, which is obviously insane. Instead of exposing
@@ -6807,15 +6798,7 @@ static void D3D12_UploadToTexture(
         alignedBytesPerSlice = D3D12_INTERNAL_Align(alignedBytesPerSlice, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
     }
 
-    sourceLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    sourceLocation.PlacedFootprint.Footprint.Format = SDLToD3D12_TextureFormat[textureContainer->header.info.format];
-    sourceLocation.PlacedFootprint.Footprint.RowPitch = alignedRowPitch;
-
-    destinationLocation.pResource = textureContainer->activeTexture->resource;
-    destinationLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    destinationLocation.SubresourceIndex = textureSubresource->index;
-
-    if (needsRealignment) {
+    if (needsRealignment || needsPlacementCopy) {
         temporaryBuffer = D3D12_INTERNAL_CreateBuffer(
             d3d12CommandBuffer->renderer,
             0,
@@ -6826,7 +6809,27 @@ static void D3D12_UploadToTexture(
         if (!temporaryBuffer) {
             return;
         }
+    }
 
+    // Note that the transfer buffer does not need a barrier, as it is synced by the client.
+
+    D3D12TextureSubresource *textureSubresource = D3D12_INTERNAL_PrepareTextureSubresourceForWrite(
+        d3d12CommandBuffer,
+        textureContainer,
+        destination->layer,
+        destination->mip_level,
+        cycle,
+        D3D12_RESOURCE_STATE_COPY_DEST);
+
+    sourceLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    sourceLocation.PlacedFootprint.Footprint.Format = SDLToD3D12_TextureFormat[textureContainer->header.info.format];
+    sourceLocation.PlacedFootprint.Footprint.RowPitch = alignedRowPitch;
+
+    destinationLocation.pResource = textureContainer->activeTexture->resource;
+    destinationLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    destinationLocation.SubresourceIndex = textureSubresource->index;
+
+    if (needsRealignment) {
         sourceLocation.pResource = temporaryBuffer->handle;
 
         for (Uint32 sliceIndex = 0; sliceIndex < destination->d; sliceIndex += 1) {
@@ -6862,17 +6865,6 @@ static void D3D12_UploadToTexture(
             SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Texture upload row pitch not aligned to 256 bytes! This is suboptimal on D3D12!");
         }
     } else if (needsPlacementCopy) {
-        temporaryBuffer = D3D12_INTERNAL_CreateBuffer(
-            d3d12CommandBuffer->renderer,
-            0,
-            alignedRowPitch * blockRows * destination->d,
-            D3D12_BUFFER_TYPE_UPLOAD,
-            NULL);
-
-        if (!temporaryBuffer) {
-            return;
-        }
-
         SDL_memcpy(
             temporaryBuffer->mapPointer,
             transferBufferContainer->activeBuffer->mapPointer + source->offset,
