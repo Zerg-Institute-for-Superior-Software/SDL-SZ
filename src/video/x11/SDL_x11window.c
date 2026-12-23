@@ -959,7 +959,7 @@ static void X11_ExternalResizeMoveSync(SDL_Window *window)
     int (*prev_handler)(Display *, XErrorEvent *);
     unsigned int childCount;
     Window childReturn, root, parent;
-    Window *children;
+    Window *children = NULL;
     XWindowAttributes attrs;
     Uint64 timeout = 0;
     int x, y;
@@ -968,6 +968,9 @@ static void X11_ExternalResizeMoveSync(SDL_Window *window)
 
     X11_XSync(display, False);
     X11_XQueryTree(display, data->xwindow, &root, &parent, &children, &childCount);
+    if (children) {
+        X11_XFree(children);
+    }
     prev_handler = X11_XSetErrorHandler(X11_CatchAnyError);
 
     /* Wait a brief time to see if the window manager decided to let the move or resize happen.

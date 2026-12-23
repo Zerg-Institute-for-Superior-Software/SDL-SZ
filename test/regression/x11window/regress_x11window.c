@@ -1134,6 +1134,71 @@ static void settings_manager_starts_late(void)
     QuitPeer();
 }
 
+static SDL_DYNX11FN_XQueryTree real_XQueryTree;
+static SDL_DYNX11FN_XFree real_XFree;
+static Window *child_list; /* what XQueryTree has returned last */
+static int child_lists;
+static int freed_child_lists;
+
+static int CountingQueryTree(Display *display, Window w, Window *root_return, Window *parent, Window **children, unsigned int *count)
+{
+    const int result = real_XQueryTree(display, w, root_return, parent, children, count);
+
+    if (result && *children) {
+        ++child_lists;
+        child_list = *children;
+    }
+    return result;
+}
+
+static int CountingFreeX(void *data)
+{
+    if (data && data == child_list) {
+        ++freed_child_lists;
+        child_list = NULL;
+    }
+    return real_XFree(data);
+}
+
+/* SDL asks for the parent of a window that it hasn't created, and gets a list of the child windows too */
+static void sync_window_with_child_windows(void)
+{
+    Window external_xwindow;
+    int i;
+
+    StartPeer();
+    external_xwindow = CreatePeerWindow();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    window = WrapPeerWindow(external_xwindow);
+    SDL_PumpEvents();
+
+    real_XQueryTree = X11_XQueryTree;
+    X11_XQueryTree = CountingQueryTree;
+    real_XFree = X11_XFree;
+    X11_XFree = CountingFreeX;
+    for (i = 0; i < 2; ++i) {
+        int x = 0, y = 0, w = 0, h = 0;
+
+        CHECK(SDL_SetWindowSize(window, 100 + i, 120 + i));
+        CHECK(SDL_SyncWindow(window));
+        CHECK(SDL_GetWindowSize(window, &w, &h));
+        CHECK_INT(w, 100 + i);
+        CHECK_INT(h, 120 + i);
+        CHECK(SDL_SetWindowPosition(window, 30 + i, 40 + i));
+        CHECK(SDL_SyncWindow(window));
+        CHECK(SDL_GetWindowPosition(window, &x, &y));
+        CHECK_INT(x, 30 + i);
+        CHECK_INT(y, 40 + i);
+        CHECK_INT(child_lists, i * 2); /* there is no list if there are no child windows */
+        CHECK_INT(freed_child_lists, child_lists);
+
+        X11_XCreateWindow(peer, external_xwindow, 0, 0, 10, 10, 0, CopyFromParent, InputOnly, CopyFromParent, 0, NULL);
+        X11_XSync(peer, False);
+    }
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -1149,6 +1214,7 @@ static const RegressionCase cases[] = {
     { "parent_of_recreated_window", parent_of_recreated_window },
     { "colormap_is_freed", colormap_is_freed },
     { "settings_manager_starts_late", settings_manager_starts_late },
+    { "sync_window_with_child_windows", sync_window_with_child_windows },
     { NULL, NULL }
 };
 

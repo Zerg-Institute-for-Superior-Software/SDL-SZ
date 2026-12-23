@@ -19,6 +19,7 @@ add_sdl_regression_test(x11window
         parent_of_recreated_window
         colormap_is_freed
         settings_manager_starts_late
+        sync_window_with_child_windows
 )
 
 # The cases change the input focus and the settings of the X server, so they can't run at the same time
