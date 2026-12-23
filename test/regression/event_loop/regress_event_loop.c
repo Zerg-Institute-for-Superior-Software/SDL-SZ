@@ -770,6 +770,30 @@ static void event_filter_waits_for_late_callback(void)
     CheckNextCallbacks();
 }
 
+static int SDLCALL FilterQueuedEvents(void *userdata)
+{
+    SDL_FilterEvents(QueueCanceledCallbacks, userdata);
+    return 0;
+}
+
+/* The filter runs while the queue is locked, and emptying the queue needs the lock too. */
+static void filter_events_waits_for_callback(void)
+{
+    bool wait_complete = true;
+
+    InitCanceledCallbacks();
+    PushUserEvent(NULL);
+    WatchCanceledCallback();
+    late_thread = SDL_CreateThread(FilterQueuedEvents, "filter_events", &wait_complete);
+    REQUIRE(late_thread != NULL);
+    SDL_SignalSemaphore(main_waiting);
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    SDL_WaitThread(late_thread, NULL);
+    CheckNextCallbacks();
+}
+
 /* SDL_RunOnMainThread() allocates memory after it has checked that the events are initialized. */
 static SDL_ThreadID slow_malloc_thread;
 
@@ -949,6 +973,7 @@ static const RegressionCase cases[] = {
     { "event_watch_waits_for_late_callback", event_watch_waits_for_late_callback },
     { "event_watch_queues_late_callback", event_watch_queues_late_callback },
     { "event_filter_waits_for_late_callback", event_filter_waits_for_late_callback },
+    { "filter_events_waits_for_callback", filter_events_waits_for_callback },
     { "callback_queued_after_events_quit", callback_queued_after_events_quit },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },

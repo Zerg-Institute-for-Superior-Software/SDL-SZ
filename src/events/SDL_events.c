@@ -2249,9 +2249,9 @@ bool SDL_InitEvents(void)
 void SDL_QuitEvents(void)
 {
     SDL_QuitQuit();
+    SDL_QuitMainThreadCallbacks(); // Before anything that waits for event filters and watches in other threads, because they may wait for a callback
     SDL_StopEventLoop();
-    SDL_QuitMainThreadCallbacks();
-    SDL_QuitEventWatches(); // After the callbacks are canceled, because an event watch in another thread may wait for one
+    SDL_QuitEventWatches();
     SDL_RemoveHintCallback(SDL_HINT_POLL_SENTINEL, SDL_PollSentinelChanged, NULL);
     SDL_RemoveHintCallback(SDL_HINT_EVENT_LOGGING, SDL_EventLoggingChanged, NULL);
 #ifndef SDL_JOYSTICK_DISABLED
