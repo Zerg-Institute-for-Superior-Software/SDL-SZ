@@ -16,10 +16,17 @@
 
 #include "fakehid.h"
 
+typedef enum FakeWiiExtension
+{
+    FAKEWII_NO_EXTENSION,
+    FAKEWII_NUNCHUK,
+    FAKEWII_CLASSIC_CONTROLLER
+} FakeWiiExtension;
+
 typedef struct FakeWii
 {
     FakeHidDevice hid;
-    bool classic_controller;
+    FakeWiiExtension extension;
     SDL_AtomicInt num_status_requests;
     SDL_AtomicInt rumble; /* What the last rumble report has set */
     SDL_AtomicInt leds;   /* The last LED report: 0x10 - 0x80 for the LEDs, and 0x01 for rumble */
@@ -29,8 +36,8 @@ typedef struct FakeWii
 /* Plugs in a new remote */
 extern void FakeWii_Plug(FakeWii *remote);
 
-/* Plugs a Classic Controller into the remote or removes it */
-extern void FakeWii_SetClassicController(FakeWii *remote, bool classic_controller);
+/* Changes what is plugged into the remote */
+extern void FakeWii_SetExtension(FakeWii *remote, FakeWiiExtension extension);
 
 /* Sends one data report without any input, if SDL has asked for data reports */
 extern void FakeWii_SendReport(FakeWii *remote);

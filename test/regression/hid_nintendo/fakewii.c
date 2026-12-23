@@ -20,7 +20,7 @@ static void SendStatus(FakeWii *remote)
     Uint8 report[22] = { 0x20 };
 
     report[3] = 0x10; /* The first LED */
-    if (remote->classic_controller) {
+    if (remote->extension) {
         report[3] |= 0x02;
     }
     report[6] = 0xC0; /* The battery is full */
@@ -51,15 +51,16 @@ static void HandleWrite(FakeHidDevice *device, const Uint8 *data, int size)
     case 0x16: /* Write memory */
         reply[0] = 0x22;
         reply[3] = data[0];
-        reply[4] = (extension_address && remote->classic_controller) ? 0 : ERROR_NOT_MAPPED;
+        reply[4] = (extension_address && remote->extension) ? 0 : ERROR_NOT_MAPPED;
         FakeHid_QueuePacket(&remote->hid, reply, sizeof(reply));
         break;
     case 0x17: /* Read memory */
         reply[0] = 0x21;
-        if (address == 0xA400FE && remote->classic_controller) { /* The end of the extension ID */
+        if (address == 0xA400FE && remote->extension) { /* The end of the extension ID */
+            const Uint8 id = (remote->extension == FAKEWII_CLASSIC_CONTROLLER) ? 0x01 : 0x00;
             reply[3] = 1 << 4; /* The size of the data minus one */
-            reply[6] = 0x01;
-            reply[7] = 0x01;
+            reply[6] = id;
+            reply[7] = id;
         } else {
             reply[3] = ERROR_NOT_MAPPED;
         }
@@ -83,10 +84,10 @@ void FakeWii_Plug(FakeWii *remote)
     FakeHid_Plug(&remote->hid);
 }
 
-void FakeWii_SetClassicController(FakeWii *remote, bool classic_controller)
+void FakeWii_SetExtension(FakeWii *remote, FakeWiiExtension extension)
 {
     /* There are no data reports after this until SDL asks for them again */
-    remote->classic_controller = classic_controller;
+    remote->extension = extension;
     SDL_SetAtomicInt(&remote->report, 0);
     SendStatus(remote);
 }

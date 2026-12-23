@@ -959,10 +959,32 @@ static void wii_change_extension(void)
         CHECK(SDL_strcmp(SDL_GetJoystickNameForID(instance_id), names[classic_controller]) == 0);
         gamepad = OpenGamepad(&remote.hid);
 
-        FakeWii_SetClassicController(&remote, !classic_controller);
+        FakeWii_SetExtension(&remote, classic_controller ? FAKEWII_NO_EXTENSION : FAKEWII_CLASSIC_CONTROLLER);
         CHECK(WaitForDisconnect(gamepad));
         SDL_CloseGamepad(gamepad);
     }
+}
+
+static void wii_nunchuk(void)
+{
+    static FakeWii remote;
+    SDL_Gamepad *gamepad;
+    SDL_JoystickID instance_id;
+
+    remote.extension = FAKEWII_NUNCHUK;
+    InitWithWiiRemote(&remote);
+
+    instance_id = WaitForJoystick(remote.hid.path);
+    CHECK(instance_id != 0);
+    if (instance_id) {
+        CHECK(SDL_strcmp(SDL_GetJoystickNameForID(instance_id), "Nintendo Wii Remote with Nunchuk") == 0);
+        gamepad = OpenGamepad(&remote.hid);
+        CHECK(SDL_GamepadHasAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX));
+        SDL_CloseGamepad(gamepad);
+    }
+
+    /* The kernel has an own device for it, which only has the controls of the Nunchuk */
+    CHECK(SDL_ShouldIgnoreJoystick(0x057e, 0x0306, 0, "Nintendo Wii Remote Nunchuk"));
 }
 
 static void wii_idle_before_opening(void)
@@ -1210,6 +1232,7 @@ static const RegressionCase cases[] = {
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },
     { "wii_player_led_hint", wii_player_led_hint },
+    { "wii_nunchuk", wii_nunchuk },
     { "gamecube_reconnect_adapter", gamecube_reconnect_adapter },
     { "gamecube_stop_rumble_on_quit", gamecube_stop_rumble_on_quit },
     { NULL, NULL }

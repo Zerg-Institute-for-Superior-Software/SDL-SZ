@@ -201,7 +201,7 @@ static const struct SDL_GamepadBlacklistWords SDL_gamepad_blacklist_words[] = {
     {" Accelerometer",  GAMEPAD_BLACKLIST_END},
     {" IR",             GAMEPAD_BLACKLIST_END},
     {" Motion Plus",    GAMEPAD_BLACKLIST_END},
-    {" Nunchuk",        GAMEPAD_BLACKLIST_END},
+    {" Remote Nunchuk", GAMEPAD_BLACKLIST_END}, // But "Nintendo Wii Remote with Nunchuk" is the whole controller
 #endif
 
     // The Google Pixel fingerprint sensor, as well as other fingerprint sensors, reports itself as a joystick

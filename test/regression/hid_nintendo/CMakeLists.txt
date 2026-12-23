@@ -31,6 +31,7 @@ add_sdl_regression_test(hid_nintendo
         wii_idle_before_opening
         wii_interrupted_connection
         wii_player_led_hint
+        wii_nunchuk
         gamecube_reconnect_adapter
         gamecube_stop_rumble_on_quit
 )
