@@ -523,8 +523,16 @@ static bool HIDAPI_DriverGameCube_UpdateDevice(SDL_HIDAPI_Device *device)
         ctx->rumbleUpdate = false;
     }
 
-    // If we got here, nothing bad happened!
-    return true;
+    if (size < 0) {
+        // Read error, device is disconnected
+        for (int i = 0; i < MAX_CONTROLLERS; ++i) {
+            if (ctx->joysticks[i] != 0) {
+                HIDAPI_JoystickDisconnected(device, ctx->joysticks[i]);
+                ctx->joysticks[i] = 0;
+            }
+        }
+    }
+    return (size >= 0);
 }
 
 static bool HIDAPI_DriverGameCube_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)

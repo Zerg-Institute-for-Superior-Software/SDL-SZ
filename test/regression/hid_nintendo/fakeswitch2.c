@@ -20,6 +20,12 @@
 #define ENDPOINT_OUT 0x02
 #define ENDPOINT_IN  0x82
 
+/* The driver for the GameCube adapter can do without its own list of the devices */
+static int LIBUSB_CALL FakeLibUSB_init(libusb_context **ctx)
+{
+    return LIBUSB_ERROR_OTHER;
+}
+
 /* The device and the handle of libusb are both the controller */
 static libusb_device *LIBUSB_CALL FakeLibUSB_get_device(libusb_device_handle *handle)
 {
@@ -102,6 +108,7 @@ bool SDL_InitLibUSB(SDL_LibUSBContext **ctx)
 {
     static SDL_LibUSBContext libusb;
 
+    libusb.init = FakeLibUSB_init;
     libusb.get_device = FakeLibUSB_get_device;
     libusb.get_config_descriptor = FakeLibUSB_get_config_descriptor;
     libusb.free_config_descriptor = FakeLibUSB_free_config_descriptor;

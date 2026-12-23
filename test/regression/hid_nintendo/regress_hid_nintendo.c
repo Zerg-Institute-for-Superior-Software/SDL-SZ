@@ -1053,6 +1053,101 @@ static void wii_player_led_hint(void)
     CHECK(WaitForValue(&remote.leds, 0x11));
 }
 
+/* ---------------------------------------------------------------------------
+ * GameCube adapter
+ * ------------------------------------------------------------------------- */
+
+/* The first two bytes of each slot in the reports of the adapter: 0x10 for a controller, and its buttons */
+static Uint8 gamecube_slots[4][2];
+
+static void SendGameCubeReport(FakeHidDevice *adapter)
+{
+    Uint8 report[37] = { 0x21 };
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        Uint8 *slot = &report[1 + i * 9];
+        slot[0] = gamecube_slots[i][0];
+        slot[1] = gamecube_slots[i][1];
+        SDL_memset(&slot[3], 0x80, 4);
+    }
+    FakeHid_QueuePacket(adapter, report, sizeof(report));
+}
+
+static void HandleGameCubeWrite(FakeHidDevice *adapter, const Uint8 *data, int size)
+{
+    if (data[0] == 0x13) { /* The adapter starts to send reports */
+        SendGameCubeReport(adapter);
+    }
+}
+
+/* Opens the controllers in the first slots that have one, and returns their number */
+static int OpenGameCubeControllers(const FakeHidDevice *adapter, SDL_Gamepad **gamepads, int max_gamepads)
+{
+    int i, count = 0, num_gamepads = 0;
+    SDL_JoystickID *joysticks = SDL_GetJoysticks(&count);
+
+    for (i = 0; i < count && num_gamepads < max_gamepads; ++i) {
+        const char *path = SDL_GetJoystickPathForID(joysticks[i]);
+        if (path && SDL_strcmp(path, adapter->path) == 0) {
+            gamepads[num_gamepads] = SDL_OpenGamepad(joysticks[i]);
+            REQUIRE(gamepads[num_gamepads] != NULL);
+            ++num_gamepads;
+        }
+    }
+    SDL_free(joysticks);
+    return num_gamepads;
+}
+
+static void gamecube_reconnect_adapter(void)
+{
+    static FakeHidDevice adapter;
+    SDL_Gamepad *gamepads[2];
+    int i, num_opens;
+
+    adapter.path = "fake-gamecube-adapter";
+    adapter.name = L"WUP-028";
+    adapter.vendor_id = 0x057e;
+    adapter.product_id = 0x0337;
+    adapter.HandleWrite = HandleGameCubeWrite;
+    gamecube_slots[1][0] = 0x10;
+    gamecube_slots[2][0] = 0x10;
+    FakeHid_Plug(&adapter);
+    InitJoysticks();
+    REQUIRE(OpenGameCubeControllers(&adapter, gamepads, 2) == 2);
+
+    Replug(&adapter);
+    for (i = 0; i < 2; ++i) {
+        CHECK(WaitForDisconnect(gamepads[i]));
+        SDL_CloseGamepad(gamepads[i]);
+    }
+    CHECK(WaitForJoystick(adapter.path) != 0);
+    REQUIRE(OpenGameCubeControllers(&adapter, gamepads, 2) == 2);
+    gamecube_slots[1][1] = 0x01;
+    gamecube_slots[2][1] = 0x02;
+    SendGameCubeReport(&adapter);
+    CHECK(WaitForButton(gamepads[0], SDL_GAMEPAD_BUTTON_SOUTH));
+    CHECK(!SDL_GetGamepadButton(gamepads[1], SDL_GAMEPAD_BUTTON_SOUTH));
+
+    /* The same without any controllers in the adapter */
+    SDL_zeroa(gamecube_slots);
+    SendGameCubeReport(&adapter);
+    for (i = 0; i < 2; ++i) {
+        CHECK(WaitForDisconnect(gamepads[i]));
+        SDL_CloseGamepad(gamepads[i]);
+    }
+    CHECK(FindJoystick(adapter.path) == 0);
+    num_opens = adapter.num_opens;
+    Replug(&adapter);
+    for (i = 0; i < 2000 && adapter.num_opens == num_opens; ++i) {
+        SDL_Delay(1);
+        SDL_UpdateJoysticks();
+    }
+    gamecube_slots[0][0] = 0x10;
+    SendGameCubeReport(&adapter);
+    CHECK(WaitForJoystick(adapter.path) != 0);
+}
+
 static const RegressionCase cases[] = {
     { "reconnect_open_joystick", reconnect_open_joystick },
     { "reconnect_before_opening", reconnect_before_opening },
@@ -1079,6 +1174,7 @@ static const RegressionCase cases[] = {
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },
     { "wii_player_led_hint", wii_player_led_hint },
+    { "gamecube_reconnect_adapter", gamecube_reconnect_adapter },
     { NULL, NULL }
 };
 
