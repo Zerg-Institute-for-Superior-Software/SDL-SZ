@@ -420,6 +420,18 @@ static void SDLCALL IBus_SetCapabilities(void *data, const char *name, const cha
     }
 }
 
+static void IBus_ReleaseConnection(SDL_DBusContext *dbus)
+{
+    if (ibus_conn) {
+        // if using portal, ibus_conn == session_conn; don't close it here.
+        if (!ibus_is_portal_interface) {
+            dbus->connection_close(ibus_conn);
+        }
+        dbus->connection_unref(ibus_conn);
+        ibus_conn = NULL;
+    }
+}
+
 static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
 {
     const char *client_name = "SDL3_Application";
@@ -430,6 +442,9 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
 
     SDL_zero(ibus_vtable);
     ibus_vtable.message_function = &IBus_MessageHandler;
+
+    // If there is one, we lost it
+    IBus_ReleaseConnection(dbus);
 
     /* try the portal interface first. Modern systems have this in general,
        and sandbox things like FlakPak and Snaps, etc, require it. */
@@ -457,7 +472,7 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
         dbus->connection_flush(ibus_conn);
 
         if (!dbus->bus_register(ibus_conn, NULL)) {
-            ibus_conn = NULL;
+            IBus_ReleaseConnection(dbus);
             return false;
         }
 
@@ -620,10 +635,8 @@ void SDL_IBus_Quit(void)
 
     dbus = SDL_DBus_GetContext();
 
-    // if using portal, ibus_conn == session_conn; don't release it here.
-    if (dbus && ibus_conn && !ibus_is_portal_interface) {
-        dbus->connection_close(ibus_conn);
-        dbus->connection_unref(ibus_conn);
+    if (dbus) {
+        IBus_ReleaseConnection(dbus);
     }
 
     ibus_conn = NULL;

@@ -84,43 +84,147 @@ static void address_from_environment(void)
     StopTestService();
 }
 
-/* Without the variable, the address is in a file with the ID of the machine and the number of the display */
-static void address_from_file(void)
-{
-    char paths[4][256] = { "/tmp/sdl-ibus-XXXXXX" };
-    char *id;
-    FILE *file;
-    int i;
+/* Without the variable, the address is in a file with the ID of the machine and the number of the display. These are
+ * the directories above it and the file. */
+static char address_paths[4][256] = { "/tmp/sdl-ibus-XXXXXX" };
 
-    id = SDL_DBus_GetContext() ? SDL_DBus_GetLocalMachineId() : NULL;
-    if (!id) {
-        SKIP("the machine has no ID");
-    }
-    REQUIRE(mkdtemp(paths[0]) != NULL);
-    SDL_snprintf(paths[1], sizeof(paths[1]), "%s/ibus", paths[0]);
-    SDL_snprintf(paths[2], sizeof(paths[2]), "%s/ibus/bus", paths[0]);
-    SDL_snprintf(paths[3], sizeof(paths[3]), "%s/ibus/bus/%s-unix-7", paths[0], id);
-    dbus_free(id);
-    REQUIRE(mkdir(paths[1], 0700) == 0);
-    REQUIRE(mkdir(paths[2], 0700) == 0);
-    file = fopen(paths[3], "w");
+static void WriteAddressFile(void)
+{
+    FILE *file = fopen(address_paths[3], "w");
+
     REQUIRE(file != NULL);
     fprintf(file, "# a comment\nIBUS_ADDRESS=%s\nIBUS_DAEMON_PID=1\n", getenv("DBUS_SESSION_BUS_ADDRESS"));
     fclose(file);
+}
 
-    REQUIRE(StartTestService(IBUS_SERVICE, HandleCall));
+static void CreateAddressFile(void)
+{
+    char *id = SDL_DBus_GetContext() ? SDL_DBus_GetLocalMachineId() : NULL;
+
+    if (!id) {
+        SKIP("the machine has no ID");
+    }
+    REQUIRE(mkdtemp(address_paths[0]) != NULL);
+    SDL_snprintf(address_paths[1], sizeof(address_paths[1]), "%s/ibus", address_paths[0]);
+    SDL_snprintf(address_paths[2], sizeof(address_paths[2]), "%s/ibus/bus", address_paths[0]);
+    SDL_snprintf(address_paths[3], sizeof(address_paths[3]), "%s/ibus/bus/%s-unix-7", address_paths[0], id);
+    dbus_free(id);
+    REQUIRE(mkdir(address_paths[1], 0700) == 0);
+    REQUIRE(mkdir(address_paths[2], 0700) == 0);
+    WriteAddressFile();
+
     SDL_unsetenv_unsafe("IBUS_ADDRESS");
-    SDL_setenv_unsafe("XDG_CONFIG_HOME", paths[0], 1);
+    SDL_setenv_unsafe("XDG_CONFIG_HOME", address_paths[0], 1);
     SDL_setenv_unsafe("XDG_SESSION_TYPE", "x11", 1);
     SDL_setenv_unsafe("DISPLAY", ":7.0", 1);
+}
+
+static void RemoveAddressFile(void)
+{
+    int i;
+
+    remove(address_paths[3]);
+    for (i = 2; i >= 0; --i) {
+        rmdir(address_paths[i]);
+    }
+    SDL_strlcpy(address_paths[0], "/tmp/sdl-ibus-XXXXXX", sizeof(address_paths[0]));
+}
+
+static void address_from_file(void)
+{
+    REQUIRE(StartTestService(IBUS_SERVICE, HandleCall));
+    CreateAddressFile();
     CheckConnection();
+    RemoveAddressFile();
     SDL_Quit();
     StopTestService();
+}
 
-    remove(paths[3]);
-    for (i = 2; i >= 0; --i) {
-        rmdir(paths[i]);
+/* The number of references to connections that SDL_ibus.c has */
+static int held_connections;
+
+static DBusConnection *CountOpenPrivate(const char *address, DBusError *error)
+{
+    DBusConnection *connection = dbus_connection_open_private(address, error);
+    if (connection) {
+        ++held_connections;
     }
+    return connection;
+}
+
+static void CountConnectionRef(DBusConnection *connection)
+{
+    ++held_connections;
+    dbus_connection_ref(connection);
+}
+
+static void CountConnectionUnref(DBusConnection *connection)
+{
+    --held_connections;
+    dbus_connection_unref(connection);
+}
+
+static void CountConnections(void)
+{
+    HookDBus();
+    test_dbus->connection_open_private = CountOpenPrivate;
+    test_dbus->connection_ref = CountConnectionRef;
+    test_dbus->connection_unref = CountConnectionUnref;
+    held_connections = 0;
+}
+
+/* The portal is on the session bus, so SDL uses the connection that it already has */
+static void release_portal_connection(void)
+{
+    REQUIRE(StartTestService(IBUS_PORTAL_SERVICE, HandleCall));
+    SDL_setenv_unsafe("IBUS_ADDRESS", getenv("DBUS_SESSION_BUS_ADDRESS"), 1);
+    CountConnections();
+    REQUIRE(SDL_IBus_Init());
+    CHECK(ibus_is_portal_interface);
+    SDL_IBus_Quit();
+    CHECK_INT(held_connections, 0);
+    CHECK(dbus_connection_get_is_connected(test_dbus->session_conn));
+    SDL_Quit();
+    StopTestService();
+}
+
+/* SDL connects again when IBus is restarted and writes its new address to the file */
+static void release_lost_connection(void)
+{
+    REQUIRE(StartTestService(IBUS_SERVICE, HandleCall));
+    CreateAddressFile();
+    CountConnections();
+    REQUIRE(SDL_IBus_Init());
+    CHECK_INT(held_connections, 1);
+
+    dbus_connection_close(ibus_conn);
+    CHECK(!SDL_IBus_ProcessKeyEvent('a', 38, true));
+    WriteAddressFile();
+    CHECK(SDL_IBus_ProcessKeyEvent('a', 38, true));
+    CHECK_INT(held_connections, 1);
+
+    SDL_IBus_Quit();
+    CHECK_INT(held_connections, 0);
+    RemoveAddressFile();
+    SDL_Quit();
+    StopTestService();
+}
+
+static dbus_bool_t RefuseRegister(DBusConnection *connection, DBusError *error)
+{
+    (void)connection;
+    (void)error;
+    return FALSE;
+}
+
+static void release_refused_connection(void)
+{
+    SDL_setenv_unsafe("IBUS_ADDRESS", getenv("DBUS_SESSION_BUS_ADDRESS"), 1);
+    CountConnections();
+    test_dbus->bus_register = RefuseRegister;
+    CHECK(!SDL_IBus_Init());
+    CHECK_INT(held_connections, 0);
+    SDL_Quit();
 }
 
 static void modifiers(void)
@@ -341,6 +445,9 @@ static const RegressionCase cases[] = {
     { "address_from_file", address_from_file },
     { "modifiers", modifiers },
     { "preedit_attribute_with_wrong_types", preedit_attribute_with_wrong_types },
+    { "release_lost_connection", release_lost_connection },
+    { "release_portal_connection", release_portal_connection },
+    { "release_refused_connection", release_refused_connection },
     { "text_with_wrong_struct_name", text_with_wrong_struct_name },
     { NULL, NULL }
 };

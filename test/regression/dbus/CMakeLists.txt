@@ -69,6 +69,9 @@ add_sdl_regression_test(dbus/ibus
         address_from_file
         modifiers
         preedit_attribute_with_wrong_types
+        release_lost_connection
+        release_portal_connection
+        release_refused_connection
         text_with_wrong_struct_name
 )
 
