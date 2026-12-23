@@ -3154,39 +3154,35 @@ static void UpdateLogicalPresentation(SDL_Renderer *renderer, SDL_RenderViewStat
         } else if (want_aspect > real_aspect) {
             if (view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_LETTERBOX) {
                 // We want a wider aspect ratio than is available - letterbox it
-                const float scale = output_w / logical_w;
                 view->logical_dst_rect.x = 0.0f;
                 view->logical_dst_rect.w = output_w;
-                view->logical_dst_rect.h = SDL_floorf(logical_h * scale);
+                view->logical_dst_rect.h = (float)((Sint64)view->logical_h * iwidth / view->logical_w);
                 view->logical_dst_rect.y = (output_h - view->logical_dst_rect.h) / 2.0f;
             } else { // view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_OVERSCAN
                 /* We want a wider aspect ratio than is available -
                    zoom so logical height matches the real height
                    and the width will grow off the screen
                  */
-                const float scale = output_h / logical_h;
                 view->logical_dst_rect.y = 0.0f;
                 view->logical_dst_rect.h = output_h;
-                view->logical_dst_rect.w = SDL_floorf(logical_w * scale);
+                view->logical_dst_rect.w = (float)((Sint64)view->logical_w * iheight / view->logical_h);
                 view->logical_dst_rect.x = (output_w - view->logical_dst_rect.w) / 2.0f;
             }
         } else {
             if (view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_LETTERBOX) {
                 // We want a narrower aspect ratio than is available - use side-bars
-                const float scale = output_h / logical_h;
                 view->logical_dst_rect.y = 0.0f;
                 view->logical_dst_rect.h = output_h;
-                view->logical_dst_rect.w = SDL_floorf(logical_w * scale);
+                view->logical_dst_rect.w = (float)((Sint64)view->logical_w * iheight / view->logical_h);
                 view->logical_dst_rect.x = (output_w - view->logical_dst_rect.w) / 2.0f;
             } else { // view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_OVERSCAN
                 /* We want a narrower aspect ratio than is available -
                    zoom so logical width matches the real width
                    and the height will grow off the screen
                  */
-                const float scale = output_w / logical_w;
                 view->logical_dst_rect.x = 0.0f;
                 view->logical_dst_rect.w = output_w;
-                view->logical_dst_rect.h = SDL_floorf(logical_h * scale);
+                view->logical_dst_rect.h = (float)((Sint64)view->logical_h * iwidth / view->logical_w);
                 view->logical_dst_rect.y = (output_h - view->logical_dst_rect.h) / 2.0f;
             }
         }

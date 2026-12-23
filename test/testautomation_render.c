@@ -7574,6 +7574,54 @@ static int SDLCALL render_testHugeClippedRects(void *arg)
 }
 
 /**
+ * Tests that the area of a letterbox or overscan has the exact size, without a missing pixel from rounding the scale
+ *
+ * \sa SDL_SetRenderLogicalPresentation
+ * \sa SDL_GetRenderLogicalPresentationRect
+ */
+static int SDLCALL render_testLogicalPresentationSize(void *arg)
+{
+    const struct
+    {
+        int output_w, output_h, logical_w, logical_h;
+        SDL_RendererLogicalPresentation mode;
+        SDL_FRect rect;
+    } sizes[] = {
+        { 640, 480, 320, 180, SDL_LOGICAL_PRESENTATION_LETTERBOX, { 0.0f, 60.0f, 640.0f, 360.0f } },
+        { 800, 600, 384, 216, SDL_LOGICAL_PRESENTATION_LETTERBOX, { 0.0f, 75.0f, 800.0f, 450.0f } },
+        { 600, 800, 216, 384, SDL_LOGICAL_PRESENTATION_LETTERBOX, { 75.0f, 0.0f, 450.0f, 800.0f } },
+        { 1680, 1050, 400, 240, SDL_LOGICAL_PRESENTATION_LETTERBOX, { 0.0f, 21.0f, 1680.0f, 1008.0f } },
+        { 750, 1334, 240, 160, SDL_LOGICAL_PRESENTATION_OVERSCAN, { -625.5f, 0.0f, 2001.0f, 1334.0f } },
+        { 1334, 750, 160, 240, SDL_LOGICAL_PRESENTATION_OVERSCAN, { 0.0f, -625.5f, 1334.0f, 2001.0f } },
+        /* The exact size of these is 666.67 and 938.67, only complete pixels are used */
+        { 1000, 700, 300, 200, SDL_LOGICAL_PRESENTATION_LETTERBOX, { 0.0f, 17.0f, 1000.0f, 666.0f } },
+        { 1000, 704, 400, 300, SDL_LOGICAL_PRESENTATION_LETTERBOX, { 31.0f, 0.0f, 938.0f, 704.0f } }
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        const SDL_FRect *expected = &sizes[i].rect;
+        SDL_FRect rect = { 0.0f, 0.0f, 0.0f, 0.0f };
+        SDL_Surface *surface;
+        SDL_Renderer *software = createSurfaceRenderer(sizes[i].output_w, sizes[i].output_h, &surface);
+
+        if (!software) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, sizes[i].logical_w, sizes[i].logical_h, sizes[i].mode))
+        CHECK_FUNC(SDL_GetRenderLogicalPresentationRect, (software, &rect))
+        SDLTest_AssertCheck(rect.x == expected->x && rect.y == expected->y && rect.w == expected->w && rect.h == expected->h,
+                            "Validate the area of %dx%d in an output of %dx%d with mode %d, expected: %g,%g %gx%g, got: %g,%g %gx%g",
+                            sizes[i].logical_w, sizes[i].logical_h, sizes[i].output_w, sizes[i].output_h, (int)sizes[i].mode,
+                            expected->x, expected->y, expected->w, expected->h, rect.x, rect.y, rect.w, rect.h);
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Fill a clip rectangle or viewport of a square renderer and count the wrong pixels in the first row and column of it
  */
 static int countWrongScaledPixels(SDL_Renderer *software, SDL_Surface *surface, int logical, int position, int size, bool use_viewport)
@@ -8232,6 +8280,10 @@ static const SDLTest_TestCaseReference renderTestLogicalSizeRounding = {
     render_testLogicalSizeRounding, "render_testLogicalSizeRounding", "Tests the rounding of viewports and clip rectangles with a logical size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestLogicalPresentationSize = {
+    render_testLogicalPresentationSize, "render_testLogicalPresentationSize", "Tests the size of the output area with a logical size", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestDrawColorConversion = {
     render_testDrawColorConversion, "render_testDrawColorConversion", "Tests getting a draw color that doesn't fit in 8 bits", TEST_ENABLED
 };
@@ -8334,6 +8386,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareHugeRects,
     &renderTestHugeClippedRects,
     &renderTestLogicalSizeRounding,
+    &renderTestLogicalPresentationSize,
     &renderTestDrawColorConversion,
     &renderTestCreateWithoutMemory,
     &renderTestSoftware,
