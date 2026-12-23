@@ -1049,7 +1049,7 @@ static bool SetFileSize(int fd, off_t size)
 
     if (ret == 0) {
         return true;
-    } else if (ret != EINVAL && errno != EOPNOTSUPP) {
+    } else if (ret != EINVAL && ret != EOPNOTSUPP) {
         return false;
     }
 #endif

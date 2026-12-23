@@ -14,13 +14,21 @@
 #include "testbus.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
-/* The only file that exists for SDL */
+/* SDL doesn't look into the file with a sound, so this can be any file */
+#define SOUND_FILE TEST_DIR "/testbus.conf"
+
+/* The only other file that exists for SDL */
 static const char *desktop_file;
 
 static int test_stat(const char *path, struct stat *st)
 {
+    if (SDL_strcmp(path, SOUND_FILE) == 0) {
+        return stat(path, st);
+    }
     if (!desktop_file || SDL_strcmp(path, desktop_file) != 0) {
         errno = ENOENT;
         return -1;
@@ -58,6 +66,8 @@ typedef struct Request
     char body[64];
     char target[64]; /* the portal has to send this back */
     char desktop_entry[64];
+    char sound[1024]; /* the content of the file that the portal got */
+    ssize_t sound_size;
 } Request;
 
 static Request request;
@@ -69,6 +79,30 @@ static void copy_string(DBusMessageIter *iter, char *buffer, size_t size)
     REQUIRE(dbus_message_iter_get_arg_type(iter) == DBUS_TYPE_STRING);
     dbus_message_iter_get_basic(iter, &value);
     SDL_strlcpy(buffer, value, size);
+}
+
+/* The value is the name of a sound, or a structure with a type and the file */
+static void read_sound(DBusMessageIter *value)
+{
+    DBusMessageIter fields, variant;
+    const char *type;
+    int fd;
+
+    request.sound_size = 0;
+    if (dbus_message_iter_get_arg_type(value) != DBUS_TYPE_STRUCT) {
+        return;
+    }
+    dbus_message_iter_recurse(value, &fields);
+    REQUIRE(dbus_message_iter_get_arg_type(&fields) == DBUS_TYPE_STRING);
+    dbus_message_iter_get_basic(&fields, &type);
+    REQUIRE(SDL_strcmp(type, "file-descriptor") == 0);
+    dbus_message_iter_next(&fields);
+    REQUIRE(dbus_message_iter_get_arg_type(&fields) == DBUS_TYPE_VARIANT);
+    dbus_message_iter_recurse(&fields, &variant);
+    REQUIRE(dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_UNIX_FD);
+    dbus_message_iter_get_basic(&variant, &fd);
+    request.sound_size = pread(fd, request.sound, sizeof(request.sound), 0);
+    close(fd);
 }
 
 static DBusMessage *new_reply(DBusMessage *call)
@@ -156,6 +190,8 @@ static bool handle_portal_call(DBusConnection *service, DBusMessage *call)
         REQUIRE(dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_VARIANT);
         dbus_message_iter_recurse(&value, &target);
         copy_string(&target, request.target, sizeof(request.target));
+        REQUIRE(FindDictValue(&iter, "sound", &value));
+        read_sound(&value);
         reply = new_reply(call);
     } else {
         return HandleSendSignal(service, call);
@@ -474,6 +510,87 @@ static void portal_activation_token(void)
     stop();
 }
 
+static int fallocate_error;
+static int leftover_errno;
+
+/* This takes the place of the function in the C library, which returns the error. It isn't in errno, where some
+ * older one can be. EOPNOTSUPP means that the file system can't do this, and some C libraries leave it to the caller. */
+int posix_fallocate(int fd, off_t offset, off_t size)
+{
+    if (fallocate_error) {
+        errno = leftover_errno;
+        return fallocate_error;
+    }
+    return fallocate(fd, 0, offset, size) == 0 ? 0 : errno;
+}
+
+static SDL_NotificationID show_with_sound(const char *sound)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_NotificationID result;
+
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_TITLE_STRING, "Title");
+    SDL_SetStringProperty(props, SDL_PROP_NOTIFICATION_SOUND_STRING, sound);
+    result = SDL_ShowNotificationWithProperties(props);
+    SDL_DestroyProperties(props);
+    return result;
+}
+
+static void start_with_sounds(void)
+{
+#if !defined(HAVE_MEMFD_CREATE) || !defined(HAVE_POSIX_FALLOCATE)
+    SKIP("SDL was built without memfd_create() or posix_fallocate()");
+#endif
+    start(NOTIFICATION_PORTAL_NODE, handle_portal_call);
+}
+
+/* The portal gets a copy of the sound in memory. That also works if the memory can't be reserved, but not if there
+ * isn't enough. */
+static void portal_sound_without_fallocate(void)
+{
+    static const struct
+    {
+        int error;
+        int leftover_errno;
+        bool shown;
+    } tests[] = {
+        { 0, 0, true },
+        { EINVAL, 0, true },
+        { EOPNOTSUPP, 0, true },
+        { EOPNOTSUPP, ENOENT, true },
+        { EOPNOTSUPP, EOPNOTSUPP, true },
+        { ENOSPC, 0, false },
+        { ENOSPC, EOPNOTSUPP, false },
+        { ENOSPC, EINVAL, false }
+    };
+    size_t size;
+    void *sound = SDL_LoadFile(SOUND_FILE, &size);
+    int i;
+
+    REQUIRE(sound != NULL && size > 0 && size < sizeof(request.sound));
+    start_with_sounds();
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        const int count = request.count;
+        SDL_NotificationID id;
+
+        printf("posix_fallocate() returns %d, errno is %d\n", tests[i].error, tests[i].leftover_errno);
+        fallocate_error = tests[i].error;
+        leftover_errno = tests[i].leftover_errno;
+        id = show_with_sound(SOUND_FILE);
+        fallocate_error = 0;
+        CHECK((id != 0) == tests[i].shown);
+        CHECK_INT(request.count, tests[i].shown ? count + 1 : count);
+        if (id != 0) {
+            CHECK_INT(request.sound_size, size);
+            CHECK(SDL_memcmp(request.sound, sound, size) == 0);
+        }
+    }
+    CHECK(show_with_sound("default") != 0);
+    CHECK_INT(request.sound_size, 0);
+    stop();
+    SDL_free(sound);
+}
+
 static const RegressionCase cases[] = {
     { "core_without_message", core_without_message },
     { "core_malformed_reply", core_malformed_reply },
@@ -483,6 +600,7 @@ static const RegressionCase cases[] = {
     { "portal_refuses", portal_refuses },
     { "portal_action", portal_action },
     { "portal_activation_token", portal_activation_token },
+    { "portal_sound_without_fallocate", portal_sound_without_fallocate },
     { NULL, NULL }
 };
 
