@@ -342,11 +342,45 @@ static void workarea_format(void)
     QuitPeer();
 }
 
+/* Any client can set the state of a window, and it can choose the size of the items */
+static void net_wm_state_format(void)
+{
+    Atom hidden;
+    Uint32 packed;
+    int format;
+
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, 0);
+    hidden = PeerAtom("_NET_WM_STATE_HIDDEN");
+    packed = (Uint32)hidden;
+
+    for (format = 8; format <= 16; format += 8) {
+        X11_XChangeProperty(peer, xwindow, PeerAtom("_NET_WM_STATE"), XA_ATOM, format, PropModeReplace, (const unsigned char *)&packed, sizeof(packed) * 8 / format);
+        X11_XSync(peer, False);
+        SDL_PumpEvents();
+        CHECK(!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED));
+    }
+
+    X11_XChangeProperty(peer, xwindow, PeerAtom("_NET_WM_STATE"), XA_ATOM, 32, PropModeReplace, (const unsigned char *)&hidden, 1);
+    X11_XSync(peer, False);
+    SDL_PumpEvents();
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+
+    X11_XChangeProperty(peer, xwindow, PeerAtom("_NET_WM_STATE"), XA_ATOM, 32, PropModeReplace, (const unsigned char *)&hidden, 0);
+    X11_XSync(peer, False);
+    SDL_PumpEvents();
+    CHECK(!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED));
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
     { "framebuffer_memory_functions", framebuffer_memory_functions },
     { "workarea_format", workarea_format },
+    { "net_wm_state_format", net_wm_state_format },
     { NULL, NULL }
 };
 

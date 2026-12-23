@@ -309,6 +309,11 @@ SDL_WindowFlags X11_GetNetWMState(SDL_VideoDevice *_this, SDL_Window *window, Wi
         int maximized = 0;
         int fullscreen = 0;
 
+        if (actualFormat != 32) {
+            // Not an array of atoms, treat it like an empty one.
+            numItems = 0;
+        }
+
         for (i = 0; i < numItems; ++i) {
             if (atoms[i] == _NET_WM_STATE_HIDDEN) {
                 flags |= SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED;
