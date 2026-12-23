@@ -1514,6 +1514,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_PutAudioStreamData(SDL_AudioStream *stream,
  * This callback fires once when the stream no longer needs the buffer,
  * allowing the app to easily free or reuse it.
  *
+ * During this callback, do not call SDL_DestroyAudioStream() on the stream
+ * that the buffer was put into.
+ *
  * \param userdata an opaque pointer provided by the app for their personal
  *                 use.
  * \param buf the pointer provided to SDL_PutAudioStreamDataNoCopy().
