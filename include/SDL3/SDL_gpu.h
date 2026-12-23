@@ -5456,6 +5456,9 @@ extern SDL_DECLSPEC SDL_GPUTextureFormat SDLCALL SDL_GetGPUSwapchainTextureForma
  * submitted. The swapchain texture should only be referenced by the command
  * buffer used to acquire it.
  *
+ * After a swapchain texture is acquired, its command buffer must be submitted
+ * before another texture of the same window can be acquired.
+ *
  * If too many frames are in flight, this function will fill the swapchain
  * texture handle with NULL and return true. This is not an error. This NULL
  * pointer should not be passed back into SDL. Instead, it should be
@@ -5541,6 +5544,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUSwapchain(
  * submitted. The swapchain texture should only be referenced by the command
  * buffer used to acquire it. It is an error to call
  * SDL_CancelGPUCommandBuffer() after a swapchain texture is acquired.
+ *
+ * After a swapchain texture is acquired, its command buffer must be submitted
+ * before another texture of the same window can be acquired.
  *
  * This function can fill the swapchain texture handle with NULL in certain
  * cases, for example if the window is minimized. This is not an error. You
