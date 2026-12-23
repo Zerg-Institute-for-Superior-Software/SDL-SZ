@@ -1369,6 +1369,8 @@ static void IOS_MFIJoystickUpdate(SDL_Joystick *joystick)
 {
     [self.lowFrequencyMotor cleanup];
     [self.highFrequencyMotor cleanup];
+    [self.leftTriggerMotor cleanup];
+    [self.rightTriggerMotor cleanup];
 }
 
 @end

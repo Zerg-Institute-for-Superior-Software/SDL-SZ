@@ -183,9 +183,33 @@ static void trigger_rumble(void)
     QuitJoysticks();
 }
 
+/* A rumble without a duration only ends when the joystick is closed */
+static void close_during_rumble(void)
+{
+    GCController *controller;
+    SDL_Joystick *joystick;
+    SDL_JoystickID id;
+
+    InitJoysticks();
+    controller = FakeGC_ConnectGamepad(YES);
+    id = AddController();
+    joystick = SDL_OpenJoystick(id);
+    REQUIRE(joystick != NULL);
+    CHECK(SDL_RumbleJoystick(joystick, 0xFFFF, 0xFFFF, 0));
+    CHECK(SDL_RumbleJoystickTriggers(joystick, 0xFFFF, 0xFFFF, 0));
+    CheckMotors(100, 100, 100, 100);
+    CHECK_INT(fake_running_engines, NUM_FAKE_MOTORS);
+    SDL_CloseJoystick(joystick);
+    CheckMotors(0, 0, 0, 0);
+    CHECK_INT(fake_running_engines, 0);
+    RemoveController(controller, id);
+    QuitJoysticks();
+}
+
 static const RegressionCase cases[] = {
     { "symbols_after_disconnect", symbols_after_disconnect },
     { "trigger_rumble", trigger_rumble },
+    { "close_during_rumble", close_during_rumble },
     { NULL, NULL }
 };
 

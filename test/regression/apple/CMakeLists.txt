@@ -70,6 +70,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             CASES
                 symbols_after_disconnect
                 trigger_rumble
+                close_during_rumble
         )
     endif()
 else()
