@@ -602,6 +602,41 @@ static void non_ascii_strings(void)
     QuitHIDAPI();
 }
 
+static void CheckManufacturer(const SDL_hid_device_info *dev, const wchar_t *expected)
+{
+    REQUIRE(dev != NULL);
+    if (expected) {
+        CHECK(dev->manufacturer_string != NULL && SDL_wcscmp(dev->manufacturer_string, expected) == 0);
+    } else {
+        CHECK(dev->manufacturer_string == NULL);
+    }
+}
+
+static void manufacturer_from_database(void)
+{
+    SDL_hid_device_info *devs;
+
+    PlugDevice(0, "HID_ID=0003:0000054C:000009CC\nHID_NAME=Pad\nHID_UNIQ=\n", gamepad_descriptor, sizeof(gamepad_descriptor))->usb_product = "Pad";
+    PlugDevice(1, "HID_ID=0003:0000057E:00002009\nHID_NAME=Pro Controller\nHID_UNIQ=\n", gamepad_descriptor, sizeof(gamepad_descriptor))->usb_product = "Pro Controller";
+    InitHIDAPI();
+
+    devs = SDL_hid_enumerate(0, 0);
+    CheckManufacturer(devs, L"Sony Corp.");
+    CheckManufacturer(devs->next, L"Nintendo Co., Ltd");
+    CHECK(devs->next->next == NULL);
+    SDL_hid_free_enumeration(devs);
+
+    devs = SDL_hid_enumerate(0x057E, 0);
+    CheckManufacturer(devs, L"Nintendo Co., Ltd");
+    SDL_hid_free_enumeration(devs);
+
+    PlugDevice(1, "HID_ID=0003:00001209:00000001\nHID_NAME=Unknown\nHID_UNIQ=\n", gamepad_descriptor, sizeof(gamepad_descriptor))->usb_product = "Unknown";
+    devs = SDL_hid_enumerate(0x1209, 0);
+    CheckManufacturer(devs, NULL);
+    SDL_hid_free_enumeration(devs);
+    QuitHIDAPI();
+}
+
 static const RegressionCase cases[] = {
     { "ble_feature_report", ble_feature_report },
     { "usb_feature_report", usb_feature_report },
@@ -609,6 +644,7 @@ static const RegressionCase cases[] = {
     { "enumerate_filtered_usages", enumerate_filtered_usages },
     { "device_info_strings", device_info_strings },
     { "non_ascii_strings", non_ascii_strings },
+    { "manufacturer_from_database", manufacturer_from_database },
     { NULL, NULL }
 };
 

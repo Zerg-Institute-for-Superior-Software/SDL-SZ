@@ -1097,7 +1097,7 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 				key = "ID_VENDOR_FROM_DATABASE";
 
 				if ((hwdb = udev_hwdb_new(udev)) != NULL) {
-					snprintf(modalias, sizeof(modalias), "usb:v%04X*", vendor_id);
+					snprintf(modalias, sizeof(modalias), "usb:v%04X*", tmp->vendor_id);
 
 					udev_list_entry_foreach(entry, udev_hwdb_get_properties_list_entry(hwdb, modalias, 0)) {
 						if (strcmp(udev_list_entry_get_name(entry), key) == 0) {

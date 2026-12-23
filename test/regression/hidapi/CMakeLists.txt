@@ -13,6 +13,7 @@ if(HAVE_LIBUDEV_H)
             enumerate_filtered_usages
             device_info_strings
             non_ascii_strings
+            manufacturer_from_database
     )
 endif()
 
