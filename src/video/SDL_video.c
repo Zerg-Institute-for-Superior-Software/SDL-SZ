@@ -1957,6 +1957,7 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
 {
     SDL_VideoDisplay *display = NULL;
     SDL_DisplayMode *mode = NULL;
+    bool outdated = false;
     int i;
 
     CHECK_WINDOW_MAGIC(window, false);
@@ -2089,6 +2090,9 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
                     display->fullscreen_active = false;
                     SDL_SetDisplayModeForDisplay(display, NULL);
                 }
+
+                // There was nothing to update if the window left fullscreen in the meantime
+                outdated = (fullscreen == SDL_FULLSCREEN_OP_UPDATE && !(window->flags & SDL_WINDOW_FULLSCREEN));
                 goto error;
             }
         }
@@ -2192,7 +2196,7 @@ error:
         SDL_UpdateFullscreenMode(window, SDL_FULLSCREEN_OP_LEAVE, commit);
         SDL_PopError();
     }
-    return false;
+    return outdated;
 }
 
 bool SDL_SetWindowFullscreenMode(SDL_Window *window, const SDL_DisplayMode *mode)
@@ -2226,7 +2230,11 @@ bool SDL_SetWindowFullscreenMode(SDL_Window *window, const SDL_DisplayMode *mode
     }
 #endif
     if (SDL_WINDOW_FULLSCREEN_VISIBLE(window)) {
-        SDL_UpdateFullscreenMode(window, SDL_FULLSCREEN_OP_UPDATE, true);
+        if (!SDL_UpdateFullscreenMode(window, SDL_FULLSCREEN_OP_UPDATE, true)) {
+            // Clear the current fullscreen mode.
+            SDL_zero(window->current_fullscreen_mode);
+            return false;
+        }
         SDL_SyncIfRequired(window);
     }
 

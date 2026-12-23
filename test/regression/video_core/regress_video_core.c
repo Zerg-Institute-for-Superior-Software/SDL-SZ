@@ -40,6 +40,9 @@ static bool native_fullscreen;
 static SDL_DisplayID display_to_remove;
 static SDL_FullscreenResult result_without_display;
 
+/* Lets the driver find out that the window has just left fullscreen when its mode has to be changed */
+static bool left_fullscreen;
+
 /* Lets the driver fail to change the mode of a monitor */
 static bool refuse_modes;
 
@@ -113,6 +116,13 @@ static SDL_FullscreenResult TEST_SetWindowFullscreen(SDL_VideoDevice *_this, SDL
         if (fullscreen) {
             return result_without_display;
         }
+    }
+    if (left_fullscreen) {
+        left_fullscreen = false;
+        native_fullscreen = false;
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, 0, 0);
+        REQUIRE(fullscreen == SDL_FULLSCREEN_OP_UPDATE);
+        return SDL_FULLSCREEN_FAILED;
     }
     if (fullscreen && refuse_fullscreen) {
         SDL_SetError("refused");
@@ -538,6 +548,58 @@ static void recreate_window_keeps_relative_mouse_mode(void)
     SDL_Quit();
 }
 
+/* The app selects a mode for a window that is already fullscreen. */
+static void set_fullscreen_mode_reports_failure(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(IsFullscreen(window));
+
+    CHECK(SetFullscreenMode(window, 0, 640, 480));
+    CHECK(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, 640);
+
+    /* The monitor doesn't support the mode */
+    refuse_modes = true;
+    SDL_ClearError();
+    CHECK(!SetFullscreenMode(window, 0, 800, 600));
+    CHECK(SDL_strcmp(SDL_GetError(), "refused") == 0);
+    refuse_modes = false;
+    CHECK(!IsFullscreen(window));
+    CHECK(!native_fullscreen);
+
+    /* The window can't use the mode */
+    REQUIRE(SDL_SetWindowFullscreenMode(window, NULL));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(IsFullscreen(window));
+    refuse_fullscreen = true;
+    SDL_ClearError();
+    CHECK(!SetFullscreenMode(window, 0, 640, 480));
+    CHECK(SDL_strcmp(SDL_GetError(), "refused") == 0);
+    refuse_fullscreen = false;
+    CHECK(!IsFullscreen(window));
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+
+    /* If the window isn't fullscreen anymore, the mode is for the next time and nothing went wrong */
+    REQUIRE(SDL_SetWindowFullscreenMode(window, NULL));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(IsFullscreen(window));
+    left_fullscreen = true;
+    CHECK(SetFullscreenMode(window, 0, 640, 480));
+    CHECK(!left_fullscreen);
+    CHECK(!IsFullscreen(window));
+    CHECK(!native_fullscreen);
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, 640);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -548,6 +610,7 @@ static const RegressionCase cases[] = {
     { "leave_fullscreen_on_removed_display", leave_fullscreen_on_removed_display },
     { "remove_display_while_changing_fullscreen", remove_display_while_changing_fullscreen },
     { "recreate_window_keeps_relative_mouse_mode", recreate_window_keeps_relative_mouse_mode },
+    { "set_fullscreen_mode_reports_failure", set_fullscreen_mode_reports_failure },
     { NULL, NULL }
 };
 
