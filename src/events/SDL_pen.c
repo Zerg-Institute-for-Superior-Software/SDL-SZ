@@ -787,13 +787,10 @@ void SDL_SendPendingPenProximity(void)
             if (pen->pending_proximity_out) {
                 pen->pending_proximity_out = false;
 
+                // The window may already be gone, but the pen has to leave it anyway
                 SDL_Window *window = NULL;
                 if (pen->pending_proximity_window_id) {
                     window = SDL_GetWindowFromID(pen->pending_proximity_window_id);
-                    if (!window) {
-                        // The window is already gone, ignore this event
-                        continue;
-                    }
                 }
                 SDL_SendPenProximity(0, pen->instance_id, window, false, true);
             }

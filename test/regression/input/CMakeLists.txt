@@ -16,4 +16,5 @@ add_sdl_regression_test(input
         quit_during_click_with_touch_emulation
         remove_touching_pen
         touching_pen_leaves_proximity
+        pen_leaves_with_destroyed_window
 )

@@ -235,6 +235,9 @@ static int TakeEvents(Uint32 type, SDL_Event *last)
     SDL_Event event;
     int count = 0;
 
+    if (last) {
+        SDL_zerop(last);
+    }
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) == 1) {
         if (last) {
             *last = event;
@@ -838,6 +841,42 @@ static void touching_pen_leaves_proximity(void)
     SDL_Quit();
 }
 
+static void pen_leaves_with_destroyed_window(void)
+{
+    SDL_Window *window, *other;
+    SDL_PenID pen;
+    SDL_Event event;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    other = CreateFocusedWindow(640, 480);
+    pen = AddPen(window, 0);
+
+    /* The window is closed before the next events are pumped */
+    SDL_SendPenProximity(0, pen, window, false, false);
+    SDL_DestroyWindow(window);
+    CHECK_INT(TakeEvents(SDL_EVENT_PEN_PROXIMITY_OUT, NULL), 0);
+    SDL_PumpEvents();
+    CHECK_INT(TakeEvents(SDL_EVENT_PEN_PROXIMITY_OUT, &event), 1);
+    CHECK_INT(event.pproximity.which, pen);
+    CHECK_INT(event.pproximity.windowID, 0);
+    CHECK_INT(SDL_GetPenStatus(pen, NULL, 0), 0);
+
+    /* The pen enters the other window, and leaves it while it's touching */
+    SDL_SendPenProximity(0, pen, other, true, true);
+    CHECK_INT(TakeEvents(SDL_EVENT_PEN_PROXIMITY_IN, &event), 1);
+    CHECK_INT(event.pproximity.windowID, SDL_GetWindowID(other));
+    PressPen(pen, other);
+    SDL_SendPenProximity(0, pen, other, false, false);
+    SDL_DestroyWindow(other);
+    SDL_PumpEvents();
+    CheckReleasedPen(pen, 0);
+    SDL_PumpEvents();
+    CHECK_INT(TakeEvents(SDL_EVENT_PEN_PROXIMITY_OUT, NULL), 0);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -854,6 +893,7 @@ static const RegressionCase cases[] = {
     { "quit_during_click_with_touch_emulation", quit_during_click_with_touch_emulation },
     { "remove_touching_pen", remove_touching_pen },
     { "touching_pen_leaves_proximity", touching_pen_leaves_proximity },
+    { "pen_leaves_with_destroyed_window", pen_leaves_with_destroyed_window },
     { NULL, NULL }
 };
 
