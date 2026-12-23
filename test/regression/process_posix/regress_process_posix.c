@@ -16,12 +16,51 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#ifdef TEST_WITHOUT_PIPE2
+#undef HAVE_PIPE2
+#endif
+
+/* Lets a test do something right after SDL has created a pipe, and right before it creates a process */
+static void (*pipe_hook)(void);
+static void (*spawn_hook)(void);
+
+#ifdef HAVE_PIPE2
+static int Pipe2WithHook(int fds[2], int flags)
+{
+    const int result = pipe2(fds, flags);
+    if (pipe_hook) {
+        pipe_hook();
+    }
+    return result;
+}
+#else
+static int PipeWithHook(int fds[2])
+{
+    const int result = pipe(fds);
+    if (pipe_hook) {
+        pipe_hook();
+    }
+    return result;
+}
+#endif
+
+static pid_t ForkWithHook(void)
+{
+    if (spawn_hook) {
+        spawn_hook();
+    }
+    return fork();
+}
+
 /* How long the process that launches a background process takes for each step */
 static Uint32 launch_delay;
 
-static int DelayedSpawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
-                        const posix_spawnattr_t *attributes, char * const argv[], char * const envp[])
+static int SpawnWithHook(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
+                         const posix_spawnattr_t *attributes, char * const argv[], char * const envp[])
 {
+    if (spawn_hook) {
+        spawn_hook();
+    }
     SDL_Delay(launch_delay);
     return posix_spawnp(pid, file, actions, attributes, argv, envp);
 }
@@ -33,9 +72,15 @@ static ssize_t DelayedWrite(int fd, const void *data, size_t size)
     return result;
 }
 
-#define posix_spawnp DelayedSpawn
+#define pipe         PipeWithHook
+#define pipe2        Pipe2WithHook
+#define fork         ForkWithHook
+#define posix_spawnp SpawnWithHook
 #define write        DelayedWrite
 #include "process/posix/SDL_posixprocess.c"
+#undef pipe
+#undef pipe2
+#undef fork
 #undef posix_spawnp
 #undef write
 
@@ -480,6 +525,110 @@ static void child_ignored_signals(void)
     CheckChildOutput("ignored", true, "");
 }
 
+static SDL_ThreadID main_thread;
+static SDL_Semaphore *second_has_descriptors;
+static SDL_Semaphore *first_has_pipe;
+static SDL_Semaphore *second_is_created;
+
+/* The second process inherits what is inheritable now. Waits for the pipe of the first process, or until it's clear that
+   there won't be one before the second process exists. */
+static void WaitForPipeOfFirstProcess(void)
+{
+    spawn_hook = NULL;
+    SDL_SignalSemaphore(second_has_descriptors);
+    SDL_WaitSemaphoreTimeout(first_has_pipe, 1000);
+}
+
+static void WaitForSecondProcess(void)
+{
+    if (SDL_GetCurrentThreadID() == main_thread) {
+        SDL_SignalSemaphore(first_has_pipe);
+        SDL_WaitSemaphoreTimeout(second_is_created, 5000);
+    }
+}
+
+typedef struct SecondProcess
+{
+    bool background;
+    SDL_Process *process;
+} SecondProcess;
+
+static int SDLCALL CreateSecondProcess(void *userdata)
+{
+    const char *args[] = { program, "--child", "sleep", "20000", "0", NULL };
+    SecondProcess *second = (SecondProcess *)userdata;
+
+    second->process = second->background ? CreateBackgroundProcess(args) : SDL_CreateProcess(args, false);
+    SDL_SignalSemaphore(second_is_created);
+    return 0;
+}
+
+/* Reads until the end of the output. */
+static bool HasOutputEnded(SDL_Process *process, Uint64 timeout)
+{
+    SDL_IOStream *io = SDL_GetProcessOutput(process);
+    const Uint64 deadline = SDL_GetTicks() + timeout;
+    char buffer[256];
+
+    while (SDL_ReadIO(io, buffer, sizeof(buffer)) > 0 || SDL_GetIOStatus(io) == SDL_IO_STATUS_NOT_READY) {
+        if (SDL_GetTicks() >= deadline) {
+            return false;
+        }
+        SDL_Delay(1);
+    }
+    return SDL_GetIOStatus(io) == SDL_IO_STATUS_EOF;
+}
+
+/* Two threads create a process at the same time. */
+static void CheckInheritedPipe(bool background)
+{
+    const char *args[] = { program, "--child", "print", "0", "hello", NULL };
+    SecondProcess second = { background, NULL };
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *first;
+    SDL_Thread *thread;
+
+    REQUIRE(props != 0);
+    main_thread = SDL_GetCurrentThreadID();
+    second_has_descriptors = SDL_CreateSemaphore(0);
+    first_has_pipe = SDL_CreateSemaphore(0);
+    second_is_created = SDL_CreateSemaphore(0);
+    REQUIRE(second_has_descriptors && first_has_pipe && second_is_created);
+
+    spawn_hook = WaitForPipeOfFirstProcess;
+    thread = SDL_CreateThread(CreateSecondProcess, "second", &second);
+    REQUIRE(thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(second_has_descriptors, 5000));
+
+    pipe_hook = WaitForSecondProcess;
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    first = SDL_CreateProcessWithProperties(props);
+    SDL_WaitThread(thread, NULL);
+    pipe_hook = NULL;
+    REQUIRE(first && second.process);
+
+    /* The output of the first process ends when that process does, whatever the second one is doing */
+    CHECK(SDL_WaitProcess(first, true, NULL));
+    CHECK(!SDL_WaitProcess(second.process, false, NULL));
+    CHECK(HasOutputEnded(first, 1000));
+
+    CHECK(SDL_KillProcess(second.process, true));
+    CHECK(SDL_WaitProcess(second.process, true, NULL));
+    SDL_DestroyProcess(second.process);
+    SDL_DestroyProcess(first);
+    SDL_DestroySemaphore(second_has_descriptors);
+    SDL_DestroySemaphore(first_has_pipe);
+    SDL_DestroySemaphore(second_is_created);
+    SDL_DestroyProperties(props);
+}
+
+static void inherited_pipe(void)
+{
+    CheckInheritedPipe(false);
+    CheckInheritedPipe(true);
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -488,6 +637,7 @@ static const RegressionCase cases[] = {
     { "background_launch_interrupted", background_launch_interrupted },
     { "redirect_process_streams", redirect_process_streams },
     { "child_signal_mask", child_signal_mask },
+    { "inherited_pipe", inherited_pipe },
     { NULL, NULL }
 };
 

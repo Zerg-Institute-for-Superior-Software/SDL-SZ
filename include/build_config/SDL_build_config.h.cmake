@@ -204,6 +204,7 @@
 #cmakedefine HAVE_GETAUXVAL 1
 #cmakedefine HAVE_ELF_AUX_INFO 1
 #cmakedefine HAVE_PPOLL 1
+#cmakedefine HAVE_PIPE2 1
 #cmakedefine HAVE__EXIT 1
 #cmakedefine HAVE_GETRESUID 1
 #cmakedefine HAVE_GETRESGID 1

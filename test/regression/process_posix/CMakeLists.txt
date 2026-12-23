@@ -12,4 +12,13 @@ add_sdl_regression_test(process_posix
         background_launch_interrupted
         redirect_process_streams
         child_signal_mask
+        inherited_pipe
+)
+
+# The same for platforms that don't have pipe2()
+add_sdl_regression_test(process_posix_no_pipe2
+    SOURCES regress_process_posix.c
+    DEFINITIONS TEST_WITHOUT_PIPE2
+    CASES
+        inherited_pipe
 )

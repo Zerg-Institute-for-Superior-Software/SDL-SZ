@@ -32,6 +32,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#if !defined(HAVE_PIPE2) && !defined(SDL_THREADS_DISABLED)
+#include <pthread.h>
+#endif
 
 #include "../SDL_sysprocess.h"
 #include "../../io/SDL_iostream_c.h"
@@ -45,6 +48,17 @@
 
 #define READ_END 0
 #define WRITE_END 1
+
+// A process that another thread creates must not inherit a new pipe. Without pipe2() that could happen until the pipe has
+// the close-on-exec flag, so no process can be created in the meantime.
+#if !defined(HAVE_PIPE2) && !defined(SDL_THREADS_DISABLED)
+static pthread_mutex_t inherit_lock = PTHREAD_MUTEX_INITIALIZER;
+#define LockInheritance()   pthread_mutex_lock(&inherit_lock)
+#define UnlockInheritance() pthread_mutex_unlock(&inherit_lock)
+#else
+#define LockInheritance()
+#define UnlockInheritance()
+#endif
 
 struct SDL_ProcessData {
     pid_t pid;
@@ -103,13 +117,21 @@ static void IgnoreSignal(int sig)
 
 static bool CreatePipe(int fds[2])
 {
-    if (pipe(fds) < 0) {
+    // Make sure the pipe isn't accidentally inherited by another thread creating a process
+#ifdef HAVE_PIPE2
+    if (pipe2(fds, O_CLOEXEC) < 0) {
         return false;
     }
-
-    // Make sure the pipe isn't accidentally inherited by another thread creating a process
+#else
+    LockInheritance();
+    if (pipe(fds) < 0) {
+        UnlockInheritance();
+        return false;
+    }
     fcntl(fds[READ_END], F_SETFD, fcntl(fds[READ_END], F_GETFD) | FD_CLOEXEC);
     fcntl(fds[WRITE_END], F_SETFD, fcntl(fds[WRITE_END], F_GETFD) | FD_CLOEXEC);
+    UnlockInheritance();
+#endif
 
     // Make sure we don't crash if we write when the pipe is closed
     IgnoreSignal(SIGPIPE);
@@ -432,7 +454,11 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         if (!CreatePipe(pid_pipe)) {
             goto posix_spawn_fail_all;
         }
+        LockInheritance();
         const pid_t pid = fork();
+        if (pid != 0) {
+            UnlockInheritance();
+        }
         switch (pid) {
         case -1:
             SDL_SetError("fork() failed: %s", strerror(errno));
@@ -473,7 +499,9 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
             break;
         }
     } else {
+        LockInheritance();
         int result = posix_spawnp(&data->pid, args[0], &fa, &attr, args, envp);
+        UnlockInheritance();
         if (result != 0) {
             SDL_SetError("posix_spawn() failed: %s", strerror(result));
             goto posix_spawn_fail_all;
