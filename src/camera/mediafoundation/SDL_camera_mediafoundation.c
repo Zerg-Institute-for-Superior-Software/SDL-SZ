@@ -359,6 +359,8 @@ typedef struct SDL_PrivateCameraData
     IMFSourceReader *srcreader;
     IMFSample *current_sample;
     int pitch;
+    bool has_clock_offset;
+    Uint64 clock_offset; // from the clock of the camera to SDL_GetTicksNS()
 } SDL_PrivateCameraData;
 
 static bool MEDIAFOUNDATION_WaitDevice(SDL_Camera *device)
@@ -393,6 +395,24 @@ static bool MEDIAFOUNDATION_WaitDevice(SDL_Camera *device)
     return true;
 }
 
+
+// Not every sample has a time. If it has none, this is the time when it arrived.
+static Uint64 MEDIAFOUNDATION_GetSampleTime(SDL_Camera *device, IMFSample *sample)
+{
+    const Uint64 now = SDL_GetTicksNS();
+    LONGLONG timestamp100NS = 0;
+
+    if (FAILED(IMFSample_GetSampleTime(sample, &timestamp100NS))) {
+        return now;
+    }
+
+    const Uint64 timestampNS = (Uint64)timestamp100NS * 100;  // the timestamps are in 100-nanosecond increments; move to full nanoseconds.
+    if (!device->hidden->has_clock_offset) {
+        device->hidden->clock_offset = now - timestampNS;
+        device->hidden->has_clock_offset = true;
+    }
+    return timestampNS + device->hidden->clock_offset;
+}
 
 #ifdef KEEP_ACQUIRED_BUFFERS_LOCKED
 
@@ -441,7 +461,6 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
 
     SDL_CameraFrameResult result = SDL_CAMERA_FRAME_READY;
     HRESULT ret;
-    LONGLONG timestamp100NS = 0;
     SDL_IMFObjects *objs = (SDL_IMFObjects *) SDL_calloc(1, sizeof (SDL_IMFObjects));
 
     if (objs == NULL) {
@@ -455,12 +474,7 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
     if (!surfprops) {
         result = SDL_CAMERA_FRAME_ERROR;
     } else {
-        ret = IMFSample_GetSampleTime(objs->sample, &timestamp100NS);
-        if (FAILED(ret)) {
-            result = SDL_CAMERA_FRAME_ERROR;
-        }
-
-        *timestampNS = timestamp100NS * 100;  // the timestamps are in 100-nanosecond increments; move to full nanoseconds.
+        *timestampNS = MEDIAFOUNDATION_GetSampleTime(device, objs->sample);
     }
 
     ret = (result == SDL_CAMERA_FRAME_ERROR) ? E_FAIL : IMFSample_ConvertToContiguousBuffer(objs->sample, &objs->buffer); // IMFSample_GetBufferByIndex(objs->sample, 0, &objs->buffer);
@@ -576,25 +590,14 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
 
     SDL_CameraFrameResult result = SDL_CAMERA_FRAME_READY;
     HRESULT ret;
-    LONGLONG timestamp100NS = 0;
 
     IMFSample *sample = device->hidden->current_sample;
     device->hidden->current_sample = NULL;
 
-    const SDL_PropertiesID surfprops = SDL_GetSurfaceProperties(frame);
-    if (!surfprops) {
-        result = SDL_CAMERA_FRAME_ERROR;
-    } else {
-        ret = IMFSample_GetSampleTime(sample, &timestamp100NS);
-        if (FAILED(ret)) {
-            result = SDL_CAMERA_FRAME_ERROR;
-        }
-
-        *timestampNS = timestamp100NS * 100; // the timestamps are in 100-nanosecond increments; move to full nanoseconds.
-    }
+    *timestampNS = MEDIAFOUNDATION_GetSampleTime(device, sample);
 
     IMFMediaBuffer *buffer = NULL;
-    ret = (result < 0) ? E_FAIL : IMFSample_ConvertToContiguousBuffer(sample, &buffer); // IMFSample_GetBufferByIndex(sample, 0, &buffer);
+    ret = IMFSample_ConvertToContiguousBuffer(sample, &buffer); // IMFSample_GetBufferByIndex(sample, 0, &buffer);
 
     if (FAILED(ret)) {
         result = SDL_CAMERA_FRAME_ERROR;

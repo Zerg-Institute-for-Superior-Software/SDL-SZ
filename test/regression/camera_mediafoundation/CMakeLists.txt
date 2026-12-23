@@ -13,4 +13,5 @@ add_sdl_regression_test(camera_mediafoundation
         rgb_channel_order
         planar_2d_buffer
         unusable_camera
+        samples_without_time
 )

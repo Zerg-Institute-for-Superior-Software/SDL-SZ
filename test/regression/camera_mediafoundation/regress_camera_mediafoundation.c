@@ -183,9 +183,20 @@ static IMF2DBuffer2 fake_buffer2d2 = { &fake_buffer2d2_vtbl };
 
 DEFINE_FAKE_RELEASE(IMFSample)
 
+/* The clock of the camera has been running for 10 days when SDL is initialized, and it isn't very precise */
+#define CAMERA_CLOCK_START (SDL_SECONDS_TO_NS((Uint64)10 * 24 * 60 * 60))
+#define CAMERA_CLOCK_STEP  SDL_US_TO_NS(100)
+
+static int num_samples;           /* since the camera was plugged in */
+static LONGLONG sample_time;      /* of the last sample, in units of 100 ns */
+static bool (*has_time)(int sample); /* NULL if all samples have one */
+
 static HRESULT STDMETHODCALLTYPE Sample_GetSampleTime(IMFSample *This, LONGLONG *time)
 {
-    *time = 1;
+    if (has_time && !has_time(num_samples - 1)) {
+        return MF_E_NO_SAMPLE_TIMESTAMP;
+    }
+    *time = sample_time;
     return S_OK;
 }
 
@@ -307,6 +318,8 @@ static HRESULT STDMETHODCALLTYPE SourceReader_SetCurrentMediaType(IMFSourceReade
 static HRESULT STDMETHODCALLTYPE SourceReader_ReadSample(IMFSourceReader *This, DWORD stream, DWORD control_flags, DWORD *actual_stream, DWORD *stream_flags, LONGLONG *timestamp, IMFSample **sample)
 {
     SDL_Delay(1);
+    sample_time = (LONGLONG)((CAMERA_CLOCK_START + SDL_GetTicksNS()) / CAMERA_CLOCK_STEP * (CAMERA_CLOCK_STEP / 100));
+    ++num_samples;
     *stream_flags = 0;
     AddReference();
     *sample = &fake_sample;
@@ -662,14 +675,12 @@ static void DrawRGBPicture(void)
     }
 }
 
-/* The application gets the picture in the given format, or in the one of the camera */
-static void TakePicture(SDL_PixelFormat format, void (*check_frame)(SDL_Surface *frame))
+/* The application gets the pictures in the given format, or in the one of the camera */
+static SDL_Camera *OpenFakeCamera(SDL_PixelFormat format)
 {
     SDL_CameraID *cameras;
     SDL_Camera *device;
     SDL_CameraSpec spec;
-    SDL_Surface *frame = NULL;
-    Uint64 end;
     int count = 0;
 
     SDL_SetHint(SDL_HINT_CAMERA_DRIVER, "mediafoundation");
@@ -686,22 +697,40 @@ static void TakePicture(SDL_PixelFormat format, void (*check_frame)(SDL_Surface 
     device = SDL_OpenCamera(cameras[0], (format == SDL_PIXELFORMAT_UNKNOWN) ? NULL : &spec);
     REQUIRE(device != NULL);
     SDL_free(cameras);
+    return device;
+}
 
-    end = SDL_GetTicks() + 10000;
+static SDL_Surface *WaitForFrame(SDL_Camera *device, Uint64 *timestamp)
+{
+    const Uint64 end = SDL_GetTicks() + 10000;
+    SDL_Surface *frame = NULL;
+
     while (!frame) {
         REQUIRE(SDL_GetTicks() < end);
         SDL_Delay(1);
-        frame = SDL_AcquireCameraFrame(device, NULL);
+        frame = SDL_AcquireCameraFrame(device, timestamp);
     }
     CHECK_INT(frame->w, camera.width);
     CHECK_INT(frame->h, camera.height);
-    check_frame(frame);
+    return frame;
+}
 
-    SDL_ReleaseCameraFrame(device, frame);
+static void CloseFakeCamera(SDL_Camera *device)
+{
     SDL_CloseCamera(device);
     SDL_Quit();
     CHECK_INT(SDL_GetAtomicInt(&num_references), 0);
     CHECK_INT(SDL_GetAtomicInt(&num_locks), 0);
+}
+
+static void TakePicture(SDL_PixelFormat format, void (*check_frame)(SDL_Surface *frame))
+{
+    SDL_Camera *device = OpenFakeCamera(format);
+    SDL_Surface *frame = WaitForFrame(device, NULL);
+
+    check_frame(frame);
+    SDL_ReleaseCameraFrame(device, frame);
+    CloseFakeCamera(device);
 }
 
 static void CheckRGBFrame(SDL_Surface *frame)
@@ -911,6 +940,86 @@ static void unusable_camera(void)
     SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
 }
 
+static bool Always(int sample)
+{
+    return true;
+}
+
+static bool Never(int sample)
+{
+    return false;
+}
+
+static bool NotAtFirst(int sample)
+{
+    return sample >= 10;
+}
+
+static bool Sometimes(int sample)
+{
+    return (sample % 3) != 1;
+}
+
+/* The application gets these pictures, too, and all times are the ones of SDL_GetTicksNS() */
+static void samples_without_time(void)
+{
+    static const struct
+    {
+        const char *name;
+        bool (*has_time)(int sample);
+    } cameras[] = {
+        { "always", Always },
+        { "never", Never },
+        { "not at first", NotAtFirst },
+        { "sometimes", Sometimes }
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(cameras); ++i) {
+        const int failures_before = regression_failures;
+        Uint64 first_timestamp = 0;
+        Uint64 previous_timestamp = 0;
+        SDL_Camera *device;
+        Uint64 start;
+
+        PlugInCamera(&SDL_MFVideoFormat_RGB32, BUFFER_1D, 7, 6, 0, false);
+        DrawRGBPicture();
+        num_samples = 0;
+        has_time = cameras[i].has_time;
+        device = OpenFakeCamera(SDL_PIXELFORMAT_UNKNOWN);
+        start = SDL_GetTicksNS();
+        SDL_SetHint(SDL_HINT_CAMERA_DRIVER, NULL);
+
+        for (j = 0; j < 30 && regression_failures == failures_before; ++j) {
+            Uint64 timestamp = 0;
+            SDL_Surface *frame = WaitForFrame(device, &timestamp);
+
+            CheckRGBFrame(frame);
+            SDL_ReleaseCameraFrame(device, frame);
+
+            /* The first sample can be late, but not that much. */
+            CHECK(timestamp + SDL_SECONDS_TO_NS(5) >= start);
+            CHECK(timestamp <= SDL_GetTicksNS() + SDL_SECONDS_TO_NS(5));
+            if (cameras[i].has_time != Sometimes && cameras[i].has_time != NotAtFirst) {
+                CHECK(timestamp > previous_timestamp);
+            }
+            if (j == 0) {
+                first_timestamp = timestamp;
+            } else if (cameras[i].has_time == Always) {
+                /* The time between these pictures is the one that the camera measured. */
+                CHECK_INT((timestamp - first_timestamp) % CAMERA_CLOCK_STEP, 0);
+            }
+            previous_timestamp = timestamp;
+        }
+        CloseFakeCamera(device);
+        UnplugCamera();
+        if (regression_failures != failures_before) {
+            printf("failed if the samples %s have a time, the last one was %f seconds after the start\n", cameras[i].name, (double)(Sint64)(previous_timestamp - start) / SDL_NS_PER_SECOND);
+        }
+    }
+    has_time = NULL;
+}
+
 static const RegressionCase cases[] = {
     { "bottom_up_buffer", bottom_up_buffer },
     { "bottom_up_2d_buffer", bottom_up_2d_buffer },
@@ -919,6 +1028,7 @@ static const RegressionCase cases[] = {
     { "rgb_channel_order", rgb_channel_order },
     { "planar_2d_buffer", planar_2d_buffer },
     { "unusable_camera", unusable_camera },
+    { "samples_without_time", samples_without_time },
     { NULL, NULL }
 };
 
