@@ -520,20 +520,22 @@ void SDL_SendPenAxis(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *window
         return;
     }
 
-    if (send_event && SDL_EventEnabled(SDL_EVENT_PEN_AXIS)) {
-        SDL_Event event;
-        SDL_zero(event);
-        event.paxis.type = SDL_EVENT_PEN_AXIS;
-        event.paxis.timestamp = timestamp;
-        event.paxis.windowID = window ? window->id : 0;
-        event.paxis.which = instance_id;
-        event.paxis.pen_state = input_state;
-        event.paxis.x = x;
-        event.paxis.y = y;
-        event.paxis.axis = axis;
-        event.paxis.value = value;
-        event.paxis.device_type = device_type;
-        SDL_PushEvent(&event);
+    if (send_event) {
+        if (SDL_EventEnabled(SDL_EVENT_PEN_AXIS)) {
+            SDL_Event event;
+            SDL_zero(event);
+            event.paxis.type = SDL_EVENT_PEN_AXIS;
+            event.paxis.timestamp = timestamp;
+            event.paxis.windowID = window ? window->id : 0;
+            event.paxis.which = instance_id;
+            event.paxis.pen_state = input_state;
+            event.paxis.x = x;
+            event.paxis.y = y;
+            event.paxis.axis = axis;
+            event.paxis.value = value;
+            event.paxis.device_type = device_type;
+            SDL_PushEvent(&event);
+        }
 
         if (window && (axis == SDL_PEN_AXIS_PRESSURE) && (pen_touching == instance_id)) {
             SDL_Mouse *mouse = SDL_GetMouse();
@@ -584,18 +586,20 @@ void SDL_SendPenMotion(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *wind
         return;
     }
 
-    if (send_event && SDL_EventEnabled(SDL_EVENT_PEN_MOTION)) {
-        SDL_Event event;
-        SDL_zero(event);
-        event.pmotion.type = SDL_EVENT_PEN_MOTION;
-        event.pmotion.timestamp = timestamp;
-        event.pmotion.windowID = window ? window->id : 0;
-        event.pmotion.which = instance_id;
-        event.pmotion.pen_state = input_state;
-        event.pmotion.x = x;
-        event.pmotion.y = y;
-        event.pmotion.device_type = device_type;
-        SDL_PushEvent(&event);
+    if (send_event) {
+        if (SDL_EventEnabled(SDL_EVENT_PEN_MOTION)) {
+            SDL_Event event;
+            SDL_zero(event);
+            event.pmotion.type = SDL_EVENT_PEN_MOTION;
+            event.pmotion.timestamp = timestamp;
+            event.pmotion.windowID = window ? window->id : 0;
+            event.pmotion.which = instance_id;
+            event.pmotion.pen_state = input_state;
+            event.pmotion.x = x;
+            event.pmotion.y = y;
+            event.pmotion.device_type = device_type;
+            SDL_PushEvent(&event);
+        }
 
         if (window) {
             SDL_Mouse *mouse = SDL_GetMouse();
@@ -638,11 +642,11 @@ static void SendPenButtonEvents(Uint64 timestamp, SDL_PenID instance_id, SDL_Win
         event.pbutton.down = down;
         event.pbutton.device_type = device_type;
         SDL_PushEvent(&event);
+    }
 
-        if ((window || !down) && (!pen_touching || (pen_touching == instance_id))) {
-            if (button < SDL_arraysize(default_mouse_buttons)) {
-                SendPenMouseButton(timestamp, window, mouse_buttons[button], down);
-            }
+    if ((window || !down) && (!pen_touching || (pen_touching == instance_id))) {
+        if (button < SDL_arraysize(default_mouse_buttons)) {
+            SendPenMouseButton(timestamp, window, mouse_buttons[button], down);
         }
     }
 }

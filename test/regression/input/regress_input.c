@@ -877,6 +877,83 @@ static void pen_leaves_with_destroyed_window(void)
     SDL_Quit();
 }
 
+static void SetPenEventsEnabled(bool enabled)
+{
+    Uint32 type;
+
+    for (type = SDL_EVENT_PEN_PROXIMITY_IN; type <= SDL_EVENT_PEN_AXIS; ++type) {
+        SDL_SetEventEnabled(type, enabled);
+    }
+}
+
+static void CheckPenEmulation(SDL_PenID pen, SDL_Window *window, float x)
+{
+    SDL_Event event;
+
+    /* Without a touch the pen moves the mouse */
+    SDL_SendPenMotion(0, pen, window, x, 10.0f);
+    CHECK_MOUSE_POSITION(x * 100.0f, 1000);
+    CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_MOTION, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_MOTION, NULL), 0);
+
+    /* It drags with the left button */
+    SDL_SendPenTouch(0, pen, window, false, true);
+    SDL_SendPenMotion(0, pen, window, x, 240.0f);
+    CHECK_MOUSE_POSITION(x * 100.0f, 24000);
+    CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_MOTION, &event), 1);
+    CHECK_INT(event.motion.state, SDL_BUTTON_LMASK);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_MOTION, &event), 1);
+    CHECK_INT(event.tfinger.y * 100.0f, 50);
+
+    /* The pressure is also in the touch events */
+    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_PRESSURE, 0.75f);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_MOTION, &event), 1);
+    CHECK_INT(event.tfinger.pressure * 100.0f, 75);
+    SDL_SendPenAxis(0, pen, window, SDL_PEN_AXIS_PRESSURE, 0.25f);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_MOTION, &event), 1);
+    CHECK_INT(event.tfinger.pressure * 100.0f, 25);
+
+    SDL_SendPenButton(0, pen, window, 1, true);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK | SDL_BUTTON_RMASK);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 1, 0);
+    SDL_SendPenButton(0, pen, window, 1, false);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 1);
+
+    SDL_SendPenTouch(0, pen, window, false, false);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+}
+
+static void pen_emulation_without_pen_events(void)
+{
+    SDL_Window *window;
+    SDL_PenID pen;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    pen = AddPen(window, 0);
+    CheckPenEmulation(pen, window, 100.0f);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    /* An app that only wants the mouse or touch events */
+    SetPenEventsEnabled(false);
+    CheckPenEmulation(pen, window, 200.0f);
+    CHECK_INT(SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS), 0);
+    SetPenEventsEnabled(true);
+
+    /* An app that stops handling the pen buttons while one is pressed */
+    SDL_SendPenButton(0, pen, window, 1, true);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_RMASK);
+    SDL_SetEventEnabled(SDL_EVENT_PEN_BUTTON_UP, false);
+    SDL_SendPenProximity(0, pen, window, false, true);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 1, 1);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -894,6 +971,7 @@ static const RegressionCase cases[] = {
     { "remove_touching_pen", remove_touching_pen },
     { "touching_pen_leaves_proximity", touching_pen_leaves_proximity },
     { "pen_leaves_with_destroyed_window", pen_leaves_with_destroyed_window },
+    { "pen_emulation_without_pen_events", pen_emulation_without_pen_events },
     { NULL, NULL }
 };
 
