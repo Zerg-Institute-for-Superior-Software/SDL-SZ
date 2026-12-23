@@ -33,6 +33,11 @@
 //  each EM_ASM section is ugly.
 /* *INDENT-OFF* */ // clang-format off
 
+struct SDL_PrivateCameraData
+{
+    int unused;  // everything is in Module['SDL3'].camera, but SDL needs this to know that the camera is open.
+};
+
 static bool EMSCRIPTENCAMERA_WaitDevice(SDL_Camera *device)
 {
     SDL_assert(!"This shouldn't be called");  // we aren't using SDL's internal thread.
@@ -85,10 +90,12 @@ static void EMSCRIPTENCAMERA_CloseDevice(SDL_Camera *device)
     if (device) {
         MAIN_THREAD_EM_ASM({
             const SDL3 = Module['SDL3'];
-            if ((typeof(SDL3) === 'undefined') || (typeof(SDL3.camera) === 'undefined') || (typeof(SDL3.camera.stream) === 'undefined')) {
+            if ((typeof(SDL3) === 'undefined') || (typeof(SDL3.camera) === 'undefined')) {
                 return;  // camera was closed and/or subsystem was shut down, we're already done.
             }
-            SDL3.camera.stream.getTracks().forEach(track => track.stop());  // stop all recording.
+            if (typeof(SDL3.camera.stream) !== 'undefined') {  // the user might not have approved it yet.
+                SDL3.camera.stream.getTracks().forEach(track => track.stop());  // stop all recording.
+            }
             SDL3.camera = {};  // dump our references to everything.
         });
         SDL_free(device->hidden);
@@ -123,6 +130,11 @@ EMSCRIPTEN_KEEPALIVE bool SDLEmscriptenThreadIterate(SDL_Camera *device) {
 
 static bool EMSCRIPTENCAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
 {
+    device->hidden = (struct SDL_PrivateCameraData *) SDL_calloc(1, sizeof (struct SDL_PrivateCameraData));
+    if (!device->hidden) {
+        return false;
+    }
+
     MAIN_THREAD_EM_ASM({
         // Since we can't get actual specs until we make a move that prompts the user for
         // permission, we don't list any specs for the device and wrangle it during device open.
@@ -133,6 +145,14 @@ static bool EMSCRIPTENCAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec
         const framerate_denominator = $4;
         const outcome = Module._SDLEmscriptenCameraPermissionOutcome;
         const iterate = Module._SDLEmscriptenThreadIterate;
+
+        // The camera might be closed, and even opened again, before the user decides. `device` might be gone then.
+        const request = {};
+        Module['SDL3'].camera.request = request;
+        function isClosed() {
+            const SDL3 = Module['SDL3'];
+            return (typeof(SDL3) === 'undefined') || (typeof(SDL3.camera) === 'undefined') || (SDL3.camera.request !== request);
+        }
 
         const constraints = {};
         if ((w <= 0) || (h <= 0)) {
@@ -149,12 +169,12 @@ static bool EMSCRIPTENCAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec
         }
 
         function grabNextCameraFrame() {  // !!! FIXME: this (currently) runs as a requestAnimationFrame callback, for lack of a better option.
-            const SDL3 = Module['SDL3'];
-            if ((typeof(SDL3) === 'undefined') || (typeof(SDL3.camera) === 'undefined') || (typeof(SDL3.camera.stream) === 'undefined')) {
+            if (isClosed()) {
                 return;  // camera was closed and/or subsystem was shut down, stop iterating here.
             }
 
             // time for a new frame from the camera?
+            const SDL3 = Module['SDL3'];
             const nextframems = SDL3.camera.next_frame_time;
             const now = performance.now();
             if (now >= nextframems) {
@@ -171,6 +191,11 @@ static bool EMSCRIPTENCAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec
 
         navigator.mediaDevices.getUserMedia(constraints)
             .then((stream) => {
+                if (isClosed()) {
+                    stream.getTracks().forEach(track => track.stop());
+                    return;
+                }
+
                 const settings = stream.getVideoTracks()[0].getSettings();
                 const actualw = settings.width;
                 const actualh = settings.height;
@@ -206,11 +231,15 @@ static bool EMSCRIPTENCAMERA_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec
                     video.addEventListener('loadedmetadata', () => {
                         grabNextCameraFrame();  // start this loop going.
                     });
+                } else {
+                    stream.getTracks().forEach(track => track.stop());  // we can't use it.
                 }
             })
             .catch((err) => {
                 console.error("Tried to open camera but it threw an error! " + err.name + ": " +  err.message);
-                outcome(device, 0, 0, 0, 0);   // we call this a permission error, because it probably is.
+                if (!isClosed()) {
+                    outcome(device, 0, 0, 0, 0);   // we call this a permission error, because it probably is.
+                }
             });
     }, device, spec->width, spec->height, spec->framerate_numerator, spec->framerate_denominator);
 
