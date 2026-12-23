@@ -2457,7 +2457,13 @@ bool WIN_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool foc
         }
     } else if (window->flags & SDL_WINDOW_POPUP_MENU) {
         if (!(window->flags & SDL_WINDOW_HIDDEN)) {
-            if (!focusable && (window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            SDL_Window *toplevel = window->parent;
+            while (SDL_WINDOW_IS_POPUP(toplevel)) {
+                toplevel = toplevel->parent;
+            }
+
+            // If the toplevel isn't active, it gives the focus to keyboard_focus when it is activated
+            if (!focusable && ((window->flags & SDL_WINDOW_INPUT_FOCUS) || toplevel->keyboard_focus == window)) {
                 SDL_Window *new_focus;
                 const bool set_focus = SDL_ShouldRelinquishPopupFocus(window, &new_focus);
                 WIN_SetKeyboardFocus(new_focus, set_focus);

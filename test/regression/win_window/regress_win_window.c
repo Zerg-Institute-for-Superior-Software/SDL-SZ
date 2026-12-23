@@ -26,6 +26,7 @@ static LONG WINAPI FakeChangeDisplaySettingsExW(LPCWSTR device, DEVMODEW *mode, 
 #define ChangeDisplaySettingsExW FakeChangeDisplaySettingsExW
 
 #include "../../../src/video/windows/SDL_windowsmodes.c"
+#include "../../../src/events/SDL_keyboard_c.h"
 
 #include "regression.h"
 
@@ -1114,6 +1115,46 @@ static void focusable_external_window(void)
     SDL_Quit();
 }
 
+static void unfocusable_popup_while_inactive(void)
+{
+    SDL_Window *parent, *other, *menu, *submenu;
+
+    InitVideo();
+    parent = CreateTestWindow(0, NULL);
+    other = CreateTestWindow(0, NULL);
+    menu = CreateTestWindow(SDL_WINDOW_POPUP_MENU, parent);
+    submenu = CreateTestWindow(SDL_WINDOW_POPUP_MENU, menu);
+
+    /* Hiding a popup menu gives the focus back */
+    CHECK(SDL_HideWindow(submenu));
+    CHECK(SDL_ShowWindow(submenu));
+    CHECK(SDL_SetWindowFocusable(submenu, false));
+    CHECK(SDL_SetWindowFocusable(submenu, true));
+    CHECK(SDL_GetKeyboardFocus() == submenu);
+    CHECK(parent->keyboard_focus == submenu);
+
+    /* The user activates another window. When the parent is activated again, the driver gives the focus to keyboard_focus. */
+    SDL_SetKeyboardFocus(other);
+    CHECK(parent->keyboard_focus == submenu);
+    CHECK(SDL_SetWindowFocusable(submenu, false));
+    CHECK(SDL_GetKeyboardFocus() == other);
+    CHECK(parent->keyboard_focus == menu);
+    CHECK(SDL_SetWindowFocusable(menu, false));
+    CHECK(SDL_GetKeyboardFocus() == other);
+    CHECK(parent->keyboard_focus == parent);
+
+    /* The same while the parent is active */
+    SDL_SetKeyboardFocus(parent);
+    CHECK(SDL_SetWindowFocusable(menu, true));
+    CHECK(SDL_GetKeyboardFocus() == menu);
+    CHECK(parent->keyboard_focus == menu);
+    CHECK(SDL_SetWindowFocusable(menu, false));
+    CHECK(SDL_GetKeyboardFocus() == parent);
+    CHECK(parent->keyboard_focus == parent);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1128,6 +1169,7 @@ static const RegressionCase cases[] = {
     { "drop_out_of_memory", drop_out_of_memory },
     { "two_modal_windows", two_modal_windows },
     { "focusable_external_window", focusable_external_window },
+    { "unfocusable_popup_while_inactive", unfocusable_popup_while_inactive },
     { NULL, NULL }
 };
 

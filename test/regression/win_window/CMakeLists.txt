@@ -15,6 +15,7 @@ if(WIN32)
             drop_out_of_memory
             two_modal_windows
             focusable_external_window
+            unfocusable_popup_while_inactive
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers
