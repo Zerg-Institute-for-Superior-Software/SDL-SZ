@@ -250,8 +250,6 @@ TInt AudioThreadCB(TAny *aParams)
 
             /*there is some mix data sound ready*/
             if (audio->iBufferReady) {
-                audio->iBufferReady = EFalse;
-
                 SDL_AudioDevice *device = AcquireDevice();
 
                 if (device && device->hidden) {
@@ -270,6 +268,9 @@ TInt AudioThreadCB(TAny *aParams)
                     }
                 }
                 ReleaseDevice();
+
+                /*ProcessThreadCB can mix now, not before the buffers have been swapped*/
+                audio->iBufferReady = EFalse;
             }
 
             /*sleep a bit this thread not to hog the CPU*/

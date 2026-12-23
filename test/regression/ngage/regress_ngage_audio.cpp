@@ -15,12 +15,16 @@
 extern "C" {
 #include "SDL_internal.h"
 #include "../../../src/audio/SDL_sysaudio.h"
+#include "../../../src/audio/ngage/SDL_ngageaudio.h"
 }
 
 static bool IterateHook(SDL_AudioDevice *device);
+static SDL_AudioDevice *GetDeviceHook(void);
 #define SDL_PlaybackAudioThreadIterate IterateHook
+#define NGAGE_GetAudioDeviceAddr       GetDeviceHook
 #include "../../../src/audio/ngage/SDL_ngageaudio.cpp"
 #undef SDL_PlaybackAudioThreadIterate
+#undef NGAGE_GetAudioDeviceAddr
 
 #include "../regression.h"
 
@@ -117,6 +121,10 @@ static SDL_AtomicInt uses_after_free;
 static SDL_AtomicInt buffers_played;
 static SDL_AtomicInt last_length;
 static SDL_AtomicInt last_sample;
+static SDL_AtomicInt switch_threads_often; /* Often runs the mixer when the player gets the device */
+static SDL_AtomicInt buffers_mixed;
+static SDL_AtomicInt next_sample; /* If this isn't zero, the app plays 1, 2, 3... */
+static SDL_AtomicInt wrong_buffers;
 
 /* Returns false if the memory is or gets freed */
 static bool can_use(const void *memory, SDL_AtomicInt *hold)
@@ -138,7 +146,29 @@ static bool can_use(const void *memory, SDL_AtomicInt *hold)
 
 static bool IterateHook(SDL_AudioDevice *device)
 {
-    return can_use(device, &hold_mixer) && SDL_PlaybackAudioThreadIterate(device);
+    bool result = can_use(device, &hold_mixer) && SDL_PlaybackAudioThreadIterate(device);
+    SDL_AddAtomicInt(&buffers_mixed, 1);
+    return result;
+}
+
+static SDL_AudioDevice *GetDeviceHook(void)
+{
+    static int calls;
+
+    if (SDL_GetAtomicInt(&switch_threads_often) && fake_current_thread->iFunction == AudioThreadCB && ++calls % 3 != 0) {
+        const int mixed = SDL_GetAtomicInt(&buffers_mixed);
+        int i;
+
+        for (i = 0; i < 20 && SDL_GetAtomicInt(&buffers_mixed) == mixed; ++i) {
+            User::After(1000);
+        }
+    }
+    return NGAGE_GetAudioDeviceAddr();
+}
+
+static int get_sample(const TUint8 *data, int index)
+{
+    return (Sint16)SDL_Swap16LE(((const Uint16 *)data)[index]);
 }
 
 void FakePlayAudio(const TUint8 *data, TInt length)
@@ -147,7 +177,17 @@ void FakePlayAudio(const TUint8 *data, TInt length)
         return;
     }
     SDL_SetAtomicInt(&last_length, length);
-    SDL_SetAtomicInt(&last_sample, (Sint16)SDL_Swap16LE(*(const Uint16 *)(data + (length / 4) * 2)));
+    SDL_SetAtomicInt(&last_sample, get_sample(data, length / 4));
+    if (SDL_GetAtomicInt(&next_sample)) {
+        const int expected = SDL_GetAtomicInt(&next_sample);
+        const int first = get_sample(data, 0);
+
+        if (first != expected && (first != 0 || expected != 1)) { /* It's silent until the stream starts */
+            printf("a buffer starts with sample %d instead of %d\n", first, expected);
+            SDL_AddAtomicInt(&wrong_buffers, 1);
+        }
+        SDL_SetAtomicInt(&next_sample, get_sample(data, length / 2 - 1) + 1);
+    }
     SDL_AddAtomicInt(&buffers_played, 1);
 }
 
@@ -336,11 +376,39 @@ static void quit_without_device(void)
     }
 }
 
+/* The system can switch between the audio threads at any time. Every buffer has to be played once. */
+static void switch_threads(void)
+{
+    static const SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, 8000 };
+    static Sint16 samples[32000];
+    SDL_AudioStream *stream;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(samples); ++i) {
+        samples[i] = (Sint16)(i + 1);
+    }
+
+    REQUIRE(SDL_SetMemoryFunctions(checked_malloc, checked_calloc, checked_realloc, checked_free));
+    start_app();
+    REQUIRE(SDL_Init(SDL_INIT_AUDIO));
+    stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_PutAudioStreamData(stream, samples, sizeof(samples)));
+    SDL_SetAtomicInt(&next_sample, 1);
+    SDL_SetAtomicInt(&switch_threads_often, 1);
+    REQUIRE(SDL_ResumeAudioStreamDevice(stream));
+    REQUIRE(wait_for_buffers(10));
+    CHECK(SDL_GetAtomicInt(&next_sample) > 1);
+    CHECK_INT(SDL_GetAtomicInt(&wrong_buffers), 0);
+    quit_app();
+}
+
 static const RegressionCase cases[] = {
     { "buffer_size", buffer_size },
     { "out_of_memory", out_of_memory },
     { "restart_subsystem", restart_subsystem },
     { "quit_without_device", quit_without_device },
+    { "switch_threads", switch_threads },
     { NULL, NULL }
 };
 
