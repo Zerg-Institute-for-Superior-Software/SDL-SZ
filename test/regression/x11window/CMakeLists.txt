@@ -24,6 +24,7 @@ add_sdl_regression_test(x11window
         sync_window_with_child_windows
         sync_destroyed_window
         icc_profile_without_memory
+        displays_without_memory
         fullscreen_on_unplugged_monitor
         fullscreen_on_unplugged_monitor_without_wm
         minimize_on_unplugged_monitor

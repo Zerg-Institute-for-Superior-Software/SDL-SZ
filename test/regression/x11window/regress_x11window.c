@@ -244,9 +244,10 @@ static void framebuffer_rects_shm(void)
 #endif
 }
 
-#ifndef NO_SHARED_MEMORY
 /* The memory functions of an application, which know how much memory SDL hasn't freed yet */
 static SDL_AtomicInt sdl_allocations;
+static bool no_memory_for_displays;
+static int displays_without_memory_count;
 static SDL_malloc_func original_malloc;
 static SDL_calloc_func original_calloc;
 static SDL_realloc_func original_realloc;
@@ -254,6 +255,10 @@ static SDL_free_func original_free;
 
 static void *SDLCALL CountingMalloc(size_t size)
 {
+    if (no_memory_for_displays && size == sizeof(SDL_VideoDisplay)) {
+        ++displays_without_memory_count;
+        return NULL;
+    }
     SDL_AddAtomicInt(&sdl_allocations, 1);
     return original_malloc(size);
 }
@@ -279,7 +284,12 @@ static void SDLCALL CountingFree(void *mem)
     }
     original_free(mem);
 }
-#endif
+
+static void CountAllocations(void)
+{
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+}
 
 /* What SDL allocates with the memory functions of the application must be freed with them too, not by Xlib */
 static void framebuffer_memory_functions(void)
@@ -289,9 +299,7 @@ static void framebuffer_memory_functions(void)
 #else
     int before, i;
 
-    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
-    SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
-
+    CountAllocations();
     StartPeer();
     SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
     REQUIRE(SDL_Init(SDL_INIT_VIDEO));
@@ -1394,6 +1402,35 @@ static void icc_profile_without_memory(void)
     QuitPeer();
 }
 
+/* SDL has no memory for any display, neither for those of XRandR nor for the one that it uses without them */
+static void displays_without_memory(void)
+{
+    int before = 0;
+    int i, j;
+
+    CountAllocations();
+    StartPeer();
+    for (i = 0; i < 2; ++i) {
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_X11_XRANDR, i ? "1" : "0", SDL_HINT_OVERRIDE);
+        for (j = 0; j < 3; ++j) {
+            no_memory_for_displays = true;
+            displays_without_memory_count = 0;
+            CHECK(!SDL_Init(SDL_INIT_VIDEO));
+            CHECK(displays_without_memory_count > 0);
+            no_memory_for_displays = false;
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+            if (j == 0) {
+                before = SDL_GetAtomicInt(&sdl_allocations);
+            }
+            CHECK_INT(SDL_GetAtomicInt(&sdl_allocations), before);
+        }
+    }
+
+    /* This isn't QuitPeer(), because Xlib keeps some memory, and LeakSanitizer can't tell whose it is if it was unloaded */
+    SDL_Quit();
+    X11_XCloseDisplay(peer);
+}
+
 #ifdef SDL_VIDEO_DRIVER_X11_XRANDR
 
 /* Two monitors side by side, because the X server of a test usually has only one, and nobody can unplug it */
@@ -2147,6 +2184,7 @@ static const RegressionCase cases[] = {
     { "sync_window_with_child_windows", sync_window_with_child_windows },
     { "sync_destroyed_window", sync_destroyed_window },
     { "icc_profile_without_memory", icc_profile_without_memory },
+    { "displays_without_memory", displays_without_memory },
     { "fullscreen_on_unplugged_monitor", fullscreen_on_unplugged_monitor },
     { "fullscreen_on_unplugged_monitor_without_wm", fullscreen_on_unplugged_monitor_without_wm },
     { "minimize_on_unplugged_monitor", minimize_on_unplugged_monitor },

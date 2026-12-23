@@ -316,7 +316,12 @@ static SDL_DisplayID X11_AddGenericDisplay(SDL_VideoDevice *_this, bool send_eve
     display.desktop_mode = mode;
     display.internal = displaydata;
     display.content_scale = X11_GetGlobalContentScaleForDevice(_this);
-    return SDL_AddVideoDisplay(&display, send_event);
+    SDL_DisplayID displayID = SDL_AddVideoDisplay(&display, send_event);
+    if (displayID == 0) {
+        SDL_free(modedata);
+        SDL_free(displaydata);
+    }
+    return displayID;
 }
 
 #ifdef SDL_VIDEO_DRIVER_X11_XRANDR
@@ -787,6 +792,8 @@ static bool X11_AddXRandRDisplay(SDL_VideoDevice *_this, Display *dpy, int scree
 
     SDL_DisplayID displayID = SDL_AddVideoDisplay(&display, false);
     if (displayID == 0) {
+        SDL_free(display.desktop_mode.internal);
+        SDL_free(display.internal);
         return false;
     }
 
