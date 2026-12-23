@@ -128,6 +128,7 @@ static SDL_AtomicInt SDL_userevents;
 typedef struct SDL_TemporaryMemory
 {
     void *memory;
+    Uint64 serial; // The order in which the entries were added to the list of a thread
     struct SDL_TemporaryMemory *prev;
     struct SDL_TemporaryMemory *next;
 } SDL_TemporaryMemory;
@@ -136,6 +137,8 @@ typedef struct SDL_TemporaryMemoryState
 {
     SDL_TemporaryMemory *head;
     SDL_TemporaryMemory *tail;
+    Uint64 last_serial;
+    Uint64 last_kept_serial; // Entries up to this one were there before the current event callback
 } SDL_TemporaryMemoryState;
 
 static SDL_TLSID SDL_temporary_memory;
@@ -215,6 +218,7 @@ static void SDL_CleanupTemporaryMemory(void *data)
 {
     SDL_TemporaryMemoryState *state = (SDL_TemporaryMemoryState *)data;
 
+    state->last_kept_serial = 0;
     SDL_FreeTemporaryMemory();
     SDL_free(state);
 }
@@ -257,6 +261,7 @@ static SDL_TemporaryMemory *SDL_GetTemporaryMemoryEntry(SDL_TemporaryMemoryState
 
 static void SDL_LinkTemporaryMemoryEntry(SDL_TemporaryMemoryState *state, SDL_TemporaryMemory *entry)
 {
+    entry->serial = ++state->last_serial;
     entry->prev = state->tail;
     entry->next = NULL;
 
@@ -449,8 +454,9 @@ void SDL_FreeTemporaryMemory(void)
         return;
     }
 
-    while (state->head) {
-        SDL_TemporaryMemory *entry = state->head;
+    // The callers of an event callback still use what was there before it was called
+    while (state->tail && state->tail->serial > state->last_kept_serial) {
+        SDL_TemporaryMemory *entry = state->tail;
 
         SDL_UnlinkTemporaryMemoryEntry(state, entry);
         SDL_FreeTemporaryMemoryEntry(state, entry, true);
@@ -2033,11 +2039,29 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
 
 static bool SDL_CallEventWatchers(SDL_Event *event)
 {
+    SDL_TemporaryMemoryState *state;
+    Uint64 last_kept_serial = 0;
+    bool result;
+
     if (event->common.type == SDL_EVENT_POLL_SENTINEL) {
         return true;
     }
 
-    return SDL_DispatchEventWatchList(&SDL_event_watchers, event);
+    // The callbacks may pump events, and that must not free the memory of this event
+    state = SDL_GetTemporaryMemoryState(false);
+    if (state) {
+        last_kept_serial = state->last_kept_serial;
+        state->last_kept_serial = state->last_serial;
+    }
+
+    result = SDL_DispatchEventWatchList(&SDL_event_watchers, event);
+
+    // The callbacks may have created or freed the state
+    state = SDL_GetTemporaryMemoryState(false);
+    if (state) {
+        state->last_kept_serial = last_kept_serial;
+    }
+    return result;
 }
 
 bool SDL_PushEvent(SDL_Event *event)
