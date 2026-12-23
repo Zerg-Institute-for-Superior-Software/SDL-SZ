@@ -1143,11 +1143,29 @@ static SDL_GPUComputePipeline *METAL_CreateComputePipeline(
         }
 
         handle = [renderer->device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection: nil error:&error];
-        if (error != NULL) {
-            SET_ERROR_AND_RETURN("Creating compute pipeline failed: %s", [[error description] UTF8String], NULL);
+        if (error != NULL || handle == nil) {
+            SET_ERROR_AND_RETURN("Creating compute pipeline failed: %s", error ? [[error description] UTF8String] : "unknown error", NULL);
+        }
+
+        /* The pipeline's thread limit can be lower than the requested threadcount,
+         * and Metal silently ignores dispatches that exceed it.
+         */
+        Uint64 maxThreads = (Uint64)handle.maxTotalThreadsPerThreadgroup;
+        Uint64 threadcountXY = (Uint64)createinfo->threadcount_x * (Uint64)createinfo->threadcount_y;
+
+        if (createinfo->threadcount_z > 0 && threadcountXY > maxThreads / createinfo->threadcount_z) {
+            SDL_SetError("Compute threadcount (%" SDL_PRIu32 "x%" SDL_PRIu32 "x%" SDL_PRIu32 ") exceeds the pipeline's maximum of %" SDL_PRIu64,
+                         createinfo->threadcount_x, createinfo->threadcount_y, createinfo->threadcount_z, maxThreads);
+            if (renderer->debugMode) {
+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s", SDL_GetError());
+            }
+            return NULL;
         }
 
         pipeline = SDL_calloc(1, sizeof(MetalComputePipeline));
+        if (!pipeline) {
+            return NULL;
+        }
         pipeline->handle = handle;
         pipeline->header.numSamplers = createinfo->num_samplers;
         pipeline->header.numReadonlyStorageTextures = createinfo->num_readonly_storage_textures;
