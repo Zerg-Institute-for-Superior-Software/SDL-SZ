@@ -515,6 +515,9 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
         ReportError("waiting for a command buffer that was not committed");
     }
     __atomic_store_n(&current_status, MTLCommandBufferStatusCompleted, __ATOMIC_SEQ_CST);
+    if (fake_metal.wait_hook) {
+        fake_metal.wait_hook();
+    }
 }
 
 - (void)addCompletedHandler:(void (^)(id<MTLCommandBuffer>))handler

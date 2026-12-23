@@ -4778,6 +4778,10 @@ static bool METAL_Wait(
         MetalRenderer *renderer = (MetalRenderer *)driverData;
         MetalCommandBuffer *commandBuffer;
 
+        // Other threads can't submit in the meantime, because everything
+        // that is on the list after the wait gets recycled.
+        SDL_LockMutex(renderer->submitLock);
+
         /*
          * Wait for all submitted command buffers to complete.
          * Sort of equivalent to vkDeviceWaitIdle.
@@ -4786,8 +4790,6 @@ static bool METAL_Wait(
             SDL_GPUFence *opaqueFence = (SDL_GPUFence *)renderer->submittedCommandBuffers[i]->fence;
             METAL_WaitForFences(driverData, true, &opaqueFence, 1);
         }
-
-        SDL_LockMutex(renderer->submitLock);
 
         for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
             commandBuffer = renderer->submittedCommandBuffers[i];

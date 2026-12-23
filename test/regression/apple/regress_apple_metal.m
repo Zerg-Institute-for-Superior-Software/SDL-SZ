@@ -287,11 +287,90 @@ static void large_uniform_data(void)
     DestroyDevice(device);
 }
 
+/* Another thread submits work while SDL_WaitForGPUIdle() waits */
+static struct
+{
+    SDL_GPUDevice *device;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUTransferBuffer *transfer_buffer;
+    SDL_GPUFence *fence;
+    SDL_Semaphore *submitted;
+    SDL_Thread *thread;
+} submission;
+
+static int SDLCALL SubmitDuringWait(void *userdata)
+{
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(submission.device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation location;
+    SDL_GPUBufferRegion region;
+
+    SDL_zero(location);
+    location.transfer_buffer = submission.transfer_buffer;
+    SDL_zero(region);
+    region.buffer = submission.buffer;
+    region.size = 16;
+    SDL_UploadToGPUBuffer(pass, &location, &region, false);
+    SDL_EndGPUCopyPass(pass);
+    submission.fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    SDL_SignalSemaphore(submission.submitted);
+    return 0;
+}
+
+static void StartSubmission(void)
+{
+    if (!submission.thread) {
+        submission.thread = SDL_CreateThread(SubmitDuringWait, "submission", NULL);
+        REQUIRE(submission.thread != NULL);
+
+        /* The driver may also let the thread wait until it is done */
+        SDL_WaitSemaphoreTimeout(submission.submitted, 250);
+    }
+}
+
+static void submission_during_idle_wait(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    void *data;
+
+    submission.device = device;
+    submission.buffer = CreateBuffer(device, 16);
+    submission.transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 16);
+    submission.submitted = SDL_CreateSemaphore(0);
+    REQUIRE(submission.buffer != NULL && submission.transfer_buffer != NULL && submission.submitted != NULL);
+    data = SDL_MapGPUTransferBuffer(device, submission.transfer_buffer, false);
+    SDL_UnmapGPUTransferBuffer(device, submission.transfer_buffer);
+
+    CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    fake_metal.wait_hook = StartSubmission;
+    CHECK(SDL_WaitForGPUIdle(device));
+    fake_metal.wait_hook = NULL;
+    REQUIRE(submission.thread != NULL);
+    SDL_WaitThread(submission.thread, NULL);
+    REQUIRE(submission.fence != NULL);
+
+    /* The new work still needs the data */
+    CHECK(!SDL_QueryGPUFence(device, submission.fence));
+    CHECK(SDL_MapGPUTransferBuffer(device, submission.transfer_buffer, true) != data);
+    SDL_UnmapGPUTransferBuffer(device, submission.transfer_buffer);
+
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(SDL_QueryGPUFence(device, submission.fence));
+
+    SDL_ReleaseGPUFence(device, submission.fence);
+    SDL_ReleaseGPUBuffer(device, submission.buffer);
+    SDL_ReleaseGPUTransferBuffer(device, submission.transfer_buffer);
+    SDL_DestroySemaphore(submission.submitted);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
     { "failed_texture_cycle", failed_texture_cycle },
     { "large_uniform_data", large_uniform_data },
+    { "submission_during_idle_wait", submission_during_idle_wait },
     { NULL, NULL }
 };
 
