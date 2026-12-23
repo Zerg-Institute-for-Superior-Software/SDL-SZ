@@ -1313,6 +1313,7 @@ static void D3D12_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window)
 static bool D3D12_Wait(SDL_GPURenderer *driverData);
 static bool D3D12_WaitForFences(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences);
 static void D3D12_INTERNAL_ReleaseBlitPipelines(SDL_GPURenderer *driverData);
+static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer);
 static void D3D12_INTERNAL_DrainInfoQueueMessages(D3D12Renderer *renderer);
 
 // Helpers
@@ -1702,6 +1703,10 @@ static void D3D12_INTERNAL_DestroyFence(D3D12Fence *fence)
 
 static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
 {
+    // Release blit pipeline structures
+    D3D12_INTERNAL_ReleaseBlitPipelines((SDL_GPURenderer *)renderer);
+    D3D12_INTERNAL_PerformPendingDestroys(renderer);
+
     // Release uniform buffers
     for (Uint32 i = 0; i < renderer->uniformBufferPoolCount; i += 1) {
         D3D12_INTERNAL_DestroyBuffer(
@@ -1850,9 +1855,6 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
 static void D3D12_DestroyDevice(SDL_GPUDevice *device)
 {
     D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
-
-    // Release blit pipeline structures
-    D3D12_INTERNAL_ReleaseBlitPipelines((SDL_GPURenderer *)renderer);
 
     // Flush any remaining GPU work...
     D3D12_Wait((SDL_GPURenderer *)renderer);
@@ -4290,6 +4292,10 @@ static void D3D12_ReleaseSampler(
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     D3D12Sampler *d3d12Sampler = (D3D12Sampler *)sampler;
 
+    if (!d3d12Sampler) {
+        return;
+    }
+
     SDL_LockMutex(renderer->disposeLock);
 
     d3d12Sampler->nextToDestroy = renderer->samplersToDestroy;
@@ -4329,6 +4335,9 @@ static void D3D12_ReleaseShader(
     /* D3D12Renderer *renderer = (D3D12Renderer *)driverData; */
     D3D12Shader *d3d12shader = (D3D12Shader *)shader;
 
+    if (!d3d12shader) {
+        return;
+    }
     if (d3d12shader->bytecode) {
         SDL_free(d3d12shader->bytecode);
         d3d12shader->bytecode = NULL;
@@ -9949,7 +9958,7 @@ static bool D3D12_SupportsSampleCount(
     return SUCCEEDED(res) && featureData.NumQualityLevels > 0;
 }
 
-static void D3D12_INTERNAL_InitBlitResources(
+static bool D3D12_INTERNAL_InitBlitResources(
     D3D12Renderer *renderer)
 {
     SDL_GPUShaderCreateInfo2 shaderCreateInfo;
@@ -9959,6 +9968,9 @@ static void D3D12_INTERNAL_InitBlitResources(
     renderer->blitPipelineCount = 0;
     renderer->blitPipelines = (BlitPipelineCacheEntry *)SDL_malloc(
         renderer->blitPipelineCapacity * sizeof(BlitPipelineCacheEntry));
+    if (!renderer->blitPipelines) {
+        return false;
+    }
 
     // Fullscreen vertex shader
     SDL_zero(shaderCreateInfo);
@@ -9977,6 +9989,7 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitVertexShader == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to compile vertex shader for blit!");
+        return false;
     }
 
     // BlitFrom2D pixel shader
@@ -9992,6 +10005,7 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitFrom2DShader == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to compile BlitFrom2D pixel shader!");
+        return false;
     }
 
     // BlitFrom2DArray pixel shader
@@ -10004,6 +10018,7 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitFrom2DArrayShader == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to compile BlitFrom2DArray pixel shader!");
+        return false;
     }
 
     // BlitFrom3D pixel shader
@@ -10016,6 +10031,7 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitFrom3DShader == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to compile BlitFrom3D pixel shader!");
+        return false;
     }
 
     // BlitFromCube pixel shader
@@ -10028,6 +10044,7 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitFromCubeShader == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to compile BlitFromCube pixel shader!");
+        return false;
     }
 
     // BlitFromCubeArray pixel shader
@@ -10040,6 +10057,7 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitFromCubeArrayShader == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to compile BlitFromCubeArray pixel shader!");
+        return false;
     }
 
     // Create samplers
@@ -10062,6 +10080,7 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitNearestSampler == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to create blit nearest sampler!");
+        return false;
     }
 
     samplerCreateInfo.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -10074,7 +10093,10 @@ static void D3D12_INTERNAL_InitBlitResources(
 
     if (renderer->blitLinearSampler == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to create blit linear sampler!");
+        return false;
     }
+
+    return true;
 }
 
 static bool D3D12_PrepareDriver(SDL_VideoDevice *_this, SDL_PropertiesID props)
@@ -10970,6 +10992,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         true);
 
     renderer = (D3D12Renderer *)SDL_calloc(1, sizeof(D3D12Renderer));
+    if (!renderer) {
+        return NULL;
+    }
 
     bool hasDxgiDebug = false;
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
@@ -11560,6 +11585,10 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         renderer->gpuDescriptorHeapPools[i].count = 4;
         renderer->gpuDescriptorHeapPools[i].heaps = (D3D12DescriptorHeap **)SDL_calloc(
             renderer->gpuDescriptorHeapPools[i].capacity, sizeof(D3D12DescriptorHeap *));
+        if (!renderer->gpuDescriptorHeapPools[i].heaps) {
+            D3D12_INTERNAL_DestroyRenderer(renderer);
+            return NULL;
+        }
 
         for (Uint32 j = 0; j < renderer->gpuDescriptorHeapPools[i].capacity; j += 1) {
             renderer->gpuDescriptorHeapPools[i].heaps[j] = D3D12_INTERNAL_CreateDescriptorHeap(
@@ -11587,9 +11616,16 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
     renderer->allowedFramesInFlight = 2;
 
     renderer->semantic = SDL_strdup(SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_D3D12_SEMANTIC_NAME_STRING, "TEXCOORD"));
+    if (!renderer->semantic) {
+        D3D12_INTERNAL_DestroyRenderer(renderer);
+        return NULL;
+    }
 
     // Blit resources
-    D3D12_INTERNAL_InitBlitResources(renderer);
+    if (!D3D12_INTERNAL_InitBlitResources(renderer)) {
+        D3D12_INTERNAL_DestroyRenderer(renderer);
+        return NULL;
+    }
 
 #if (defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     res = renderer->device->SetFrameIntervalX(

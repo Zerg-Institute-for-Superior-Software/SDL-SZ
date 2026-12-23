@@ -1984,6 +1984,113 @@ static void create_device_with_error(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Uses the parts of a device that are created together with it. */
+static void CheckNewDevice(SDL_GPUDevice *device, SDL_Window *window)
+{
+    static const char vertex_source[] =
+        "float4 main(float4 position : TEXCOORD0) : SV_Position\n"
+        "{\n"
+        "    return position;\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return float4(1.0, 1.0, 1.0, 1.0);\n"
+        "}\n";
+    static const Uint8 pixel[] = { 12, 34, 56, 78 };
+    SDL_GPUVertexBufferDescription description;
+    SDL_GPUVertexAttribute attribute;
+    SDL_GPUVertexInputState vertex_input;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUBlitInfo blit;
+    Uint8 result[sizeof(pixel)];
+
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+
+    SDL_zero(description);
+    description.pitch = 4 * sizeof(float);
+    SDL_zero(attribute);
+    attribute.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4;
+    SDL_zero(vertex_input);
+    vertex_input.vertex_buffer_descriptions = &description;
+    vertex_input.num_vertex_buffers = 1;
+    vertex_input.vertex_attributes = &attribute;
+    vertex_input.num_vertex_attributes = 1;
+    SDL_ReleaseGPUGraphicsPipeline(device, CreateGraphicsPipeline(device, vertex_source, fragment_source, &vertex_input, 0, 0));
+
+    SDL_zero(blit);
+    blit.source.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1, 1);
+    blit.source.w = 1;
+    blit.source.h = 1;
+    blit.destination = blit.source;
+    blit.destination.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 1, 1);
+    UploadToTexture(device, blit.source.texture, 0, 1, pixel, sizeof(pixel));
+    for (blit.filter = SDL_GPU_FILTER_NEAREST; blit.filter <= SDL_GPU_FILTER_LINEAR; ++blit.filter) {
+        commands = AcquireCommandBuffer(device);
+        SDL_BlitGPUTexture(commands, &blit);
+        CHECK(SDL_SubmitGPUCommandBuffer(commands));
+        SDL_zeroa(result);
+        ReadTexture(device, blit.destination.texture, 0, 1, result, sizeof(result));
+        CHECK(SDL_memcmp(result, pixel, sizeof(pixel)) == 0);
+    }
+    SDL_ReleaseGPUTexture(device, blit.source.texture);
+    SDL_ReleaseGPUTexture(device, blit.destination.texture);
+}
+
+/* If a part of the new device has no memory, then the device isn't created, or it works without that part. */
+static void create_device_out_of_memory(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    HWND native_window;
+    bool failed;
+    int num_failures = 0;
+    int i = 0;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    native_window = GetNativeWindow(window);
+    CheckNewDevice(device, window);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+
+    props = SDL_CreateProperties();
+    CHECK(SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "direct3d12"));
+    CHECK(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false));
+    CHECK(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN, true));
+    /* This is quicker, because SDL doesn't need to create another device to look at its features. */
+    CHECK(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_D3D12_ALLOW_FEWER_RESOURCE_SLOTS_BOOLEAN, true));
+    do {
+        const int expected_blocks = used_blocks;
+
+        SDL_ClearError();
+        allocations_until_failure = ++i;
+        device = SDL_CreateGPUDeviceWithProperties(props);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        if (device) {
+            test_renderer = (D3D12Renderer *)device->driverData;
+            CheckNewDevice(device, window);
+            SDL_DestroyGPUDevice(device);
+        } else {
+            CHECK(failed);
+            CHECK(*SDL_GetError() != '\0');
+            ++num_failures;
+        }
+        CHECK_INT(used_blocks, expected_blocks);
+    } while (failed);
+    CHECK(num_failures > 40);
+
+    SDL_DestroyProperties(props);
+    SDL_DestroyWindow(window);
+    DestroyWindow(native_window);
+    SDL_Quit();
+    CHECK_INT(double_frees, 0);
+}
+
 /* Fails each of the allocations for a new command buffer. */
 static void command_buffer_out_of_memory(void)
 {
@@ -3589,6 +3696,7 @@ static const RegressionCase cases[] = {
     { "removed_device_uniform_data", removed_device_uniform_data },
     { "removed_device_error", removed_device_error },
     { "create_device_with_error", create_device_with_error },
+    { "create_device_out_of_memory", create_device_out_of_memory },
     { "command_buffer_out_of_memory", command_buffer_out_of_memory },
     { "texture_out_of_memory", texture_out_of_memory },
     { "no_descriptors", no_descriptors },
