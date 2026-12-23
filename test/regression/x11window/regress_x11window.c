@@ -798,6 +798,46 @@ static void maximum_size_in_one_direction(void)
     QuitPeer();
 }
 
+/* 0.0f means no limit for SDL_SetWindowAspectRatio(), but not for the window manager */
+static void aspect_ratio_without_maximum(void)
+{
+    XSizeHints hints;
+
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, SDL_WINDOW_RESIZABLE);
+
+    CHECK(SDL_SetWindowAspectRatio(window, 1.5f, 2.0f));
+    hints = GetSizeHints();
+    CHECK(hints.flags & PAspect);
+    CHECK_INT(hints.min_aspect.x, 3);
+    CHECK_INT(hints.min_aspect.y, 2);
+    CHECK_INT(hints.max_aspect.x, 2);
+    CHECK_INT(hints.max_aspect.y, 1);
+
+    CHECK(SDL_SetWindowAspectRatio(window, 1.5f, 0.0f));
+    hints = GetSizeHints();
+    CHECK(hints.flags & PAspect);
+    CHECK_INT(hints.min_aspect.x, 3);
+    CHECK_INT(hints.min_aspect.y, 2);
+    CHECK(hints.max_aspect.y > 0);
+    CHECK(hints.max_aspect.x >= 16384 * hints.max_aspect.y);
+
+    CHECK(SDL_SetWindowAspectRatio(window, 0.0f, 1.5f));
+    hints = GetSizeHints();
+    CHECK(hints.flags & PAspect);
+    CHECK_INT(hints.min_aspect.x, 0);
+    CHECK(hints.min_aspect.y > 0);
+    CHECK_INT(hints.max_aspect.x, 3);
+    CHECK_INT(hints.max_aspect.y, 2);
+
+    CHECK(SDL_SetWindowAspectRatio(window, 0.0f, 0.0f));
+    hints = GetSizeHints();
+    CHECK(!(hints.flags & PAspect));
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -808,6 +848,7 @@ static const RegressionCase cases[] = {
     { "mouse_rect_without_xfixes", mouse_rect_without_xfixes },
     { "set_bordered_while_minimized", set_bordered_while_minimized },
     { "maximum_size_in_one_direction", maximum_size_in_one_direction },
+    { "aspect_ratio_without_maximum", aspect_ratio_without_maximum },
     { NULL, NULL }
 };
 

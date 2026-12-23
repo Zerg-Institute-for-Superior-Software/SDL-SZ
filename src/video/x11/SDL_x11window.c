@@ -1213,7 +1213,12 @@ void X11_SetWindowMinMax(SDL_Window *window, bool use_current)
         if (data->window->min_aspect > 0.0f || data->window->max_aspect > 0.0f) {
             sizehints->flags |= PAspect;
             SDL_CalculateFraction(data->window->min_aspect, &sizehints->min_aspect.x, &sizehints->min_aspect.y);
-            SDL_CalculateFraction(data->window->max_aspect, &sizehints->max_aspect.x, &sizehints->max_aspect.y);
+            if (data->window->max_aspect > 0.0f) {
+                SDL_CalculateFraction(data->window->max_aspect, &sizehints->max_aspect.x, &sizehints->max_aspect.y);
+            } else {
+                sizehints->max_aspect.x = SDL_MAX_SINT16;
+                sizehints->max_aspect.y = 1;
+            }
         }
     } else {
         // Set the min/max to the same values to make the window non-resizable
