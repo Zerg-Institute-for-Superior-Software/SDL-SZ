@@ -24,4 +24,5 @@ add_sdl_regression_test(unixnotification
         portal_action
         portal_activation_token
         portal_sound_without_fallocate
+        portal_sound_files_closed
 )

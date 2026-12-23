@@ -591,6 +591,43 @@ static void portal_sound_without_fallocate(void)
     SDL_free(sound);
 }
 
+static int count_open_files(void)
+{
+    int fd, count = 0;
+
+    for (fd = 0; fd < 1024; ++fd) {
+        if (fcntl(fd, F_GETFD) != -1) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* The sound and its copy are closed, no matter whether the portal gets the notification */
+static void portal_sound_files_closed(void)
+{
+    int files, i;
+
+    start_with_sounds();
+    CHECK(show_with_sound("default") != 0);
+    files = count_open_files();
+
+    fallocate_error = ENOSPC;
+    for (i = 0; i < 5; ++i) {
+        CHECK_INT(show_with_sound(SOUND_FILE), 0);
+    }
+    fallocate_error = 0;
+    CHECK_INT(request.count, 1);
+    CHECK_INT(count_open_files(), files);
+
+    /* The service has closed the file of a call when it answers the next one */
+    CHECK(show_with_sound(SOUND_FILE) != 0);
+    CHECK(request.sound_size > 0);
+    CHECK(show_with_sound("default") != 0);
+    CHECK_INT(count_open_files(), files);
+    stop();
+}
+
 static const RegressionCase cases[] = {
     { "core_without_message", core_without_message },
     { "core_malformed_reply", core_malformed_reply },
@@ -601,6 +638,7 @@ static const RegressionCase cases[] = {
     { "portal_action", portal_action },
     { "portal_activation_token", portal_activation_token },
     { "portal_sound_without_fallocate", portal_sound_without_fallocate },
+    { "portal_sound_files_closed", portal_sound_files_closed },
     { NULL, NULL }
 };
 

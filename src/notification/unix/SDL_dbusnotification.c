@@ -1100,6 +1100,8 @@ static bool SetPortalSound(SDL_DBusContext *dbus, DBusMessageIter *iterInit, con
     }
 
     if (!SetFileSize(mem_fd, st.st_size)) {
+        close(read_fd);
+        close(mem_fd);
         return false;
     }
 
