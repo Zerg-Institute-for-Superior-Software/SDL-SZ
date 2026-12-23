@@ -481,6 +481,7 @@ static void MaybeAddDevice(const char *path)
         item = (SDL_joylist_item *)SDL_calloc(1, sizeof(SDL_joylist_item));
         if (!item) {
             SDL_free(name);
+            SDL_free(driver);
             goto done;
         }
 

@@ -23,4 +23,5 @@ add_sdl_regression_test(joystick_linux
         close_after_mapping_check
         open_out_of_memory
         open_out_of_memory_classic
+        add_device_out_of_memory
 )

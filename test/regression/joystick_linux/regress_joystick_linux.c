@@ -45,6 +45,7 @@ typedef struct FakeDevice
     const char *path; /* NULL if there is none */
     const char *name;
     const char *uniq;
+    const char *driver; /* NULL if udev doesn't know the device */
     int device_class; /* 0 for a joydev node */
     Uint16 vendor;
     Uint16 product;
@@ -239,6 +240,21 @@ static int FakeScandir(const char *path, struct dirent ***entries, int (*filter)
 #ifdef SDL_USE_LIBUDEV
 static bool FakeGetProductInfo(const char *path, struct input_id *id, int *device_class, char **driver)
 {
+    int i;
+
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        const FakeDevice *device = &fake_devices[i];
+
+        if (device->driver && strcmp(device->path, path) == 0) {
+            id->vendor = device->vendor;
+            id->product = device->product;
+            *device_class = device->device_class;
+            if (driver) {
+                *driver = SDL_strdup(device->driver);
+            }
+            return true;
+        }
+    }
     return false;
 }
 #endif
@@ -915,6 +931,81 @@ static void open_out_of_memory_classic(void)
     CheckOpenOutOfMemory(PlugClassicJoystick(), QueueAllClassicEvents);
 }
 
+#ifdef SDL_USE_LIBUDEV
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int num_allocations;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *mem = original_malloc(size);
+    num_allocations += (mem != NULL);
+    return mem;
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    void *mem = original_calloc(nmemb, size);
+    num_allocations += (mem != NULL);
+    return mem;
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    void *new_mem = original_realloc(mem, size);
+    num_allocations += (mem == NULL && new_mem != NULL);
+    return new_mem;
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    num_allocations -= (mem != NULL);
+    original_free(mem);
+}
+#endif
+
+/* Connects a device with one allocation less each time */
+static void add_device_out_of_memory(void)
+{
+#ifdef SDL_USE_LIBUDEV
+    FakeDevice *device;
+    bool failed = true;
+    int i, num_not_added = 0;
+
+    PlugGamepad();
+    InitJoysticks();
+    device = PlugDevice(1, SDL_UDEV_DEVICE_JOYSTICK, "Second pad");
+    device->driver = "xpad";
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+    for (i = 0; failed; ++i) {
+        const int previous = num_allocations;
+
+        FailAllocation(i);
+        MaybeAddDevice(device->path);
+        failed = RestoreAllocations();
+        CHECK_INT(device->num_open, 0);
+        if (SDL_joylist->next) {
+            CHECK(failed || SDL_strcmp(SDL_joylist->next->driver, "xpad") == 0);
+            MaybeRemoveDevice(device->path);
+            SDL_UpdateJoysticks();
+        } else {
+            CHECK(failed);
+            CHECK_INT(num_allocations, previous);
+            ++num_not_added;
+        }
+        REQUIRE(SDL_joylist != NULL && SDL_joylist->next == NULL);
+    }
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+    CHECK(num_not_added >= 3);
+    QuitJoysticks();
+#else
+    SKIP("SDL is built without libudev");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "mapping_check_without_device", mapping_check_without_device },
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
@@ -933,6 +1024,7 @@ static const RegressionCase cases[] = {
     { "close_after_mapping_check", close_after_mapping_check },
     { "open_out_of_memory", open_out_of_memory },
     { "open_out_of_memory_classic", open_out_of_memory_classic },
+    { "add_device_out_of_memory", add_device_out_of_memory },
     { NULL, NULL }
 };
 
