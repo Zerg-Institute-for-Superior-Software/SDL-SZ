@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 /* Test case functions */
 
@@ -1898,6 +1899,82 @@ static int SDLCALL stdlib_strcasestr(void *arg)
     return TEST_COMPLETED;
 }
 
+/* The key is at the start of an element, all other bytes are calculated from it. */
+static int SDLCALL compareFirstInt(void *userdata, const void *a, const void *b)
+{
+    int key_a, key_b;
+
+    ++*(int *)userdata;
+    SDL_memcpy(&key_a, a, sizeof(key_a));
+    SDL_memcpy(&key_b, b, sizeof(key_b));
+    return (key_a > key_b) - (key_a < key_b);
+}
+
+static void fillElement(Uint8 *element, int key, size_t size)
+{
+    size_t i;
+
+    SDL_memcpy(element, &key, sizeof(key));
+    for (i = sizeof(key); i < size; i++) {
+        element[i] = (Uint8)(key * 7 + (int)i);
+    }
+}
+
+/**
+ * Call to SDL_qsort_r while there is no memory
+ */
+static int SDLCALL stdlib_qsortOutOfMemory(void *arg)
+{
+    static const size_t sizes[] = { sizeof(int), sizeof(int) + 1, 3 * sizeof(int), 40, 1000 };
+    static const int counts[] = { 1, 2, 3, 4, 12, 13, 100, 1000 };
+    size_t i, j;
+
+    for (i = 0; i < SDL_arraysize(sizes); i++) {
+        for (j = 0; j < SDL_arraysize(counts); j++) {
+            const size_t size = sizes[i];
+            const int count = counts[j];
+            /* One more element at each end, which must not change */
+            Uint8 *memory = (Uint8 *)SDL_malloc((count + 2) * size);
+            Uint8 *expected = (Uint8 *)SDL_malloc((count + 2) * size);
+            Uint8 *array = memory + size;
+            int num_compared = 0;
+            int k;
+
+            SDLTest_AssertCheck(memory && expected, "Check that there is memory for the test");
+            if (!memory || !expected) {
+                SDL_free(memory);
+                SDL_free(expected);
+                return TEST_ABORTED;
+            }
+
+            /* 7919 is a prime number, so this gives every key from 0 to count - 1 in a mixed up order */
+            fillElement(memory, 1000000, size);
+            for (k = 0; k < count; k++) {
+                fillElement(array + k * size, (k * 7919 + 5) % count, size);
+            }
+            fillElement(array + count * size, -1000000, size);
+
+            fillElement(expected, 1000000, size);
+            for (k = 0; k < count; k++) {
+                fillElement(expected + (k + 1) * size, k, size);
+            }
+            fillElement(expected + (count + 1) * size, -1000000, size);
+
+            FailAllocation(0);
+            SDL_qsort_r(array, count, size, compareFirstInt, &num_compared);
+            RestoreAllocations();
+            SDLTest_AssertCheck(SDL_memcmp(memory, expected, (count + 2) * size) == 0,
+                                "Check that %d elements of %d bytes are sorted", count, (int)size);
+            SDLTest_AssertCheck(num_compared <= count * 25, "Check number of comparisons, expected: at most %d, got: %d", count * 25, num_compared);
+
+            SDL_free(memory);
+            SDL_free(expected);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -1993,6 +2070,10 @@ static const SDLTest_TestCaseReference stdlibTest_strcasestr = {
     stdlib_strcasestr, "stdlib_strcasestr", "Call to SDL_strcasestr", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_qsortOutOfMemory = {
+    stdlib_qsortOutOfMemory, "stdlib_qsortOutOfMemory", "Call to SDL_qsort_r while there is no memory", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -2018,6 +2099,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_StepUTF8Maximum,
     &stdlibTest_StepBackUTF8,
     &stdlibTest_strcasestr,
+    &stdlibTest_qsortOutOfMemory,
     NULL
 };
 
