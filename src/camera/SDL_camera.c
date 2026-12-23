@@ -1686,6 +1686,14 @@ static void CompleteCameraEntryPoints(void)
     #undef FILL_STUB
 }
 
+// Frees what DestroyCameraHashItem() has kept.
+static void FreeDestroyedCamera(SDL_Camera *device)
+{
+    SDL_DestroyCondition(device->close_cond);
+    SDL_DestroyMutex(device->lock);
+    SDL_free(device);
+}
+
 void SDL_QuitCamera(void)
 {
     if (!camera_driver.name) {  // not initialized?!
@@ -1706,7 +1714,7 @@ void SDL_QuitCamera(void)
 
     // The backend can't have a pointer to a camera anymore.
     for (SDL_ListNode *i = destroyed_cameras; i; i = i->next) {
-        SDL_free(i->entry);
+        FreeDestroyedCamera((SDL_Camera *) i->entry);
     }
     SDL_ListClear(&destroyed_cameras);
 
@@ -1733,15 +1741,14 @@ static void SDLCALL DestroyCameraHashItem(void *userdata, const void *key, const
 
     ClosePhysicalCamera(device);
     camera_driver.impl.FreeDeviceHandle(device);
-    SDL_DestroyCondition(device->close_cond);
-    SDL_DestroyMutex(device->lock);
     SDL_free(device->all_specs);
     SDL_free(device->name);
 
     // A thread of the backend may have found this camera just before it was taken out of the list, to report that it was
-    //  disconnected. Keep the struct, so SDL_CameraDisconnected() can see that there are no references left.
+    //  disconnected. Keep the struct, so SDL_CameraDisconnected() can see that there are no references left. If SDL quits,
+    //  there still are some, so it also needs the lock.
     if (!SDL_ListAdd(&destroyed_cameras, device)) {
-        SDL_free(device);
+        FreeDestroyedCamera(device);
     }
 }
 

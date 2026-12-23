@@ -18,6 +18,7 @@ add_sdl_regression_test(camera
         lookup_before_removal
         lookup_and_release_before_removal
         unplug_reported_twice
+        unplug_reported_during_quit
         unplugged_camera_is_not_listed
         unplug_during_quit
         properties_after_reopen

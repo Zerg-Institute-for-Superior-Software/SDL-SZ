@@ -81,6 +81,32 @@ static void TestUnlockRWLock(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS
     RunHookOnce(&after_unlock_hook);
 }
 
+/* Locking memory that isn't a mutex any longer can just fail, and nobody would notice */
+static SDL_AtomicInt freed_mutex_uses;
+static bool IsFreed(const void *mem);
+
+static void TestLockMutex(SDL_Mutex *mutex) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    if (IsFreed(mutex)) {
+        SDL_AddAtomicInt(&freed_mutex_uses, 1);
+    } else {
+        SDL_LockMutex(mutex);
+    }
+}
+
+static void TestUnlockMutex(SDL_Mutex *mutex) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    if (IsFreed(mutex)) {
+        SDL_AddAtomicInt(&freed_mutex_uses, 1);
+    } else {
+        SDL_UnlockMutex(mutex);
+    }
+}
+
+#undef SDL_LockMutex
+#define SDL_LockMutex TestLockMutex
+#undef SDL_UnlockMutex
+#define SDL_UnlockMutex TestUnlockMutex
 #undef SDL_LockRWLockForWriting
 #define SDL_LockRWLockForWriting TestLockRWLockForWriting
 #undef SDL_UnlockRWLock
@@ -112,11 +138,15 @@ static bool keep_freed_blocks;
 static SDL_SpinLock freed_blocks_lock;
 static Block *freed_blocks;
 static SDL_AtomicInt num_blocks; /* that are allocated */
+static void (*malloc_hook)(void);
 
 static void *SDLCALL TestMalloc(size_t size)
 {
     Block *block = out_of_memory ? NULL : (Block *)malloc(sizeof(*block) + size);
 
+    if (malloc_hook) {
+        RunHookOnce(&malloc_hook);
+    }
     if (!block) {
         return NULL;
     }
@@ -164,6 +194,21 @@ static void *SDLCALL TestRealloc(void *mem, size_t size)
         TestFree(mem);
     }
     return newmem;
+}
+
+/* Only knows the blocks that were freed while keep_freed_blocks was set */
+static bool IsFreed(const void *mem)
+{
+    const Block *block;
+
+    SDL_LockSpinlock(&freed_blocks_lock);
+    for (block = freed_blocks; block; block = block->header.info.next) {
+        if (mem == block + 1) {
+            break;
+        }
+    }
+    SDL_UnlockSpinlock(&freed_blocks_lock);
+    return block != NULL;
 }
 
 static int CountChangedFreedBlocks(void)
@@ -227,6 +272,8 @@ struct SDL_PrivateCameraData
 static bool has_callback_thread;
 static bool close_joins_thread; /* CloseDevice doesn't return before the last callback is done */
 static void (*close_hook)(void); /* called by CloseDevice */
+static void (*free_hook)(void); /* called by FreeDeviceHandle */
+static void (*deinitialize_hook)(void); /* called by Deinitialize, where a backend stops its own threads */
 
 static int SDLCALL CallbackThread(void *data)
 {
@@ -334,6 +381,7 @@ static void FAKE_FreeDeviceHandle(SDL_Camera *device)
 {
     FakeCamera *camera = (FakeCamera *)device->handle;
 
+    RunHookOnce(&free_hook);
     camera->device = NULL;
     camera->num_freed++;
 }
@@ -344,6 +392,7 @@ static void FAKE_DetectDevices(void)
 
 static void FAKE_Deinitialize(void)
 {
+    RunHookOnce(&deinitialize_hook);
 }
 
 static bool FAKE_Init(SDL_CameraDriverImpl *impl)
@@ -779,6 +828,80 @@ static void unplug_reported_twice(void)
     SDL_free(wanted_camera.pixels);
 }
 
+static void ReportFoundCamera(void)
+{
+    SDL_CameraDisconnected(found_camera);
+}
+
+static SDL_Semaphore *reporting;
+static SDL_Semaphore *deinitializing;
+static SDL_Thread *reporting_thread;
+
+static void WaitForDeinitialize(void)
+{
+    SDL_SignalSemaphore(reporting);
+    REQUIRE(SDL_WaitSemaphoreTimeout(deinitializing, 5000));
+}
+
+static int SDLCALL ReportFoundCameraThread(void *data)
+{
+    malloc_hook = WaitForDeinitialize; /* it allocates an event */
+    SDL_CameraDisconnected(found_camera);
+    return 0;
+}
+
+static void StartReport(void)
+{
+    reporting_thread = SDL_CreateThread(ReportFoundCameraThread, "report", NULL);
+    REQUIRE(reporting_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(reporting, 5000));
+}
+
+static void FinishReport(void)
+{
+    SDL_SignalSemaphore(deinitializing);
+    SDL_WaitThread(reporting_thread, NULL);
+}
+
+/* The backend finds a camera to report that it was unplugged, but SDL quits. The backend can use the camera until it is
+   deinitialized, which happens after SDL has closed all cameras. */
+static void unplug_reported_during_quit(void)
+{
+    int blocks = 0;
+    int i;
+
+    reporting = SDL_CreateSemaphore(0);
+    deinitializing = SDL_CreateSemaphore(0);
+    for (i = 0; i < 4; i++) {
+        StartCameras();
+        wanted_camera_id = PlugCamera(&wanted_camera);
+        found_camera = SDL_FindPhysicalCameraByCallback(FindCameraByHandle, &wanted_camera);
+        REQUIRE(found_camera == wanted_camera.device);
+        if (i % 2 == 0) {
+            /* it reports that when SDL has closed the camera already */
+            deinitialize_hook = ReportFoundCamera;
+        } else {
+            /* it is about to report that while SDL closes the camera */
+            free_hook = StartReport;
+            deinitialize_hook = FinishReport;
+        }
+        keep_freed_blocks = true;
+        SDL_Quit();
+        keep_freed_blocks = false;
+        CHECK(!free_hook && !malloc_hook && !deinitialize_hook);
+        CHECK_INT(SDL_GetAtomicInt(&freed_mutex_uses), 0);
+        CHECK_INT(wanted_camera.num_freed, i + 1);
+        CHECK_INT(CountChangedFreedBlocks(), 0);
+        if (i < 2) {
+            blocks = SDL_GetAtomicInt(&num_blocks);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_blocks), blocks);
+    }
+    SDL_free(wanted_camera.pixels);
+    SDL_DestroySemaphore(reporting);
+    SDL_DestroySemaphore(deinitializing);
+}
+
 static FakeCamera hub_cameras[2] = {
     { "Camera 1", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } },
     { "Camera 2", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } }
@@ -1145,6 +1268,7 @@ static const RegressionCase cases[] = {
     { "lookup_before_removal", lookup_before_removal },
     { "lookup_and_release_before_removal", lookup_and_release_before_removal },
     { "unplug_reported_twice", unplug_reported_twice },
+    { "unplug_reported_during_quit", unplug_reported_during_quit },
     { "unplugged_camera_is_not_listed", unplugged_camera_is_not_listed },
     { "unplug_during_quit", unplug_during_quit },
     { "properties_after_reopen", properties_after_reopen },
