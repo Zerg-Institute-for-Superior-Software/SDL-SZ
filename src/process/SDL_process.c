@@ -110,6 +110,18 @@ void *SDL_ReadProcess(SDL_Process *process, size_t *datasize, int *exitcode)
     }
 
     result = SDL_LoadFile_IO(io, datasize, false);
+    if (!result) {
+        // The process can't finish while it's blocked writing output that nobody reads
+        char buffer[1024];
+
+        SDL_PushError();
+        while (SDL_ReadIO(io, buffer, sizeof(buffer)) > 0 || SDL_GetIOStatus(io) == SDL_IO_STATUS_NOT_READY) {
+            if (SDL_GetIOStatus(io) == SDL_IO_STATUS_NOT_READY) {
+                SDL_Delay(1);
+            }
+        }
+        SDL_PopError();
+    }
 
     SDL_WaitProcess(process, true, exitcode);
 

@@ -1,0 +1,105 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+#include "SDL_internal.h"
+
+#include "process/posix/SDL_posixprocess.c"
+
+#include "regression.h"
+
+static SDL_realloc_func original_realloc;
+static SDL_AtomicInt fail_large_realloc;
+
+static void *SDLCALL ReallocWithFailure(void *mem, size_t size)
+{
+    if (size > 64 * 1024 && SDL_CompareAndSwapAtomicInt(&fail_large_realloc, 1, 0)) {
+        return NULL;
+    }
+    return original_realloc(mem, size);
+}
+
+typedef struct ReadProcessCall
+{
+    SDL_Process *process;
+    SDL_Semaphore *done;
+    void *data;
+    size_t size;
+    int exit_code;
+    char error[128];
+} ReadProcessCall;
+
+static int SDLCALL ReadProcessThread(void *userdata)
+{
+    ReadProcessCall *call = (ReadProcessCall *)userdata;
+
+    SDL_ClearError();
+    call->data = SDL_ReadProcess(call->process, &call->size, &call->exit_code);
+    SDL_strlcpy(call->error, SDL_GetError(), sizeof(call->error));
+    SDL_SignalSemaphore(call->done);
+    return 0;
+}
+
+/* Reads the output of a process that writes 300000 bytes, which is more than a pipe can hold, with a pause in between. */
+static void ReadLargeOutput(ReadProcessCall *call)
+{
+    const char *script = "dd if=/dev/zero bs=1000 count=100 2>/dev/null; sleep 0.1; dd if=/dev/zero bs=1000 count=200 2>/dev/null; exit 7";
+    const char *args[] = { "sh", "-c", script, NULL };
+    SDL_Thread *thread;
+
+    SDL_zerop(call);
+    call->process = SDL_CreateProcess(args, true);
+    call->done = SDL_CreateSemaphore(0);
+    REQUIRE(call->process && call->done);
+    thread = SDL_CreateThread(ReadProcessThread, "read", call);
+    REQUIRE(thread != NULL);
+    if (!SDL_WaitSemaphoreTimeout(call->done, 10000)) {
+        CHECK(!"SDL_ReadProcess() returns");
+        kill(call->process->internal->pid, SIGKILL);
+    }
+    SDL_WaitThread(thread, NULL);
+    SDL_DestroySemaphore(call->done);
+    SDL_DestroyProcess(call->process);
+}
+
+static void read_out_of_memory(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_free_func free_func;
+    ReadProcessCall call;
+
+    ReadLargeOutput(&call);
+    CHECK(call.data != NULL);
+    CHECK_INT(call.size, 300000);
+    CHECK_INT(call.exit_code, 7);
+    SDL_free(call.data);
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &original_realloc, &free_func);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, ReallocWithFailure, free_func));
+    SDL_SetAtomicInt(&fail_large_realloc, 1);
+    ReadLargeOutput(&call);
+    CHECK_INT(SDL_GetAtomicInt(&fail_large_realloc), 0);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, original_realloc, free_func));
+    CHECK(call.data == NULL);
+    CHECK_INT(call.exit_code, 7);
+    CHECK(SDL_strcmp(call.error, "Out of memory") == 0);
+}
+
+static const RegressionCase cases[] = {
+    { "read_out_of_memory", read_out_of_memory },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
