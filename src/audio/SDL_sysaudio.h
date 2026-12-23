@@ -186,6 +186,8 @@ typedef struct SDL_PendingAudioDeviceEvent
     struct SDL_PendingAudioDeviceEvent *next;
 } SDL_PendingAudioDeviceEvent;
 
+typedef struct SDL_AudioDeviceCloser SDL_AudioDeviceCloser;
+
 typedef struct SDL_AudioDriver
 {
     const char *name;  // The name of this audio driver
@@ -196,6 +198,7 @@ typedef struct SDL_AudioDriver
     SDL_HashTable *device_hash_logical;  // the collection of currently-available audio devices (recording and playback), for mapping SDL_AudioDeviceID to an SDL_LogicalAudioDevice*.
     SDL_AudioStream *existing_streams;  // a list of all existing SDL_AudioStreams.
     SDL_AudioDevice *destroyed_devices;  // a list of what is left of destroyed devices, as the backend might still have a pointer to them.
+    SDL_AudioDeviceCloser *closers;  // a list of threads that close devices for an audio thread.
     SDL_AudioDeviceID default_playback_device_id;
     SDL_AudioDeviceID default_recording_device_id;
     SDL_PendingAudioDeviceEvent pending_events;
@@ -372,6 +375,9 @@ struct SDL_AudioDevice
 
     // Size of work_buffer (and mix_buffer) in bytes.
     int work_buffer_size;
+
+    // true if a callback closed the last logical device. The audio thread has a reference to the physical device then, and lets another thread close it.
+    bool close_when_processed;
 
     // A thread to feed the audio device
     SDL_Thread *thread;

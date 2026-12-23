@@ -397,6 +397,8 @@ static void ZombieFlushRecording(SDL_AudioDevice *device)
    They are _not_ destroyed because we are done using them (when we "close" a playing device).
 */
 static void ClosePhysicalAudioDevice(SDL_AudioDevice *device);
+static void CloseProcessedAudioDevice(SDL_AudioDevice *device);
+static void JoinAudioDeviceClosers(bool wait_for_all);
 
 
 SDL_COMPILE_TIME_ASSERT(check_lowest_audio_default_value, SDL_AUDIO_DEVICE_DEFAULT_RECORDING < SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
@@ -1269,6 +1271,11 @@ void SDL_QuitAudio(void)
 
     SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
     SDL_SetAtomicInt(&current_audio.shutting_down, 1);
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+    JoinAudioDeviceClosers(true);  // there are no new ones anymore, and these might still need the device lists.
+
+    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
     SDL_HashTable *device_hash_physical = current_audio.device_hash_physical;
     SDL_HashTable *device_hash_logical = current_audio.device_hash_logical;
     current_audio.device_hash_physical = current_audio.device_hash_logical = NULL;
@@ -1461,10 +1468,17 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
         }
     }
 
+    const bool close_device = device->close_when_processed;
+    device->close_when_processed = false;
+
     SDL_UnlockMutex(device->lock);
 
     if (failed) {
         SDL_AudioDeviceDisconnected(device);  // doh.
+    }
+
+    if (close_device) {
+        CloseProcessedAudioDevice(device);
     }
 
     return true;  // always go on if not shutting down, even if device failed.
@@ -1602,10 +1616,17 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
         }
     }
 
+    const bool close_device = device->close_when_processed;
+    device->close_when_processed = false;
+
     SDL_UnlockMutex(device->lock);
 
     if (failed) {
         SDL_AudioDeviceDisconnected(device);  // doh.
+    }
+
+    if (close_device) {
+        CloseProcessedAudioDevice(device);
     }
 
     return true;  // always go on if not shutting down, even if device failed.
@@ -1964,14 +1985,112 @@ static void ClosePhysicalAudioDevice(SDL_AudioDevice *device)
 // close the physical device if it has no more logical devices. This expects the device lock to be held.
 static void CloseUnusedPhysicalAudioDevice(SDL_AudioDevice *device)
 {
+    if (device->processing) {  // this is an audio callback, and closing has to wait until the audio thread is done. See CloseProcessedAudioDevice.
+        if (!device->logical_devices && !device->close_when_processed) {
+            RefPhysicalAudioDevice(device);
+            device->close_when_processed = true;
+        }
+        return;
+    }
+
     if (!device->logical_devices) {
         SerializePhysicalDeviceClose(device);  // another thread might be reopening the device, and it adds a new logical device before we get the lock back.
     }
 
-    if (!device->logical_devices && !device->post_opening) {  // (if this is an audio callback, the other thread might still be busy, but it will use or close the device.)
+    if (!device->logical_devices) {
         ClosePhysicalAudioDevice(device);
     }
 }
+
+struct SDL_AudioDeviceCloser
+{
+    SDL_AudioDevice *device;
+    SDL_Thread *thread;
+    SDL_AudioDeviceCloser *next;
+};
+
+// Free the threads that have closed their device, or wait for all of them.
+static void JoinAudioDeviceClosers(bool wait_for_all)
+{
+    SDL_AudioDeviceCloser *joinable = NULL;
+
+    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+    SDL_AudioDeviceCloser **link = &current_audio.closers;
+    while (*link) {
+        SDL_AudioDeviceCloser *closer = *link;
+        if (wait_for_all || (SDL_GetThreadState(closer->thread) == SDL_THREAD_COMPLETE)) {
+            *link = closer->next;
+            closer->next = joinable;
+            joinable = closer;
+        } else {
+            link = &closer->next;
+        }
+    }
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+    while (joinable) {
+        SDL_AudioDeviceCloser *closer = joinable;
+        joinable = closer->next;
+        SDL_WaitThread(closer->thread, NULL);
+        SDL_free(closer);
+    }
+}
+
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+
+// The browser calls us from its event loop, so there is no audio thread to wait for (and there might be no threads at all).
+static void CloseProcessedAudioDevice(SDL_AudioDevice *device)
+{
+    SDL_LockMutex(device->lock);
+    CloseUnusedPhysicalAudioDevice(device);
+    ReleaseAudioDevice(device);
+}
+
+#else
+
+static int SDLCALL AudioDeviceCloserThread(void *userdata)
+{
+    SDL_AudioDevice *device = ((SDL_AudioDeviceCloser *)userdata)->device;
+    SDL_LockMutex(device->lock);
+    CloseUnusedPhysicalAudioDevice(device);  // (somebody might have opened it again in the meantime.)
+    ReleaseAudioDevice(device);
+    return 0;
+}
+
+// The audio thread calls this at the end of an iteration, without the device lock, if close_when_processed was set. This gives away its reference.
+static void CloseProcessedAudioDevice(SDL_AudioDevice *device)
+{
+    JoinAudioDeviceClosers(false);
+
+    SDL_AudioDeviceCloser *closer = (SDL_AudioDeviceCloser *)SDL_calloc(1, sizeof(*closer));
+    if (closer) {
+        SDL_Thread *thread = NULL;
+        closer->device = device;
+
+        SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+        if (!SDL_GetAtomicInt(&current_audio.shutting_down)) {  // SDL_QuitAudio doesn't wait for new threads, but it closes all devices anyway.
+            thread = SDL_CreateThread(AudioDeviceCloserThread, "SDLAudioCloser", closer);
+        }
+        if (thread) {
+            closer->thread = thread;
+            closer->next = current_audio.closers;
+            current_audio.closers = closer;
+        }
+        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+        if (thread) {
+            return;
+        }
+        SDL_free(closer);
+    }
+
+    // The device stays open, but there is nothing to play or to record. Try it again after the next iteration.
+    SDL_LockMutex(device->lock);
+    device->close_when_processed = true;
+    SDL_UnlockMutex(device->lock);
+}
+
+#endif // SDL_PLATFORM_EMSCRIPTEN
 
 void SDL_CloseAudioDevice(SDL_AudioDeviceID devid)
 {

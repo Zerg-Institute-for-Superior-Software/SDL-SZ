@@ -29,4 +29,6 @@ add_sdl_regression_test(audio_device
         set_channel_map_during_iterate
         channel_map_of_closed_device
         close_device_in_callback
+        close_last_device_in_callback
+        close_last_device_during_quit
 )

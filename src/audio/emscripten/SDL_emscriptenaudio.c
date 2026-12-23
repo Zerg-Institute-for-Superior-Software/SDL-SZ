@@ -300,7 +300,9 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
                     //  and/or avoid flooding audio queues until we can actually play audio.
                     SDL3.audio_playback.currentPlaybackBuffer = SDL3.audio_playback.silenceBuffer;
                     dynCall('ip', $2, [$3]);
-                    SDL3.audio_playback.currentPlaybackBuffer = undefined;
+                    if (SDL3.audio_playback !== undefined) {  // the app's callback might have closed the device.
+                        SDL3.audio_playback.currentPlaybackBuffer = undefined;
+                    }
                 };
 
                 SDL3.audio_playback.silenceTimer = setInterval(silence_callback, ($1 / SDL3.audioContext.sampleRate) * 1000);

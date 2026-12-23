@@ -194,10 +194,14 @@ class FakeAudioContext {
     createMediaStreamSource() { return new FakeAudioNode(); }
     createScriptProcessor() { return new FakeAudioNode(); }
     createBuffer(channels, length) { return { getChannelData: () => new Float32Array(length) }; }
+    resume() {}
     close() { this.state = 'closed'; }
 }
 
 class AudioPage extends Page {
+    // What the C code does for each buffer
+    iterate = () => {};
+
     constructor() {
         const prompts = [];
         const timers = new Set();
@@ -205,7 +209,7 @@ class AudioPage extends Page {
             AudioContext: FakeAudioContext,
             autoResumeAudioContext() {},
             clearInterval: (id) => timers.delete(id),
-            dynCall() {},
+            dynCall: () => this.iterate(),
             navigator: {
                 mediaDevices: { getUserMedia: () => new Promise((resolve) => prompts.push(resolve)) },
                 userActivation: { hasBeenActive: true },
@@ -269,6 +273,44 @@ async function closeAudioContext() {
         check('context of the other device', context.state, 'running');
         page.close(recording);
         check('context after closing both devices', context.state, 'closed');
+    }
+}
+
+// The callback of the app can close the device, so it is gone when dynCall() returns
+async function closeInCallback() {
+    for (const recording of [false, true]) {
+        for (const silent of [false, true]) {
+            const page = new AudioPage();
+            const buffer = new FakeAudioContext().createBuffer(1, 2048);
+            const what = `${silent ? 'silent ' : ''}${recording ? 'recording' : 'playback'}`;
+            let calls = 0;
+
+            if (silent) {
+                page.globals.AudioContext = class extends FakeAudioContext { state = 'suspended'; };
+            }
+            page.open(recording);
+            if (recording && !silent) {
+                await page.allowMicrophone();
+            }
+            const context = page.SDL3.audioContext;
+            const device = recording ? page.SDL3.audio_recording : page.SDL3.audio_playback;
+            page.iterate = () => {
+                ++calls;
+                page.close(recording);
+            };
+            try {
+                if (silent) {
+                    [...page.timers].forEach((callback) => callback());
+                } else {
+                    device.scriptProcessorNode.onaudioprocess({ inputBuffer: buffer, outputBuffer: buffer });
+                }
+            } catch (e) {
+                fail(`closing during ${what} throws ${e}`);
+            }
+            check(`number of callbacks during ${what}`, calls, 1);
+            check(`number of timers after ${what}`, page.timers.size, 0);
+            check(`context after ${what}`, context.state, 'closed');
+        }
     }
 }
 
@@ -819,6 +861,7 @@ async function startWasm64() {
 
 const CASES = {
     close_audio_context: closeAudioContext,
+    close_in_callback: closeInCallback,
     close_microphone: closeMicrophone,
     cursor_wasm64: cursorWasm64,
     destroy_window_after_file_drop: destroyWindowAfterFileDrop,

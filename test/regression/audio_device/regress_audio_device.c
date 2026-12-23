@@ -135,6 +135,19 @@ static int MemcmpWithHook(const void *data1, const void *data2, size_t size)
     return SDL_memcmp(data1, data2, size);
 }
 
+static bool cant_create_threads;
+
+static SDL_Thread *CreateThreadWithHook(SDL_ThreadFunction function, const char *name, void *data)
+{
+    if (cant_create_threads) {
+        SDL_SetError("There are too many threads");
+        return NULL;
+    }
+    return SDL_CreateThread(function, name, data);
+}
+
+#undef SDL_CreateThread
+#define SDL_CreateThread CreateThreadWithHook
 #undef SDL_memcmp
 #define SDL_memcmp MemcmpWithHook
 #undef SDL_strcmp
@@ -220,6 +233,7 @@ static void FAKE_CloseDevice(SDL_AudioDevice *device)
         hardware.on_next_close = NULL;
         callback();
     }
+    CHECK(!device->processing);  /* the audio thread needs it until the end of the buffer */
     if (device->hidden) {
         SDL_free(device->hidden->buffer);
         SDL_free(device->hidden);
@@ -2054,6 +2068,259 @@ static void close_device_in_callback(void)
     }
 }
 
+static bool IsDeviceClosed(SDL_AudioDevice *device)
+{
+    bool result;
+
+    SDL_LockMutex(device->lock);
+    result = !device->work_buffer && !SDL_GetAtomicInt(&device->shutdown);
+    SDL_UnlockMutex(device->lock);
+    return result;
+}
+
+static bool IsDeviceDestroyed(SDL_AudioDevice *device)
+{
+    bool result = false;
+    SDL_AudioDevice *i;
+
+    SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+    for (i = current_audio.destroyed_devices; i; i = i->next_destroyed) {
+        result = result || (i == device);
+    }
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+    return result;
+}
+
+/* An audio callback can't close the hardware, but another thread will do it soon. */
+static void WaitForDevice(SDL_AudioDevice *device, bool (*condition)(SDL_AudioDevice *device))
+{
+    const Uint64 start = SDL_GetTicks();
+
+    while (!condition(device)) {
+        REQUIRE(SDL_GetTicks() - start < TIMEOUT_MS);
+        SDL_Delay(1);
+    }
+}
+
+static void WaitForRefcount(SDL_AudioDevice *device, int refcount)
+{
+    const Uint64 start = SDL_GetTicks();
+
+    while (SDL_GetAtomicInt(&device->refcount) != refcount && SDL_GetTicks() - start < TIMEOUT_MS) {
+        SDL_Delay(1);
+    }
+    CHECK_INT(SDL_GetAtomicInt(&device->refcount), refcount);
+}
+
+/* What happens around the callback that closes the last logical device */
+typedef enum LastCloseTest
+{
+    LAST_CLOSE,
+    LAST_CLOSE_AND_OPEN,
+    LAST_CLOSE_OPEN_LATER,  /* another thread opens it, before the hardware could be closed */
+    LAST_CLOSE_AFTER_UNPLUG,
+    LAST_CLOSE_AND_UNPLUG,
+    LAST_CLOSE_UNPLUG_LATER,
+    LAST_CLOSE_QUIT_LATER,
+    LAST_CLOSE_WITHOUT_THREADS,
+    LAST_CLOSE_WITHOUT_THREADS_QUIT,
+    NUM_LAST_CLOSE_TESTS
+} LastCloseTest;
+
+static LastCloseTest last_close_test;
+static int num_last_closes;
+static SDL_AudioDevice *last_close_device;
+static SDL_AudioDeviceID last_close_id;
+static SDL_AudioDeviceID reopened_id;
+
+static void CloseLastDevice(void)
+{
+    ++num_last_closes;
+    if (last_close_test == LAST_CLOSE_AFTER_UNPLUG) {
+        SDL_AudioDeviceDisconnected(last_close_device);
+    }
+
+    SDL_CloseAudioDevice(last_close_id);
+    CHECK(!SDL_ResumeAudioDevice(last_close_id));
+    CHECK(SDL_strcmp(SDL_GetError(), "Invalid audio device instance ID") == 0);
+
+    if (last_close_test == LAST_CLOSE_AND_UNPLUG) {
+        SDL_AudioDeviceDisconnected(last_close_device);
+    } else if (last_close_test == LAST_CLOSE_AND_OPEN) {
+        reopened_id = SDL_OpenAudioDevice(last_close_device->instance_id, NULL);
+        CHECK(reopened_id != 0);
+    }
+
+    /* the audio thread still uses it */
+    CHECK_INT(hardware.num_open, 1);
+    CHECK_INT(hardware.num_destroyed, 0);
+}
+
+static void SDLCALL CloseLastDeviceInStreamCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    CloseLastDevice();
+}
+
+static void SDLCALL CloseLastDeviceInPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    CloseLastDevice();
+}
+
+static void SDLCALL CloseLastDeviceWhenComplete(void *userdata, const void *buf, int buflen)
+{
+    CloseLastDevice();
+}
+
+static bool Iterate(SDL_AudioDevice *device)
+{
+    return device->recording ? SDL_RecordingAudioThreadIterate(device) : SDL_PlaybackAudioThreadIterate(device);
+}
+
+/* A callback closes the only logical device. The hardware can't be closed before the audio thread is done with it. */
+static void close_last_device_in_callback(void)
+{
+    static Uint8 data[256 * 1024];
+    static int headset_handle;
+    int expected = 0;
+    int i;
+
+    for (i = 0; i < NUM_LAST_CLOSE_TESTS * 5; ++i) {
+        const int callback = (i % 5) / 2;  /* of the stream, postmix, or for data that isn't copied */
+        const bool recording = (i % 5) % 2 != 0;
+        SDL_AudioStream *stream = CreateStream();
+        bool unplug, quit;
+        int refcount;
+        SDL_AudioDevice *device;
+
+        last_close_test = (LastCloseTest)(i / 5);
+        unplug = (last_close_test >= LAST_CLOSE_AFTER_UNPLUG && last_close_test <= LAST_CLOSE_UNPLUG_LATER);
+        quit = (last_close_test == LAST_CLOSE_QUIT_LATER || last_close_test == LAST_CLOSE_WITHOUT_THREADS_QUIT);
+        printf("test #%d, %s, callback #%d\n", (int)last_close_test, recording ? "recording" : "playback", callback);
+
+        hardware.num_destroyed = 0;
+        num_last_closes = 0;
+        reopened_id = 0;
+        StartAudio();
+        device = recording ? SDL_AddAudioDevice(true, "Headset", NULL, NULL, NULL, &headset_handle) : headphones;
+        REQUIRE(device != NULL);
+        refcount = SDL_GetAtomicInt(&device->refcount);
+        last_close_device = device;
+        last_close_id = SDL_OpenAudioDevice(device->instance_id, NULL);
+        REQUIRE(last_close_id != 0);
+        if (callback == 0 && recording) {
+            CHECK(SDL_SetAudioStreamPutCallback(stream, CloseLastDeviceInStreamCallback, NULL));
+        } else if (callback == 0) {
+            CHECK(SDL_SetAudioStreamGetCallback(stream, CloseLastDeviceInStreamCallback, NULL));
+        } else if (callback == 1) {
+            CHECK(SDL_SetAudioPostmixCallback(last_close_id, CloseLastDeviceInPostmix, NULL));
+        } else {
+            CHECK(SDL_PutAudioStreamDataNoCopy(stream, data, 64, CloseLastDeviceWhenComplete, NULL));
+            CHECK(SDL_FlushAudioStream(stream));  /* so that nothing keeps the buffer after it was read */
+        }
+        CHECK(SDL_BindAudioStream(last_close_id, stream));
+
+        SDL_LockMutex(device->lock);  /* so that nothing else happens before we want it */
+        cant_create_threads = (last_close_test == LAST_CLOSE_WITHOUT_THREADS || last_close_test == LAST_CLOSE_WITHOUT_THREADS_QUIT);
+        CHECK(Iterate(device));
+        cant_create_threads = false;
+        CHECK_INT(num_last_closes, 1);
+        CHECK_INT(SDL_GetAudioStreamDevice(stream), 0);
+        CHECK_INT(hardware.num_open, 1);
+        CHECK_INT(hardware.num_destroyed, 0);
+        if (last_close_test == LAST_CLOSE_OPEN_LATER) {
+            reopened_id = SDL_OpenAudioDevice(device->instance_id, NULL);
+        } else if (last_close_test == LAST_CLOSE_UNPLUG_LATER) {
+            SDL_AudioDeviceDisconnected(device);
+        }
+        SDL_UnlockMutex(device->lock);
+
+        if (reopened_id) {
+            WaitForRefcount(device, refcount + 1);
+            REQUIRE(IsDeviceFree(device));
+            CheckHardware(reopened_id, device);
+        } else if (!quit) {
+            if (last_close_test == LAST_CLOSE_WITHOUT_THREADS) {
+                REQUIRE(IsDeviceFree(device));
+                CHECK_INT(hardware.num_open, 1);
+                CHECK(Iterate(device));  /* it tries again */
+            }
+            WaitForDevice(device, unplug ? IsDeviceDestroyed : IsDeviceClosed);
+            CHECK_INT(hardware.num_open, 0);
+            CHECK_INT(hardware.num_destroyed, unplug ? 1 : 0);
+            CHECK(SDL_FindPhysicalAudioDeviceByHandle(recording ? (void *)&headset_handle : (void *)&headphones) == (unplug ? NULL : device));
+            if (!unplug) {
+                WaitForRefcount(device, refcount);
+                reopened_id = SDL_OpenAudioDevice(device->instance_id, NULL);
+            }
+        }
+
+        if (reopened_id) {
+            /* the new device works */
+            int available;
+            CHECK(SDL_SetAudioStreamPutCallback(stream, NULL, NULL));
+            CHECK(SDL_SetAudioStreamGetCallback(stream, NULL, NULL));
+            CHECK(SDL_PutAudioStreamData(stream, data, sizeof(data)));
+            CHECK(SDL_BindAudioStream(reopened_id, stream));
+            available = SDL_GetAudioStreamAvailable(stream);
+            CHECK(Iterate(device));
+            CHECK(SDL_GetAudioStreamAvailable(stream) != available);
+            CHECK_INT(num_last_closes, 1);
+            SDL_CloseAudioDevice(reopened_id);
+            CHECK_INT(hardware.num_open, 0);
+            CHECK_INT(SDL_GetAtomicInt(&device->refcount), refcount);
+        }
+
+        SDL_DestroyAudioStream(stream);
+        SDL_Quit();
+        CHECK_INT(hardware.num_open, 0);
+        if (i == 0) {
+            expected = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
+static int num_unlocks_during_quit;
+
+static void RunAudioThreadDuringQuit(void)
+{
+    if (SDL_GetAtomicInt(&current_audio.shutting_down) && ++num_unlocks_during_quit == 2) {
+        CHECK(Iterate(last_close_device));
+    } else {
+        after_next_rwlock_unlock = RunAudioThreadDuringQuit;
+    }
+}
+
+/* SDL_QuitAudio() has already waited for the threads that close devices, so there can't be a new one. */
+static void close_last_device_during_quit(void)
+{
+    int expected = 0;
+    int i;
+
+    last_close_test = LAST_CLOSE;
+    for (i = 0; i < 4; ++i) {
+        StartAudio();
+        hardware.num_destroyed = 0;
+        num_last_closes = 0;
+        last_close_device = (i % 2) ? microphone : headphones;
+        last_close_id = SDL_OpenAudioDevice(last_close_device->instance_id, NULL);
+        REQUIRE(last_close_id != 0);
+        CHECK(SDL_SetAudioPostmixCallback(last_close_id, CloseLastDeviceInPostmix, NULL));
+
+        num_unlocks_during_quit = 0;
+        after_next_rwlock_unlock = RunAudioThreadDuringQuit;
+        SDL_Quit();
+        CHECK(after_next_rwlock_unlock == NULL);
+        CHECK_INT(num_last_closes, 1);
+        CHECK_INT(hardware.num_open, 0);
+        CHECK_INT(hardware.num_destroyed, 3);
+        if (i == 0) {
+            expected = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -2082,6 +2349,8 @@ static const RegressionCase cases[] = {
     { "set_channel_map_during_iterate", set_channel_map_during_iterate },
     { "channel_map_of_closed_device", channel_map_of_closed_device },
     { "close_device_in_callback", close_device_in_callback },
+    { "close_last_device_in_callback", close_last_device_in_callback },
+    { "close_last_device_during_quit", close_last_device_during_quit },
     { NULL, NULL }
 };
 

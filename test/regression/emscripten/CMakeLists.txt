@@ -35,6 +35,7 @@ add_sdl_regression_script(emscripten/javascript
         "REGRESSION_NODEJS=${NODEJS_EXECUTABLE}"
     CASES
         close_audio_context
+        close_in_callback
         close_microphone
         cursor_wasm64
         destroy_window_after_file_drop

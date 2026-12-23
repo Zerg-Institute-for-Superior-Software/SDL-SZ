@@ -4915,6 +4915,99 @@ static int SDLCALL audio_unbindDeviceStream(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    SDL_AudioDeviceID device; /* the callback closes this, unless it is 0 */
+    SDL_AtomicInt num_calls;
+    SDL_Semaphore *called;
+} audio_DeviceCallbackTest;
+
+static void SDLCALL audio_closeDeviceOnCall(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    audio_DeviceCallbackTest *test = (audio_DeviceCallbackTest *)userdata;
+
+    SDL_AddAtomicInt(&test->num_calls, 1);
+    if (test->device) {
+        SDL_CloseAudioDevice(test->device);
+    }
+    SDL_SignalSemaphore(test->called);
+}
+
+/**
+ * Close a device in the callback of its stream
+ *
+ * \sa SDL_CloseAudioDevice
+ * \sa SDL_SetAudioStreamGetCallback
+ * \sa SDL_SetAudioStreamPutCallback
+ */
+static int SDLCALL audio_closeDeviceInCallback(void *arg)
+{
+    static const SDL_AudioDeviceID devices[] = { SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_DEVICE_DEFAULT_RECORDING };
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    int i;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(devices) * 2; ++i) {
+        const SDL_AudioDeviceID devid = devices[i % SDL_arraysize(devices)];
+        const bool quit = (i >= SDL_arraysize(devices)); /* right after the callback */
+        audio_DeviceCallbackTest test;
+        SDL_AudioDeviceID device;
+        SDL_AudioStream *stream;
+        bool result;
+        int num_calls;
+
+        SDLTest_Log("%s, %s", (devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING) ? "Recording" : "Playback", quit ? "then quit" : "then open the device again");
+        SDL_zero(test);
+        test.called = SDL_CreateSemaphore(0);
+        test.device = SDL_OpenAudioDevice(devid, &spec);
+        SDLTest_AssertCheck(test.device != 0, "Open a device: %s", test.device ? "ok" : SDL_GetError());
+        stream = SDL_CreateAudioStream(&spec, &spec);
+        if (devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING) {
+            SDL_SetAudioStreamPutCallback(stream, audio_closeDeviceOnCall, &test);
+        } else {
+            SDL_SetAudioStreamGetCallback(stream, audio_closeDeviceOnCall, &test);
+        }
+        result = SDL_BindAudioStream(test.device, stream);
+        SDLTest_AssertCheck(result == true, "Bind a stream: %s", result ? "ok" : SDL_GetError());
+
+        result = SDL_WaitSemaphoreTimeout(test.called, 5000);
+        SDLTest_AssertCheck(result == true, "The callback should close the device");
+
+        if (quit) {
+            while (SDL_WasInit(SDL_INIT_AUDIO)) {
+                SDL_QuitSubSystem(SDL_INIT_AUDIO); /* this also destroys the stream */
+            }
+            SDLTest_AssertPass("Call to SDL_QuitSubSystem(SDL_INIT_AUDIO)");
+            result = SDL_InitSubSystem(SDL_INIT_AUDIO);
+            SDLTest_AssertCheck(result == true, "SDL_InitSubSystem(SDL_INIT_AUDIO) should succeed");
+        } else {
+            device = SDL_GetAudioStreamDevice(stream);
+            SDLTest_AssertCheck(device == 0, "The stream should not be bound anymore, got %" SDL_PRIu32, device);
+            result = SDL_ResumeAudioDevice(test.device);
+            SDLTest_AssertCheck(result == false, "The device should be closed");
+            SDL_Delay(100);
+            num_calls = SDL_GetAtomicInt(&test.num_calls);
+            SDLTest_AssertCheck(num_calls == 1, "The callback should be called once, got %d", num_calls);
+
+            test.device = 0;
+            device = SDL_OpenAudioDevice(devid, &spec);
+            SDLTest_AssertCheck(device != 0, "Open the device again: %s", device ? "ok" : SDL_GetError());
+            result = SDL_BindAudioStream(device, stream);
+            SDLTest_AssertCheck(result == true, "Bind the stream again: %s", result ? "ok" : SDL_GetError());
+            result = SDL_WaitSemaphoreTimeout(test.called, 5000) && SDL_WaitSemaphoreTimeout(test.called, 5000);
+            SDLTest_AssertCheck(result == true, "The callback should be called again");
+            SDL_CloseAudioDevice(device);
+            SDL_DestroyAudioStream(stream);
+        }
+        SDL_DestroySemaphore(test.called);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Check which gains a device accepts
  *
@@ -5215,6 +5308,10 @@ static const SDLTest_TestCaseReference audioTestUnbindDeviceStream = {
     audio_unbindDeviceStream, "audio_unbindDeviceStream", "Try to unbind a stream that owns its device.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestCloseDeviceInCallback = {
+    audio_closeDeviceInCallback, "audio_closeDeviceInCallback", "Close a device in the callback of its stream.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestInvalidDeviceGain = {
     audio_invalidDeviceGain, "audio_invalidDeviceGain", "Set gains of a device that are out of range.", TEST_ENABLED
 };
@@ -5262,6 +5359,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadWaveWithoutRIFF,
     &audioTestLoadWaveManyChannels,
     &audioTestUnbindDeviceStream,
+    &audioTestCloseDeviceInCallback,
     &audioTestInvalidDeviceGain,
     NULL
 };
