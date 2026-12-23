@@ -3076,12 +3076,13 @@ static VulkanBufferUsageModeFlags VULKAN_INTERNAL_DefaultBufferUsageMode(
     }
 
     // If no read flags are set, read-write can be the default.
-    if (!flags && buffer->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE) {
-        flags |= VULKAN_BUFFER_USAGE_MODE_GRAPHICS_STORAGE_READ_WRITE;
-    }
-
-    if (!flags && buffer->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) {
-        flags = VULKAN_BUFFER_USAGE_MODE_COMPUTE_STORAGE_READ_WRITE;
+    if (!flags) {
+        if (buffer->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE) {
+            flags |= VULKAN_BUFFER_USAGE_MODE_GRAPHICS_STORAGE_READ_WRITE;
+        }
+        if (buffer->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) {
+            flags |= VULKAN_BUFFER_USAGE_MODE_COMPUTE_STORAGE_READ_WRITE;
+        }
     }
 
     if (!flags) {

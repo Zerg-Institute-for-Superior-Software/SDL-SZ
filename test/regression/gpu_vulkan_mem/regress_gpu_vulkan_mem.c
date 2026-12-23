@@ -104,6 +104,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL test_vkCreateImageView(VkDevice device, co
     return result;
 }
 
+static const FakeObject *recorded_barrier_buffer;
+static VkPipelineStageFlags recorded_barrier_dst_stages;
+static VkAccessFlags recorded_barrier_dst_access;
 static const FakeObject *recorded_barrier_image;
 static int recorded_image_barriers;
 
@@ -117,6 +120,10 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer comm
         StopLoader("first use");
     }
     for (i = 0; i < num_buffer_barriers; ++i) {
+        if (recorded_barrier_buffer && FAKE_HANDLE(buffer_barriers[i].buffer) == FAKE_HANDLE(recorded_barrier_buffer)) {
+            recorded_barrier_dst_stages = dst_stages;
+            recorded_barrier_dst_access = buffer_barriers[i].dstAccessMask;
+        }
         TrackBufferBarrier(command_buffer, &buffer_barriers[i], src_stages, dst_stages);
     }
     for (i = 0; i < num_image_barriers; ++i) {
@@ -2496,9 +2503,97 @@ static void render_pass_3d_texture_slices(void)
     DestroyDevice(device);
 }
 
+/* A buffer with both GRAPHICS_STORAGE_WRITE and COMPUTE_STORAGE_WRITE (and no read flags)
+   must include both graphics and compute shader stages in its default usage barriers. */
+static void buffer_write_only_default_usage(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *write_both = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 256);
+    const FakeObject *write_both_obj = FakeLast(VK_OBJECT_TYPE_BUFFER);
+    SDL_GPUBuffer *indirect_buf = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDIRECT | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 256);
+    const FakeObject *indirect_obj = FakeLast(VK_OBJECT_TYPE_BUFFER);
+    SDL_GPUBuffer *template_buf = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 256);
+    SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device);
+    SDL_GPUComputePipelineCreateInfo cp_info;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUCopyPass *copy_pass;
+    SDL_GPUComputePass *compute_pass;
+    SDL_GPUTransferBufferLocation src_transfer;
+    SDL_GPUBufferRegion dst_region;
+    SDL_GPUBufferLocation src_loc, dst_loc;
+    SDL_GPUStorageBufferReadWriteBinding rw_binding;
+
+    SDL_zero(cp_info);
+    cp_info.num_readwrite_storage_buffers = 1;
+    pipeline = CreateComputePipeline(device, &cp_info);
+
+    /* Upload into write_both and verify the post-copy transition to default usage
+       covers both graphics (vertex+fragment) and compute stages with read+write access. */
+    recorded_barrier_buffer = write_both_obj;
+    recorded_barrier_dst_stages = 0;
+    recorded_barrier_dst_access = 0;
+
+    commands = AcquireCommandBuffer(device);
+    copy_pass = SDL_BeginGPUCopyPass(commands);
+    REQUIRE(copy_pass != NULL);
+    SDL_zero(src_transfer);
+    src_transfer.transfer_buffer = transfer;
+    SDL_zero(dst_region);
+    dst_region.buffer = write_both;
+    dst_region.size = 64;
+    SDL_UploadToGPUBuffer(copy_pass, &src_transfer, &dst_region, false);
+    SDL_EndGPUCopyPass(copy_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    CHECK((recorded_barrier_dst_stages & VK_PIPELINE_STAGE_VERTEX_SHADER_BIT) != 0);
+    CHECK((recorded_barrier_dst_stages & VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) != 0);
+    CHECK((recorded_barrier_dst_stages & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) != 0);
+    CHECK((recorded_barrier_dst_access & (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)) ==
+          (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT));
+
+    /* Copy template -> indirect_buf then mutate in compute pass; post-compute barrier
+       must synchronize DRAW_INDIRECT_BIT / INDIRECT_COMMAND_READ_BIT with zero sync errors. */
+    recorded_barrier_buffer = indirect_obj;
+    recorded_barrier_dst_stages = 0;
+    recorded_barrier_dst_access = 0;
+
+    commands = AcquireCommandBuffer(device);
+    copy_pass = SDL_BeginGPUCopyPass(commands);
+    REQUIRE(copy_pass != NULL);
+    SDL_zero(src_loc);
+    src_loc.buffer = template_buf;
+    SDL_zero(dst_loc);
+    dst_loc.buffer = indirect_buf;
+    SDL_CopyGPUBufferToBuffer(copy_pass, &src_loc, &dst_loc, 64, false);
+    SDL_EndGPUCopyPass(copy_pass);
+
+    SDL_zero(rw_binding);
+    rw_binding.buffer = indirect_buf;
+    compute_pass = SDL_BeginGPUComputePass(commands, NULL, 0, &rw_binding, 1);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputePipeline(compute_pass, pipeline);
+    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    SDL_EndGPUComputePass(compute_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    CHECK((recorded_barrier_dst_stages & VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT) != 0);
+    CHECK((recorded_barrier_dst_access & VK_ACCESS_INDIRECT_COMMAND_READ_BIT) != 0);
+
+    recorded_barrier_buffer = NULL;
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUTransferBuffer(device, transfer);
+    SDL_ReleaseGPUBuffer(device, template_buf);
+    SDL_ReleaseGPUBuffer(device, indirect_buf);
+    SDL_ReleaseGPUBuffer(device, write_both);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "render_pass_3d_texture_slices", render_pass_3d_texture_slices },
+    { "buffer_write_only_default_usage", buffer_write_only_default_usage },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "recording_during_defragmentation", recording_during_defragmentation },
     { "acquiring_during_defragmentation", acquiring_during_defragmentation },

@@ -4,6 +4,7 @@ add_sdl_regression_test(gpu_vulkan_mem
     CASES
         buffers_created_during_defragmentation
         render_pass_3d_texture_slices
+        buffer_write_only_default_usage
         textures_created_during_defragmentation
         recording_during_defragmentation
         acquiring_during_defragmentation
