@@ -20,6 +20,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/input.h>
+#include <linux/kd.h>
+#include <linux/keyboard.h>
 
 #include "core/linux/SDL_udev.h"
 
@@ -150,6 +152,15 @@ static void ReleaseScreen(void)
     QueueEvent(EV_KEY, BTN_TOUCH, 0);
 }
 
+/* The virtual terminal, which has the keymap */
+
+static struct
+{
+    bool available;
+    int fd;
+    unsigned short keymap[KEY_CNT];
+} console;
+
 /* The system calls */
 
 static int Fail(int error)
@@ -163,6 +174,9 @@ static int FakeOpen(const char *path)
     if (SDL_strcmp(path, DEVICE_PATH) == 0) {
         screen.fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
         return screen.fd;
+    } else if (SDL_strcmp(path, "/dev/tty") == 0 && console.available) {
+        console.fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        return console.fd;
     }
     return Fail(ENOENT);
 }
@@ -247,6 +261,19 @@ static int GetKeys(Uint8 *keys, size_t size)
     return 0;
 }
 
+static int ConsoleIoctl(unsigned long request, void *arg)
+{
+    if (request == KDGKBTYPE) {
+        *(char *)arg = KB_101;
+        return 0;
+    } else if (request == KDGKBENT) {
+        struct kbentry *entry = (struct kbentry *)arg;
+        entry->kb_value = console.keymap[entry->kb_index];
+        return 0;
+    }
+    return Fail(EINVAL);
+}
+
 static int FakeIoctl(int fd, unsigned long request, void *arg)
 {
     const int number = _IOC_NR(request);
@@ -254,6 +281,8 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
 
     if (fd < 0) {
         return Fail(EBADF);
+    } else if (console.available && fd == console.fd) {
+        return ConsoleIoctl(request, arg);
     }
     REQUIRE(fd == screen.fd);
     REQUIRE(_IOC_TYPE(request) == 'E');
@@ -684,7 +713,108 @@ static void sync_single_touch_after_overflow(void)
     SDL_Quit();
 }
 
+#if defined(SDL_INPUT_LINUXKD) && defined(K_DGREEK)
+/* Types two keys that have these symbols in the keymap of the console */
+static void CheckText(int first, int second, const char *expected)
+{
+    char text[32] = "";
+    SDL_Event event;
+
+    console.keymap[KEY_Q] = (unsigned short)first;
+    console.keymap[KEY_W] = (unsigned short)second;
+    QueueEvent(EV_KEY, KEY_Q, 1);
+    EndPacket();
+    QueueEvent(EV_KEY, KEY_Q, 0);
+    EndPacket();
+    QueueEvent(EV_KEY, KEY_W, 1);
+    EndPacket();
+    QueueEvent(EV_KEY, KEY_W, 0);
+    EndPacket();
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_TEXT_INPUT) {
+            SDL_strlcat(text, event.text.text, sizeof(text));
+        }
+    }
+    if (SDL_strcmp(text, expected) != 0) {
+        printf("symbols 0x%x and 0x%x are \"%s\", expected \"%s\"\n", first, second, text, expected);
+        CHECK(!"the text is wrong");
+    }
+}
+
+static void dead_keys(void)
+{
+    /* The characters that the console uses for them */
+    static const struct
+    {
+        int symbol;
+        const char *accent;
+    } keys[] = {
+        { K_DGRAVE, "`" },
+        { K_DACUTE, "'" },
+        { K_DCIRCM, "^" },
+        { K_DTILDE, "~" },
+        { K_DDIERE, "\"" },
+        { K_DCEDIL, "," },
+        { K_DMACRON, "_" },
+        { K_DBREVE, "U" },
+        { K_DABDOT, "." },
+        { K_DABRING, "*" },
+        { K_DDBACUTE, "=" },
+        { K_DCARON, "c" },
+        { K_DOGONEK, "k" },
+        { K_DIOTA, "i" },
+        { K_DVOICED, "#" },
+        { K_DSEMVOICED, "o" },
+        { K_DBEDOT, "!" },
+        { K_DHOOK, "?" },
+        { K_DHORN, "+" },
+        { K_DSTROKE, "-" },
+        { K_DABCOMMA, ")" },
+        { K_DABREVCOMMA, "(" },
+        { K_DDBGRAVE, ":" },
+        { K_DINVBREVE, "n" },
+        { K_DBECOMMA, ";" },
+        { K_DCURRENCY, "$" },
+        { K_DGREEK, "@" }
+    };
+    SDL_Window *window;
+    int i;
+
+    console.available = true;
+    Start(SDL_UDEV_DEVICE_KEYBOARD);
+    window = SDL_CreateWindow("test", 64, 64, 0);
+    REQUIRE(window != NULL);
+    SDL_SetKeyboardFocus(window);
+    REQUIRE(SDL_StartTextInput(window));
+
+    CheckText(K(KT_LATIN, 'd'), K(KT_LATIN, 'e'), "de");
+
+    /* A space after a dead key gives the accent */
+    for (i = 0; i < (int)SDL_arraysize(keys); ++i) {
+        CheckText(keys[i].symbol, K(KT_LATIN, ' '), keys[i].accent);
+    }
+
+    /* These are in the table of combinations */
+    CheckText(K_DACUTE, K(KT_LATIN, 'e'), "\xC3\xA9");
+    CheckText(K_DSTROKE, K(KT_LATIN, 'd'), "\xC3\xB0");
+    CheckText(K_DSTROKE, K(KT_LATIN, 'D'), "\xC3\x90");
+
+    /* This one isn't */
+    CheckText(K_DOGONEK, K(KT_LATIN, 'x'), "kx");
+
+    /* A newer kernel could have more of them */
+    CheckText(K(KT_DEAD, 0xFF), K(KT_LATIN, 'd'), "d");
+    SDL_Quit();
+}
+#else
+static void dead_keys(void)
+{
+    SKIP("the headers of the kernel don't have these keys");
+}
+#endif
+
 static const RegressionCase cases[] = {
+    { "dead_keys", dead_keys },
     { "lift_during_overflow", lift_during_overflow },
     { "replace_contact", replace_contact },
     { "replace_contact_during_overflow", replace_contact_during_overflow },

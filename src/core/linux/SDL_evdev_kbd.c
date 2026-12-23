@@ -744,8 +744,40 @@ static void k_deadunicode(SDL_EVDEV_keyboard_state *kbd, unsigned int value, cha
 
 static void k_dead(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_flag)
 {
-    const unsigned char ret_diacr[NR_DEAD] = { '`', '\'', '^', '~', '"', ',' };
+    // This is the table from drivers/tty/vt/keyboard.c in the kernel, in the order of the K_D* symbols
+    static const unsigned char ret_diacr[] = {
+        '`',  // grave
+        '\'', // acute
+        '^',  // circumflex
+        '~',  // tilde
+        '"',  // diaeresis
+        ',',  // cedilla
+        '_',  // macron
+        'U',  // breve
+        '.',  // dot above
+        '*',  // ring above
+        '=',  // double acute
+        'c',  // caron
+        'k',  // ogonek
+        'i',  // iota
+        '#',  // voiced sound
+        'o',  // semi-voiced sound
+        '!',  // dot below
+        '?',  // hook above
+        '+',  // horn
+        '-',  // stroke
+        ')',  // comma above
+        '(',  // reversed comma above
+        ':',  // double grave
+        'n',  // inverted breve
+        ';',  // comma below
+        '$',  // currency
+        '@'   // Greek
+    };
 
+    if (value >= SDL_arraysize(ret_diacr)) {
+        return;
+    }
     k_deadunicode(kbd, ret_diacr[value], up_flag);
 }
 

@@ -6,6 +6,7 @@ endif()
 add_sdl_regression_test(evdev
     SOURCES regress_evdev.c
     CASES
+        dead_keys
         lift_during_overflow
         replace_contact
         replace_contact_during_overflow
