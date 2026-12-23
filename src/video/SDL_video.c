@@ -1504,6 +1504,7 @@ void SDL_SetDesktopDisplayMode(SDL_VideoDisplay *display, const SDL_DisplayMode 
 
     if (display->fullscreen_active) {
         // This is a temporary mode change, don't save the desktop mode
+        SDL_free(mode->internal);
         return;
     }
 

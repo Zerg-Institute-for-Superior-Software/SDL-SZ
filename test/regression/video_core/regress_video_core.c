@@ -431,17 +431,25 @@ static SDL_free_func original_free;
 static void *watched_display;
 static bool watched_display_freed;
 
-static void SDLCALL KeepDisplayFree(void *mem)
+/* The data of a mode, to see whether it's freed */
+static void *watched_data;
+static bool watched_data_freed;
+
+static void SDLCALL WatchedFree(void *mem)
 {
     if (mem && mem == watched_display) {
         SDL_memset(mem, FREED_BYTE, sizeof(SDL_VideoDisplay));
         watched_display_freed = true;
-    } else {
-        original_free(mem);
+        return;
     }
+    if (mem && mem == watched_data) {
+        watched_data_freed = true;
+        watched_data = NULL;
+    }
+    original_free(mem);
 }
 
-static void WatchDisplay(int monitor)
+static void HookFree(void)
 {
     SDL_malloc_func malloc_func;
     SDL_calloc_func calloc_func;
@@ -449,8 +457,22 @@ static void WatchDisplay(int monitor)
 
     if (!original_free) {
         SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &original_free);
-        REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, KeepDisplayFree));
+        REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, WatchedFree));
     }
+}
+
+static void *CreateModeData(void)
+{
+    HookFree();
+    watched_data = SDL_calloc(1, 32);
+    REQUIRE(watched_data != NULL);
+    watched_data_freed = false;
+    return watched_data;
+}
+
+static void WatchDisplay(int monitor)
+{
+    HookFree();
     watched_display = SDL_GetVideoDisplay(monitors[monitor].id);
     watched_display_freed = false;
 }
@@ -600,6 +622,49 @@ static void set_fullscreen_mode_reports_failure(void)
     SDL_Quit();
 }
 
+/* Drivers report the current mode, with the data that they need to set it, when anything about a monitor changes. */
+static void desktop_mode_data_while_fullscreen(void)
+{
+    SDL_Window *window;
+    SDL_VideoDisplay *display;
+    SDL_DisplayMode mode;
+    void *data;
+
+    StartVideo();
+    display = SDL_GetVideoDisplay(monitors[0].id);
+    data = CreateModeData();
+    display->desktop_mode.internal = data;
+
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 0, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(IsFullscreen(window));
+
+    /* This mode isn't the desktop, so its data isn't needed */
+    SDL_zero(mode);
+    mode.format = SDL_PIXELFORMAT_XRGB8888;
+    mode.w = 640;
+    mode.h = 480;
+    mode.internal = CreateModeData();
+    SDL_SetDesktopDisplayMode(display, &mode);
+    CHECK(watched_data_freed);
+    CHECK_INT(GetDesktopWidth(0), DESKTOP_W);
+    CHECK(display->desktop_mode.internal == data);
+
+    /* It's stored after leaving fullscreen */
+    REQUIRE(SDL_SetWindowFullscreen(window, false));
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+    mode.w = 800;
+    mode.h = 600;
+    mode.internal = CreateModeData();
+    SDL_SetDesktopDisplayMode(display, &mode);
+    CHECK_INT(GetDesktopWidth(0), 800);
+    CHECK(display->desktop_mode.internal == mode.internal);
+    CHECK(!watched_data_freed);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -611,6 +676,7 @@ static const RegressionCase cases[] = {
     { "remove_display_while_changing_fullscreen", remove_display_while_changing_fullscreen },
     { "recreate_window_keeps_relative_mouse_mode", recreate_window_keeps_relative_mouse_mode },
     { "set_fullscreen_mode_reports_failure", set_fullscreen_mode_reports_failure },
+    { "desktop_mode_data_while_fullscreen", desktop_mode_data_while_fullscreen },
     { NULL, NULL }
 };
 
