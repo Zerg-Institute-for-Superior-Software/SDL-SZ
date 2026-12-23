@@ -394,6 +394,88 @@ static void blit_in_two_threads(void)
     SDL_Quit();
 }
 
+static void *SDLCALL FailingRealloc(void *memory, size_t size)
+{
+    return NULL;
+}
+
+/* A new format needs a new pipeline. If there is no memory to keep it, it must not get lost, and the blit fails. */
+static void blit_without_memory(void)
+{
+    static const SDL_GPUTextureFormat formats[] = {
+        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+        SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
+        SDL_GPU_TEXTUREFORMAT_R8_UNORM
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *source = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1);
+    SDL_GPUTexture *destinations[SDL_arraysize(formats)];
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    FakeCommandBuffer *fake_buffer = (FakeCommandBuffer *)command_buffer;
+    const FakePipeline *pipelines[SDL_arraysize(formats)];
+    SDL_GPUBlitInfo info;
+    SDL_Thread *thread;
+    int i, j, num_failed = 0;
+
+    REQUIRE(command_buffer != NULL);
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_zero(info);
+    info.source.texture = source;
+    info.source.w = 16;
+    info.source.h = 16;
+    info.destination.w = 16;
+    info.destination.h = 16;
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int num_draws = fake_buffer->num_draws;
+
+        destinations[i] = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, formats[i], 1, 1);
+        info.destination.texture = destinations[i];
+        SDL_ClearError();
+        REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, FailingRealloc, original_free));
+        SDL_BlitGPUTexture(command_buffer, &info);
+        for (j = 0; j < i; ++j) {
+            CHECK(Blit(command_buffer, source, destinations[j]) == pipelines[j]);
+        }
+        REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+        if (fake_buffer->num_draws == num_draws + i) {
+            CHECK(*SDL_GetError() != '\0');
+            ++num_failed;
+        }
+        CHECK_INT(SDL_GetAtomicInt(&driver.num_pipelines), driver.blit_pipeline_count);
+
+        pipelines[i] = Blit(command_buffer, source, destinations[i]);
+        REQUIRE(pipelines[i] != NULL);
+        CHECK_INT(pipelines[i]->format, formats[i]);
+        CHECK_INT(SDL_GetAtomicInt(&driver.num_pipelines), i + 1);
+        CHECK_INT(driver.blit_pipeline_count, i + 1);
+    }
+    CHECK(num_failed > 0);
+
+    /* Another thread doesn't have to wait forever */
+    other_thread.device = device;
+    other_thread.source = source;
+    other_thread.destination = destinations[0];
+    other_thread.start = SDL_CreateSemaphore(1);
+    other_thread.done = SDL_CreateSemaphore(0);
+    thread = SDL_CreateThread(RunOtherThread, "OtherThread", NULL);
+    REQUIRE(thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(other_thread.done, 10000));
+    SDL_WaitThread(thread, NULL);
+    CHECK(other_thread.used_pipeline == pipelines[0]);
+    SDL_DestroySemaphore(other_thread.start);
+    SDL_DestroySemaphore(other_thread.done);
+
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, source);
+    for (i = 0; i < SDL_arraysize(destinations); ++i) {
+        SDL_ReleaseGPUTexture(device, destinations[i]);
+    }
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 /* Every slice of a 3D texture has a value here that is far from those of its neighbors */
 static float SliceValue(int slice, int depth)
 {
@@ -878,6 +960,7 @@ static void negative_scissor(void)
 
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
+    { "blit_without_memory", blit_without_memory },
     { "blit_from_layers_and_slices", blit_from_layers_and_slices },
     { "shader_without_createinfo", shader_without_createinfo },
     { "sampled_integer_formats", sampled_integer_formats },

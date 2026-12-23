@@ -371,7 +371,20 @@ SDL_GPUGraphicsPipeline *SDL_GPU_FetchBlitPipeline(
         }
     }
 
-    // No pipeline found, we'll need to make one!
+    // No pipeline found, we'll need to make one! Make room for it first, so that it can't get lost.
+    if (*blit_pipeline_count + 1 >= *blit_pipeline_capacity) {
+        BlitPipelineCacheEntry *new_blit_pipelines = (BlitPipelineCacheEntry *)SDL_realloc(
+            *blit_pipelines,
+            sizeof(BlitPipelineCacheEntry) * *blit_pipeline_capacity * 2);
+
+        if (new_blit_pipelines == NULL) {
+            SDL_UnlockMutex(device->blit_pipeline_lock);
+            return NULL;
+        }
+        *blit_pipelines = new_blit_pipelines;
+        *blit_pipeline_capacity *= 2;
+    }
+
     SDL_zero(blit_pipeline_create_info);
 
     SDL_zero(color_target_desc);
@@ -413,13 +426,6 @@ SDL_GPUGraphicsPipeline *SDL_GPU_FetchBlitPipeline(
     }
 
     // Cache the new pipeline
-    EXPAND_ARRAY_IF_NEEDED(
-        (*blit_pipelines),
-        BlitPipelineCacheEntry,
-        *blit_pipeline_count + 1,
-        *blit_pipeline_capacity,
-        *blit_pipeline_capacity * 2);
-
     (*blit_pipelines)[*blit_pipeline_count].pipeline = pipeline;
     (*blit_pipelines)[*blit_pipeline_count].type = source_texture_type;
     (*blit_pipelines)[*blit_pipeline_count].format = destination_format;
@@ -470,7 +476,9 @@ void SDL_GPU_BlitCommon(
         blit_pipeline_count,
         blit_pipeline_capacity);
 
-    SDL_assert(blit_pipeline != NULL);
+    if (blit_pipeline == NULL) {
+        return; // The error is set already
+    }
 
     color_target_info.load_op = info->load_op;
     color_target_info.clear_color = info->clear_color;
