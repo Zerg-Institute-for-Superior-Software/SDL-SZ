@@ -80,6 +80,9 @@ static bool SetupStream(SDL_Process *process, int fd, const char *mode, const ch
     return true;
 }
 
+// Set if SIGPIPE is ignored because of SDL and not because of the application
+static SDL_AtomicInt sigpipe_ignored;
+
 static void IgnoreSignal(int sig)
 {
     struct sigaction action;
@@ -90,6 +93,9 @@ static void IgnoreSignal(int sig)
 #else
     if (action.sa_handler == SIG_DFL) {
 #endif
+        if (sig == SIGPIPE) {
+            SDL_SetAtomicInt(&sigpipe_ignored, 1);
+        }
         action.sa_handler = SIG_IGN;
         sigaction(sig, &action, NULL);
     }
@@ -133,7 +139,9 @@ static void UnblockThreadSignals(sigset_t *mask)
 // A new process should start with the signal state of the application, without the changes that SDL made
 static bool SetSpawnSignals(posix_spawnattr_t *attr)
 {
+    struct sigaction action;
     sigset_t mask;
+    sigset_t default_signals;
     int result;
 
 #ifdef SDL_THREADS_DISABLED
@@ -143,9 +151,19 @@ static bool SetSpawnSignals(posix_spawnattr_t *attr)
 #endif
     UnblockThreadSignals(&mask);
 
+    // SDL can start to ignore SIGPIPE at any time before the process is created, even if it doesn't do that yet
+    sigemptyset(&default_signals);
+    sigaction(SIGPIPE, NULL, &action);
+    if (action.sa_handler != SIG_IGN || SDL_GetAtomicInt(&sigpipe_ignored)) {
+        sigaddset(&default_signals, SIGPIPE);
+    }
+
     result = posix_spawnattr_setsigmask(attr, &mask);
     if (result == 0) {
-        result = posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSIGMASK);
+        result = posix_spawnattr_setsigdefault(attr, &default_signals);
+    }
+    if (result == 0) {
+        result = posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
     }
     if (result != 0) {
         return SDL_SetError("Couldn't set the signals of the process: %s", strerror(result));

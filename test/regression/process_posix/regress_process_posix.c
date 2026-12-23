@@ -93,6 +93,16 @@ static int RunChild(char *argv[])
         }
         return 0;
     }
+    if (SDL_strcmp(argv[0], "ignored") == 0) { /* prints the ignored signals */
+        struct sigaction action;
+        int i;
+        for (i = 0; i < SDL_arraysize(signals); ++i) {
+            if (sigaction(signals[i].number, NULL, &action) == 0 && action.sa_handler == SIG_IGN) {
+                printf("%s ", signals[i].name);
+            }
+        }
+        return 0;
+    }
     return 99;
 }
 
@@ -439,7 +449,39 @@ static void child_signal_mask(void)
     BlockSignals(0, 0);
 }
 
+static void child_ignored_signals(void)
+{
+    const char *args[] = { "true", NULL };
+    SDL_Process *process;
+    int i;
+
+    /* This program may have inherited some from nohup or a shell */
+    for (i = 0; i < SDL_arraysize(signals); ++i) {
+        signal(signals[i].number, SIG_DFL);
+    }
+
+    /* If the application ignores a signal, new processes inherit that. This is about what happens before SDL creates its
+       first pipe, so no other case can run before this one in the same process. */
+    signal(SIGUSR1, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
+    CheckChildOutput("ignored", false, "SIGPIPE SIGUSR1 ");
+    CheckChildOutput("ignored", true, "SIGPIPE SIGUSR1 ");
+    signal(SIGUSR1, SIG_DFL);
+    signal(SIGPIPE, SIG_DFL);
+
+    /* SDL ignores SIGPIPE to survive writing to a process that has exited. That isn't meant for other processes. */
+    CheckChildOutput("ignored", false, "");
+    process = SDL_CreateProcess(args, true);
+    REQUIRE(process != NULL);
+    CHECK(SDL_WaitProcess(process, true, NULL));
+    CHECK_INT(SDL_WriteIO(SDL_GetProcessInput(process), "text", 4), 0);
+    SDL_DestroyProcess(process);
+    CheckChildOutput("ignored", false, "");
+    CheckChildOutput("ignored", true, "");
+}
+
 static const RegressionCase cases[] = {
+    { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
     { "background_launch_failure", background_launch_failure },
     { "wait_interrupted", wait_interrupted },
