@@ -849,7 +849,10 @@ typedef struct GetOneCameraData
 static bool SDLCALL GetOneCamera(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
 {
     GetOneCameraData *data = (GetOneCameraData *) userdata;
-    data->result[data->devs_seen++] = (SDL_CameraID) (uintptr_t) key;
+    SDL_Camera *device = (SDL_Camera *) value;  // this is normally risky, but we hold the device_hash_lock here.
+    if (!SDL_GetAtomicInt(&device->zombie)) {  // skip cameras that are gone, but that the app hasn't closed yet.
+        data->result[data->devs_seen++] = (SDL_CameraID) (uintptr_t) key;
+    }
     return true;  // keep iterating.
 }
 
@@ -876,7 +879,8 @@ SDL_CameraID *SDL_GetCameras(int *count)
     } else {
         GetOneCameraData data = { result, 0 };
         SDL_IterateHashTable(camera_driver.device_hash, GetOneCamera, &data);
-        SDL_assert(data.devs_seen == num_devices);
+        SDL_assert(data.devs_seen <= num_devices);
+        num_devices = data.devs_seen;  // might be less if we skipped any.
         result[num_devices] = 0;  // null-terminated.
     }
     SDL_UnlockRWLock(camera_driver.device_hash_lock);

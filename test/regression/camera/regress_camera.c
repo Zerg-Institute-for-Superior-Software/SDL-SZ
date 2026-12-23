@@ -784,6 +784,46 @@ static FakeCamera hub_cameras[2] = {
     { "Camera 2", { SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 16, 8, 30, 1 } }
 };
 
+/* SDL_GetCameras() has the connected cameras, even if the app still has to close one that was unplugged */
+static void unplugged_camera_is_not_listed(void)
+{
+    SDL_CameraID ids[2];
+    SDL_CameraID *list;
+    SDL_Camera *device;
+    int count = -1;
+
+    StartCameras();
+    ids[0] = PlugCamera(&hub_cameras[0]);
+    ids[1] = PlugCamera(&hub_cameras[1]);
+    device = SDL_OpenCamera(ids[0], NULL);
+    REQUIRE(device != NULL);
+    CHECK(IsCameraListed(ids[0]) && IsCameraListed(ids[1]));
+
+    SDL_CameraDisconnected(device);
+    list = SDL_GetCameras(&count);
+    REQUIRE(list != NULL);
+    CHECK_INT(count, 1);
+    CHECK_INT(list[0], ids[1]);
+    CHECK_INT(list[1], 0);
+    SDL_free(list);
+    CHECK_INT(hub_cameras[0].num_freed, 0);
+    CHECK_INT(SDL_GetCameraID(device), ids[0]); /* it can still be used until then */
+
+    SDL_CloseCamera(device);
+    CHECK_INT(hub_cameras[0].num_freed, 1);
+    CHECK(!IsCameraListed(ids[0]) && IsCameraListed(ids[1]));
+    SDL_CameraDisconnected(hub_cameras[1].device);
+    list = SDL_GetCameras(&count);
+    REQUIRE(list != NULL);
+    CHECK_INT(count, 0);
+    CHECK_INT(list[0], 0);
+    SDL_free(list);
+
+    SDL_Quit();
+    SDL_free(hub_cameras[0].pixels);
+    SDL_free(hub_cameras[1].pixels);
+}
+
 static void UnplugOtherCameraOnHub(void)
 {
     /* the first one that is closed has stopped already */
@@ -1105,6 +1145,7 @@ static const RegressionCase cases[] = {
     { "lookup_before_removal", lookup_before_removal },
     { "lookup_and_release_before_removal", lookup_and_release_before_removal },
     { "unplug_reported_twice", unplug_reported_twice },
+    { "unplugged_camera_is_not_listed", unplugged_camera_is_not_listed },
     { "unplug_during_quit", unplug_during_quit },
     { "properties_after_reopen", properties_after_reopen },
     { "blank_frames", blank_frames },
