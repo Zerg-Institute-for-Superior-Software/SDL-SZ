@@ -17,6 +17,7 @@ if(SDL_HAPTIC_LINUX)
             open_out_of_memory
             full_object_table
             long_name
+            skip_non_ff_devices
     )
 endif()
 

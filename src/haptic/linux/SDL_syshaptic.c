@@ -36,6 +36,7 @@
 #include <errno.h>       // errno
 #include <string.h>      // strerror
 #include <sys/stat.h>    // stat
+#include <sys/sysmacros.h> // major, minor
 
 #define MAX_HAPTICS 32 // It's doubtful someone has more then 32 evdev
 
@@ -236,6 +237,65 @@ static void haptic_udev_callback(SDL_UDEV_deviceevent udev_type, int udev_class,
 }
 #endif // SDL_USE_LIBUDEV
 
+/* Check sysfs event capabilities so we don't open non-force-feedback devices
+ * with O_RDWR during haptic discovery. Returns false only if capabilities are
+ * definitely present, parsed cleanly, and do not advertise EV_FF. */
+static bool SysfsMayHaveForceFeedback(const char *path)
+{
+    struct stat sb;
+    char sysfs_path[128];
+    char capabilities[128];
+    int capabilities_fd;
+    ssize_t length;
+    const char *p;
+    unsigned long last_word = 0;
+    bool found_word = false;
+
+    if (stat(path, &sb) != 0 || !S_ISCHR(sb.st_mode)) {
+        return true;
+    }
+
+    SDL_snprintf(sysfs_path, sizeof(sysfs_path),
+                 "/sys/dev/char/%u:%u/device/capabilities/ev",
+                 (unsigned int)major(sb.st_rdev), (unsigned int)minor(sb.st_rdev));
+    capabilities_fd = open(sysfs_path, O_RDONLY | O_CLOEXEC, 0);
+    if (capabilities_fd < 0) {
+        return true;
+    }
+
+    length = read(capabilities_fd, capabilities, sizeof(capabilities) - 1);
+    close(capabilities_fd);
+    if (length <= 0 || (size_t)length >= sizeof(capabilities) - 1) {
+        return true;
+    }
+    capabilities[length] = '\0';
+
+    // Linux sysfs bitmaps are space-separated hex words, most significant word first.
+    // EV_FF (0x15 = 21) always lives in the least significant (last) word.
+    p = capabilities;
+    while (*p) {
+        char *end = NULL;
+        while (SDL_isspace((unsigned char)*p)) {
+            ++p;
+        }
+        if (!*p) {
+            break;
+        }
+        last_word = SDL_strtoul(p, &end, 16);
+        if (end == p || (*end && !SDL_isspace((unsigned char)*end))) {
+            return true;
+        }
+        found_word = true;
+        p = end;
+    }
+
+    if (!found_word) {
+        return true;
+    }
+
+    return (last_word & (1UL << EV_FF)) != 0;
+}
+
 static bool MaybeAddDevice(const char *path)
 {
     struct stat sb;
@@ -244,6 +304,10 @@ static bool MaybeAddDevice(const char *path)
     SDL_hapticlist_item *item;
 
     if (!path) {
+        return false;
+    }
+
+    if (!SysfsMayHaveForceFeedback(path)) {
         return false;
     }
 

@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #include "core/linux/SDL_evdev.h"
@@ -33,13 +34,18 @@ typedef struct FakeDevice
     const char *path; /* NULL if there is none */
     const char *name;
     int first_button;
+    const char *sysfs_ev; /* NULL to simulate missing sysfs entry */
     struct ff_effect effect; /* The last one that was uploaded */
     int num_effects;
     struct input_event event; /* The last one that was written */
     int num_open;
+    int total_opens;
 } FakeDevice;
 
+#define FIRST_SYSFS_FD 2000
+
 static FakeDevice devices[MAX_DEVICES];
+static size_t sysfs_read_offset[MAX_DEVICES];
 
 static int FakeOpen(const char *path)
 {
@@ -48,7 +54,16 @@ static int FakeOpen(const char *path)
     for (i = 0; i < MAX_DEVICES; ++i) {
         if (devices[i].path && strcmp(devices[i].path, path) == 0) {
             ++devices[i].num_open;
+            ++devices[i].total_opens;
             return FIRST_FD + i;
+        }
+        if (devices[i].sysfs_ev) {
+            char expected[128];
+            snprintf(expected, sizeof(expected), "/sys/dev/char/13:%u/device/capabilities/ev", (unsigned int)(i + 1));
+            if (strcmp(expected, path) == 0) {
+                sysfs_read_offset[i] = 0;
+                return FIRST_SYSFS_FD + i;
+            }
         }
     }
     errno = ENOENT;
@@ -57,15 +72,51 @@ static int FakeOpen(const char *path)
 
 static int FakeClose(int fd)
 {
+    if (fd >= FIRST_SYSFS_FD && fd < FIRST_SYSFS_FD + MAX_DEVICES) {
+        return 0;
+    }
     --devices[fd - FIRST_FD].num_open;
     return 0;
+}
+
+static ssize_t FakeRead(int fd, void *buf, size_t count)
+{
+    if (fd >= FIRST_SYSFS_FD && fd < FIRST_SYSFS_FD + MAX_DEVICES) {
+        const char *str = devices[fd - FIRST_SYSFS_FD].sysfs_ev;
+        const size_t len = str ? strlen(str) : 0;
+        const size_t off = sysfs_read_offset[fd - FIRST_SYSFS_FD];
+        if (!str || off >= len) {
+            return 0;
+        }
+        const size_t n = SDL_min(count, len - off);
+        memcpy(buf, str + off, n);
+        sysfs_read_offset[fd - FIRST_SYSFS_FD] += n;
+        return (ssize_t)n;
+    }
+    errno = EBADF;
+    return -1;
+}
+
+static int FakeStatPath(const char *path, struct stat *sb)
+{
+    int i;
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        if (devices[i].path && strcmp(devices[i].path, path) == 0) {
+            memset(sb, 0, sizeof(*sb));
+            sb->st_mode = S_IFCHR | 0660;
+            sb->st_rdev = makedev(13, (unsigned int)(i + 1));
+            return 0;
+        }
+    }
+    errno = ENOENT;
+    return -1;
 }
 
 static int FakeStat(int fd, struct stat *sb)
 {
     memset(sb, 0, sizeof(*sb));
     sb->st_mode = S_IFCHR | 0660;
-    sb->st_rdev = (dev_t)(fd - FIRST_FD + 1);
+    sb->st_rdev = makedev(13, (unsigned int)(fd - FIRST_FD + 1));
     return 0;
 }
 
@@ -132,10 +183,14 @@ static bool FakeWriteEvent(int fd, const struct input_event *event)
 
 #undef open
 #undef close
+#undef read
+#undef stat
 #undef fstat
 #undef ioctl
 #define open(path, flags, mode)         FakeOpen(path)
 #define close(fd)                       FakeClose(fd)
+#define read(fd, buf, count)            FakeRead(fd, buf, count)
+#define stat(path, sb)                  FakeStatPath(path, sb)
 #define fstat(fd, sb)                   FakeStat(fd, sb)
 #define ioctl                           FakeIoctl
 #define SDL_EVDEV_WriteEvent(fd, event) FakeWriteEvent(fd, event)
@@ -174,6 +229,8 @@ static void FakeUdevDelCallback(SDL_UDEV_Callback callback)
 
 #undef open
 #undef close
+#undef read
+#undef stat
 #undef fstat
 #undef ioctl
 
@@ -648,6 +705,38 @@ static void long_name(void)
     }
 }
 
+/* Non-FF devices advertised via sysfs capabilities/ev must be skipped without opening /dev/input/event*.
+ * Devices with EV_FF (single- or multi-word bitmap) or missing/malformed sysfs entries fall back to probing. */
+static void skip_non_ff_devices(void)
+{
+    /* Device 0 lacks EV_FF (bit 21 = 0x200000); Device 1 has EV_FF in multi-word bitmap */
+    PlugWheel(0);
+    devices[0].sysfs_ev = "1b\n";
+    devices[0].total_opens = 0;
+
+    PlugWheel(1);
+    devices[1].sysfs_ev = "1 20001b\n";
+    devices[1].total_opens = 0;
+
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    CHECK_INT(UpdateHaptics(), 1);
+    CHECK_INT(devices[0].total_opens, 0);
+    CHECK(devices[1].total_opens > 0);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+
+    /* Malformed sysfs capability string must fall back safely to probing */
+    devices[0].sysfs_ev = "not-hex\n";
+    devices[0].total_opens = 0;
+    devices[1].sysfs_ev = NULL;
+    devices[1].total_opens = 0;
+
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    CHECK_INT(UpdateHaptics(), 2);
+    CHECK(devices[0].total_opens > 0);
+    CHECK(devices[1].total_opens > 0);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
@@ -659,6 +748,7 @@ static const RegressionCase cases[] = {
     { "open_out_of_memory", open_out_of_memory },
     { "full_object_table", full_object_table },
     { "long_name", long_name },
+    { "skip_non_ff_devices", skip_non_ff_devices },
     { NULL, NULL }
 };
 
