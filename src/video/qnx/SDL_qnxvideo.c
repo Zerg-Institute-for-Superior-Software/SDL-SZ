@@ -364,8 +364,9 @@ static bool QNX_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *wind
         for(int i = 0; i < numrects; i++){
             rects_int[4*i]   = rects[i].x;
             rects_int[4*i+1] = rects[i].y;
-            rects_int[4*i+2] = rects[i].w;
-            rects_int[4*i+3] = rects[i].h;
+            // An application may use very large rectangles for the whole window
+            rects_int[4*i+2] = (int)SDL_min((Sint64)rects[i].x + rects[i].w, SDL_MAX_SINT32);
+            rects_int[4*i+3] = (int)SDL_min((Sint64)rects[i].y + rects[i].h, SDL_MAX_SINT32);
         }
 
         if(screen_post_window(impl->window, buffer[0], numrects, rects_int, 0)) {

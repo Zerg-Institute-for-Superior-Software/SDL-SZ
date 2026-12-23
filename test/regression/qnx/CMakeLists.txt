@@ -24,6 +24,7 @@ if(SDL_DUMMYVIDEO AND HAVE_OPENGL_EGL)
             focus_of_new_window
             focus_between_windows
             update_leak
+            update_rects
             window_leak
             key_events
             mode_leak

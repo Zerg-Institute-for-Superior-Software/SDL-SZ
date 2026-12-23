@@ -56,6 +56,7 @@ struct fake_buffer
     int w, h;
     int stride;
     Uint8 *pixels;
+    Uint8 *shown; /* The pixels that are on the screen */
 };
 
 struct fake_window
@@ -244,7 +245,8 @@ int screen_create_window_buffers(screen_window_t window, int count)
         buffer->h = window->size[1];
         buffer->stride = (buffer->w * 4 + 63) & ~63;
         buffer->pixels = (Uint8 *)calloc(buffer->h, buffer->stride);
-        REQUIRE(buffer->pixels != NULL);
+        buffer->shown = (Uint8 *)calloc(buffer->h, buffer->stride);
+        REQUIRE(buffer->pixels != NULL && buffer->shown != NULL);
         window->buffers[window->num_buffers++] = buffer;
     }
     return 0;
@@ -255,15 +257,26 @@ int screen_destroy_window_buffers(screen_window_t window)
     while (window->num_buffers > 0) {
         struct fake_buffer *buffer = window->buffers[--window->num_buffers];
         free(buffer->pixels);
+        free(buffer->shown);
         free(buffer);
     }
     return 0;
 }
 
+/* The documentation only promises to show the areas in rects, which has x1, y1, x2 and y2 for each of them */
 int screen_post_window(screen_window_t window, screen_buffer_t buffer, int count, const int *rects, int flags)
 {
+    int i, y;
+
     if (fail_post) {
         return -1;
+    }
+    for (i = 0; i < count; ++i, rects += 4) {
+        const int x1 = SDL_max(rects[0], 0), x2 = SDL_min(rects[2], buffer->w);
+        for (y = SDL_max(rects[1], 0); y < SDL_min(rects[3], buffer->h) && x1 < x2; ++y) {
+            const size_t offset = (size_t)y * buffer->stride + x1 * 4;
+            memcpy(buffer->shown + offset, buffer->pixels + offset, (x2 - x1) * 4);
+        }
     }
     ++num_posts;
     return 0;
@@ -754,6 +767,61 @@ static void test_update_leak(void)
     SDL_Quit();
 }
 
+/* All of the areas that the application updates get on the screen, and nothing else has to. */
+static void test_update_rects(void)
+{
+    const SDL_Rect rects[3] = { { 100, 120, 50, 40 }, { 30, 10, 200, 5 }, { 0, 0, 20, 20 } };
+    const int num_pixels = 50 * 40 + 200 * 5 + 20 * 20;
+    const SDL_Rect huge_rect = { 250, 200, SDL_MAX_SINT32, SDL_MAX_SINT32 };
+    SDL_Window *window;
+    SDL_Surface *surface;
+    struct fake_buffer *buffer;
+    int i, x, y, num_shown = 0;
+
+    init_video();
+    window = SDL_CreateWindow("test", 320, 240, 0);
+    REQUIRE(window != NULL);
+    surface = SDL_GetWindowSurface(window);
+    REQUIRE(surface != NULL);
+
+    CHECK(SDL_FillSurfaceRect(surface, NULL, 0xFFFFFFFF));
+    CHECK(SDL_UpdateWindowSurfaceRects(window, rects, 1));
+    CHECK(SDL_UpdateWindowSurfaceRects(window, &rects[1], 2));
+
+    buffer = last_window->buffers[0];
+    for (y = 0; y < buffer->h; ++y) {
+        for (x = 0; x < buffer->w; ++x) {
+            const SDL_Point point = { x, y };
+            const Uint32 pixel = ((const Uint32 *)(buffer->shown + y * buffer->stride))[x];
+
+            if (pixel == 0xFFFFFFFF) {
+                for (i = 0; i < 3 && !SDL_PointInRect(&point, &rects[i]); ++i) {
+                }
+                CHECK(i < 3);
+                ++num_shown;
+            }
+        }
+    }
+    CHECK_INT(num_shown, num_pixels);
+
+    /* From this point to the end of the window */
+    num_shown = 0;
+    memset(buffer->shown, 0, (size_t)buffer->h * buffer->stride);
+    CHECK(SDL_UpdateWindowSurfaceRects(window, &huge_rect, 1));
+    for (y = huge_rect.y; y < buffer->h; ++y) {
+        for (x = huge_rect.x; x < buffer->w; ++x) {
+            num_shown += (((const Uint32 *)(buffer->shown + y * buffer->stride))[x] == 0xFFFFFFFF) ? 1 : 0;
+        }
+    }
+    CHECK_INT(num_shown, 70 * 40);
+
+    CHECK(SDL_UpdateWindowSurface(window));
+    CHECK(memcmp(buffer->shown, buffer->pixels, (size_t)buffer->h * buffer->stride) == 0);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 /* Neither do windows and their surfaces. */
 static void test_window_leak(void)
 {
@@ -886,6 +954,7 @@ static const RegressionCase cases[] = {
     { "focus_of_new_window", test_focus_of_new_window },
     { "focus_between_windows", test_focus_between_windows },
     { "update_leak", test_update_leak },
+    { "update_rects", test_update_rects },
     { "window_leak", test_window_leak },
     { "key_events", test_key_events },
     { "mode_leak", test_mode_leak },
