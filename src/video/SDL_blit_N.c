@@ -2123,7 +2123,7 @@ static void BlitNtoNCopyAlpha(SDL_BlitInfo *info)
     }
 }
 
-static void Blit2to2Key(SDL_BlitInfo *info)
+static void Blit2to2KeyMaskAlpha(SDL_BlitInfo *info)
 {
     int width = info->dst_w;
     int height = info->dst_h;
@@ -2131,19 +2131,122 @@ static void Blit2to2Key(SDL_BlitInfo *info)
     int srcskip = info->src_skip;
     Uint16 *dstp = (Uint16 *)info->dst;
     int dstskip = info->dst_skip;
-    Uint32 ckey = info->colorkey;
-    Uint32 rgbmask = info->src_fmt->Rmask | info->src_fmt->Gmask | info->src_fmt->Bmask;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    Uint16 rgbmask = (Uint16)(srcfmt->Rmask | srcfmt->Gmask | srcfmt->Bmask);
+    Uint16 ckey = (Uint16)(info->colorkey & rgbmask);
 
-    // Set up some basic variables
-    srcskip /= 2;
-    dstskip /= 2;
-    ckey &= rgbmask;
+    if (dstfmt->Amask) {
+        // RGB->RGBA, SET_ALPHA
+        Uint16 mask = (Uint16)(((Uint32)info->a >> (8 - dstfmt->Abits)) << dstfmt->Ashift);
+
+        while (height--) {
+            /* *INDENT-OFF* */ // clang-format off
+            DUFFS_LOOP_TRIVIAL(
+            {
+                Uint16 pixel = *srcp & rgbmask;
+                if (pixel != ckey) {
+                    *dstp = pixel | mask;
+                }
+                dstp++;
+                srcp++;
+            },
+            width);
+            /* *INDENT-ON* */ // clang-format on
+            srcp = (Uint16 *)((Uint8 *)srcp + srcskip);
+            dstp = (Uint16 *)((Uint8 *)dstp + dstskip);
+        }
+    } else {
+        // RGBA->RGB or RGB->RGB, NO_ALPHA
+        while (height--) {
+            /* *INDENT-OFF* */ // clang-format off
+            DUFFS_LOOP_TRIVIAL(
+            {
+                Uint16 pixel = *srcp & rgbmask;
+                if (pixel != ckey) {
+                    *dstp = pixel;
+                }
+                dstp++;
+                srcp++;
+            },
+            width);
+            /* *INDENT-ON* */ // clang-format on
+            srcp = (Uint16 *)((Uint8 *)srcp + srcskip);
+            dstp = (Uint16 *)((Uint8 *)dstp + dstskip);
+        }
+    }
+}
+
+static void Blit4to4KeyMaskAlpha(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint32 *srcp = (Uint32 *)info->src;
+    int srcskip = info->src_skip;
+    Uint32 *dstp = (Uint32 *)info->dst;
+    int dstskip = info->dst_skip;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    Uint32 rgbmask = srcfmt->Rmask | srcfmt->Gmask | srcfmt->Bmask;
+    Uint32 ckey = info->colorkey & rgbmask;
+
+    if (dstfmt->Amask) {
+        // RGB->RGBA, SET_ALPHA
+        Uint32 mask = ((Uint32)info->a >> (8 - dstfmt->Abits)) << dstfmt->Ashift;
+
+        while (height--) {
+            /* *INDENT-OFF* */ // clang-format off
+            DUFFS_LOOP_TRIVIAL(
+            {
+                Uint32 pixel = *srcp & rgbmask;
+                if (pixel != ckey) {
+                    *dstp = pixel | mask;
+                }
+                dstp++;
+                srcp++;
+            },
+            width);
+            /* *INDENT-ON* */ // clang-format on
+            srcp = (Uint32 *)((Uint8 *)srcp + srcskip);
+            dstp = (Uint32 *)((Uint8 *)dstp + dstskip);
+        }
+    } else {
+        // RGBA->RGB or RGB->RGB, NO_ALPHA
+        while (height--) {
+            /* *INDENT-OFF* */ // clang-format off
+            DUFFS_LOOP_TRIVIAL(
+            {
+                Uint32 pixel = *srcp & rgbmask;
+                if (pixel != ckey) {
+                    *dstp = pixel;
+                }
+                dstp++;
+                srcp++;
+            },
+            width);
+            /* *INDENT-ON* */ // clang-format on
+            srcp = (Uint32 *)((Uint8 *)srcp + srcskip);
+            dstp = (Uint32 *)((Uint8 *)dstp + dstskip);
+        }
+    }
+}
+
+static void Blit2to2KeyCopyAlpha(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint16 *srcp = (Uint16 *)info->src;
+    int srcskip = info->src_skip;
+    Uint16 *dstp = (Uint16 *)info->dst;
+    int dstskip = info->dst_skip;
+    Uint16 rgbmask = (Uint16)(info->src_fmt->Rmask | info->src_fmt->Gmask | info->src_fmt->Bmask);
+    Uint16 ckey = (Uint16)(info->colorkey & rgbmask);
 
     while (height--) {
         /* *INDENT-OFF* */ // clang-format off
         DUFFS_LOOP_TRIVIAL(
         {
-            if ( (*srcp & rgbmask) != ckey ) {
+            if ((*srcp & rgbmask) != ckey) {
                 *dstp = *srcp;
             }
             dstp++;
@@ -2151,8 +2254,36 @@ static void Blit2to2Key(SDL_BlitInfo *info)
         },
         width);
         /* *INDENT-ON* */ // clang-format on
-        srcp += srcskip;
-        dstp += dstskip;
+        srcp = (Uint16 *)((Uint8 *)srcp + srcskip);
+        dstp = (Uint16 *)((Uint8 *)dstp + dstskip);
+    }
+}
+
+static void Blit4to4KeyCopyAlpha(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint32 *srcp = (Uint32 *)info->src;
+    int srcskip = info->src_skip;
+    Uint32 *dstp = (Uint32 *)info->dst;
+    int dstskip = info->dst_skip;
+    Uint32 rgbmask = info->src_fmt->Rmask | info->src_fmt->Gmask | info->src_fmt->Bmask;
+    Uint32 ckey = info->colorkey & rgbmask;
+
+    while (height--) {
+        /* *INDENT-OFF* */ // clang-format off
+        DUFFS_LOOP_TRIVIAL(
+        {
+            if ((*srcp & rgbmask) != ckey) {
+                *dstp = *srcp;
+            }
+            dstp++;
+            srcp++;
+        },
+        width);
+        /* *INDENT-ON* */ // clang-format on
+        srcp = (Uint32 *)((Uint8 *)srcp + srcskip);
+        dstp = (Uint32 *)((Uint8 *)dstp + dstskip);
     }
 }
 
@@ -2176,50 +2307,6 @@ static void BlitNtoNKey(SDL_BlitInfo *info)
 
     // Set up some basic variables
     ckey &= rgbmask;
-
-    // BPP 4, same rgb
-    if (srcbpp == 4 && dstbpp == 4 && srcfmt->Rmask == dstfmt->Rmask && srcfmt->Gmask == dstfmt->Gmask && srcfmt->Bmask == dstfmt->Bmask) {
-        Uint32 *src32 = (Uint32 *)src;
-        Uint32 *dst32 = (Uint32 *)dst;
-
-        if (dstfmt->Amask) {
-            // RGB->RGBA, SET_ALPHA
-            Uint32 mask = ((Uint32)info->a) << dstfmt->Ashift;
-            while (height--) {
-                /* *INDENT-OFF* */ // clang-format off
-                DUFFS_LOOP_TRIVIAL(
-                {
-                    if ((*src32 & rgbmask) != ckey) {
-                        *dst32 = *src32 | mask;
-                    }
-                    ++dst32;
-                    ++src32;
-                }, width);
-                /* *INDENT-ON* */ // clang-format on
-                src32 = (Uint32 *)((Uint8 *)src32 + srcskip);
-                dst32 = (Uint32 *)((Uint8 *)dst32 + dstskip);
-            }
-            return;
-        } else {
-            // RGBA->RGB, NO_ALPHA
-            Uint32 mask = srcfmt->Rmask | srcfmt->Gmask | srcfmt->Bmask;
-            while (height--) {
-                /* *INDENT-OFF* */ // clang-format off
-                DUFFS_LOOP_TRIVIAL(
-                {
-                    if ((*src32 & rgbmask) != ckey) {
-                        *dst32 = *src32 & mask;
-                    }
-                    ++dst32;
-                    ++src32;
-                }, width);
-                /* *INDENT-ON* */ // clang-format on
-                src32 = (Uint32 *)((Uint8 *)src32 + srcskip);
-                dst32 = (Uint32 *)((Uint8 *)dst32 + dstskip);
-            }
-            return;
-        }
-    }
 
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 4->4
@@ -2449,28 +2536,6 @@ static void BlitNtoNKeyCopyAlpha(SDL_BlitInfo *info)
     srcbpp = srcfmt->bytes_per_pixel;
     dstbpp = dstfmt->bytes_per_pixel;
     ckey &= rgbmask;
-
-    // Fastpath: same source/destination format, with Amask, bpp 32, loop is vectorized. ~10x faster
-    if (srcfmt->format == dstfmt->format && srcbpp == 4) {
-        Uint32 *src32 = (Uint32 *)src;
-        Uint32 *dst32 = (Uint32 *)dst;
-        while (height--) {
-            /* *INDENT-OFF* */ // clang-format off
-            DUFFS_LOOP_TRIVIAL(
-            {
-                if ((*src32 & rgbmask) != ckey) {
-                    *dst32 = *src32;
-                }
-                ++src32;
-                ++dst32;
-            },
-            width);
-            /* *INDENT-ON* */ // clang-format on
-            src32 = (Uint32 *)((Uint8 *)src32 + srcskip);
-            dst32 = (Uint32 *)((Uint8 *)dst32 + dstskip);
-        }
-        return;
-    }
 
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 4->4
@@ -3536,24 +3601,56 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
            because RLE is the preferred fast way to deal with this.
            If a particular case turns out to be useful we'll add it. */
 
-        if (srcfmt->bytes_per_pixel == 2 && surface->map.identity != 0) {
-#ifdef SDL_SVE2_INTRINSICS
-            if (SDL_HasSVE2()) {
-                return Blit2to2KeySVE2;
-            }
-#endif
-            return Blit2to2Key;
-        } else {
 #ifdef SDL_ALTIVEC_BLITTERS
-            if ((srcfmt->bytes_per_pixel == 4) && (dstfmt->bytes_per_pixel == 4) && SDL_HasAltiVec()) {
-                return Blit32to32KeyAltivec;
-            } else
+        if ((srcfmt->bytes_per_pixel == 4) && (dstfmt->bytes_per_pixel == 4) && SDL_HasAltiVec()) {
+            return Blit32to32KeyAltivec;
+        } else
 #endif
+        if (srcfmt->bytes_per_pixel == dstfmt->bytes_per_pixel &&
+            srcfmt->Rmask == dstfmt->Rmask &&
+            srcfmt->Gmask == dstfmt->Gmask &&
+            srcfmt->Bmask == dstfmt->Bmask) {
             if (srcfmt->Amask && dstfmt->Amask) {
-                return BlitNtoNKeyCopyAlpha;
+                if (srcfmt->Amask == dstfmt->Amask) {
+                    if (srcfmt->bytes_per_pixel == 4) {
+                        // Fastpath C fallback: 32bit RGBA<->RGBA key blit with matching RGBA
+                        return Blit4to4KeyCopyAlpha;
+                    } else if (srcfmt->bytes_per_pixel == 2) {
+#ifdef SDL_SVE2_INTRINSICS
+                        if (SDL_HasSVE2()) {
+                            return Blit2to2KeySVE2;
+                        }
+#endif
+                        // Fastpath C fallback: 16bit RGBA<->RGBA key blit with matching RGBA
+                        return Blit2to2KeyCopyAlpha;
+                    } else {
+                        return BlitNtoNKeyCopyAlpha;
+                    }
+                } else {
+                    return BlitNtoNKeyCopyAlpha;
+                }
             } else {
-                return BlitNtoNKey;
+                if (srcfmt->bytes_per_pixel == 4) {
+                    // Fastpath C fallback: 32bit RGB<->RGBA key blit with matching RGB
+                    return Blit4to4KeyMaskAlpha;
+                } else if (srcfmt->bytes_per_pixel == 2) {
+#ifdef SDL_SVE2_INTRINSICS
+                    if (!srcfmt->Amask && !dstfmt->Amask &&
+                        (srcfmt->Rmask | srcfmt->Gmask | srcfmt->Bmask) == 0xFFFF &&
+                        SDL_HasSVE2()) {
+                        return Blit2to2KeySVE2;
+                    }
+#endif
+                    // Fastpath C fallback: 16bit RGB<->RGBA key blit with matching RGB
+                    return Blit2to2KeyMaskAlpha;
+                } else {
+                    return BlitNtoNKey;
+                }
             }
+        } else if (srcfmt->Amask && dstfmt->Amask) {
+            return BlitNtoNKeyCopyAlpha;
+        } else {
+            return BlitNtoNKey;
         }
     }
 
