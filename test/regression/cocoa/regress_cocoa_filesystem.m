@@ -25,7 +25,8 @@
 #define SDL_SYS_GetUserFolder Cocoa_GetUserFolder
 
 /* There is no such home directory, don't create anything */
-#define mkdir(path, mode) 0
+static int mkdir_result;
+#define mkdir(path, mode) mkdir_result
 
 #define SDL_FILESYSTEM_COCOA 1
 #include "../../../src/filesystem/cocoa/SDL_sysfilesystem.m"
@@ -36,6 +37,10 @@ NSArray *NSSearchPathForDirectoriesInDomains(NSSearchPathDirectory directory, NS
 {
     CHECK_INT(domainMask, NSUserDomainMask);
     CHECK(expandTilde);
+
+    if (mkdir_result != 0) {
+        return @[ @"/usr" ];
+    }
 
     switch (directory) {
     case NSApplicationSupportDirectory:
@@ -67,8 +72,34 @@ static void test_cache_path(void)
     check_path(Cocoa_GetPrefPath("", "Game"), "/Users/test/Library/Application Support/Game/");
 }
 
+static void check_no_path(char *path)
+{
+    if (path) {
+        printf("got %s\n", path);
+    }
+    CHECK(path == NULL);
+    CHECK(*SDL_GetError() != '\0');
+    SDL_free(path);
+    SDL_ClearError();
+}
+
+/* A folder can only be used if it exists. */
+static void test_failed_directory(void)
+{
+    mkdir_result = -1;
+    check_path(Cocoa_GetPrefPath("", "bin"), "/usr/bin/");
+    check_path(Cocoa_GetCachePath("", "bin"), "/usr/bin/");
+
+    SDL_ClearError();
+    check_no_path(Cocoa_GetPrefPath("Company", "Game"));
+    check_no_path(Cocoa_GetPrefPath("", "Game"));
+    check_no_path(Cocoa_GetPrefPath("bin", "env")); /* This is a file */
+    check_no_path(Cocoa_GetCachePath("Company", "Game"));
+}
+
 static const RegressionCase cases[] = {
     { "cache_path", test_cache_path },
+    { "failed_directory", test_failed_directory },
     { NULL, NULL }
 };
 

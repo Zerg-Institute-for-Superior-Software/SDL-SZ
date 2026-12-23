@@ -43,11 +43,12 @@ static int make_directory(const char *path);
 static const char *files_dir = "/data/storage/el2/base/haps/entry/files";
 static const char *cache_dir = "/data/storage/el2/base/haps/entry/cache";
 static char last_directory[1024];
+static int make_directory_result;
 
 static int make_directory(const char *path)
 {
     SDL_strlcpy(last_directory, path, sizeof(last_directory));
-    return 0;
+    return make_directory_result;
 }
 
 static AbilityRuntime_ErrorCode copy_text(const char *text, char *buffer, int32_t size, int32_t *length)
@@ -125,11 +126,41 @@ static void test_long_paths(void)
     check_path(SDL_SYS_GetCachePath("org", "app"), cache_dir);
 }
 
+static void check_no_path(char *path)
+{
+    if (path) {
+        printf("got %s\n", path);
+    }
+    CHECK(path == NULL);
+    CHECK(*SDL_GetError() != '\0');
+    SDL_free(path);
+    SDL_ClearError();
+}
+
+/* A folder can only be used if it exists. */
+static void test_failed_directory(void)
+{
+    char *path;
+
+    files_dir = cache_dir = "/usr";
+    make_directory_result = -1;
+    path = SDL_SYS_GetPrefPath("org", "bin");
+    REQUIRE(path != NULL);
+    CHECK(SDL_strcmp(path, "/usr/bin/") == 0);
+    SDL_free(path);
+
+    SDL_ClearError();
+    check_no_path(SDL_SYS_GetPrefPath("org", "app"));
+    check_no_path(SDL_SYS_GetPrefPath("org", "bin/env")); /* This is a file */
+    check_no_path(SDL_SYS_GetCachePath("org", "app"));
+}
+
 /* SDL keeps the paths, so every case needs its own process */
 static const RegressionCase cases[] = {
     { "pref_path_after_cache_path", test_pref_path_after_cache_path },
     { "cache_path_after_pref_path", test_cache_path_after_pref_path },
     { "long_paths", test_long_paths },
+    { "failed_directory", test_failed_directory },
     { NULL, NULL }
 };
 

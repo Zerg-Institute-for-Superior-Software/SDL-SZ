@@ -26,6 +26,14 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+if(SDL_FILESYSTEM_UNIX)
+    # DJGPP has the same functions for files
+    add_dos_regression_test(filesystem
+        CASES
+            pref_path
+    )
+endif()
+
 add_dos_regression_test(joystick
     CASES
         axes_after_restart

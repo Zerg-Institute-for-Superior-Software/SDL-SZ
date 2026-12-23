@@ -66,11 +66,17 @@ char *SDL_SYS_GetPrefPath(const char *org, const char *app)
     for (ptr = result + 1; *ptr; ptr++) {
         if (*ptr == '/') {
             *ptr = '\0';
-            sceIoMkdir(result, 0777);
+            if (sceIoMkdir(result, 0777) < 0 && ptr[1] == '\0') {
+                SDL_PathInfo info;
+                if (!SDL_GetPathInfo(result, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
+                    SDL_SetError("Couldn't create directory '%s'", result);
+                    SDL_free(result);
+                    return NULL;
+                }
+            }
             *ptr = '/';
         }
     }
-    sceIoMkdir(result, 0777);
 
     return result;
 }

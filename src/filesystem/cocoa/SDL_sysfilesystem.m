@@ -132,7 +132,14 @@ static char *GetAppleUserPath(NSSearchPathDirectory dir, const char *org, const 
                             *ptr = '/';
                         }
                     }
-                    mkdir(result, 0700);
+                    if (mkdir(result, 0700) != 0) {
+                        SDL_PathInfo info;
+                        if (!SDL_GetPathInfo(result, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
+                            SDL_SetError("Couldn't create directory '%s'", result);
+                            SDL_free(result);
+                            result = NULL;
+                        }
+                    }
                 }
             }
         }

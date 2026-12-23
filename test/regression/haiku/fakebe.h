@@ -178,6 +178,11 @@ class BPath
 {
   public:
     const char *Path() const { return path.c_str(); }
+    status_t GetParent(BPath *parent) const
+    {
+        parent->path = path.substr(0, path.rfind('/'));
+        return B_OK;
+    }
 
     std::string path;
 };
@@ -187,6 +192,7 @@ class BEntry
   public:
     BEntry() {}
     BEntry(const entry_ref *file) : ref(*file) {}
+    BEntry(const char *path, bool) { ref.path = path; }
 
     status_t SetTo(const entry_ref *file)
     {
@@ -228,6 +234,25 @@ class BNode
   private:
     bool directory;
 };
+
+/* The tests that use these define them */
+
+enum path_base_directory
+{
+    B_FIND_PATH_IMAGE_PATH = 1000
+};
+
+enum directory_which
+{
+    B_USER_SETTINGS_DIRECTORY = 3006,
+    B_USER_CACHE_DIRECTORY = 3014
+};
+
+#define B_APP_IMAGE_SYMBOL ((const void *)NULL)
+
+status_t find_path(const void *code, path_base_directory base, const char *subpath, char *path, size_t size);
+status_t find_directory(directory_which which, dev_t volume, bool create, char *path, int32 size);
+status_t create_directory(const char *path, mode_t mode);
 
 /* Data that ends right before an inaccessible page, so reading too much of it crashes */
 class GuardedData

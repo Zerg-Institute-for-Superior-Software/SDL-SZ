@@ -141,7 +141,14 @@ char *SDL_SYS_GetPrefPath(const char *org, const char *app)
             SDL_snprintf(result, len, "%s%s/", base, app);
         }
 
-        mkdir(result, 0755);
+        if (mkdir(result, 0755) != 0) {
+            SDL_PathInfo info;
+            if (!SDL_GetPathInfo(result, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
+                SDL_SetError("Couldn't create directory '%s'", result);
+                SDL_free(result);
+                result = NULL;
+            }
+        }
     }
 
     return result;

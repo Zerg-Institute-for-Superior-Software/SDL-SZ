@@ -16,6 +16,7 @@ foreach(header
     psp2/ctrl.h
     psp2/hid.h
     psp2/ime_dialog.h
+    psp2/io/stat.h
     psp2/libime.h
     psp2/kernel/error.h
     psp2/kernel/modulemgr.h
@@ -76,6 +77,14 @@ if(SDL_DUMMYAUDIO)
             VITAAUD_bootstrap=DUMMYAUDIO_bootstrap
         CASES
             surround_sound
+    )
+endif()
+
+if(SDL_FILESYSTEM_UNIX)
+    # The Vita has the same functions for files
+    add_vita_regression_test(filesystem
+        SOURCES regress_vita_filesystem.c
+        CASES pref_path
     )
 endif()
 

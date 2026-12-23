@@ -10,6 +10,14 @@ function(add_ps2_regression_test NAME)
     )
 endfunction()
 
+if(SDL_FILESYSTEM_UNIX)
+    # The PS2 has the same functions for files
+    add_ps2_regression_test(filesystem
+        SOURCES regress_ps2_filesystem.c
+        CASES pref_path
+    )
+endif()
+
 add_ps2_regression_test(semaphore
     SOURCES
         regress_ps2_semaphore.c

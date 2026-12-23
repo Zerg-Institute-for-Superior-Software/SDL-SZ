@@ -51,5 +51,6 @@ add_openharmony_regression_test(paths
         pref_path_after_cache_path
         cache_path_after_pref_path
         long_paths
+        failed_directory
 )
 target_include_directories(regress_openharmony_paths PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/core")

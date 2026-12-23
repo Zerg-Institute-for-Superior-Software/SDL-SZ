@@ -27,7 +27,12 @@ foreach(header
     TypeConstants.h
     View.h
     Window.h
+    kernel/image.h
     opengl/GLView.h
+    storage/Directory.h
+    storage/Entry.h
+    storage/FindDirectory.h
+    storage/Path.h
 )
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/kits/${header}" CONTENT "#include \"fakebe.h\"\n")
 endforeach()
@@ -64,6 +69,13 @@ if(SDL_DUMMYVIDEO)
             message_box_buttons
     )
 endif()
+
+add_haiku_regression_test(filesystem
+    SOURCES
+        regress_haiku_filesystem.cpp
+    CASES
+        pref_path
+)
 
 if(SDL_DIALOG)
     # This replaces the dialogs of the host in the library

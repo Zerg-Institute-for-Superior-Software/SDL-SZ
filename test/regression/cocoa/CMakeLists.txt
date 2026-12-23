@@ -67,6 +67,7 @@ add_sdl_regression_test(cocoa/fullscreen_space
 add_cocoa_regression_test(filesystem
     CASES
         cache_path
+        failed_directory
 )
 
 add_cocoa_regression_test(clipboard

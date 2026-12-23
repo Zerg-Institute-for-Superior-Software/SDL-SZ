@@ -424,6 +424,12 @@ extern SceUID sceKernelGetThreadId(void);
 extern int sceKernelGetThreadInfo(SceUID thread, SceKernelThreadInfo *info);
 extern int sceKernelChangeThreadPriority(SceUID thread, int priority);
 
+/* Files. The result is an error code if it's negative. */
+
+typedef int SceMode;
+
+extern int sceIoMkdir(const char *path, SceMode mode);
+
 /* Semaphores */
 
 typedef enum
