@@ -58,6 +58,7 @@ static struct
 {
     FakeMediaType type;
     BufferType buffer_type;
+    bool broken; /* it can't be activated */
     int width;
     int height;
     BYTE *memory;    /* The picture, with as much memory before and after it that isn't part of it */
@@ -420,6 +421,10 @@ static HRESULT STDMETHODCALLTYPE Activate_GetAllocatedString(IMFActivate *This, 
 
 static HRESULT STDMETHODCALLTYPE Activate_ActivateObject(IMFActivate *This, REFIID riid, void **object)
 {
+    if (camera.broken) {
+        *object = NULL;
+        return E_FAIL;
+    }
     AddReference();
     *object = &fake_source;
     return S_OK;
@@ -823,6 +828,89 @@ static void planar_2d_buffer(void)
     }
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static SDL_AtomicInt num_allocations;
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    void *memory = original_malloc(size);
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL CountingCalloc(size_t count, size_t size)
+{
+    void *memory = original_calloc(count, size);
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void *SDLCALL CountingRealloc(void *old_memory, size_t size)
+{
+    void *memory = original_realloc(old_memory, size);
+    if (memory && !old_memory) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return memory;
+}
+
+static void SDLCALL CountingFree(void *memory)
+{
+    if (memory) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    original_free(memory);
+}
+
+/* Returns how many allocations are left after SDL has looked for cameras and quit */
+static int DetectCameras(int expected_count)
+{
+    const int before = SDL_GetAtomicInt(&num_allocations);
+    SDL_CameraID *cameras;
+    int count = -1;
+
+    SDL_SetHint(SDL_HINT_CAMERA_DRIVER, "mediafoundation");
+    REQUIRE(SDL_Init(SDL_INIT_CAMERA));
+    cameras = SDL_GetCameras(&count);
+    CHECK(cameras != NULL);
+    CHECK_INT(count, expected_count);
+    SDL_free(cameras);
+    SDL_Quit();
+    CHECK_INT(SDL_GetAtomicInt(&num_references), 0);
+    return SDL_GetAtomicInt(&num_allocations) - before;
+}
+
+/* SDL doesn't report such cameras, and doesn't keep anything that belongs to them */
+static void unusable_camera(void)
+{
+    GUID infrared = SDL_MFVideoFormat_RGB24;
+
+    infrared.Data1 = 50; /* D3DFMT_L8 */
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree));
+
+    PlugInCamera(&SDL_MFVideoFormat_RGB24, BUFFER_1D, 8, 6, 0, false);
+    DetectCameras(1); /* things that SDL keeps until the program ends don't count */
+    CHECK_INT(DetectCameras(1), 0);
+    camera.broken = true;
+    CHECK_INT(DetectCameras(0), 0);
+    UnplugCamera();
+
+    PlugInCamera(&infrared, BUFFER_1D, 8, 6, 0, false);
+    CHECK_INT(DetectCameras(0), 0);
+    UnplugCamera();
+
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+}
+
 static const RegressionCase cases[] = {
     { "bottom_up_buffer", bottom_up_buffer },
     { "bottom_up_2d_buffer", bottom_up_2d_buffer },
@@ -830,6 +918,7 @@ static const RegressionCase cases[] = {
     { "top_down_buffer", top_down_buffer },
     { "rgb_channel_order", rgb_channel_order },
     { "planar_2d_buffer", planar_2d_buffer },
+    { "unusable_camera", unusable_camera },
     { NULL, NULL }
 };
 

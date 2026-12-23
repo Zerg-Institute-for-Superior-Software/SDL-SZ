@@ -1019,6 +1019,7 @@ static void MaybeAddDevice(IMFActivate *activation)
         return;  // already have this one.
     }
 
+    SDL_Camera *device = NULL;
     char *name = QueryActivationObjectString(activation, &SDL_MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
     if (name && symlink) {
         IMFMediaSource *source = NULL;
@@ -1028,7 +1029,7 @@ static void MaybeAddDevice(IMFActivate *activation)
             CameraFormatAddData add_data;
             GatherCameraSpecs(source, &add_data);
             if (add_data.num_specs > 0) {
-                SDL_AddCamera(name, SDL_CAMERA_POSITION_UNKNOWN, add_data.num_specs, add_data.specs, symlink);
+                device = SDL_AddCamera(name, SDL_CAMERA_POSITION_UNKNOWN, add_data.num_specs, add_data.specs, symlink);
             }
             SDL_free(add_data.specs);
             IMFActivate_ShutdownObject(activation);
@@ -1036,6 +1037,9 @@ static void MaybeAddDevice(IMFActivate *activation)
         }
     }
 
+    if (!device) {
+        SDL_free(symlink);  // otherwise the device keeps it as its handle.
+    }
     SDL_free(name);
 }
 
