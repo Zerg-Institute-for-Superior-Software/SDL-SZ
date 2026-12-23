@@ -3547,7 +3547,8 @@ bool Cocoa_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool f
 {
     if (window->flags & SDL_WINDOW_POPUP_MENU) {
         if (!(window->flags & SDL_WINDOW_HIDDEN)) {
-            if (!focusable && (window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            // If the application isn't active, the popup doesn't have the focus now, but it would get it back later.
+            if (!focusable && GetParentToplevelWindow(window)->keyboard_focus == window) {
                 SDL_Window *new_focus;
             	const bool set_focus = SDL_ShouldRelinquishPopupFocus(window, &new_focus);
             	Cocoa_SetKeyboardFocus(new_focus, set_focus);

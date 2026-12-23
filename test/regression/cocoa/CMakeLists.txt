@@ -110,6 +110,16 @@ add_cocoa_regression_test(window
 )
 
 if(SDL_DUMMYVIDEO)
+    extract_functions(cocoapopup_functions.h src/video/cocoa/SDL_cocoawindow.m
+        GetParentToplevelWindow,Cocoa_SetKeyboardFocus,Cocoa_SetWindowFocusable
+    )
+    add_cocoa_regression_test(popup
+        SOURCES
+            cocoapopup_functions.h
+        CASES
+            unfocusable_popup_of_inactive_app
+    )
+
     extract_functions(uikitwindow_functions.h src/video/uikit/SDL_uikitwindow.m
         UIKit_CreateWindow,UIKit_GetDisplayForWindow
     )
