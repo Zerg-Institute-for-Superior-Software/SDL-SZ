@@ -2261,6 +2261,8 @@ const SDL_DisplayMode *SDL_GetWindowFullscreenMode(SDL_Window *window)
 
 void *SDL_GetWindowICCProfile(SDL_Window *window, size_t *size)
 {
+    CHECK_WINDOW_MAGIC(window, NULL);
+
     if (!_this->GetWindowICCProfile) {
         SDL_Unsupported();
         return NULL;

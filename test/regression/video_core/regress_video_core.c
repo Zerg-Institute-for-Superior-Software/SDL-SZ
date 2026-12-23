@@ -746,6 +746,43 @@ static void closest_display_of_far_position(void)
     SDL_Quit();
 }
 
+static void *TEST_GetWindowICCProfile(SDL_VideoDevice *_this, SDL_Window *window, size_t *size)
+{
+    *size = 4;
+    return SDL_strdup(window->title);
+}
+
+/* Fails like all other functions that need a window. */
+static void icc_profile_of_invalid_window(void)
+{
+    SDL_Window *window;
+    size_t size = 0;
+    char *profile;
+
+    REQUIRE(!SDL_WasInit(SDL_INIT_VIDEO));
+    SDL_ClearError();
+    CHECK(SDL_GetWindowICCProfile(NULL, &size) == NULL);
+    CHECK(SDL_strcmp(SDL_GetError(), "Video subsystem has not been initialized") == 0);
+
+    StartVideo();
+    SDL_GetVideoDevice()->GetWindowICCProfile = TEST_GetWindowICCProfile;
+    window = CreateTestWindow();
+    profile = SDL_GetWindowICCProfile(window, &size);
+    REQUIRE(profile != NULL);
+    CHECK(SDL_strcmp(profile, "test") == 0);
+    CHECK(size == 4);
+    SDL_free(profile);
+
+    CHECK(SDL_GetWindowICCProfile(NULL, &size) == NULL);
+    CHECK(SDL_strcmp(SDL_GetError(), "Invalid window") == 0);
+    SDL_DestroyWindow(window);
+    SDL_ClearError();
+    CHECK(SDL_GetWindowICCProfile(window, &size) == NULL);
+    CHECK(SDL_strcmp(SDL_GetError(), "Invalid window") == 0);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -760,6 +797,7 @@ static const RegressionCase cases[] = {
     { "desktop_mode_data_while_fullscreen", desktop_mode_data_while_fullscreen },
     { "desktop_change_with_emulated_mode", desktop_change_with_emulated_mode },
     { "closest_display_of_far_position", closest_display_of_far_position },
+    { "icc_profile_of_invalid_window", icc_profile_of_invalid_window },
     { NULL, NULL }
 };
 

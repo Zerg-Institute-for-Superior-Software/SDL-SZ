@@ -14,4 +14,5 @@ add_sdl_regression_test(video_core
         desktop_mode_data_while_fullscreen
         desktop_change_with_emulated_mode
         closest_display_of_far_position
+        icc_profile_of_invalid_window
 )
