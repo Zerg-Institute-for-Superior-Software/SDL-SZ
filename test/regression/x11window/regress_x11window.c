@@ -884,6 +884,37 @@ static void parent_of_former_modal_window(void)
     QuitPeer();
 }
 
+/* SDL_CreateRenderer() replaces the X window if it needs one with another visual. Its children belong to the new one. */
+static void parent_of_recreated_window(void)
+{
+    SDL_Window *child, *other;
+    Window old_xwindow;
+
+    StartPeer();
+    PeerAtom("_MOTIF_WM_HINTS");
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, 0);
+    child = SDL_CreateWindow("child", 160, 120, 0);
+    other = SDL_CreateWindow("other", 160, 120, 0);
+    REQUIRE(child != NULL && other != NULL);
+    CHECK(SDL_SetWindowParent(child, window));
+    CHECK_INT(GetTransientFor(child), xwindow);
+
+    old_xwindow = xwindow;
+    REQUIRE(SDL_RecreateWindow(window, 0));
+    xwindow = window->internal->xwindow;
+    REQUIRE(xwindow != old_xwindow);
+    CHECK_INT(GetTransientFor(child), xwindow);
+    CHECK_INT(GetTransientFor(other), None);
+    CHECK_INT(GetTransientFor(window), None);
+
+    /* The child still knows its parent if it's the one that is replaced */
+    REQUIRE(SDL_RecreateWindow(child, 0));
+    CHECK_INT(GetTransientFor(child), xwindow);
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -896,6 +927,7 @@ static const RegressionCase cases[] = {
     { "maximum_size_in_one_direction", maximum_size_in_one_direction },
     { "aspect_ratio_without_maximum", aspect_ratio_without_maximum },
     { "parent_of_former_modal_window", parent_of_former_modal_window },
+    { "parent_of_recreated_window", parent_of_recreated_window },
     { NULL, NULL }
 };
 

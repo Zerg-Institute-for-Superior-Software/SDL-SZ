@@ -860,6 +860,13 @@ bool X11_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
         X11_XSetTransientForHint(display, w, window->parent->internal->xwindow);
     }
 
+    // If the window is being recreated, it can have children, which still refer to the old one.
+    for (SDL_Window *child = window->first_child; child; child = child->next_sibling) {
+        if (!SDL_WINDOW_IS_POPUP(child) && child->internal) {
+            X11_XSetTransientForHint(display, child->internal->xwindow, w);
+        }
+    }
+
     // Set the flag if the borders were forced on when creating a fullscreen window for later removal.
     windowdata->fullscreen_borders_forced_on = !!(window->pending_flags & SDL_WINDOW_FULLSCREEN) &&
                                                !!(window->flags & SDL_WINDOW_BORDERLESS);
