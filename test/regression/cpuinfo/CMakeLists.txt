@@ -10,3 +10,9 @@ add_sdl_regression_test(cpuinfo
         interrupted_detection
         ${cpuinfo_fork_cases}
 )
+
+add_sdl_regression_test(cpuinfo/type
+    SOURCES regress_cpuinfo_type.c
+    CASES
+        interrupted_type
+)

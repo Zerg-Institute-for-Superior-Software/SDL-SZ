@@ -711,8 +711,10 @@ SDL_GetCPUType(void)
 // Oh, such a sweet sweet trick, just not very useful. :)
 static const char *SDL_GetCPUType(void)
 {
+    static SDL_SpinLock lock = 0;
     static char SDL_CPUType[13];
 
+    SDL_LockSpinlock(&lock);
     if (!SDL_CPUType[0]) {
         int i = 0;
 
@@ -749,6 +751,7 @@ static const char *SDL_GetCPUType(void)
             SDL_strlcpy(SDL_CPUType, "Unknown", sizeof(SDL_CPUType));
         }
     }
+    SDL_UnlockSpinlock(&lock);
     return SDL_CPUType;
 }
 #endif
