@@ -102,4 +102,10 @@ if(SDL_DUMMYVIDEO)
             remove_display
             standby_display_mode
     )
+
+    add_cocoa_regression_test(uikit_visionos
+        CASES
+            display_defaults
+    )
+    set_property(SOURCE regress_cocoa_uikit_visionos.m APPEND PROPERTY COMPILE_OPTIONS "-ftrivial-auto-var-init=pattern;-Wno-unused-variable")
 endif()

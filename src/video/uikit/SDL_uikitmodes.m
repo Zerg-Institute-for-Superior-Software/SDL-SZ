@@ -296,6 +296,7 @@ bool UIKit_AddDisplay(bool send_event)
     mode.format = SDL_PIXELFORMAT_ABGR8888;
     mode.refresh_rate = 90.0f;
 
+    SDL_zero(display);
     display.natural_orientation = SDL_ORIENTATION_LANDSCAPE;
 
     display.desktop_mode = mode;
