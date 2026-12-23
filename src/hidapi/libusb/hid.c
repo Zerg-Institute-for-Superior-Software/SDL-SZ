@@ -1355,7 +1355,7 @@ resubmit:
 }
 
 
-static void start_read_operations(hid_device *dev)
+static int start_read_operations(hid_device *dev)
 {
 	int res;
 	uint8_t *buf;
@@ -1364,6 +1364,14 @@ static void start_read_operations(hid_device *dev)
 	/* Set up the transfer object. */
 	buf = (uint8_t*) malloc(length);
 	dev->transfer = libusb_alloc_transfer(0);
+	if (!buf || !dev->transfer) {
+		free(buf);
+		if (dev->transfer) {
+			libusb_free_transfer(dev->transfer);
+			dev->transfer = NULL;
+		}
+		return -1;
+	}
 	libusb_fill_interrupt_transfer(dev->transfer,
 		dev->device_handle,
 		(unsigned char)dev->input_endpoint,
@@ -1381,6 +1389,7 @@ static void start_read_operations(hid_device *dev)
 		dev->shutdown_thread = 1;
 		dev->transfer_loop_finished = 1;
 	}
+	return 0;
 }
 
 
@@ -1628,7 +1637,18 @@ static int hidapi_initialize_device(hid_device *dev, const struct libusb_interfa
 	calculate_device_quirks(dev, desc.idVendor, desc.idProduct);
 
 #ifdef HIDAPI_USING_SDL_RUNTIME
-	start_read_operations(dev);
+	if (start_read_operations(dev) < 0) {
+		LOG("can't allocate the input transfer\n");
+		libusb_release_interface(dev->device_handle, intf_desc->bInterfaceNumber);
+#ifdef DETACH_KERNEL_DRIVER
+		if (dev->is_driver_detached) {
+			res = libusb_attach_kernel_driver(dev->device_handle, intf_desc->bInterfaceNumber);
+			if (res < 0)
+				LOG("Failed to reattach the driver to kernel: (%d) %s\n", res, libusb_error_name(res));
+		}
+#endif
+		return 0;
+	}
 #else
 	hidapi_thread_create(&dev->thread_state, read_thread, dev);
 

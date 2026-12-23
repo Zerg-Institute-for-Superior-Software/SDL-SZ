@@ -33,5 +33,6 @@ if(HAVE_LIBUSB)
             open_out_of_memory
             full_object_table
             read_out_of_memory
+            open_without_transfer
     )
 endif()

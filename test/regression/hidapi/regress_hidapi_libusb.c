@@ -39,9 +39,11 @@ static struct
     libusb_device device;
     libusb_device_handle handle;
     int num_open;
+    int num_claimed;
 
     int serial_number_index;
     bool fail_device_list;
+    bool fail_transfer_allocation;
 
     SDL_Mutex *lock;
     SDL_Condition *changed;
@@ -50,7 +52,7 @@ static struct
     struct libusb_transfer *transfer; /* The one that was submitted */
     bool completed;
     enum libusb_transfer_status status;
-    Uint8 data[16];
+    Uint8 data[61];
     int data_size;
 } usb;
 
@@ -164,6 +166,18 @@ static int LIBUSB_CALL FakeInterfaceFunction(libusb_device_handle *handle, int i
     return 0;
 }
 
+static int LIBUSB_CALL FakeClaimInterface(libusb_device_handle *handle, int interface_number)
+{
+    ++usb.num_claimed;
+    return 0;
+}
+
+static int LIBUSB_CALL FakeReleaseInterface(libusb_device_handle *handle, int interface_number)
+{
+    --usb.num_claimed;
+    return 0;
+}
+
 static int LIBUSB_CALL FakeSetInterfaceAltSetting(libusb_device_handle *handle, int interface_number, int alternate_setting)
 {
     return 0;
@@ -171,6 +185,9 @@ static int LIBUSB_CALL FakeSetInterfaceAltSetting(libusb_device_handle *handle, 
 
 static struct libusb_transfer *LIBUSB_CALL FakeAllocTransfer(int iso_packets)
 {
+    if (usb.fail_transfer_allocation) {
+        return NULL;
+    }
     return (struct libusb_transfer *)SDL_calloc(1, sizeof(struct libusb_transfer));
 }
 
@@ -334,8 +351,8 @@ bool FakeInitLibUSB(SDL_LibUSBContext **context)
     functions.open = FakeOpen;
     functions.close = FakeClose;
     functions.get_device = FakeGetDevice;
-    functions.claim_interface = FakeInterfaceFunction;
-    functions.release_interface = FakeInterfaceFunction;
+    functions.claim_interface = FakeClaimInterface;
+    functions.release_interface = FakeReleaseInterface;
     functions.kernel_driver_active = FakeInterfaceFunction;
     functions.detach_kernel_driver = FakeInterfaceFunction;
     functions.attach_kernel_driver = FakeInterfaceFunction;
@@ -385,6 +402,7 @@ static void QuitHIDAPI(void)
 {
     CHECK_INT(SDL_hid_exit(), 0);
     CHECK_INT(usb.num_open, 0);
+    CHECK_INT(usb.num_claimed, 0);
     SDL_DestroyMutex(usb.lock);
     SDL_DestroyCondition(usb.changed);
     SDL_zero(usb);
@@ -671,6 +689,35 @@ static void full_object_table(void)
     CloseDevice(OpenPath());
 }
 
+static void open_without_transfer(void)
+{
+    SDL_realloc_func original_realloc;
+    SDL_free_func original_free;
+
+    InitHIDAPI();
+
+    /* There is no memory for the buffer, which has the maximum packet size of the endpoint */
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(FailingMalloc, original_calloc, original_realloc, original_free);
+    failing_malloc_size = sizeof(usb.data);
+    SDL_SetAtomicInt(&num_failed_mallocs, 0);
+    CHECK(SDL_hid_open_path(device_path) == NULL);
+    CHECK_INT(SDL_GetAtomicInt(&num_failed_mallocs), 1);
+    CHECK_INT(usb.num_open, 0);
+    CHECK_INT(usb.num_claimed, 0);
+    failing_malloc_size = 0;
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+
+    /* Or libusb has none for the transfer */
+    usb.fail_transfer_allocation = true;
+    CHECK(SDL_hid_open_path(device_path) == NULL);
+    CHECK_INT(usb.num_open, 0);
+    CHECK_INT(usb.num_claimed, 0);
+    usb.fail_transfer_allocation = false;
+
+    CloseDevice(SDL_hid_open_path(device_path));
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
@@ -681,6 +728,7 @@ static const RegressionCase cases[] = {
     { "open_out_of_memory", open_out_of_memory },
     { "full_object_table", full_object_table },
     { "read_out_of_memory", read_out_of_memory },
+    { "open_without_transfer", open_without_transfer },
     { NULL, NULL }
 };
 
