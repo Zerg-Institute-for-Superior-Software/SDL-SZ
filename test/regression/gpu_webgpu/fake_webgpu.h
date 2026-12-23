@@ -867,11 +867,30 @@ WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureView
 {
     WGPUTextureView view = (WGPUTextureView)FakeCreate(FAKE_TEXTURE_VIEW, sizeof(*view));
     const uint32_t num_layers = texture->desc.dimension == WGPUTextureDimension_3D ? 1 : texture->desc.size.depthOrArrayLayers;
+    WGPUTextureViewDescriptor default_desc;
     bool valid;
 
     FakeUse(texture, FAKE_TEXTURE);
     FakeKeep(view, texture);
     view->texture = texture;
+    if (!descriptor) {
+        SDL_zero(default_desc);
+        default_desc.format = texture->desc.format;
+        if (texture->desc.dimension == WGPUTextureDimension_3D) {
+            default_desc.dimension = WGPUTextureViewDimension_3D;
+        } else if (num_layers > 1) {
+            default_desc.dimension = WGPUTextureViewDimension_2DArray;
+        } else {
+            default_desc.dimension = WGPUTextureViewDimension_2D;
+        }
+        default_desc.baseMipLevel = 0;
+        default_desc.mipLevelCount = texture->desc.mipLevelCount;
+        default_desc.baseArrayLayer = 0;
+        default_desc.arrayLayerCount = num_layers;
+        default_desc.aspect = WGPUTextureAspect_All;
+        default_desc.usage = texture->desc.usage;
+        descriptor = &default_desc;
+    }
     view->desc = *descriptor;
 
     FakeCheck(descriptor->format == FakeAspectFormat(texture->desc.format, descriptor->aspect), "the view has another format than its texture");

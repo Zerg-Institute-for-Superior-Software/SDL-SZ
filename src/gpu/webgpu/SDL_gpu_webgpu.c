@@ -1332,6 +1332,10 @@ WEBGPU_INTERNAL_UncapturedErrorCallback(WGPUDevice const *device, WGPUErrorType 
 // A 3D texture has no layers, so all of its slices are in the same view.
 static inline WebGPUTextureView *WEBGPU_INTERNAL_GetTextureView(WebGPUTexture *texture, Uint32 layerOrDepthPlane, Uint32 level)
 {
+    if (texture->container && texture->container->isSwapchainTexture) {
+        return texture->fullTextureView;
+    }
+
     Uint32 layer = texture->type == SDL_GPU_TEXTURETYPE_3D ? 0 : layerOrDepthPlane;
 
     return texture->textureViews[(layer * wgpuTextureGetMipLevelCount(texture->texture)) + level];
@@ -3250,6 +3254,21 @@ static WebGPUTextureView *WEBGPU_INTERNAL_CreateTextureView(WebGPURenderer *rend
     return result;
 }
 
+static WebGPUTextureView *WEBGPU_INTERNAL_CreateSwapchainTextureView(WebGPURenderer *renderer, WebGPUTexture *texture)
+{
+    WebGPUTextureView *result = SDL_calloc(1, sizeof(*result));
+    if (!result) {
+        return NULL;
+    }
+
+    result->identifier = SDL_AtomicIncRef(&renderer->nextBindableResourceID);
+    result->view = wgpuTextureCreateView(texture->texture, NULL);
+    result->dimension = WGPUTextureViewDimension_2D;
+    result->parent = texture;
+
+    return result;
+}
+
 // Forward decl
 static bool WEBGPU_SupportsTextureFormat(SDL_GPURenderer *driverData, SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage);
 static WebGPUTexture *WEBGPU_INTERNAL_CreateTexture(WebGPURenderer *renderer, const SDL_GPUTextureCreateInfo *createInfo)
@@ -3613,27 +3632,41 @@ static bool WEBGPU_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer, 
 
     texture = SDL_calloc(1, sizeof(WebGPUTexture));
     container = SDL_calloc(1, sizeof(*container));
+    if (!texture || !container) {
+        SDL_free(texture);
+        SDL_free(container);
+        wgpuTextureRelease(surfaceTexture.texture);
+        goto fail;
+    }
+
+    const SDL_GPUTextureFormat swapchainFormat = windowData->shouldUseFallbackFormat
+                                                     ? SwapchainCompositionToFallbackSDLFormat[windowData->swapchainComposition]
+                                                     : SwapchainCompositionToSDLFormat[windowData->swapchainComposition];
+    const Uint32 swapchainWidth = wgpuTextureGetWidth(surfaceTexture.texture);
+    const Uint32 swapchainHeight = wgpuTextureGetHeight(surfaceTexture.texture);
 
     texture->container = container;
     texture->texture = surfaceTexture.texture;
     texture->aspect = WGPUTextureAspect_All;
-    texture->format = windowData->shouldUseFallbackFormat ? SwapchainCompositionToFallbackSDLFormat[windowData->swapchainComposition]
-                                                          : SwapchainCompositionToSDLFormat[windowData->swapchainComposition];
+    texture->format = swapchainFormat;
     texture->type = SDL_GPU_TEXTURETYPE_2D;
-    texture->fullTextureView = WEBGPU_INTERNAL_CreateTextureView(cmdBuf->renderer, texture, -1, -1);
+    texture->fullTextureView = WEBGPU_INTERNAL_CreateSwapchainTextureView(cmdBuf->renderer, texture);
+    if (!texture->fullTextureView) {
+        SDL_free(texture);
+        SDL_free(container);
+        wgpuTextureRelease(surfaceTexture.texture);
+        goto fail;
+    }
 
     SDL_SetAtomicInt(&texture->referenceCount, 0);
 
-    WebGPUTextureView *textureView = WEBGPU_INTERNAL_CreateTextureView(cmdBuf->renderer, texture, 0, 0);
-    WEBGPU_INTERNAL_InsertElementIntoArray(texture->textureViews, texture->textureViewCapacity, texture->textureViewCount, WebGPUTextureView *, textureView);
     WEBGPU_INTERNAL_InsertElementIntoArray(container->textures, container->textureCapacity, container->textureCount, WebGPUTexture *, texture);
 
     container->activeTexture = texture;
     container->isSwapchainTexture = true;
-    container->header.info.width = wgpuTextureGetWidth(texture->texture);
-    container->header.info.height = wgpuTextureGetHeight(texture->texture);
-    container->header.info.format = windowData->shouldUseFallbackFormat ? SwapchainCompositionToFallbackSDLFormat[windowData->swapchainComposition]
-                                                                        : SwapchainCompositionToSDLFormat[windowData->swapchainComposition];
+    container->header.info.width = swapchainWidth;
+    container->header.info.height = swapchainHeight;
+    container->header.info.format = swapchainFormat;
     container->header.info.layer_count_or_depth = 1;
     container->header.info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     container->header.info.num_levels = 1;
@@ -3646,10 +3679,10 @@ static bool WEBGPU_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer, 
     *swapchainTexture = (SDL_GPUTexture *)container;
 
     if (width) {
-        *width = wgpuTextureGetWidth(texture->texture);
+        *width = swapchainWidth;
     }
     if (height) {
-        *height = wgpuTextureGetHeight(texture->texture);
+        *height = swapchainHeight;
     }
 
     return true;

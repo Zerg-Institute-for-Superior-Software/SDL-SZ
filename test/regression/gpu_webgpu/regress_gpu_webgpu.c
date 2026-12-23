@@ -2971,6 +2971,62 @@ static void swapchain_copy_cycle(void)
     TestSwapchainCycle(true);
 }
 
+static void swapchain_single_texture_view(void)
+{
+    SDL_Window *window;
+    SDL_GPUDevice *device;
+    struct WGPUSurfaceImpl surface;
+    WebGPUWindowData *window_data;
+    SDL_GPUTexture *texture;
+    WebGPUTexture *active;
+    SDL_GPUCommandBuffer *cmd;
+    Uint32 width = 0, height = 0;
+    int views_before;
+
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        SKIP("there is no dummy video driver");
+    }
+    window = SDL_CreateWindow("test", 8, 6, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    device = CreateDevice();
+    SDL_zero(surface);
+    surface.device = ((WebGPURenderer *)device->driverData)->device;
+    surface.width = 8;
+    surface.height = 6;
+    window_data = (WebGPUWindowData *)SDL_calloc(1, sizeof(*window_data));
+    REQUIRE(window_data != NULL);
+    window_data->window = window;
+    window_data->surface = &surface;
+    SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, window_data);
+
+    views_before = fake.num_objects[FAKE_TEXTURE_VIEW];
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &texture, &width, &height));
+    REQUIRE(texture != NULL);
+    CHECK_INT(width, 8);
+    CHECK_INT(height, 6);
+    CHECK_INT(fake.num_objects[FAKE_TEXTURE_VIEW] - views_before, 1);
+
+    active = GetActiveTexture(texture);
+    REQUIRE(active != NULL);
+    CHECK(active->fullTextureView != NULL);
+    CHECK_INT(active->textureViewCount, 0);
+    CHECK(active->textureViews == NULL);
+
+    ClearTarget(cmd, texture, 0.5f, false);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(fake.num_objects[FAKE_TEXTURE_VIEW], views_before);
+
+    SDL_ClearProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA);
+    SDL_free(window_data);
+    DestroyDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}
+
 static bool FakeSupportsUsage(WGPUDevice device, WGPUTextureFormat format, SDL_GPUTextureUsageFlags usage)
 {
     if ((usage & (SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) &&
@@ -3935,6 +3991,7 @@ static const RegressionCase cases[] = {
     { "depth_target_cycle", depth_target_cycle },
     { "swapchain_target_cycle", swapchain_target_cycle },
     { "swapchain_copy_cycle", swapchain_copy_cycle },
+    { "swapchain_single_texture_view", swapchain_single_texture_view },
     { "supported_formats", supported_formats },
     { "depth_bias_lines", depth_bias_lines },
     { "strip_indices", strip_indices },
