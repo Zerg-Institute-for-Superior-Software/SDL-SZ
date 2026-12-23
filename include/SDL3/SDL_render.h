@@ -2033,13 +2033,16 @@ extern SDL_DECLSPEC bool SDLCALL SDL_RenderViewportSet(SDL_Renderer *renderer);
  *
  * \param renderer the rendering context.
  * \param rect a pointer filled in with the area that is safe for interactive
- *             content.
+ *             content, in the same coordinates as the viewport itself (see
+ *             SDL_GetRenderViewport()), not relative to it.
  * \returns true on success or false on failure; call SDL_GetError() for more
  *          information.
  *
  * \threadsafety This function should only be called on the main thread.
  *
  * \since This function is available since SDL 3.2.0.
+ *
+ * \sa SDL_GetRenderViewport
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetRenderSafeArea(SDL_Renderer *renderer, SDL_Rect *rect);
 
