@@ -15,6 +15,7 @@ add_sdl_regression_test(x11window
         set_bordered_while_minimized
         maximum_size_in_one_direction
         aspect_ratio_without_maximum
+        parent_of_former_modal_window
 )
 
 # The cases change the input focus and the settings of the X server, so they can't run at the same time

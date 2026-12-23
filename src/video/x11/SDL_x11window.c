@@ -1422,7 +1422,6 @@ bool X11_SetWindowModal(SDL_VideoDevice *_this, SDL_Window *window, bool modal)
         flags |= SDL_WINDOW_MODAL;
     } else {
         flags &= ~SDL_WINDOW_MODAL;
-        X11_XDeleteProperty(display, data->xwindow, video_data->atoms.WM_TRANSIENT_FOR);
     }
 
     if (X11_IsWindowMapped(_this, window)) {

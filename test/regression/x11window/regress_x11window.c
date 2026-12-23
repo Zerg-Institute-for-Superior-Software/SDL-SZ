@@ -491,6 +491,25 @@ static XSizeHints GetSizeHints(void)
     return hints;
 }
 
+/* The parent of a window, as the window manager knows it */
+static Window GetTransientFor(SDL_Window *child)
+{
+    Atom type;
+    int format;
+    unsigned long count, bytes_left;
+    unsigned char *data = NULL;
+    Window result = None;
+
+    X11_XSync(child->internal->videodata->display, False);
+    REQUIRE(X11_XGetWindowProperty(peer, child->internal->xwindow, XA_WM_TRANSIENT_FOR, 0, 1, False, XA_WINDOW,
+                                   &type, &format, &count, &bytes_left, &data) == Success);
+    if (type == XA_WINDOW && format == 32 && count == 1) {
+        result = *(Window *)data;
+    }
+    X11_XFree(data);
+    return result;
+}
+
 /* A window that the application has created itself, without SDL */
 static Window CreatePeerWindow(void)
 {
@@ -838,6 +857,33 @@ static void aspect_ratio_without_maximum(void)
     QuitPeer();
 }
 
+/* A window that isn't modal anymore still belongs to its parent */
+static void parent_of_former_modal_window(void)
+{
+    SDL_Window *child;
+
+    StartPeer();
+    PeerAtom("_MOTIF_WM_HINTS"); /* without it, SDL uses the hint for the parent as one for the border */
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, 0);
+    child = SDL_CreateWindow("child", 160, 120, 0);
+    REQUIRE(child != NULL);
+    CHECK_INT(GetTransientFor(child), None);
+
+    CHECK(SDL_SetWindowParent(child, window));
+    CHECK_INT(GetTransientFor(child), xwindow);
+    CHECK(SDL_SetWindowModal(child, true));
+    CHECK_INT(GetTransientFor(child), xwindow);
+    CHECK(SDL_SetWindowModal(child, false));
+    CHECK(SDL_GetWindowParent(child) == window);
+    CHECK_INT(GetTransientFor(child), xwindow);
+
+    CHECK(SDL_SetWindowParent(child, NULL));
+    CHECK_INT(GetTransientFor(child), None);
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -849,6 +895,7 @@ static const RegressionCase cases[] = {
     { "set_bordered_while_minimized", set_bordered_while_minimized },
     { "maximum_size_in_one_direction", maximum_size_in_one_direction },
     { "aspect_ratio_without_maximum", aspect_ratio_without_maximum },
+    { "parent_of_former_modal_window", parent_of_former_modal_window },
     { NULL, NULL }
 };
 
