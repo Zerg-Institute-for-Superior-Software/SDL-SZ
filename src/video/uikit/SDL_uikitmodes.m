@@ -589,10 +589,14 @@ void SDL_OnApplicationDidChangeStatusBarOrientation(void)
         // Same deal with the fullscreen modes
         for (i = 0; i < display->num_fullscreen_modes; ++i) {
             mode = &display->fullscreen_modes[i];
-            if (isLandscape != (mode->w > mode->h)) {
+            if (isLandscape ? (mode->w < mode->h) : (mode->w > mode->h)) {
                 int height = mode->w;
                 mode->w = mode->h;
                 mode->h = height;
+
+                if (display->current_mode == mode) {
+                    SDL_SendDisplayEvent(display, SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, mode->w, mode->h);
+                }
             }
         }
 

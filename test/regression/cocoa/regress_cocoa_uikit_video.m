@@ -331,8 +331,37 @@ static void test_rotate_fullscreen(void)
     CHECK_INT(FakeObjC_CountObjects("SDL_UIKitDisplayModeData"), 0);
 }
 
+/* The mode that a window has set is rotated with the device, and the app is told about its new size. */
+static void test_rotate_current_mode(void)
+{
+    SDL_DisplayID display;
+
+    init_video();
+    display = SDL_GetPrimaryDisplay();
+    create_fullscreen_window(display);
+    SDL_FlushEvent(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED);
+
+    rotate_device(UIInterfaceOrientationLandscapeLeft);
+    CHECK_INT(SDL_GetCurrentDisplayMode(display)->w, 800);
+    CHECK_INT(SDL_GetCurrentDisplayMode(display)->h, 400);
+    CHECK(got_mode_event(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, 800, 400));
+
+    /* This has the same size */
+    rotate_device(UIInterfaceOrientationLandscapeRight);
+    CHECK_INT(SDL_GetCurrentDisplayMode(display)->w, 800);
+    CHECK(!SDL_HasEvent(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED));
+
+    rotate_device(UIInterfaceOrientationPortrait);
+    CHECK_INT(SDL_GetCurrentDisplayMode(display)->w, 400);
+    CHECK_INT(SDL_GetCurrentDisplayMode(display)->h, 800);
+    CHECK(got_mode_event(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, 400, 800));
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "remove_display", test_remove_display },
+    { "rotate_current_mode", test_rotate_current_mode },
     { "rotate_fullscreen", test_rotate_fullscreen },
     { "standby_display_mode", test_standby_display_mode },
     { NULL, NULL }
