@@ -21,4 +21,6 @@ add_sdl_regression_test(input
         keycodes_from_key_events
         non_latin_keycodes_from_key_events
         typed_characters
+        more_typed_characters_than_scancodes
+        replace_keymap_entries
 )

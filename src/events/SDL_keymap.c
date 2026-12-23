@@ -79,6 +79,43 @@ static SDL_Keymod NormalizeModifierStateForKeymap(SDL_Keymod modstate)
     return modstate;
 }
 
+typedef struct SDL_KeycodeSearch
+{
+    SDL_Keycode keycode;
+    bool found;
+    Uint32 key; // The simplest combination of scancode and modifiers that generates the keycode
+} SDL_KeycodeSearch;
+
+static bool SDLCALL SearchKeycode(void *userdata, const SDL_KeycodeMap *table, Uint32 key, Uint32 value)
+{
+    SDL_KeycodeSearch *search = (SDL_KeycodeSearch *)userdata;
+
+    if (value == search->keycode && (!search->found || key < search->key)) {
+        search->found = true;
+        search->key = key;
+    }
+    return true;
+}
+
+// Has to be called when a combination of scancode and modifiers doesn't generate a keycode anymore
+static void UpdateReplacedKeycode(SDL_Keymap *keymap, Uint32 key, SDL_Keycode keycode)
+{
+    Uint32 value = 0;
+    if (!SDL_KeycodeMapFind(keymap->keycode_to_scancode, keycode, &value) || value != key) {
+        return;
+    }
+
+    SDL_KeycodeSearch search;
+    SDL_zero(search);
+    search.keycode = keycode;
+    SDL_KeycodeMapIterate(keymap->scancode_to_keycode, SearchKeycode, &search);
+    if (search.found) {
+        SDL_KeycodeMapInsert(keymap->keycode_to_scancode, keycode, search.key, true);
+    } else {
+        SDL_KeycodeMapRemove(keymap->keycode_to_scancode, keycode);
+    }
+}
+
 void SDL_SetKeymapEntry(SDL_Keymap *keymap, SDL_Scancode scancode, SDL_Keymod modstate, SDL_Keycode keycode)
 {
     if (!keymap) {
@@ -88,6 +125,8 @@ void SDL_SetKeymapEntry(SDL_Keymap *keymap, SDL_Scancode scancode, SDL_Keymod mo
     modstate = NormalizeModifierStateForKeymap(modstate);
     const Uint32 key = ((Uint32)modstate << 16) | scancode;
     Uint32 value = 0;
+    bool replaced = false;
+    SDL_Keycode replaced_keycode = SDLK_UNKNOWN;
     if (SDL_KeycodeMapFind(keymap->scancode_to_keycode, key, &value)) {
         const SDL_Keycode existing_keycode = (SDL_Keycode)value;
         if (existing_keycode == keycode) {
@@ -95,8 +134,13 @@ void SDL_SetKeymapEntry(SDL_Keymap *keymap, SDL_Scancode scancode, SDL_Keymod mo
             return;
         }
         // SDL_KeycodeMapInsert will replace the existing entry in the keymap atomically.
+        replaced = true;
+        replaced_keycode = existing_keycode;
     }
     SDL_KeycodeMapInsert(keymap->scancode_to_keycode, key, keycode, true);
+    if (replaced) {
+        UpdateReplacedKeycode(keymap, key, replaced_keycode);
+    }
 
     bool update_keycode = true;
     if (SDL_KeycodeMapFind(keymap->keycode_to_scancode, keycode, &value)) {

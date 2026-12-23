@@ -15,6 +15,7 @@
 
 #include "SDL_internal.h"
 #include "events/SDL_events_c.h"
+#include "events/SDL_keymap_c.h"
 #include "events/imKStoUCS.h"
 #include "video/SDL_sysvideo.h"
 
@@ -1110,6 +1111,78 @@ static void typed_characters(void)
     SDL_Quit();
 }
 
+static void more_typed_characters_than_scancodes(void)
+{
+    SDL_Scancode first_scancode, scancode;
+    int i;
+
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+
+    /* SDL uses 100 scancodes in turn for the characters that aren't on the keyboard */
+    CHECK_INT(TypeCharacter(0x4E00, &first_scancode), 0x4E00);
+    for (i = 1; i < 100; ++i) {
+        CHECK_INT(TypeCharacter(0x4E00 + i, &scancode), 0x4E00 + i);
+        CHECK(scancode != first_scancode);
+    }
+    CHECK_INT(TypeCharacter(0x4E00, &scancode), 0x4E00);
+    CHECK_INT(scancode, first_scancode);
+    CHECK_INT(TypeCharacter(0x5000, &scancode), 0x5000);
+    CHECK_INT(scancode, first_scancode);
+
+    /* The first character has lost its scancode, and the second one still has it */
+    CHECK_INT(SDL_GetScancodeFromKey(0x4E00, NULL), SDL_SCANCODE_UNKNOWN);
+    CHECK_INT(SDL_GetScancodeFromKey(0x4E01, NULL), first_scancode + 1);
+    CHECK_INT(TypeCharacter(0x4E01, NULL), 0x4E01);
+    CHECK_INT(TypeCharacter(0x4E00, NULL), 0x4E00);
+    CHECK_INT(TypeCharacter(0x5000, NULL), 0x5000);
+
+    SDL_Quit();
+}
+
+static void replace_keymap_entries(void)
+{
+    SDL_Keymap *keymap = SDL_CreateKeymap(false);
+    SDL_Keymod modstate = SDL_KMOD_NONE;
+
+    REQUIRE(keymap != NULL);
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_A, SDL_KMOD_NONE, 0x4E00);
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_B, SDL_KMOD_SHIFT, 0x4E00);
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_C, SDL_KMOD_NONE, 0x4E00);
+    CHECK_INT(SDL_GetKeymapScancode(keymap, 0x4E00, NULL), SDL_SCANCODE_A);
+
+    /* Another entry can have the same keycode, and the one with the fewest modifiers is used */
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_A, SDL_KMOD_NONE, 0x4E01);
+    CHECK_INT(SDL_GetKeymapScancode(keymap, 0x4E01, NULL), SDL_SCANCODE_A);
+    CHECK_INT(SDL_GetKeymapScancode(keymap, 0x4E00, &modstate), SDL_SCANCODE_C);
+    CHECK_INT(modstate, SDL_KMOD_NONE);
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_C, SDL_KMOD_NONE, 0x4E02);
+    CHECK_INT(SDL_GetKeymapScancode(keymap, 0x4E00, &modstate), SDL_SCANCODE_B);
+    CHECK_INT(modstate, SDL_KMOD_SHIFT);
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_B, SDL_KMOD_SHIFT, 0x4E03);
+    CHECK_INT(SDL_GetKeymapScancode(keymap, 0x4E00, NULL), SDL_SCANCODE_UNKNOWN);
+    CHECK_INT(SDL_GetKeymapKeycode(keymap, SDL_SCANCODE_A, SDL_KMOD_NONE), 0x4E01);
+    CHECK_INT(SDL_GetKeymapKeycode(keymap, SDL_SCANCODE_B, SDL_KMOD_SHIFT), 0x4E03);
+    CHECK_INT(SDL_GetKeymapKeycode(keymap, SDL_SCANCODE_C, SDL_KMOD_NONE), 0x4E02);
+
+    /* Other entries don't change if a key that isn't the first one for a keycode is replaced */
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_D, SDL_KMOD_NONE, 0x4E01);
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_D, SDL_KMOD_NONE, 0x4E04);
+    CHECK_INT(SDL_GetKeymapScancode(keymap, 0x4E01, NULL), SDL_SCANCODE_A);
+    SDL_DestroyKeymap(keymap);
+
+    /* The user of a browser switches from a French to an English keyboard */
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+    TypeKeyWithKeycode(SDL_SCANCODE_Q, 'a');
+    CHECK_INT(SDL_GetScancodeFromKey('a', NULL), SDL_SCANCODE_Q);
+    TypeKeyWithKeycode(SDL_SCANCODE_Q, 'q');
+    TypeKeyWithKeycode(SDL_SCANCODE_A, 'a');
+    CHECK_INT(SDL_GetScancodeFromKey('q', NULL), SDL_SCANCODE_Q);
+    CHECK_INT(SDL_GetScancodeFromKey('a', NULL), SDL_SCANCODE_A);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -1131,6 +1204,8 @@ static const RegressionCase cases[] = {
     { "keycodes_from_key_events", keycodes_from_key_events },
     { "non_latin_keycodes_from_key_events", non_latin_keycodes_from_key_events },
     { "typed_characters", typed_characters },
+    { "more_typed_characters_than_scancodes", more_typed_characters_than_scancodes },
+    { "replace_keymap_entries", replace_keymap_entries },
     { NULL, NULL }
 };
 
