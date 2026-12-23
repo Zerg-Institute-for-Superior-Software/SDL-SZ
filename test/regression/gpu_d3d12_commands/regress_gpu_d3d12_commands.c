@@ -1400,6 +1400,36 @@ static bool SetVSync(SDL_GPUDevice *device, SDL_Window *window, bool enabled)
     return SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, enabled ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE);
 }
 
+/* An app isn't allowed to cancel a command buffer with a swapchain texture, but if it does that, the window still works. */
+static void window_after_cancelled_frame(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    for (i = 0; i < 4; ++i) {
+        CHECK(SDL_CancelGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+        CHECK_INT(D3D12_INTERNAL_FetchWindowData(window)->acquiredTextureCount, 0);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+
+    CHECK(SDL_CancelGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+    CHECK(SetVSync(device, window, false));
+    CHECK(SDL_CancelGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+    CHECK(SDL_SetGPUAllowedFramesInFlight(device, 3));
+    CHECK(SDL_CancelGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+    REQUIRE(SDL_SetWindowSize(window, 80, 60));
+    for (i = 0; i < 4; ++i) {
+        CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 80, 60)));
+    }
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static void change_swapchain_with_error(void)
 {
     static HRESULT *const errors[] = { &create_swapchain_error, &second_buffer_error };
@@ -3474,6 +3504,7 @@ static const RegressionCase cases[] = {
     { "claim_window_without_swapchain_parent", claim_window_without_swapchain_parent },
     { "memory_after_failed_submission", memory_after_failed_submission },
     { "window_after_failed_submission", window_after_failed_submission },
+    { "window_after_cancelled_frame", window_after_cancelled_frame },
     { "large_uniform_data", large_uniform_data },
     { "removed_device_fence", removed_device_fence },
     { "removed_device_descriptors", removed_device_descriptors },

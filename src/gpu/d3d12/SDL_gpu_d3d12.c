@@ -9672,6 +9672,7 @@ static bool D3D12_Cancel(
     if (FAILED(res)) {
         result = D3D12_INTERNAL_CleanInvalidCommandBuffer(renderer, d3d12CommandBuffer);
     } else {
+        D3D12_INTERNAL_ReleasePresentTextures(d3d12CommandBuffer);
         result = D3D12_INTERNAL_CleanCommandBuffer(renderer, d3d12CommandBuffer, true);
     }
     SDL_UnlockMutex(renderer->submitLock);
