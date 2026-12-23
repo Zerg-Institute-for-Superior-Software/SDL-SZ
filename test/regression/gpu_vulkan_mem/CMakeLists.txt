@@ -4,6 +4,9 @@ add_sdl_regression_test(gpu_vulkan_mem
     CASES
         buffers_created_during_defragmentation
         textures_created_during_defragmentation
+        recording_during_defragmentation
+        acquiring_during_defragmentation
+        reading_during_defragmentation
         uniform_data_during_defragmentation
         large_uniform_data
         uniform_data_range

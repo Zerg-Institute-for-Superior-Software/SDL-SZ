@@ -22,6 +22,8 @@
 
 #define MEBIBYTE (1024 * 1024)
 
+#define TRANSFER_BUFFER_SIZE 256
+
 /* An empty SPIR-V module */
 static const Uint32 spirv_code[] = { 0x07230203, 0x00010000, 0, 1, 0 };
 
@@ -125,17 +127,30 @@ static int num_copies;
 /* The source of the last copy between buffers */
 static const FakeObject *copied_buffer;
 
+/* The buffer or image that the last copy from a buffer has written to */
+static const FakeObject *copy_destination;
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBuffer(VkCommandBuffer command_buffer, VkBuffer source, VkBuffer destination, uint32_t count, const VkBufferCopy *regions)
 {
+    StopLoader("vkCmdCopyBuffer");
     copied_buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(source));
+    copy_destination = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(destination));
     TrackBufferUse(command_buffer, source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBuffer");
     TrackBufferUse(command_buffer, destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyBuffer");
 }
+
+/* Called once, before the driver copies an image to move it */
+static void (*before_copying_image)(void);
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_buffer, VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkImageCopy *regions)
 {
     Uint32 i;
 
+    if (before_copying_image) {
+        void (*callback)(void) = before_copying_image;
+        before_copying_image = NULL;
+        callback();
+    }
     for (i = 0; i < count; ++i) {
         TrackImageCopy(command_buffer, source, &regions[i].srcSubresource, source_layout, false, "vkCmdCopyImage");
         TrackImageCopy(command_buffer, destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdCopyImage");
@@ -157,6 +172,8 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBufferToImage(VkCommandBuffer co
 {
     Uint32 i;
 
+    StopLoader("vkCmdCopyBufferToImage");
+    copy_destination = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
     TrackBufferUse(command_buffer, source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBufferToImage");
     for (i = 0; i < count; ++i) {
         TrackImageCopy(command_buffer, destination, &regions[i].imageSubresource, destination_layout, true, "vkCmdCopyBufferToImage");
@@ -295,6 +312,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL test_vkEndCommandBuffer(VkCommandBuffer co
 
 static VKAPI_ATTR VkResult VKAPI_CALL test_vkResetCommandBuffer(VkCommandBuffer command_buffer, VkCommandBufferResetFlags flags)
 {
+    StopLoader("vkResetCommandBuffer");
     TrackEndOfCommandBuffer(command_buffer, false);
     return fake_vkResetCommandBuffer(command_buffer, flags);
 }
@@ -635,6 +653,7 @@ typedef struct LoaderTask
     SDL_GPUDevice *device;
     VkObjectType type;
     bool cycle;
+    bool cancel;
     Resource resource;
 } LoaderTask;
 
@@ -748,6 +767,311 @@ static void textures_created_during_defragmentation(void)
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkCreateImageView", 0);
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkCmdPipelineBarrier", 0);
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "first use", 0);
+}
+
+/* Fills a resource with the contents of a transfer buffer */
+static void UploadToResource(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTransferBuffer *transfer_buffer, const Resource *resource)
+{
+    SDL_GPUCopyPass *copy_pass = SDL_BeginGPUCopyPass(command_buffer);
+    REQUIRE(copy_pass != NULL);
+    if (resource->buffer) {
+        SDL_GPUTransferBufferLocation source;
+        SDL_GPUBufferRegion destination;
+        SDL_zero(source);
+        source.transfer_buffer = transfer_buffer;
+        SDL_zero(destination);
+        destination.buffer = resource->buffer;
+        destination.size = TRANSFER_BUFFER_SIZE;
+        SDL_UploadToGPUBuffer(copy_pass, &source, &destination, false);
+    } else {
+        SDL_GPUTextureTransferInfo source;
+        SDL_GPUTextureRegion destination;
+        SDL_zero(source);
+        source.transfer_buffer = transfer_buffer;
+        SDL_zero(destination);
+        destination.texture = resource->texture;
+        destination.w = 4;
+        destination.h = 4;
+        destination.d = 1;
+        SDL_UploadToGPUTexture(copy_pass, &source, &destination, false);
+    }
+    SDL_EndGPUCopyPass(copy_pass);
+}
+
+static SDL_GPUTransferBuffer *CreateTransferBuffer(SDL_GPUDevice *device)
+{
+    SDL_GPUTransferBufferCreateInfo info;
+    SDL_GPUTransferBuffer *transfer_buffer;
+
+    SDL_zero(info);
+    info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    info.size = TRANSFER_BUFFER_SIZE;
+    transfer_buffer = SDL_CreateGPUTransferBuffer(device, &info);
+    REQUIRE(transfer_buffer != NULL);
+    return transfer_buffer;
+}
+
+/* Stops while the driver records an upload, and again before it submits it or cancels it */
+static int SDLCALL RunUploader(void *userdata)
+{
+    LoaderTask *task = (LoaderTask *)userdata;
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(task->device);
+    SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(task->device);
+
+    loader.thread = SDL_GetCurrentThreadID();
+    UploadToResource(command_buffer, transfer_buffer, &task->resource);
+    CHECK(loader.where == NULL);
+    loader.where = "end";
+    StopLoader("end");
+    if (task->cancel) {
+        CHECK(SDL_CancelGPUCommandBuffer(command_buffer));
+    } else {
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    }
+    SDL_ReleaseGPUTransferBuffer(task->device, transfer_buffer);
+    return 0;
+}
+
+/* A thread records commands with a resource, while the main thread wants to defragment its memory */
+static void RecordDuringDefragmentation(VkObjectType type, bool cancel)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_Thread *thread;
+    SmallBuffers small_buffers;
+    LoaderTask task;
+    const FakeObject *object;
+
+    printf("%s, %s\n", (type == VK_OBJECT_TYPE_BUFFER) ? "buffer" : "texture", cancel ? "cancel" : "submit");
+    fflush(stdout);
+    SDL_zero(task);
+    task.device = device;
+    task.cancel = cancel;
+    SDL_zero(small_buffers);
+    AddBlock(device, &small_buffers, MEBIBYTE);
+    CreateResource(device, type, &task.resource);
+    object = FakeLast(type);
+    REQUIRE(object->bound_memory == small_buffers.block);
+    LeaveGapsInBlock(device, &small_buffers);
+    command_buffer = AcquireCommandBuffer(device);
+    AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+
+    SDL_zero(loader);
+    loader.where = (type == VK_OBJECT_TYPE_BUFFER) ? "vkCmdCopyBuffer" : "vkCmdCopyBufferToImage";
+    loader.stopped = SDL_CreateSemaphore(0);
+    loader.go_on = SDL_CreateSemaphore(0);
+    thread = SDL_CreateThread(RunUploader, "uploader", &task);
+    REQUIRE(loader.stopped != NULL && loader.go_on != NULL && thread != NULL);
+    SDL_WaitSemaphore(loader.stopped);
+
+    /* The other thread is in the middle of a function that uses the resource */
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(ObjectExists(type, object));
+
+    /* The command buffer isn't submitted yet */
+    SDL_SignalSemaphore(loader.go_on);
+    SDL_WaitSemaphore(loader.stopped);
+    SubmitEmptyCommandBuffer(device);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(ObjectExists(type, object));
+    CHECK(copy_destination == object);
+
+    /* Now the resource can be moved */
+    SDL_SignalSemaphore(loader.go_on);
+    SDL_WaitThread(thread, NULL);
+    CHECK(SDL_WaitForGPUIdle(device));
+    SubmitEmptyCommandBuffer(device);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(!ObjectExists(type, object));
+
+    SDL_DestroySemaphore(loader.stopped);
+    SDL_DestroySemaphore(loader.go_on);
+    SDL_zero(loader);
+    SDL_ReleaseGPUBuffer(device, task.resource.buffer);
+    SDL_ReleaseGPUTexture(device, task.resource.texture);
+    ReleaseSmallBuffers(device, &small_buffers);
+    DestroyDevice(device);
+}
+
+static void recording_during_defragmentation(void)
+{
+    RecordDuringDefragmentation(VK_OBJECT_TYPE_BUFFER, false);
+    RecordDuringDefragmentation(VK_OBJECT_TYPE_BUFFER, true);
+    RecordDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, false);
+    RecordDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true);
+}
+
+/* Records an upload in a command buffer that it acquires while the main thread moves the texture */
+static int SDLCALL RunLateUploader(void *userdata)
+{
+    LoaderTask *task = (LoaderTask *)userdata;
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(task->device);
+    SDL_GPUCommandBuffer *command_buffer;
+
+    /* This makes a command buffer that can be acquired again without a call of the driver before vkResetCommandBuffer() */
+    CHECK(SDL_CancelGPUCommandBuffer(AcquireCommandBuffer(task->device)));
+
+    loader.thread = SDL_GetCurrentThreadID();
+    loader.where = "start";
+    StopLoader("start");
+    command_buffer = AcquireCommandBuffer(task->device);
+    UploadToResource(command_buffer, transfer_buffer, &task->resource);
+    CHECK(loader.where == NULL);
+    loader.where = "end";
+    StopLoader("end");
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTransferBuffer(task->device, transfer_buffer);
+    return 0;
+}
+
+static bool upload_recorded;
+
+/* Waits until the uploader has got its command buffer, and lets it record the upload */
+static void LetUploaderRecord(Sint32 timeout)
+{
+    if (SDL_WaitSemaphoreTimeout(loader.stopped, timeout)) {
+        SDL_SignalSemaphore(loader.go_on);
+        SDL_WaitSemaphore(loader.stopped);
+        upload_recorded = true;
+    }
+}
+
+static void StartUploaderDuringMove(void)
+{
+    loader.where = "vkResetCommandBuffer";
+    SDL_SignalSemaphore(loader.go_on);
+    LetUploaderRecord(100); /* the uploader may have to wait for the end of the move */
+}
+
+/* A thread that begins to record commands while a texture is moved must use the new one */
+static void acquiring_during_defragmentation(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_Thread *thread;
+    SmallBuffers small_buffers;
+    LoaderTask task;
+    const FakeObject *object;
+
+    SDL_zero(task);
+    task.device = device;
+    SDL_zero(small_buffers);
+    AddBlock(device, &small_buffers, MEBIBYTE);
+    CreateResource(device, VK_OBJECT_TYPE_IMAGE, &task.resource);
+    object = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    REQUIRE(object->bound_memory == small_buffers.block);
+    LeaveGapsInBlock(device, &small_buffers);
+
+    SDL_zero(loader);
+    loader.stopped = SDL_CreateSemaphore(0);
+    loader.go_on = SDL_CreateSemaphore(0);
+    thread = SDL_CreateThread(RunLateUploader, "uploader", &task);
+    REQUIRE(loader.stopped != NULL && loader.go_on != NULL && thread != NULL);
+    SDL_WaitSemaphore(loader.stopped);
+
+    command_buffer = AcquireCommandBuffer(device);
+    AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+    before_copying_image = StartUploaderDuringMove;
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    REQUIRE(before_copying_image == NULL);
+    if (!upload_recorded) {
+        LetUploaderRecord(-1);
+    }
+    CHECK(copy_destination != object);
+    SDL_SignalSemaphore(loader.go_on);
+    SDL_WaitThread(thread, NULL);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(!ObjectExists(VK_OBJECT_TYPE_IMAGE, object));
+    CHECK(ObjectExists(VK_OBJECT_TYPE_IMAGE, copy_destination));
+
+    SDL_DestroySemaphore(loader.stopped);
+    SDL_DestroySemaphore(loader.go_on);
+    SDL_zero(loader);
+    SDL_ReleaseGPUTexture(device, task.resource.texture);
+    ReleaseSmallBuffers(device, &small_buffers);
+    DestroyDevice(device);
+}
+
+/* A command buffer reads what those that are submitted before it have written, even if they were recorded after it */
+static void ReadDuringDefragmentation(VkObjectType type)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUComputePipelineCreateInfo bindings;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device);
+    SDL_GPUCommandBuffer *reader, *writer, *unrelated;
+    SDL_GPUComputePass *compute_pass;
+    SmallBuffers small_buffers;
+    Resource resource;
+    const FakeObject *object, *set;
+
+    printf("%s\n", (type == VK_OBJECT_TYPE_BUFFER) ? "buffer" : "texture");
+    fflush(stdout);
+    SDL_zero(bindings);
+    if (type == VK_OBJECT_TYPE_BUFFER) {
+        bindings.num_readonly_storage_buffers = 1;
+    } else {
+        bindings.num_readonly_storage_textures = 1;
+    }
+    pipeline = CreateComputePipeline(device, &bindings);
+    SDL_zero(small_buffers);
+    AddBlock(device, &small_buffers, MEBIBYTE);
+    SDL_zero(resource);
+    CreateResource(device, type, &resource);
+    object = FakeLast(type);
+    REQUIRE(object->bound_memory == small_buffers.block);
+    LeaveGapsInBlock(device, &small_buffers);
+
+    reader = AcquireCommandBuffer(device);
+    compute_pass = SDL_BeginGPUComputePass(reader, NULL, 0, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputePipeline(compute_pass, pipeline);
+    if (resource.buffer) {
+        SDL_BindGPUComputeStorageBuffers(compute_pass, 0, &resource.buffer, 1);
+    } else {
+        SDL_BindGPUComputeStorageTextures(compute_pass, 0, &resource.texture, 1);
+    }
+    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    SDL_EndGPUComputePass(compute_pass);
+    set = fake.bound_sets[0];
+    REQUIRE(set != NULL && set->num_bindings == 1);
+    if (resource.buffer) {
+        CHECK(FAKE_HANDLE(set->buffer_infos[0].buffer) == FAKE_HANDLE(object));
+    } else {
+        const FakeObject *view = FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(set->image_infos[0].imageView));
+        CHECK(view != NULL && FAKE_HANDLE(view->image) == FAKE_HANDLE(object));
+    }
+
+    /* Another submission wants to defragment the memory, before the resource is written */
+    AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+    SubmitEmptyCommandBuffer(device);
+    writer = AcquireCommandBuffer(device);
+    UploadToResource(writer, transfer_buffer, &resource);
+    CHECK(copy_destination == object);
+    CHECK(SDL_SubmitGPUCommandBuffer(writer));
+    CHECK(SDL_SubmitGPUCommandBuffer(reader));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    /* A command buffer that doesn't use the resource doesn't keep it from being moved */
+    unrelated = AcquireCommandBuffer(device);
+    SubmitEmptyCommandBuffer(device);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(!ObjectExists(type, object));
+    CHECK(SDL_SubmitGPUCommandBuffer(unrelated));
+
+    SDL_ReleaseGPUBuffer(device, resource.buffer);
+    SDL_ReleaseGPUTexture(device, resource.texture);
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    ReleaseSmallBuffers(device, &small_buffers);
+    DestroyDevice(device);
+}
+
+static void reading_during_defragmentation(void)
+{
+    ReadDuringDefragmentation(VK_OBJECT_TYPE_BUFFER);
+    ReadDuringDefragmentation(VK_OBJECT_TYPE_IMAGE);
 }
 
 /* The descriptor sets of the uniform buffers */
@@ -2113,6 +2437,9 @@ static void buffer_image_granularity(void)
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
+    { "recording_during_defragmentation", recording_during_defragmentation },
+    { "acquiring_during_defragmentation", acquiring_during_defragmentation },
+    { "reading_during_defragmentation", reading_during_defragmentation },
     { "uniform_data_during_defragmentation", uniform_data_during_defragmentation },
     { "large_uniform_data", large_uniform_data },
     { "uniform_data_range", uniform_data_range },

@@ -962,6 +962,8 @@ typedef struct VulkanCommandBuffer
     VkCommandBuffer commandBuffer;
     VulkanCommandPool *commandPool;
 
+    struct VulkanCommandBuffer *nextOpen;
+
     VulkanPresentData *presentDatas;
     Uint32 presentDataCount;
     Uint32 presentDataCapacity;
@@ -1206,6 +1208,8 @@ struct VulkanRenderer
     VulkanCommandBuffer **submittedCommandBuffers;
     Uint32 submittedCommandBufferCount;
     Uint32 submittedCommandBufferCapacity;
+
+    VulkanCommandBuffer *openCommandBuffers; // acquired, but not submitted or cancelled yet
 
     VulkanFencePool fencePool;
 
@@ -11187,6 +11191,11 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
         return NULL;
     }
 
+    SDL_LockMutex(renderer->acquireCommandBufferLock);
+    commandBuffer->nextOpen = renderer->openCommandBuffers;
+    renderer->openCommandBuffers = commandBuffer;
+    SDL_UnlockMutex(renderer->acquireCommandBufferLock);
+
     return (SDL_GPUCommandBuffer *)commandBuffer;
 }
 
@@ -12351,6 +12360,23 @@ static void VULKAN_INTERNAL_AbandonCommandBuffer(
     VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
 }
 
+// Call this with submitLock held, and don't release it before the command buffer is submitted or cancelled
+static void VULKAN_INTERNAL_CloseCommandBuffer(
+    VulkanRenderer *renderer,
+    VulkanCommandBuffer *vulkanCommandBuffer)
+{
+    SDL_LockMutex(renderer->acquireCommandBufferLock);
+
+    for (VulkanCommandBuffer **link = &renderer->openCommandBuffers; *link != NULL; link = &(*link)->nextOpen) {
+        if (*link == vulkanCommandBuffer) {
+            *link = vulkanCommandBuffer->nextOpen;
+            break;
+        }
+    }
+
+    SDL_UnlockMutex(renderer->acquireCommandBufferLock);
+}
+
 static bool VULKAN_INTERNAL_Submit(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUFence **fence,
@@ -12373,6 +12399,8 @@ static bool VULKAN_INTERNAL_Submit(
 
     SDL_LockMutex(renderer->submitLock);
 
+    VULKAN_INTERNAL_CloseCommandBuffer(renderer, vulkanCommandBuffer);
+
     for (Uint32 j = 0; j < vulkanCommandBuffer->presentDataCount; j += 1) {
         swapchainImageIndex = vulkanCommandBuffer->presentDatas[j].swapchainImageIndex;
         swapchainTextureSubresource = VULKAN_INTERNAL_FetchTextureSubresource(
@@ -12390,10 +12418,13 @@ static bool VULKAN_INTERNAL_Submit(
     if (performCleanups &&
         renderer->allocationsToDefragCount > 0 &&
         !renderer->defragInProgress) {
+        // Other threads must not start to record commands while resources are moved
+        SDL_LockMutex(renderer->acquireCommandBufferLock);
         if (!VULKAN_INTERNAL_DefragmentMemory(renderer, vulkanCommandBuffer))
         {
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s", "Failed to defragment memory, likely OOM!");
         }
+        SDL_UnlockMutex(renderer->acquireCommandBufferLock);
     }
 
     if (!VULKAN_INTERNAL_EndCommandBuffer(renderer, vulkanCommandBuffer)) {
@@ -12573,6 +12604,7 @@ static bool VULKAN_Cancel(
     CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, false);
 
     SDL_LockMutex(renderer->submitLock);
+    VULKAN_INTERNAL_CloseCommandBuffer(renderer, vulkanCommandBuffer);
     VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
     SDL_UnlockMutex(renderer->submitLock);
 
@@ -12585,20 +12617,44 @@ static float VULKAN_GetTimestampFrequency(SDL_GPURenderer *driverData)
     return renderer->physicalDeviceProperties.properties.limits.timestampPeriod;
 }
 
+// An open command buffer would still use the old resources after they are moved
+static bool VULKAN_INTERNAL_IsUsedByOpenCommandBuffer(
+    VulkanRenderer *renderer,
+    VulkanCommandPool *commandPool, // of the current thread
+    VulkanMemoryAllocation *allocation)
+{
+    for (VulkanCommandBuffer *open = renderer->openCommandBuffers; open != NULL; open = open->nextOpen) {
+        if (open->commandPool != commandPool) {
+            // Its thread may be recording at this moment, with a resource that isn't tracked yet
+            return true;
+        }
+        for (Sint32 i = 0; i < open->usedBufferCount; i += 1) {
+            if (open->usedBuffers[i]->usedRegion->allocation == allocation) {
+                return true;
+            }
+        }
+        for (Sint32 i = 0; i < open->usedTextureCount; i += 1) {
+            VulkanMemoryUsedRegion *usedRegion = open->usedTextures[i]->usedRegion;
+            if (usedRegion != NULL && usedRegion->allocation == allocation) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool VULKAN_INTERNAL_DefragmentMemory(
     VulkanRenderer *renderer,
     VulkanCommandBuffer *commandBuffer)
 {
-    renderer->defragInProgress = 1;
-    commandBuffer->isDefrag = 1;
-
     SDL_LockMutex(renderer->disposeLock);
     SDL_LockMutex(renderer->allocatorLock);
 
     // Find an allocation that doesn't have any pending transfer operations
     Sint32 indexToDefrag = -1;
     for (Sint32 i = renderer->allocationsToDefragCount - 1; i >= 0; i -= 1) {
-        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->allocationsToDefrag[i]->referenceCount)) {
+        if (!VULKAN_INTERNAL_IsReferenced(renderer, &renderer->allocationsToDefrag[i]->referenceCount) &&
+            !VULKAN_INTERNAL_IsUsedByOpenCommandBuffer(renderer, commandBuffer->commandPool, renderer->allocationsToDefrag[i])) {
             indexToDefrag = i;
             break;
         }
@@ -12610,6 +12666,9 @@ static bool VULKAN_INTERNAL_DefragmentMemory(
         SDL_UnlockMutex(renderer->disposeLock);
         return true;
     }
+
+    renderer->defragInProgress = 1;
+    commandBuffer->isDefrag = 1;
 
     VulkanMemoryAllocation *allocation = renderer->allocationsToDefrag[indexToDefrag];
 
