@@ -46,6 +46,8 @@ static struct
     VkFence submissions[FAKE_MAX_SUBMISSIONS]; /* the fences of the unfinished submissions, oldest first */
     int num_submissions;
     int num_presents;
+    int num_new_swapchains;
+    int num_new_surfaces;
 } fake_queue;
 
 static int FakeCountObjects(VkObjectType type)
@@ -92,6 +94,7 @@ static bool FakeWindow_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window,
     }
     *surface = (VkSurfaceKHR)(uintptr_t)FakeCreate(VK_OBJECT_TYPE_SURFACE_KHR);
     fake_queue.surface_calls = 0;
+    ++fake_queue.num_new_surfaces;
     return true;
 }
 
@@ -205,6 +208,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
         FakeCreate(VK_OBJECT_TYPE_IMAGE)->owner = object;
     }
     *swapchain = (VkSwapchainKHR)(uintptr_t)object;
+    ++fake_queue.num_new_swapchains;
     return VK_SUCCESS;
 }
 

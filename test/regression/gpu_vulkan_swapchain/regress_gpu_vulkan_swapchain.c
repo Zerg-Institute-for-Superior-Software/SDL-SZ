@@ -1086,6 +1086,85 @@ static void change_swapchain_after_lost_device(void)
     SDL_Quit();
 }
 
+/* If the window needs another swapchain, it has to wait for the frame that uses the old one */
+static void acquire_with_unfinished_frame(void)
+{
+    /* The window was resized, or the driver says that its swapchain or its surface can't be used anymore */
+    static const VkResult results[] = { VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR, VK_ERROR_SURFACE_LOST_KHR };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_GPUCommandBuffer *command_buffer, *other_command_buffer;
+    SDL_GPUTexture *texture, *other_texture;
+    Uint32 width, height;
+    int i, j, attempt, size = 64;
+    bool acquired;
+
+    for (i = 0; i < SDL_arraysize(results); ++i) {
+        for (j = 0; j < 4; ++j) {
+            command_buffer = StartFrame(device, window, &texture);
+            if (results[i] == VK_SUCCESS) {
+                size += 10;
+                CHECK(SDL_SetWindowSize(window, size, size + 1));
+            }
+            fake_queue.acquire_result = results[i];
+            fake_queue.num_new_swapchains = 0;
+            fake_queue.num_new_surfaces = 0;
+            fake_queue.num_presents = 0;
+
+            other_command_buffer = (j & 1) ? SDL_AcquireGPUCommandBuffer(device) : command_buffer;
+            REQUIRE(other_command_buffer != NULL);
+            for (attempt = 0; attempt < 3; ++attempt) {
+                other_texture = texture;
+                SDL_ClearError();
+                if (j & 2) {
+                    acquired = SDL_AcquireGPUSwapchainTexture(other_command_buffer, window, &other_texture, NULL, NULL);
+                } else {
+                    acquired = SDL_WaitAndAcquireGPUSwapchainTexture(other_command_buffer, window, &other_texture, NULL, NULL);
+                }
+                /* When the surface gets lost, there is no texture, but that isn't an error */
+                CHECK_INT(acquired, results[i] == VK_ERROR_SURFACE_LOST_KHR && attempt == 0);
+                CHECK((*SDL_GetError() != '\0') == !acquired);
+                CHECK(other_texture == NULL);
+            }
+            CHECK_INT(fake_queue.num_new_swapchains, 0);
+            CHECK_INT(fake_queue.num_new_surfaces, 0);
+
+            ClearTexture(command_buffer, texture);
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+            CHECK_INT(fake_queue.num_presents, 1);
+            if (other_command_buffer != command_buffer) {
+                CHECK(SDL_SubmitGPUCommandBuffer(other_command_buffer));
+            }
+            CHECK_INT(fake_queue.num_presents, 1);
+            CHECK_INT(fake.num_errors, 0);
+
+            /* The next frame gets what the window needs */
+            command_buffer = SDL_AcquireGPUCommandBuffer(device);
+            REQUIRE(command_buffer != NULL);
+            texture = NULL;
+            CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &texture, &width, &height));
+            REQUIRE(texture != NULL);
+            CHECK_INT(width, size);
+            CHECK_INT(height, (size == 64) ? 64 : size + 1);
+            CHECK_INT(fake_queue.num_new_swapchains, 1);
+            CHECK_INT(fake_queue.num_new_surfaces, results[i] == VK_ERROR_SURFACE_LOST_KHR);
+            ClearTexture(command_buffer, texture);
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+            CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+            CHECK_INT(fake_queue.num_new_swapchains, 1);
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SURFACE_KHR), 1);
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_SWAPCHAIN_KHR), 1);
+            CHECK_INT(fake.num_errors, 0);
+        }
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1105,6 +1184,7 @@ static const RegressionCase cases[] = {
     { "change_swapchain_with_unfinished_frame", change_swapchain_with_unfinished_frame },
     { "change_swapchain_after_frame", change_swapchain_after_frame },
     { "change_swapchain_after_lost_device", change_swapchain_after_lost_device },
+    { "acquire_with_unfinished_frame", acquire_with_unfinished_frame },
     { NULL, NULL }
 };
 
