@@ -468,6 +468,22 @@ typedef struct MetalFence
     SDL_AtomicInt referenceCount;
 } MetalFence;
 
+typedef struct MetalFenceNotifier
+{
+    SDL_Mutex *mutex;
+    SDL_Condition *condition;
+    SDL_AtomicInt referenceCount;
+} MetalFenceNotifier;
+
+static void METAL_INTERNAL_ReleaseFenceNotifier(MetalFenceNotifier *notifier)
+{
+    if (notifier && SDL_AtomicDecRef(&notifier->referenceCount)) {
+        SDL_DestroyCondition(notifier->condition);
+        SDL_DestroyMutex(notifier->mutex);
+        SDL_free(notifier);
+    }
+}
+
 typedef struct MetalWindowData
 {
     SDL_Window *window;
@@ -723,6 +739,7 @@ struct MetalRenderer
     SDL_Mutex *disposeLock;
     SDL_Mutex *fenceLock;
     SDL_Mutex *windowLock;
+    MetalFenceNotifier *fenceNotifier;
 
     // Timestamp support
     id<MTLCounterSet> timestampCounterSet API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0));
@@ -813,6 +830,7 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
     SDL_DestroyMutex(renderer->disposeLock);
     SDL_DestroyMutex(renderer->fenceLock);
     SDL_DestroyMutex(renderer->windowLock);
+    METAL_INTERNAL_ReleaseFenceNotifier(renderer->fenceNotifier);
 
     // Release the command queue and the device
     renderer->queue = nil;
@@ -4350,21 +4368,39 @@ static bool METAL_WaitForFences(
     @autoreleasepool {
         MetalRenderer *renderer = (MetalRenderer *)driverData;
 
-        if (waitAll) {
+        if (numFences == 0) {
+            METAL_INTERNAL_PerformPendingDestroys(renderer);
+            return true;
+        }
+
+        if (waitAll || numFences == 1) {
             for (Uint32 i = 0; i < numFences; i += 1) {
                 MetalFence *fence = (MetalFence *)fences[i];
                 [fence->commandBuffer waitUntilCompleted];
             }
         } else {
-            bool waiting = true;
-            while (waiting) {
-                for (Uint32 i = 0; i < numFences; i += 1) {
-                    MetalFence *fence = (MetalFence *)fences[i];
-                    if (METAL_INTERNAL_IsFenceFinished(fence)) {
-                        waiting = false;
-                        break;
+            bool finished = false;
+            for (Uint32 i = 0; i < numFences; i += 1) {
+                if (METAL_INTERNAL_IsFenceFinished((MetalFence *)fences[i])) {
+                    finished = true;
+                    break;
+                }
+            }
+            if (!finished) {
+                MetalFenceNotifier *notifier = renderer->fenceNotifier;
+                SDL_LockMutex(notifier->mutex);
+                while (!finished) {
+                    for (Uint32 i = 0; i < numFences; i += 1) {
+                        if (METAL_INTERNAL_IsFenceFinished((MetalFence *)fences[i])) {
+                            finished = true;
+                            break;
+                        }
+                    }
+                    if (!finished) {
+                        SDL_WaitCondition(notifier->condition, notifier->mutex);
                     }
                 }
+                SDL_UnlockMutex(notifier->mutex);
             }
         }
 
@@ -4900,6 +4936,19 @@ static bool METAL_INTERNAL_Submit(
             (void)SDL_AtomicIncRef(&metalCommandBuffer->fence->referenceCount);
 
             windowData->frameCounter = (windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
+        }
+
+        // Notify any waitAll==false fence waiters when this command buffer completes
+        MetalFenceNotifier *notifier = renderer->fenceNotifier;
+        if (notifier) {
+            (void)SDL_AtomicIncRef(&notifier->referenceCount);
+            [handle addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+                (void)buffer;
+                SDL_LockMutex(notifier->mutex);
+                SDL_BroadcastCondition(notifier->condition);
+                SDL_UnlockMutex(notifier->mutex);
+                METAL_INTERNAL_ReleaseFenceNotifier(notifier);
+            }];
         }
 
         // Submit the command buffer
@@ -5493,6 +5542,12 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
         renderer->disposeLock = SDL_CreateMutex();
         renderer->fenceLock = SDL_CreateMutex();
         renderer->windowLock = SDL_CreateMutex();
+        renderer->fenceNotifier = (MetalFenceNotifier *)SDL_calloc(1, sizeof(MetalFenceNotifier));
+        if (renderer->fenceNotifier) {
+            renderer->fenceNotifier->mutex = SDL_CreateMutex();
+            renderer->fenceNotifier->condition = SDL_CreateCondition();
+            SDL_SetAtomicInt(&renderer->fenceNotifier->referenceCount, 1);
+        }
 
         // Create fence pool
         renderer->availableFenceCapacity = 2;
@@ -5611,7 +5666,8 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
         renderer->sdlGPUDevice = result;
 
         // Nothing could be drawn without these
-        if (renderer->availableCommandBufferCount == 0 || !renderer->submittedCommandBuffers) { // OOM
+        if (renderer->availableCommandBufferCount == 0 || !renderer->submittedCommandBuffers ||
+            !renderer->fenceNotifier || !renderer->fenceNotifier->mutex || !renderer->fenceNotifier->condition) { // OOM
             METAL_DestroyDevice(result);
             return NULL;
         }
