@@ -12,6 +12,7 @@
 
 #include "SDL_internal.h"
 
+#include <errno.h>
 #include <spawn.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -72,12 +73,26 @@ static ssize_t DelayedWrite(int fd, const void *data, size_t size)
     return result;
 }
 
+/* Counts attempts to close something that isn't open. It could belong to another thread by then. */
+static int bad_closes;
+
+static int CloseWithCheck(int fd)
+{
+    const int result = close(fd);
+    if (result < 0 && errno == EBADF) {
+        ++bad_closes;
+    }
+    return result;
+}
+
+#define close        CloseWithCheck
 #define pipe         PipeWithHook
 #define pipe2        Pipe2WithHook
 #define fork         ForkWithHook
 #define posix_spawnp SpawnWithHook
 #define write        DelayedWrite
 #include "process/posix/SDL_posixprocess.c"
+#undef close
 #undef pipe
 #undef pipe2
 #undef fork
@@ -85,6 +100,8 @@ static ssize_t DelayedWrite(int fd, const void *data, size_t size)
 #undef write
 
 #include "regression.h"
+
+#include "../../testautomation_memory.h"
 
 /* This program can also be the process that a test starts: "--child <mode> ..." */
 static const char *program;
@@ -629,6 +646,88 @@ static void inherited_pipe(void)
     CheckInheritedPipe(true);
 }
 
+static int CountDescriptors(void)
+{
+    int count = 0;
+    int fd;
+
+    for (fd = 0; fd < 256; ++fd) {
+        count += (fcntl(fd, F_GETFD) >= 0);
+    }
+    return count;
+}
+
+/* Checks that a process has everything that was requested, and ends it. */
+static void CheckNewProcess(SDL_Process *process)
+{
+    const SDL_PropertiesID props = SDL_GetProcessProperties(process);
+    SDL_IOStream *in = (SDL_IOStream *)SDL_GetPointerProperty(props, SDL_PROP_PROCESS_STDIN_POINTER, NULL);
+
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_PROCESS_PID_NUMBER, 0), process->internal->pid);
+    CHECK(in != NULL);
+    CHECK(SDL_GetPointerProperty(props, SDL_PROP_PROCESS_STDOUT_POINTER, NULL) != NULL);
+    CHECK(SDL_GetPointerProperty(props, SDL_PROP_PROCESS_STDERR_POINTER, NULL) != NULL);
+    if (in) {
+        /* This is the way to end the input */
+        CHECK(SDL_CloseIO(in));
+        CHECK(SDL_GetPointerProperty(props, SDL_PROP_PROCESS_STDIN_POINTER, NULL) == NULL);
+    }
+    if (!in || SDL_HasProperty(props, SDL_PROP_PROCESS_STDIN_POINTER)) {
+        exit(1); /* the process wouldn't end, or SDL_DestroyProcess() would close the stream again */
+    }
+    CHECK(SDL_WaitProcess(process, true, NULL));
+    SDL_DestroyProcess(process);
+}
+
+static void create_out_of_memory(void)
+{
+    const char *args[] = { "cat", NULL };
+    const char *bad_args[] = { "/nonexistent/program", NULL };
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    int descriptors;
+    int i;
+
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_APP);
+    descriptors = CountDescriptors();
+
+    /* Each allocation fails once, until there are enough of them for the whole process */
+    for (i = 0;; ++i) {
+        SDL_Process *process;
+        bool failed;
+
+        FailAllocation(i);
+        process = SDL_CreateProcessWithProperties(props);
+        failed = RestoreAllocations();
+
+        if (process) {
+            CheckNewProcess(process);
+        } else {
+            CHECK(!HasChildren());
+        }
+        CHECK_INT(CountDescriptors(), descriptors);
+        CHECK_INT(bad_closes, 0);
+        if (!failed) {
+            CHECK(process != NULL);
+            break;
+        }
+    }
+    printf("%d allocations\n", i);
+    CHECK(i > 10);
+
+    /* The same without a process for the streams */
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)bad_args);
+    CHECK(!SDL_CreateProcessWithProperties(props));
+    CHECK(SDL_strstr(SDL_GetError(), strerror(ENOENT)) != NULL);
+    CHECK_INT(CountDescriptors(), descriptors);
+    CHECK_INT(bad_closes, 0);
+
+    SDL_DestroyProperties(props);
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -638,6 +737,7 @@ static const RegressionCase cases[] = {
     { "redirect_process_streams", redirect_process_streams },
     { "child_signal_mask", child_signal_mask },
     { "inherited_pipe", inherited_pipe },
+    { "create_out_of_memory", create_out_of_memory },
     { NULL, NULL }
 };
 

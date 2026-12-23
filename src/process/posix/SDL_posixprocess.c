@@ -79,6 +79,7 @@ static void CleanupStream(void *userdata, void *value)
     SDL_ClearProperty(process->props, property);
 }
 
+// The stream owns the file descriptor. It is also closed if this fails.
 static bool SetupStream(SDL_Process *process, int fd, const char *mode, const char *property)
 {
     // Set the file descriptor to non-blocking mode
@@ -89,8 +90,13 @@ static bool SetupStream(SDL_Process *process, int fd, const char *mode, const ch
         return false;
     }
 
-    SDL_SetPointerPropertyWithCleanup(SDL_GetIOProperties(io), "SDL.internal.process", process, CleanupStream, (void *)property);
-    SDL_SetPointerProperty(process->props, property, io);
+    SDL_PropertiesID props = SDL_GetIOProperties(io);
+    if (!props ||
+        !SDL_SetPointerPropertyWithCleanup(props, "SDL.internal.process", process, CleanupStream, (void *)property) ||
+        !SDL_SetPointerProperty(process->props, property, io)) {
+        SDL_CloseIO(io);
+        return false;
+    }
     return true;
 }
 
@@ -295,6 +301,11 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     posix_spawnattr_t attr;
     posix_spawn_file_actions_t fa;
 
+    // Changing the value once the PID is known can't fail
+    if (!SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, 0)) {
+        goto posix_spawn_fail_none;
+    }
+
     if (posix_spawnattr_init(&attr) != 0) {
         SDL_SetError("posix_spawnattr_init failed: %s", strerror(errno));
         goto posix_spawn_fail_none;
@@ -443,6 +454,31 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         }
     }
 
+    // Set up the streams before there is a process, SDL_DestroyProcess() closes them if it can't be created
+    if (stdin_option == SDL_PROCESS_STDIO_APP) {
+        fd = stdin_pipe[WRITE_END];
+        stdin_pipe[WRITE_END] = -1;
+        if (!SetupStream(process, fd, "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
+            goto posix_spawn_fail_all;
+        }
+    }
+
+    if (stdout_option == SDL_PROCESS_STDIO_APP) {
+        fd = stdout_pipe[READ_END];
+        stdout_pipe[READ_END] = -1;
+        if (!SetupStream(process, fd, "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
+            goto posix_spawn_fail_all;
+        }
+    }
+
+    if (stderr_option == SDL_PROCESS_STDIO_APP) {
+        fd = stderr_pipe[READ_END];
+        stderr_pipe[READ_END] = -1;
+        if (!SetupStream(process, fd, "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
+            goto posix_spawn_fail_all;
+        }
+    }
+
     if (!AddFileDescriptorCloseActions(&fa)) {
         goto posix_spawn_fail_all;
     }
@@ -510,23 +546,12 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, data->pid);
 
     if (stdin_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdin_pipe[WRITE_END], "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
-            close(stdin_pipe[WRITE_END]);
-        }
         close(stdin_pipe[READ_END]);
     }
-
     if (stdout_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdout_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
-            close(stdout_pipe[READ_END]);
-        }
         close(stdout_pipe[WRITE_END]);
     }
-
     if (stderr_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stderr_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
-            close(stderr_pipe[READ_END]);
-        }
         close(stderr_pipe[WRITE_END]);
     }
 

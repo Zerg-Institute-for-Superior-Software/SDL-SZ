@@ -13,6 +13,7 @@ add_sdl_regression_test(process_posix
         redirect_process_streams
         child_signal_mask
         inherited_pipe
+        create_out_of_memory
 )
 
 # The same for platforms that don't have pipe2()
