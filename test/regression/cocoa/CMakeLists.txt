@@ -37,6 +37,7 @@ add_cocoa_regression_test(filesystem
 add_cocoa_regression_test(clipboard
     CASES
         text_userdata
+        uri_list_size
 )
 
 add_cocoa_regression_test(tray

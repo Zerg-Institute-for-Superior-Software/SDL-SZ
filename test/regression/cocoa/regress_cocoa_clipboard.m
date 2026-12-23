@@ -118,8 +118,46 @@ static void test_text_userdata(void)
     CHECK_INT([[[NSPasteboard generalPasteboard] pasteboardItems] count], 1);
 }
 
+static NSArray *get_pasteboard_urls(void)
+{
+    return [[NSPasteboard generalPasteboard] readObjectsForClasses:@[ [NSURL class] ] options:nil];
+}
+
+/* The size says where the list of files ends, there may be no '\0' after it. */
+static void test_uri_list_size(void)
+{
+    static const char files[] = "file:///tmp/a.txt\r\nfile:///tmp/b.txt\r\n";
+    Document document = { "Some files", files, sizeof(files) - 1, NULL };
+    NSArray *urls;
+
+    set_clipboard(get_document, &document, "text/uri-list");
+    urls = get_pasteboard_urls();
+    REQUIRE([urls count] == 2);
+    CHECK([[[urls objectAtIndex:0] absoluteString] isEqualToString:@"file:///tmp/a.txt"]);
+    CHECK([[[urls objectAtIndex:1] absoluteString] isEqualToString:@"file:///tmp/b.txt"]);
+
+    document.size = SDL_strlen("file:///tmp/a.txt\r\n");
+    set_clipboard(get_document, &document, "text/uri-list");
+    urls = get_pasteboard_urls();
+    REQUIRE([urls count] == 1);
+    CHECK([[[urls objectAtIndex:0] absoluteString] isEqualToString:@"file:///tmp/a.txt"]);
+
+    document.size = SDL_strlen("file:///tmp/a.txt");
+    set_clipboard(get_document, &document, "text/uri-list");
+    urls = get_pasteboard_urls();
+    REQUIRE([urls count] == 1);
+    CHECK([[[urls objectAtIndex:0] absoluteString] isEqualToString:@"file:///tmp/a.txt"]);
+
+    document.text = "file:///tmp/a.txt~";
+    set_clipboard(get_document, &document, "text/uri-list");
+    urls = get_pasteboard_urls();
+    REQUIRE([urls count] == 1);
+    CHECK([[[urls objectAtIndex:0] absoluteString] isEqualToString:@"file:///tmp/a.txt"]);
+}
+
 static const RegressionCase cases[] = {
     { "text_userdata", test_text_userdata },
+    { "uri_list_size", test_uri_list_size },
     { NULL, NULL }
 };
 

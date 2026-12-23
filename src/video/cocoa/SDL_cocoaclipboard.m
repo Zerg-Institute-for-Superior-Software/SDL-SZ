@@ -102,7 +102,7 @@ static void SetURLsFromTextURIs(SDL_VideoDevice *_this, NSPasteboard *pasteboard
         size_t size = 0;
         const char *urls = _this->clipboard_callback(_this->clipboard_userdata, "text/uri-list", &size);
         if (urls) {
-            char *str = SDL_strdup(urls);
+            char *str = SDL_strndup(urls, size);
             if (str) {
                 NSMutableArray *array = [NSMutableArray new];
                 char *saveptr = NULL;
