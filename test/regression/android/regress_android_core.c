@@ -59,6 +59,28 @@
 #define SDL_ANDROID_EXTERNAL_STORAGE_WRITE 0x02
 typedef void (SDLCALL *SDL_RequestAndroidPermissionCallback)(void *userdata, const char *permission, bool granted);
 
+/* Lets the test stop the thread that reads the APK file */
+static void stop_loading_thread(int position);
+static int num_names_read;
+
+static size_t ReadApk(SDL_IOStream *context, void *ptr, size_t size)
+{
+    stop_loading_thread(++num_names_read);
+    return SDL_ReadIO(context, ptr, size);
+}
+#undef SDL_ReadIO
+#define SDL_ReadIO ReadApk
+
+/* On Android, this also looks for an asset if there is no such file */
+bool Android_JNI_GetAssetPathInfo(const char *path, SDL_PathInfo *info);
+
+static bool GetFileOrAssetInfo(const char *path, SDL_PathInfo *info)
+{
+    return SDL_GetPathInfo(path, info) || Android_JNI_GetAssetPathInfo(path, info);
+}
+#undef SDL_GetPathInfo
+#define SDL_GetPathInfo GetFileOrAssetInfo
+
 #include "../../../src/core/android/SDL_android.c"
 
 #include "../regression.h"
@@ -81,6 +103,7 @@ static char exception_class_name[] = "java.lang.SecurityException";
 static char apk_path[1024];
 
 static SDL_AtomicInt num_local_frames;
+static int num_paths_read;
 static jthrowable pending_exception;
 static int descriptor;
 
@@ -171,6 +194,8 @@ static jobject JavaCallObjectMethod(JNIEnv *env, jobject object, jmethodID metho
 {
     CHECK_NO_EXCEPTION();
     if (SDL_strcmp(method->name, "getPackageResourcePath") == 0) {
+        ++num_paths_read;
+        stop_loading_thread(0);
         return apk_path;
     } else if (SDL_strcmp(method->name, "getName") == 0) {
         return exception_class_name;
@@ -403,8 +428,101 @@ static void test_asset_times(void)
     remove(apk_path);
 }
 
+/* The thread that reads the APK file stops at this position, until the other thread is done or waits for it */
+static int stop_position = -1;
+static SDL_Semaphore *thread_stopped;
+static SDL_Semaphore *other_thread_done;
+
+static void stop_loading_thread(int position)
+{
+    if (position == stop_position) {
+        stop_position = -1;
+        SDL_SignalSemaphore(thread_stopped);
+        SDL_WaitSemaphoreTimeout(other_thread_done, 300);
+    }
+}
+
+static int SDLCALL find_asset_thread(void *userdata)
+{
+    SDL_PathInfo info;
+
+    return Android_JNI_GetAssetPathInfo("levels/two", &info);
+}
+
+static SDL_EnumerationResult SDLCALL count_asset(void *userdata, const char *dirname, const char *fname)
+{
+    ++*(int *)userdata;
+    return SDL_ENUM_CONTINUE;
+}
+
+static void test_assets_on_two_threads(void)
+{
+    static const ApkEntry entries[] = {
+        { "assets/levels/one", 1, 2024, 1, 15, 12, 34, 56, 0 },
+        { "assets/levels/two", 2, 2024, 1, 15, 12, 34, 56, 0 },
+        { "assets/levels/three", 3, 2024, 1, 15, 12, 34, 56, 0 }
+    };
+    int position;
+
+    create_apk("regress_android_core_threads.apk", entries, SDL_arraysize(entries));
+    thread_stopped = SDL_CreateSemaphore(0);
+    other_thread_done = SDL_CreateSemaphore(0);
+    REQUIRE(thread_stopped != NULL && other_thread_done != NULL);
+
+    /* Before SDL opens the file, and after it has read some of the entries */
+    for (position = 0; position < 3; ++position) {
+        SDL_Thread *thread;
+        SDL_PathInfo info;
+        int found = 0;
+        int count = 0;
+
+        printf("position %d\n", position);
+        start_activity();
+        num_names_read = 0;
+        stop_position = position;
+        thread = SDL_CreateThread(find_asset_thread, "loading", NULL);
+        REQUIRE(thread != NULL);
+        SDL_WaitSemaphore(thread_stopped);
+
+        CHECK(Android_JNI_GetAssetPathInfo("levels/three", &info));
+        CHECK(Android_JNI_EnumerateAssetDirectory("levels", count_asset, &count));
+        CHECK_INT(count, 3);
+
+        SDL_SignalSemaphore(other_thread_done);
+        SDL_WaitThread(thread, &found);
+        CHECK_INT(found, 1);
+        while (SDL_TryWaitSemaphore(other_thread_done)) {
+        }
+
+        SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
+    }
+
+    SDL_DestroySemaphore(thread_stopped);
+    SDL_DestroySemaphore(other_thread_done);
+    remove(apk_path);
+}
+
+/* SDL doesn't try again for every asset if it can't read the file */
+static void test_missing_package(void)
+{
+    SDL_PathInfo info;
+    int count = 0;
+
+    start_activity();
+    SDL_strlcpy(apk_path, "/no/such/file.apk", sizeof(apk_path));
+
+    CHECK(!Android_JNI_GetAssetPathInfo("levels/two", &info));
+    CHECK(Android_JNI_EnumerateAssetDirectory("", count_asset, &count));
+    CHECK_INT(count, 0);
+    CHECK_INT(num_paths_read, 1);
+
+    SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
+}
+
 static const RegressionCase cases[] = {
     { "asset_times", test_asset_times },
+    { "assets_on_two_threads", test_assets_on_two_threads },
+    { "missing_package", test_missing_package },
     { "open_file_descriptor", test_open_file_descriptor },
     { NULL, NULL }
 };

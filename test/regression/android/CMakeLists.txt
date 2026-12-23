@@ -22,6 +22,8 @@ add_android_regression_test(core
     SOURCES regress_android_core.c
     CASES
         asset_times
+        assets_on_two_threads
+        missing_package
         open_file_descriptor
 )
 

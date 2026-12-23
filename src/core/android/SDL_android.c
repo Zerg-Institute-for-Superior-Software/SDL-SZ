@@ -168,6 +168,7 @@ static jobject javaAssetManagerRef = 0;
 
 static SDL_Mutex *Android_ActivityMutex = NULL;
 static int Android_ActivityMutexCount = 0;
+static SDL_Mutex *Android_AssetMutex = NULL;
 static SDL_Mutex *Android_LifecycleMutex = NULL;
 static SDL_Semaphore *Android_LifecycleEventSem = NULL;
 static SDL_AndroidLifecycleEvent Android_LifecycleEvents[SDL_NUM_ANDROID_LIFECYCLE_EVENTS];
@@ -638,6 +639,14 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
 
     if (!Android_ActivityMutex) {
         __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_ActivityMutex mutex");
+    }
+
+    if (!Android_AssetMutex) {
+        Android_AssetMutex = SDL_CreateMutex();
+    }
+
+    if (!Android_AssetMutex) {
+        __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_AssetMutex mutex");
     }
 
     Android_LifecycleMutex = SDL_CreateMutex();
@@ -1547,6 +1556,11 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeQuit)(
 
     Internal_Android_Destroy_AssetManager();
 
+    if (Android_AssetMutex) {
+        SDL_DestroyMutex(Android_AssetMutex);
+        Android_AssetMutex = NULL;
+    }
+
     str = SDL_GetError();
     if (str && str[0]) {
         __android_log_print(ANDROID_LOG_ERROR, "SDL", "SDLActivity thread ends (error=%s)", str);
@@ -2209,12 +2223,16 @@ static bool CreateAPKNodes(const char *path)
 
 static bool PrepareAPK(void)
 {
+    // other threads have to wait until the tree is complete. This thread can get here again, if SDL_GetPathInfo doesn't find the APK.
+    SDL_LockMutex(Android_AssetMutex);
+
     // the assetmanager isn't useful for enumerating directories, so parse the APK directly for that info upfront.
     bool retval = (APKRootNode != NULL);
     if (!retval) {
         // allocate this upfront, so if there's a failure, we'll not try again and just have an empty file tree.
         APKRootNode = (APKNode *) SDL_calloc(1, sizeof (*APKRootNode));
         if (!APKRootNode) {
+            SDL_UnlockMutex(Android_AssetMutex);
             return false;  // oh well.
         }
         APKRootNode->info.type = SDL_PATHTYPE_DIRECTORY;
@@ -2244,6 +2262,8 @@ static bool PrepareAPK(void)
         }
         LocalReferenceHolder_Cleanup(&refs);
     }
+
+    SDL_UnlockMutex(Android_AssetMutex);
     return retval;  // even on failure, leave an empty root node so we have zero files and don't try to load the .zip again.
 }
 
