@@ -1084,7 +1084,11 @@ static void CalculateAdvancedShaderConstants(SDL_Renderer *renderer, const SDL_R
     if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
         constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
         constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
-        constants->texture_type == TEXTURETYPE_RGBA_PIXELART) {
+        constants->texture_type == TEXTURETYPE_RGBA_PIXELART ||
+        constants->texture_type == TEXTURETYPE_NV12 ||
+        constants->texture_type == TEXTURETYPE_NV21 ||
+        (constants->texture_type == TEXTURETYPE_YUV &&
+         texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
         constants->texture_width = texture->w;
         constants->texture_height = texture->h;
         constants->texel_width = 1.0f / constants->texture_width;

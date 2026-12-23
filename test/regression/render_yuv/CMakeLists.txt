@@ -10,7 +10,31 @@ add_sdl_regression_test(render_yuv
         software
         opengl
         opengles2
+        gpu
         direct3d
         direct3d11
         direct3d12
 )
+
+# The Metal shader of the GPU renderer, compiled as C++ for the host
+if(UNIX AND CMAKE_CXX_COMPILER)
+    set(shader_header "${SDL3_SOURCE_DIR}/src/render/gpu/shaders/texture_advanced.frag.msl.h")
+    add_custom_command(
+        OUTPUT texture_advanced.frag.msl
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${shader_header}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/texture_advanced.frag.msl" -P "${CMAKE_CURRENT_SOURCE_DIR}/msl/extract_shader.cmake"
+        DEPENDS "${shader_header}" msl/extract_shader.cmake
+        VERBATIM
+    )
+    add_sdl_regression_test(render_yuv/msl
+        SOURCES
+            msl/regress_render_yuv_msl.cpp
+            texture_advanced.frag.msl
+        INCLUDES
+            "${CMAKE_CURRENT_SOURCE_DIR}/msl"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+        CASES
+            chroma_position
+    )
+    # The attributes of the Metal shading language
+    target_compile_options(regress_render_yuv_msl PRIVATE -Wno-attributes)
+endif()

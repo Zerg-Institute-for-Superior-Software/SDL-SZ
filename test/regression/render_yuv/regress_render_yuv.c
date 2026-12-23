@@ -364,6 +364,11 @@ static void opengles2(void)
     CheckRenderer("opengles2");
 }
 
+static void gpu(void)
+{
+    CheckRenderer("gpu");
+}
+
 static void direct3d(void)
 {
     CheckRenderer("direct3d");
@@ -384,6 +389,7 @@ static const RegressionCase cases[] = {
     { "software", software },
     { "opengl", opengl },
     { "opengles2", opengles2 },
+    { "gpu", gpu },
     { "direct3d", direct3d },
     { "direct3d11", direct3d11 },
     { "direct3d12", direct3d12 },
