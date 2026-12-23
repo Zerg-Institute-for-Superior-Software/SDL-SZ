@@ -456,6 +456,107 @@ static void LoseDevice(SDL_Renderer *renderer)
     CHECK_INT(GetNumEvents(SDL_EVENT_RENDER_DEVICE_RESET), 1);
 }
 
+/* If no image can be acquired for the next frame, SDL must not draw to the old one, but try it again */
+static void failed_acquire(void)
+{
+    static const Uint32 pixels[4 * 4];
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *texture = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 4, 4);
+    SDL_Texture *target = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 16, 16);
+    SDL_Surface *surface;
+    int positions[32];
+    int run, frame, i;
+
+    for (run = 0; run < 2; ++run) {
+        int num_expected = 0;
+        int num_lost = 0;
+
+        fake_queue.busy = (run == 1);
+        fake_queue.num_presents = 0;
+        fake_render.num_draws = 0;
+        for (frame = 0; frame < 20; ++frame) {
+            /* In these frames, it doesn't work the second time either */
+            const bool lost = (frame == 11 || frame == 12 || frame == 15);
+
+            if (lost) {
+                fake_queue.acquire_result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+
+            /* What comes first after the failure isn't always a draw to the window */
+            if (frame == 3 || frame == 12) {
+                CHECK(SDL_UpdateTexture(texture, NULL, pixels, 4 * sizeof(*pixels)));
+            } else if (frame == 5 || frame == 11) {
+                surface = SDL_RenderReadPixels(renderer, NULL);
+                CHECK((surface != NULL) == !lost);
+                SDL_DestroySurface(surface);
+                if (lost) {
+                    fake_queue.acquire_result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                }
+            } else if (frame == 7 || frame == 15) {
+                CHECK(SDL_SetRenderTarget(renderer, target));
+                DrawRect(renderer, NULL, 1.0f, 100.0f + frame);
+                positions[num_expected++] = 100 + frame;
+                CHECK(SDL_SetRenderTarget(renderer, NULL));
+            } else if (frame == 9) {
+                CHECK(SDL_SetRenderVSync(renderer, run == 0)); /* this needs a new swapchain */
+            } else if (frame == 10) {
+                CHECK(SDL_SetRenderVSync(renderer, run != 0));
+                fake_queue.acquire_result = VK_ERROR_OUT_OF_DEVICE_MEMORY; /* the first image of the swapchain */
+            }
+            DrawRect(renderer, texture, 1.0f, 1.0f + frame);
+
+            SDL_ClearError();
+            CHECK(SDL_FlushRenderer(renderer) == !lost);
+            if (lost) {
+                CHECK(SDL_strstr(SDL_GetError(), "vkAcquireNextImageKHR") != NULL);
+                CHECK(!renderer->RenderPresent(renderer)); /* SDL_RenderPresent() has to know this to simulate vsync */
+                ++num_lost;
+            } else {
+                positions[num_expected++] = 1 + frame;
+            }
+
+            if (frame == 1) {
+                fake_queue.acquire_result = VK_SUBOPTIMAL_KHR; /* this isn't a failure */
+            } else if (frame == 16) {
+                window->flags |= SDL_WINDOW_MINIMIZED;
+                fake_queue.acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
+            } else if (frame % 2 == 0) {
+                fake_queue.acquire_result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            CHECK(SDL_RenderPresent(renderer));
+            fake_queue.acquire_result = VK_SUCCESS;
+            window->flags &= ~SDL_WINDOW_MINIMIZED;
+            CHECK_INT(fake_queue.num_presents, frame + 1 - num_lost);
+            CHECK_INT(fake.num_errors, 0);
+        }
+        fake_vkQueueWaitIdle(VK_NULL_HANDLE);
+
+        CHECK_INT(fake_render.num_draws, num_expected);
+        for (i = 0; i < num_expected; ++i) {
+            CHECK_INT(fake_render.draws[i].position[1], positions[i]);
+        }
+    }
+    fake_queue.busy = false;
+
+    /* A lost device is noticed here too */
+    fake_queue.acquire_result = VK_ERROR_DEVICE_LOST;
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    fake_queue.acquire_result = VK_ERROR_DEVICE_LOST;
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(!SDL_FlushRenderer(renderer));
+    CHECK_INT(GetNumEvents(SDL_EVENT_RENDER_DEVICE_RESET), 1);
+    for (i = 0; i < 3; ++i) {
+        fake_queue.num_presents = 0;
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_RenderPresent(renderer));
+        CHECK_INT(fake_queue.num_presents, 1);
+    }
+
+    DestroyRenderer(renderer);
+}
+
 /* An application must be able to add semaphores to the frames of the new device */
 static void semaphores_after_device_lost(void)
 {
@@ -746,6 +847,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "draws_of_unfinished_frames", draws_of_unfinished_frames },
     { "failed_present", failed_present },
+    { "failed_acquire", failed_acquire },
     { "out_of_memory_constants", out_of_memory_constants },
     { "out_of_memory_read_pixels", out_of_memory_read_pixels },
     { "update_planar_texture", update_planar_texture },

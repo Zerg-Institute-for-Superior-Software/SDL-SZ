@@ -29,6 +29,7 @@ typedef struct FakeSwapchain
     Uint32 num_images;
     Uint32 next_image;
     Uint32 acquired_images; /* a bit for each image that has to be presented */
+    Uint32 target_images;   /* a bit for each image with the layout of a color attachment, if commands are tracked */
 } FakeSwapchain;
 
 static struct
@@ -257,8 +258,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
         return VK_ERROR_UNKNOWN;
     }
     FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(semaphore));
-    if (result != VK_SUCCESS) {
-        fake_queue.acquire_result = VK_SUCCESS;
+    fake_queue.acquire_result = VK_SUCCESS;
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         return result;
     }
     data = (FakeSwapchain *)object->memory;
@@ -275,7 +276,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
     *index = data->next_image;
     data->acquired_images |= 1u << data->next_image;
     data->next_image = (data->next_image + 1) % data->num_images;
-    return VK_SUCCESS;
+    return result;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info)

@@ -437,6 +437,7 @@ typedef struct
     VkSemaphore *renderingFinishedSemaphores;
     VkSemaphore currentImageAvailableSemaphore;
     uint32_t currentSwapchainImageIndex;
+    bool swapchainImageAcquired;
 
     VkPipelineStageFlags *waitDestStageMasks;
     VkSemaphore *waitRenderSemaphores;
@@ -642,6 +643,7 @@ static void VULKAN_RecordExternalImageBarrier(VULKAN_RenderData *rendererData, V
 static void VULKAN_RecordPipelineImageBarrier(VULKAN_RenderData *rendererData, VkAccessFlags sourceAccessMask, VkAccessFlags destAccessMask, VkPipelineStageFlags srcStageFlags, VkPipelineStageFlags dstStageFlags, VkImageLayout destLayout, VkImage image, VkImageLayout *imageLayout);
 static bool VULKAN_FindMemoryTypeIndex(VULKAN_RenderData *rendererData, uint32_t typeBits, VkMemoryPropertyFlags requiredFlags, VkMemoryPropertyFlags desiredFlags, uint32_t *memoryTypeIndexOut);
 static VkResult VULKAN_CreateWindowSizeDependentResources(SDL_Renderer *renderer);
+static bool VULKAN_HandleDeviceLost(SDL_Renderer *renderer);
 static VkDescriptorPool VULKAN_AllocateDescriptorPool(VULKAN_RenderData *rendererData);
 static VkResult VULKAN_CreateDescriptorSetAndPipelineLayout(VULKAN_RenderData *rendererData, VkSampler samplerYcbcr, VkDescriptorSetLayout *descriptorSetLayoutOut, VkPipelineLayout *pipelineLayoutOut);
 #ifdef SDL_PLATFORM_ANDROID
@@ -1210,11 +1212,9 @@ static VkResult VULKAN_AcquireNextSwapchainImage(SDL_Renderer *renderer)
     rendererData->currentImageAvailableSemaphore = VK_NULL_HANDLE;
     result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, UINT64_MAX,
         rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
-        if (!(renderer->window->flags & SDL_WINDOW_MINIMIZED)) {
-            result = VULKAN_CreateWindowSizeDependentResources(renderer);
-        }
-        return result;
+    if ((result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) &&
+        !(renderer->window->flags & SDL_WINDOW_MINIMIZED)) {
+        return VULKAN_CreateWindowSizeDependentResources(renderer);
     } else if(result == VK_SUBOPTIMAL_KHR) {
         // Suboptimal, but we can continue
     } else if (result != VK_SUCCESS) {
@@ -1222,6 +1222,7 @@ static VkResult VULKAN_AcquireNextSwapchainImage(SDL_Renderer *renderer)
         return result;
     }
     rendererData->currentImageAvailableSemaphore = rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex];
+    rendererData->swapchainImageAcquired = true;
     return result;
 }
 
@@ -1271,6 +1272,31 @@ static void VULKAN_BeginRenderPass(VULKAN_RenderData *rendererData, VkAttachment
     vkCmdBeginRenderPass(rendererData->currentCommandBuffer, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
 }
 
+static void VULKAN_PrepareSwapchainImage(VULKAN_RenderData *rendererData)
+{
+    // Ensure the swapchain is in the correct layout
+    if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] == VK_IMAGE_LAYOUT_UNDEFINED) {
+        VULKAN_RecordPipelineImageBarrier(rendererData,
+            0,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
+            &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+    }
+    else if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        VULKAN_RecordPipelineImageBarrier(rendererData,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
+            &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+    }
+}
+
 static bool VULKAN_EnsureCommandBuffer(VULKAN_RenderData *rendererData)
 {
     if (rendererData->currentCommandBuffer == VK_NULL_HANDLE) {
@@ -1281,27 +1307,36 @@ static bool VULKAN_EnsureCommandBuffer(VULKAN_RenderData *rendererData)
         rendererData->currentCommandBuffer = rendererData->commandBuffers[rendererData->currentCommandBufferIndex];
         VULKAN_ResetCommandList(rendererData);
 
-        // Ensure the swapchain is in the correct layout
-        if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] == VK_IMAGE_LAYOUT_UNDEFINED) {
-            VULKAN_RecordPipelineImageBarrier(rendererData,
-                0,
-                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
-                &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+        if (rendererData->swapchainImageAcquired) {
+            VULKAN_PrepareSwapchainImage(rendererData);
         }
-        else if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-            VULKAN_RecordPipelineImageBarrier(rendererData,
-                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
-                &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+    }
+    return true;
+}
+
+// Call this before using the current swapchain image, because it may not have been possible to acquire one after the last present
+static bool VULKAN_EnsureSwapchainImage(SDL_Renderer *renderer)
+{
+    VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
+
+    if (rendererData->swapchainImageAcquired || !rendererData->commandBuffers) {
+        return true;
+    }
+
+    if (VULKAN_AcquireNextSwapchainImage(renderer) == VK_ERROR_DEVICE_LOST) {
+        if (VULKAN_HandleDeviceLost(renderer)) {
+            SDL_SetError("Acquiring a swapchain image failed, device lost");
+        } else {
+            // Recovering from device lost failed, error is already set
         }
+        return false;
+    }
+    if (!rendererData->swapchainImageAcquired) {
+        return false;
+    }
+
+    if (rendererData->currentCommandBuffer != VK_NULL_HANDLE) {
+        VULKAN_PrepareSwapchainImage(rendererData);
     }
     return true;
 }
@@ -2439,6 +2474,7 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     }
 
     // clean up previous swapchain resources
+    rendererData->swapchainImageAcquired = false;
     if (rendererData->swapchainImageViews) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
             vkDestroyImageView(rendererData->device, rendererData->swapchainImageViews[i], NULL);
@@ -4999,6 +5035,10 @@ static bool VULKAN_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cm
         rendererData->recreateSwapchain = false;
     }
 
+    if (!rendererData->textureRenderTarget && !VULKAN_EnsureSwapchainImage(renderer)) {
+        return false;
+    }
+
     if (!VULKAN_UpdateVertexBuffer(renderer, vertices, vertsize, &stateCache)) {
         return false;
     }
@@ -5219,6 +5259,10 @@ static SDL_Surface *VULKAN_RenderReadPixels(SDL_Renderer *renderer, const SDL_Re
     VkFormat vkFormat;
     SDL_Surface *output;
 
+    if (!rendererData->textureRenderTarget && !VULKAN_EnsureSwapchainImage(renderer)) {
+        return NULL;
+    }
+
     if (!VULKAN_EnsureCommandBuffer(rendererData)) {
         return NULL;
     }
@@ -5355,6 +5399,11 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         return SDL_SetError("Device lost and couldn't be recovered");
     }
 
+    if (!rendererData->swapchainImageAcquired) {
+        // This frame is lost, but commands that only use textures are submitted with the next one
+        return SDL_SetError("There is no swapchain image to present");
+    }
+
     if (rendererData->currentCommandBuffer) {
         rendererData->currentPipelineState = VK_NULL_HANDLE;
         rendererData->viewportDirty = true;
@@ -5430,6 +5479,7 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         presentInfo.pImageIndices = &rendererData->currentSwapchainImageIndex;
         result = vkQueuePresentKHR(rendererData->presentQueue, &presentInfo);
         const bool presented = (result == VK_SUCCESS) || (result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_ERROR_SURFACE_LOST_KHR) || (result == VK_SUBOPTIMAL_KHR);
+        rendererData->swapchainImageAcquired = !presented;
         if (!presented) {
             SET_ERROR_CODE("vkQueuePresentKHR()", result);
 

@@ -108,6 +108,59 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkResetCommandPool(VkDevice device, V
     return VK_SUCCESS;
 }
 
+/* Commands can only use an image of a swapchain while it is acquired. This returns the swapchain, or NULL if the image
+ * is another one.
+ */
+static FakeSwapchain *FakeUseImage(VkImage image, Uint32 *image_bit)
+{
+    const FakeObject *image_object = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(image));
+    const FakeObject *object;
+    FakeSwapchain *data;
+
+    if (!image_object || !image_object->owner) {
+        return NULL;
+    }
+    *image_bit = 1;
+    for (object = fake.objects; object != image_object; object = object->next) {
+        if (object->type == VK_OBJECT_TYPE_IMAGE && object->owner == image_object->owner) {
+            *image_bit <<= 1;
+        }
+    }
+    data = (FakeSwapchain *)image_object->owner->memory;
+    if (!(data->acquired_images & *image_bit)) {
+        FakeError("a command uses a swapchain image that isn't acquired");
+    }
+    return data;
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_render_vkCmdPipelineBarrier(VkCommandBuffer command_buffer, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, VkDependencyFlags flags, uint32_t num_memory_barriers, const VkMemoryBarrier *memory_barriers, uint32_t num_buffer_barriers, const VkBufferMemoryBarrier *buffer_barriers, uint32_t num_image_barriers, const VkImageMemoryBarrier *image_barriers)
+{
+    Uint32 i, image_bit;
+    for (i = 0; i < num_image_barriers; ++i) {
+        FakeSwapchain *swapchain = FakeUseImage(image_barriers[i].image, &image_bit);
+        if (swapchain) {
+            swapchain->target_images &= ~image_bit;
+            if (image_barriers[i].newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+                swapchain->target_images |= image_bit;
+            }
+        }
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_render_vkCmdBeginRenderPass(VkCommandBuffer command_buffer, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
+{
+    Uint32 i, image_bit;
+
+    fake_vkCmdBeginRenderPass(command_buffer, info, contents);
+    for (i = 0; fake.framebuffer && i < fake.framebuffer->num_attachments; ++i) {
+        const FakeObject *view = FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(fake.framebuffer->attachments[i]));
+        const FakeSwapchain *swapchain = view ? FakeUseImage(view->image, &image_bit) : NULL;
+        if (swapchain && !(swapchain->target_images & image_bit)) {
+            FakeError("a render pass draws to a swapchain image with the wrong layout");
+        }
+    }
+}
+
 /* Draws */
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBindVertexBuffers(VkCommandBuffer command_buffer, uint32_t first, uint32_t count, const VkBuffer *buffers, const VkDeviceSize *offsets)
@@ -399,12 +452,14 @@ static const struct
 } fake_render_functions[] = {
     { "vkAllocateCommandBuffers", (PFN_vkVoidFunction)fake_render_vkAllocateCommandBuffers },
     { "vkAllocateDescriptorSets", (PFN_vkVoidFunction)fake_render_vkAllocateDescriptorSets },
+    { "vkCmdBeginRenderPass", (PFN_vkVoidFunction)fake_render_vkCmdBeginRenderPass },
     { "vkCmdBindVertexBuffers", (PFN_vkVoidFunction)fake_vkCmdBindVertexBuffers },
     { "vkCmdBlitImage", (PFN_vkVoidFunction)fake_vkCmdBlitImage },
     { "vkCmdClearColorImage", (PFN_vkVoidFunction)fake_vkCmdClearColorImage },
     { "vkCmdCopyBufferToImage", (PFN_vkVoidFunction)fake_vkCmdCopyBufferToImage },
     { "vkCmdCopyImageToBuffer", (PFN_vkVoidFunction)fake_vkCmdCopyImageToBuffer },
     { "vkCmdDraw", (PFN_vkVoidFunction)fake_render_vkCmdDraw },
+    { "vkCmdPipelineBarrier", (PFN_vkVoidFunction)fake_render_vkCmdPipelineBarrier },
     { "vkCmdPushConstants", (PFN_vkVoidFunction)fake_vkCmdPushConstants },
     { "vkCmdSetScissor", (PFN_vkVoidFunction)fake_render_vkCmdSetScissor },
     { "vkCreateDescriptorPool", (PFN_vkVoidFunction)fake_render_vkCreateDescriptorPool },
