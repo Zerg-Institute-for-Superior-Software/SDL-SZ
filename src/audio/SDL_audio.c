@@ -2377,6 +2377,40 @@ bool SDL_SetAudioPostmixCallback(SDL_AudioDeviceID devid, SDL_AudioPostmixCallba
     return result;
 }
 
+static void UnlockAudioStreams(SDL_AudioStream * const *streams, int num_streams) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    for (int i = 0; i < num_streams; i++) {
+        if (streams[i]) {
+            SDL_UnlockMutex(streams[i]->lock);
+        }
+    }
+}
+
+// Lock several streams. Some of them might be NULL, or in the array twice. This never waits for one of them while it holds another one, because
+//  the thread that it waits for might need that one, for example to bind the same streams in a different order, or to read it in a callback.
+static void LockAudioStreams(SDL_AudioStream * const *streams, int num_streams) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    SDL_AudioStream *waited_for = NULL;
+    int i = 0;
+    while (i < num_streams) {
+        SDL_AudioStream *stream = streams[i];
+        if (!stream || SDL_TryLockMutex(stream->lock)) {
+            i++;
+        } else {
+            UnlockAudioStreams(streams, i);
+            if (waited_for) {
+                SDL_UnlockMutex(waited_for->lock);
+            }
+            SDL_LockMutex(stream->lock);
+            waited_for = stream;  // keep this one, and start again.
+            i = 0;
+        }
+    }
+    if (waited_for) {
+        SDL_UnlockMutex(waited_for->lock);  // it was locked twice.
+    }
+}
+
 bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *streams, int num_streams)
 {
     SDL_AudioDevice *device = NULL;
@@ -2407,13 +2441,13 @@ bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *stre
         SDL_assert(!logdev->bound_streams || (logdev->bound_streams->prev_binding == NULL));
 
         // lock all the streams upfront, so we can verify they aren't bound elsewhere and add them all in one block, as this is intended to add everything or nothing.
+        LockAudioStreams(streams, num_streams);
         for (int i = 0; i < num_streams; i++) {
             SDL_AudioStream *stream = streams[i];
             if (!stream) {
                 SDL_SetError("Stream #%d is NULL", i);
                 result = false;  // to pacify the static analyzer, that doesn't realize SDL_SetError() always returns false.
             } else {
-                SDL_LockMutex(stream->lock);
                 SDL_assert(stream->bound_device || (!stream->prev_binding && !stream->next_binding));
                 if (stream->bound_device) {
                     result = SDL_SetError("Stream #%d is already bound to a device", i);
@@ -2425,14 +2459,10 @@ bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *stre
             }
 
             if (!result) {
-                int j;
-                for (j = 0; j < i; j++) {
+                for (int j = 0; j < i; j++) {
                     streams[j]->bound_device = NULL;
-                    SDL_UnlockMutex(streams[j]->lock);
                 }
-                if (stream) {
-                    SDL_UnlockMutex(stream->lock);
-                }
+                UnlockAudioStreams(streams, num_streams);
                 break;
             }
         }

@@ -24,12 +24,32 @@
 static SDL_Mutex *watched_mutex;
 static SDL_Semaphore *helper_waits;  /* gets a signal when another thread is about to lock that mutex, to wait for a condition, or done */
 
+static SDL_Mutex *hooked_mutex;
+static void (*on_next_lock)(void);  /* called once when something is about to lock that mutex, or to try it */
+
+static void CallLockHook(SDL_Mutex *mutex)
+{
+    void (*callback)(void) = on_next_lock;
+
+    if (callback && mutex == hooked_mutex) {
+        on_next_lock = NULL;
+        callback();
+    }
+}
+
 static void SDL_NO_THREAD_SAFETY_ANALYSIS LockMutexWithHook(SDL_Mutex *mutex)
 {
+    CallLockHook(mutex);
     if (mutex && mutex == watched_mutex && !SDL_IsMainThread()) {
         SDL_SignalSemaphore(helper_waits);
     }
     SDL_LockMutex(mutex);
+}
+
+static bool SDL_NO_THREAD_SAFETY_ANALYSIS TryLockMutexWithHook(SDL_Mutex *mutex)
+{
+    CallLockHook(mutex);
+    return SDL_TryLockMutex(mutex);
 }
 
 static SDL_Semaphore *late_wakeup;  /* the next thread that waits for a condition goes on when this gets a signal, so it can be later than others */
@@ -123,6 +143,8 @@ static int MemcmpWithHook(const void *data1, const void *data2, size_t size)
 #define SDL_ShouldInit ShouldInitWithHook
 #undef SDL_LockMutex
 #define SDL_LockMutex LockMutexWithHook
+#undef SDL_TryLockMutex
+#define SDL_TryLockMutex TryLockMutexWithHook
 #undef SDL_WaitCondition
 #define SDL_WaitCondition WaitConditionWithHook
 #undef SDL_LockRWLockForWriting
@@ -308,26 +330,31 @@ static void FinishWaitingHelper(Helper *helper)
     helper_waits = NULL;
 }
 
-static SDL_AudioDevice *device_to_lock;
-static bool device_was_free;
+static SDL_Mutex *mutex_to_lock;
+static bool mutex_was_free;
 
-static void SDL_NO_THREAD_SAFETY_ANALYSIS TryLockDevice(void)
+static void SDL_NO_THREAD_SAFETY_ANALYSIS TryLock(void)
 {
-    device_was_free = SDL_TryLockMutex(device_to_lock->lock);
-    if (device_was_free) {
-        SDL_UnlockMutex(device_to_lock->lock);
+    mutex_was_free = SDL_TryLockMutex(mutex_to_lock);
+    if (mutex_was_free) {
+        SDL_UnlockMutex(mutex_to_lock);
     }
+}
+
+static bool IsMutexFree(SDL_Mutex *mutex)
+{
+    Helper helper;
+
+    mutex_to_lock = mutex;
+    StartHelper(&helper, TryLock);
+    FinishHelper(&helper);
+    return mutex_was_free;
 }
 
 /* Other threads can only use a device while nothing holds its lock */
 static bool IsDeviceFree(SDL_AudioDevice *device)
 {
-    Helper helper;
-
-    device_to_lock = device;
-    StartHelper(&helper, TryLockDevice);
-    FinishHelper(&helper);
-    return device_was_free;
+    return IsMutexFree(device->lock);
 }
 
 /* Checks that the logical device plays or records on that hardware. */
@@ -1569,6 +1596,133 @@ static void bind_stream_twice(void)
     }
 }
 
+/* The same two streams, but not in the same order */
+typedef struct BindCall
+{
+    SDL_AudioDeviceID id;
+    SDL_AudioStream *streams[2];
+    bool succeeded;
+    char error[64];
+} BindCall;
+
+static BindCall first_call;
+static BindCall second_call;
+static int bytes_read;
+
+static void Bind(BindCall *call)
+{
+    SDL_ClearError();
+    call->succeeded = SDL_BindAudioStreams(call->id, call->streams, SDL_arraysize(call->streams));
+    SDL_strlcpy(call->error, call->succeeded ? "" : SDL_GetError(), sizeof(call->error));
+}
+
+static void BindFirst(void)
+{
+    Bind(&first_call);
+}
+
+static void BindSecond(void)
+{
+    Bind(&second_call);
+}
+
+/* The thread that calls this has locked the first stream. The other thread wants the second one first. */
+static void BindSecondInHelper(void)
+{
+    StartHelperAndWait(&second_helper, BindSecond, first_call.streams[0]->lock);
+}
+
+static void SDLCALL ReadSecondStreamInCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    Uint8 buffer[16];
+
+    SDL_SetAudioStreamGetCallback(stream, NULL, NULL);
+    BindSecondInHelper();
+    bytes_read = SDL_GetAudioStreamData(first_call.streams[1], buffer, sizeof(buffer));
+
+    /* keep the second stream when the first one is released */
+    SDL_LockAudioStream(first_call.streams[1]);
+    watched_mutex = first_call.streams[1]->lock;
+}
+
+static void ReadFirstStream(void)
+{
+    Uint8 buffer[16];
+
+    SDL_GetAudioStreamData(first_call.streams[0], buffer, sizeof(buffer));
+
+    /* the other thread needs both streams to bind them, so now it waits for the second one, without the first one */
+    REQUIRE(SDL_WaitSemaphoreTimeout(helper_waits, TIMEOUT_MS));
+    CHECK(IsMutexFree(first_call.streams[0]->lock));
+    CHECK(first_call.streams[0]->bound_device == NULL);
+    CHECK(first_call.streams[1]->bound_device == NULL);
+    SDL_UnlockAudioStream(first_call.streams[1]);
+}
+
+/* A thread that binds streams must not wait for one of them while it has another one, because the thread that it waits for might want that one.
+   That thread binds the same streams in a different order, or it reads one stream in a callback of another. */
+static void bind_in_two_orders(void)
+{
+    static const Uint8 silence[64];
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        const bool read_in_callback = (i == 1);
+        SDL_AudioStream *a, *b;
+        SDL_AudioDeviceID expected;
+        Helper helper;
+
+        printf("test #%d\n", i);
+        StartAudio();
+        SDL_zero(first_call);
+        SDL_zero(second_call);
+        first_call.id = SDL_OpenAudioDevice(speakers->instance_id, NULL);
+        second_call.id = SDL_OpenAudioDevice(headphones->instance_id, NULL);
+        REQUIRE(first_call.id && second_call.id);
+        a = first_call.streams[0] = second_call.streams[1] = CreateStream();
+        b = first_call.streams[1] = second_call.streams[0] = CreateStream();
+
+        if (read_in_callback) {
+            REQUIRE(SDL_PutAudioStreamData(b, silence, sizeof(silence)));
+            REQUIRE(SDL_SetAudioStreamGetCallback(a, ReadSecondStreamInCallback, NULL));
+            bytes_read = 0;
+        } else {
+            hooked_mutex = b->lock;
+            on_next_lock = BindSecondInHelper;
+        }
+        StartHelper(&helper, read_in_callback ? ReadFirstStream : BindFirst);
+        FinishHelper(&helper);
+        FinishWaitingHelper(&second_helper);
+        CHECK(on_next_lock == NULL);
+        hooked_mutex = NULL;
+        REQUIRE(IsMutexFree(a->lock));
+        REQUIRE(IsMutexFree(b->lock));
+
+        /* the second thread had to wait for the first one, and then it either binds both streams or none */
+        if (read_in_callback) {
+            CHECK_INT(bytes_read, 16);
+            CHECK(second_call.succeeded);
+            expected = second_call.id;
+        } else {
+            CHECK(first_call.succeeded);
+            CHECK(!second_call.succeeded);
+            CHECK(SDL_strcmp(second_call.error, "Stream #0 is already bound to a device") == 0);
+            expected = first_call.id;
+        }
+        CHECK_INT(SDL_GetAudioStreamDevice(a), expected);
+        CHECK_INT(SDL_GetAudioStreamDevice(b), expected);
+        REQUIRE(IsDeviceFree(speakers));
+        REQUIRE(IsDeviceFree(headphones));
+
+        /* the streams can be used as if nothing had happened */
+        SDL_UnbindAudioStreams(first_call.streams, SDL_arraysize(first_call.streams));
+        StartHelper(&helper, BindSecond);
+        FinishHelper(&helper);
+        CHECK(second_call.succeeded);
+        SDL_Quit();
+    }
+}
+
 static SDL_AtomicInt num_allocations;  /* the number of blocks that weren't freed yet */
 
 static void ChangeFormat(void)
@@ -1923,6 +2077,7 @@ static const RegressionCase cases[] = {
     { "reopen_post_open_fails", reopen_post_open_fails },
     { "bind_bound_streams", bind_bound_streams },
     { "bind_stream_twice", bind_stream_twice },
+    { "bind_in_two_orders", bind_in_two_orders },
     { "change_format_during_quit", change_format_during_quit },
     { "set_channel_map_during_iterate", set_channel_map_during_iterate },
     { "channel_map_of_closed_device", channel_map_of_closed_device },
