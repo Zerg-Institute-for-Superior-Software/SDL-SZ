@@ -1429,6 +1429,11 @@ static int SDL_GetPlayerIndexForJoystickID(SDL_JoystickID instance_id)
 
     SDL_AssertJoysticksLocked();
 
+    if (!instance_id) {
+        // This marks the free slots
+        return -1;
+    }
+
     for (player_index = 0; player_index < SDL_joystick_player_count; ++player_index) {
         if (instance_id == SDL_joystick_players[player_index]) {
             break;

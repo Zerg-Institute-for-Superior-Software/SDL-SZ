@@ -1844,6 +1844,37 @@ static int SDLCALL joystick_testPlayerIndexAfterRemoval(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that an invalid joystick ID has no player index, even if there is a free one.
+ *
+ * \sa SDL_GetJoystickPlayerIndexForID
+ * \sa SDL_GetGamepadPlayerIndexForID
+ */
+static int SDLCALL joystick_testPlayerIndexForInvalidID(void *arg)
+{
+    SDL_JoystickID device_ids[2];
+    int i, index;
+
+    for (i = 0; i < SDL_arraysize(device_ids); ++i) {
+        device_ids[i] = AttachVirtualDevice(SDL_JOYSTICK_TYPE_GAMEPAD);
+        SDLTest_AssertCheck(device_ids[i] != 0, "SDL_AttachVirtualJoystick()");
+        index = SDL_GetJoystickPlayerIndexForID(device_ids[i]);
+        SDLTest_AssertCheck(index >= 0, "Gamepad %d has the player index %d (expected >= 0)", i, index);
+    }
+
+    /* The index of the first gamepad is free after this */
+    SDL_DetachVirtualJoystick(device_ids[0]);
+    index = SDL_GetJoystickPlayerIndexForID(device_ids[0]);
+    SDLTest_AssertCheck(index == -1, "SDL_GetJoystickPlayerIndexForID() of the removed gamepad -> %d (expected -1)", index);
+    index = SDL_GetJoystickPlayerIndexForID(0);
+    SDLTest_AssertCheck(index == -1, "SDL_GetJoystickPlayerIndexForID(0) -> %d (expected -1)", index);
+    index = SDL_GetGamepadPlayerIndexForID(0);
+    SDLTest_AssertCheck(index == -1, "SDL_GetGamepadPlayerIndexForID(0) -> %d (expected -1)", index);
+    SDL_DetachVirtualJoystick(device_ids[1]);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1932,6 +1963,9 @@ static const SDLTest_TestCaseReference joystickTestMappingForNameGUID = {
 static const SDLTest_TestCaseReference joystickTestPlayerIndexAfterRemoval = {
     joystick_testPlayerIndexAfterRemoval, "joystick_testPlayerIndexAfterRemoval", "Test setting the player index of a disconnected joystick", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestPlayerIndexForInvalidID = {
+    joystick_testPlayerIndexForInvalidID, "joystick_testPlayerIndexForInvalidID", "Test the player index of an invalid joystick ID", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1963,6 +1997,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestVirtualBalls,
     &joystickTestMappingForNameGUID,
     &joystickTestPlayerIndexAfterRemoval,
+    &joystickTestPlayerIndexForInvalidID,
     NULL
 };
 
