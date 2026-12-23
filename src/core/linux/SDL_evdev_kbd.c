@@ -594,15 +594,29 @@ static unsigned int handle_diacr(SDL_EVDEV_keyboard_state *kbd, unsigned int ch)
 
     kbd->diacr = 0;
 
-    if (kbd->console_fd >= 0)
-        if (ioctl(kbd->console_fd, KDGKBDIACR, kbd->accents) < 0) {
-            // No worries, we'll use the default accent table
+#ifdef KDGKBDIACRUC
+    // The table of KDGKBDIACR only has room for 8 bits of each character
+    struct kbdiacrsuc accents;
+    if (kbd->console_fd >= 0 && ioctl(kbd->console_fd, KDGKBDIACRUC, &accents) == 0) {
+        for (i = 0; i < accents.kb_cnt; i++) {
+            if (accents.kbdiacruc[i].diacr == d &&
+                accents.kbdiacruc[i].base == ch) {
+                return accents.kbdiacruc[i].result;
+            }
         }
+    } else
+#endif
+    {
+        if (kbd->console_fd >= 0)
+            if (ioctl(kbd->console_fd, KDGKBDIACR, kbd->accents) < 0) {
+                // No worries, we'll use the default accent table
+            }
 
-    for (i = 0; i < kbd->accents->kb_cnt; i++) {
-        if (kbd->accents->kbdiacr[i].diacr == d &&
-            kbd->accents->kbdiacr[i].base == ch) {
-            return kbd->accents->kbdiacr[i].result;
+        for (i = 0; i < kbd->accents->kb_cnt; i++) {
+            if (kbd->accents->kbdiacr[i].diacr == d &&
+                kbd->accents->kbdiacr[i].base == ch) {
+                return kbd->accents->kbdiacr[i].result;
+            }
         }
     }
 
@@ -715,7 +729,7 @@ static void k_lowercase(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char
 {
 }
 
-static void k_self(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_flag)
+static void k_unicode(SDL_EVDEV_keyboard_state *kbd, unsigned int value, char up_flag)
 {
     if (up_flag) {
         return; // no action, if this is a key release
@@ -731,6 +745,11 @@ static void k_self(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_f
         return;
     }
     put_utf8(kbd, value);
+}
+
+static void k_self(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_flag)
+{
+    k_unicode(kbd, value, up_flag);
 }
 
 static void k_deadunicode(SDL_EVDEV_keyboard_state *kbd, unsigned int value, char up_flag)

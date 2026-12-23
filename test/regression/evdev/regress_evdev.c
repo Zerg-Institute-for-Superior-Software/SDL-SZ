@@ -160,6 +160,14 @@ static struct
     bool available;
     int fd;
     unsigned short keymap[KEY_CNT];
+
+    /* The table that loadkeys gets from the keymap */
+    struct
+    {
+        unsigned int diacr, base, result;
+    } accents[4];
+    unsigned int num_accents;
+    bool no_unicode_accents; /* KDGKBDIACRUC doesn't exist */
 } console;
 
 /* The system calls */
@@ -262,8 +270,16 @@ static int GetKeys(Uint8 *keys, size_t size)
     return 0;
 }
 
+/* The kernel returns -1 for a character that isn't in the 8-bit character set of the console, which is Latin-1 here. */
+static unsigned char To8Bit(unsigned int ch)
+{
+    return (unsigned char)((ch <= 0xFF) ? ch : -1);
+}
+
 static int ConsoleIoctl(unsigned long request, void *arg)
 {
+    unsigned int i;
+
     if (request == KDGKBTYPE) {
         *(char *)arg = KB_101;
         return 0;
@@ -271,6 +287,26 @@ static int ConsoleIoctl(unsigned long request, void *arg)
         struct kbentry *entry = (struct kbentry *)arg;
         entry->kb_value = console.keymap[entry->kb_index];
         return 0;
+    } else if (request == KDGKBDIACR && console.num_accents > 0) {
+        struct kbdiacrs *table = (struct kbdiacrs *)arg;
+        table->kb_cnt = console.num_accents;
+        for (i = 0; i < console.num_accents; ++i) {
+            table->kbdiacr[i].diacr = To8Bit(console.accents[i].diacr);
+            table->kbdiacr[i].base = To8Bit(console.accents[i].base);
+            table->kbdiacr[i].result = To8Bit(console.accents[i].result);
+        }
+        return 0;
+#ifdef KDGKBDIACRUC
+    } else if (request == KDGKBDIACRUC && console.num_accents > 0 && !console.no_unicode_accents) {
+        struct kbdiacrsuc *table = (struct kbdiacrsuc *)arg;
+        table->kb_cnt = console.num_accents;
+        for (i = 0; i < console.num_accents; ++i) {
+            table->kbdiacruc[i].diacr = console.accents[i].diacr;
+            table->kbdiacruc[i].base = console.accents[i].base;
+            table->kbdiacruc[i].result = console.accents[i].result;
+        }
+        return 0;
+#endif
     }
     return Fail(EINVAL);
 }
@@ -773,6 +809,53 @@ static void CheckText(int first, int second, const char *expected)
     }
 }
 
+static void StartConsole(void)
+{
+    SDL_Window *window;
+
+    console.available = true;
+    Start(SDL_UDEV_DEVICE_KEYBOARD);
+    window = SDL_CreateWindow("test", 64, 64, 0);
+    REQUIRE(window != NULL);
+    SDL_SetKeyboardFocus(window);
+    REQUIRE(SDL_StartTextInput(window));
+}
+
+static void SetAccent(int i, unsigned int diacr, unsigned int base, unsigned int result)
+{
+    console.accents[i].diacr = diacr;
+    console.accents[i].base = base;
+    console.accents[i].result = result;
+}
+
+/* The keymap can combine a dead key and a letter to any character */
+static void accented_letters(void)
+{
+#ifdef KDGKBDIACRUC
+    StartConsole();
+    SetAccent(0, '\'', 'c', 0x107);
+    SetAccent(1, 'c', 's', 0x161);
+    SetAccent(2, '\'', 'e', 0xE9);
+    SetAccent(3, '^', 'x', 0x1E8D);
+    console.num_accents = 4;
+
+    CheckText(K_DACUTE, K(KT_LATIN, 'c'), "\xC4\x87");
+    CheckText(K_DCARON, K(KT_LATIN, 's'), "\xC5\xA1");
+    CheckText(K_DACUTE, K(KT_LATIN, 'e'), "\xC3\xA9");
+    CheckText(K_DCIRCM, K(KT_LATIN, 'x'), "\xE1\xBA\x8D");
+    CheckText(K_DACUTE, K(KT_LATIN, 's'), "'s");
+    CheckText(K_DACUTE, K(KT_LATIN, ' '), "'");
+
+    /* An old kernel only has the other table */
+    console.no_unicode_accents = true;
+    CheckText(K_DACUTE, K(KT_LATIN, 'e'), "\xC3\xA9");
+    CheckText(K_DACUTE, K(KT_LATIN, 'a'), "'a");
+    SDL_Quit();
+#else
+    SKIP("the headers of the kernel don't have this table");
+#endif
+}
+
 static void dead_keys(void)
 {
     /* The characters that the console uses for them */
@@ -809,16 +892,9 @@ static void dead_keys(void)
         { K_DCURRENCY, "$" },
         { K_DGREEK, "@" }
     };
-    SDL_Window *window;
     int i;
 
-    console.available = true;
-    Start(SDL_UDEV_DEVICE_KEYBOARD);
-    window = SDL_CreateWindow("test", 64, 64, 0);
-    REQUIRE(window != NULL);
-    SDL_SetKeyboardFocus(window);
-    REQUIRE(SDL_StartTextInput(window));
-
+    StartConsole();
     CheckText(K(KT_LATIN, 'd'), K(KT_LATIN, 'e'), "de");
 
     /* A space after a dead key gives the accent */
@@ -839,6 +915,11 @@ static void dead_keys(void)
     SDL_Quit();
 }
 #else
+static void accented_letters(void)
+{
+    SKIP("the headers of the kernel don't have these keys");
+}
+
 static void dead_keys(void)
 {
     SKIP("the headers of the kernel don't have these keys");
@@ -846,6 +927,7 @@ static void dead_keys(void)
 #endif
 
 static const RegressionCase cases[] = {
+    { "accented_letters", accented_letters },
     { "dead_keys", dead_keys },
     { "lift_during_overflow", lift_during_overflow },
     { "long_device_name", long_device_name },
