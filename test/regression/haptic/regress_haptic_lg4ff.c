@@ -48,27 +48,33 @@ static Uint32 effect_start;
 static int wheel_force = 0x80;
 static bool wheel_spring;
 
-static void OpenWheel(void)
+static SDL_Joystick *OpenJoystickWithPath(const char *wanted_path)
 {
     SDL_JoystickID *joysticks;
+    SDL_Joystick *result = NULL;
     int i, count = 0;
 
+    joysticks = SDL_GetJoysticks(&count);
+    for (i = 0; i < count; ++i) {
+        const char *path = SDL_GetJoystickPathForID(joysticks[i]);
+        if (path && SDL_strcmp(path, wanted_path) == 0) {
+            result = SDL_OpenJoystick(joysticks[i]);
+        }
+    }
+    SDL_free(joysticks);
+    REQUIRE(result != NULL);
+    return result;
+}
+
+static void OpenWheel(void)
+{
     main_thread = SDL_GetCurrentThreadID();
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LG4FF, "1");
     FakeHid_Plug(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_LOGITECH_G29_WHEEL, 3, 0, 0);
     REQUIRE(SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC));
 
-    joysticks = SDL_GetJoysticks(&count);
-    for (i = 0; i < count; ++i) {
-        const char *path = SDL_GetJoystickPathForID(joysticks[i]);
-        if (path && SDL_strcmp(path, FAKEHID_PATH) == 0) {
-            joystick = SDL_OpenJoystick(joysticks[i]);
-        }
-    }
-    SDL_free(joysticks);
-    REQUIRE(joystick != NULL);
-
+    joystick = OpenJoystickWithPath(FAKEHID_PATH);
     haptic = SDL_OpenHapticFromJoystick(joystick);
     REQUIRE(haptic != NULL);
 }
@@ -810,6 +816,50 @@ static void update_after_start(void)
     CloseWheel();
 }
 
+/* Two wheels are connected. The ID of a haptic device belongs to it as long as it's connected, and is never used again. */
+static void instance_ids(void)
+{
+    SDL_HapticID old_id = 0, old_other_id = 0;
+    int i;
+
+    FakeHid_SetNumDevices(2);
+    for (i = 0; i < 2; ++i) {
+        SDL_Joystick *other_joystick;
+        SDL_Haptic *other;
+        SDL_HapticID id, other_id;
+
+        OpenWheel();
+        other_joystick = OpenJoystickWithPath(FAKEHID_PATH "-2");
+        other = SDL_OpenHapticFromJoystick(other_joystick);
+        REQUIRE(other != NULL && other != haptic);
+
+        id = SDL_GetHapticID(haptic);
+        other_id = SDL_GetHapticID(other);
+        printf("IDs: %u %u\n", (unsigned int)id, (unsigned int)other_id);
+        CHECK(id != 0 && other_id != 0 && id != other_id);
+        CHECK(SDL_GetHapticFromID(id) == haptic);
+        CHECK(SDL_GetHapticFromID(other_id) == other);
+
+        SDL_CloseHaptic(haptic);
+        CHECK(SDL_GetHapticFromID(id) == NULL);
+        CHECK(SDL_GetHapticFromID(other_id) == other);
+        haptic = SDL_OpenHapticFromJoystick(joystick);
+        REQUIRE(haptic != NULL);
+        CHECK_INT(SDL_GetHapticID(haptic), id);
+
+        /* The wheels are connected again */
+        CHECK(id != old_id && id != old_other_id);
+        CHECK(other_id != old_id && other_id != old_other_id);
+        old_id = id;
+        old_other_id = other_id;
+
+        SDL_CloseHaptic(other);
+        SDL_CloseJoystick(other_joystick);
+        CloseWheel();
+    }
+    FakeHid_SetNumDevices(1);
+}
+
 static void *OpenHapticOnly(void)
 {
     return SDL_OpenHapticFromJoystick(joystick);
@@ -851,6 +901,7 @@ static const RegressionCase cases[] = {
     { "quit_while_playing", quit_while_playing },
     { "leftover_effects", leftover_effects },
     { "update_after_start", update_after_start },
+    { "instance_ids", instance_ids },
     { "full_object_table", full_object_table },
     { NULL, NULL }
 };

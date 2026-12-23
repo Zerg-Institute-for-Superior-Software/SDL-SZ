@@ -155,7 +155,7 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
             SDL_memset(haptic->effects, 0, sizeof(struct haptic_effect) * haptic->neffects);
 
             // outside of SYS_HAPTIC
-            haptic->instance_id = 255;
+            haptic->instance_id = joystick->instance_id; // unique among all devices, and the same if it's opened again
 
             list_node->haptic = haptic;
             list_node->next = NULL;

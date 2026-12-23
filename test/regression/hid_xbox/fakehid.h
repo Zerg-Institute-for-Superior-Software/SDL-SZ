@@ -10,7 +10,7 @@
   freely.
 */
 
-/* A replacement for src/hidapi/SDL_hidapi.c with one device, which the test plays.
+/* A replacement for src/hidapi/SDL_hidapi.c with one device, which the test plays, or more of the same kind.
  *
  * It defines every function of that file, so the linker doesn't take the real one
  * from the static library.
@@ -28,6 +28,10 @@ typedef struct FakeHidWrite
 
 /* Adds the device. Call this before initializing the joystick subsystem. */
 extern void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int interface_subclass, int interface_protocol);
+
+/* Changes the number of devices, which is 1 at the start. The paths of the others are FAKEHID_PATH "-2", "-3" and so on.
+ * They share the packets, the writes and the rest of what the test sets. */
+extern void FakeHid_SetNumDevices(int num_devices);
 
 /* Changes the bus of the device, which is USB at the start */
 extern void FakeHid_SetBusType(SDL_hid_bus_type bus_type);

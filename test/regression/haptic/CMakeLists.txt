@@ -39,6 +39,7 @@ if(SDL_HIDAPI_JOYSTICK)
             quit_while_playing
             leftover_effects
             update_after_start
+            instance_ids
             full_object_table
     )
 endif()

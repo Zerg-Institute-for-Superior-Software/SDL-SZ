@@ -55,6 +55,13 @@ void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int 
     }
 }
 
+static int num_fake_devices = 1;
+
+void FakeHid_SetNumDevices(int num_devices)
+{
+    num_fake_devices = num_devices;
+}
+
 void FakeHid_SetBusType(SDL_hid_bus_type bus_type)
 {
     fake.info.bus_type = bus_type;
@@ -219,7 +226,8 @@ Uint32 SDL_hid_device_change_count(void)
 
 SDL_hid_device_info *SDL_hid_enumerate(unsigned short vendor_id, unsigned short product_id)
 {
-    SDL_hid_device_info *info;
+    SDL_hid_device_info *devs = NULL;
+    int i;
 
     if (!fake.info.vendor_id ||
         (vendor_id && vendor_id != fake.info.vendor_id) ||
@@ -227,19 +235,29 @@ SDL_hid_device_info *SDL_hid_enumerate(unsigned short vendor_id, unsigned short 
         return NULL;
     }
 
-    info = (SDL_hid_device_info *)SDL_malloc(sizeof(*info));
-    if (info) {
-        *info = fake.info;
-        info->path = SDL_strdup(FAKEHID_PATH);
+    for (i = num_fake_devices; i > 0; --i) {
+        SDL_hid_device_info *info = (SDL_hid_device_info *)SDL_malloc(sizeof(*info));
+        if (info) {
+            char path[32];
+
+            SDL_snprintf(path, sizeof(path), "%s-%d", FAKEHID_PATH, i);
+            *info = fake.info;
+            info->path = SDL_strdup(i == 1 ? FAKEHID_PATH : path);
+            info->next = devs;
+            devs = info;
+        }
     }
-    return info;
+    return devs;
 }
 
 void SDL_hid_free_enumeration(SDL_hid_device_info *devs)
 {
-    if (devs) {
+    while (devs) {
+        SDL_hid_device_info *next = devs->next;
+
         SDL_free(devs->path);
         SDL_free(devs);
+        devs = next;
     }
 }
 
@@ -251,7 +269,7 @@ SDL_hid_device *SDL_hid_open(unsigned short vendor_id, unsigned short product_id
 
 SDL_hid_device *SDL_hid_open_path(const char *path)
 {
-    if (SDL_strcmp(path, FAKEHID_PATH) != 0) {
+    if (SDL_strncmp(path, FAKEHID_PATH, SDL_strlen(FAKEHID_PATH)) != 0) {
         SDL_SetError("No such device");
         return NULL;
     }
