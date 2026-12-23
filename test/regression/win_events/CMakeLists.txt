@@ -6,6 +6,7 @@ if(WIN32)
             erase_background_gdi_objects
             popup_menu_loses_focus
             borderless_maximize_minmaxinfo
+            borderless_nccalcsize_maximize
     )
 
     add_sdl_regression_test(win_events/wait

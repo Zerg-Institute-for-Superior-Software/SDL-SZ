@@ -191,11 +191,56 @@ static void borderless_maximize_minmaxinfo(void)
     SDL_Quit();
 }
 
+static void borderless_nccalcsize_maximize(void)
+{
+    SDL_Window *window;
+    HWND hwnd = CreateHiddenWindow(SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE, &window);
+    HMONITOR hMonitor;
+    MONITORINFO minfo;
+    LONG_PTR orig_style;
+    NCCALCSIZE_PARAMS params;
+
+    hMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    REQUIRE(hMonitor != NULL);
+    SDL_zero(minfo);
+    minfo.cbSize = sizeof(minfo);
+    REQUIRE(GetMonitorInfo(hMonitor, &minfo));
+
+    /* Mark window zoomed while keeping it hidden so IsZoomed(hwnd) is true without flashing UI */
+    orig_style = GetWindowLongPtr(hwnd, GWL_STYLE);
+    SetWindowLongPtr(hwnd, GWL_STYLE, orig_style | WS_MAXIMIZE);
+    REQUIRE(IsZoomed(hwnd));
+
+    /* Proposed iconic coordinates must not be clamped to rcWork */
+    SDL_zero(params);
+    params.rgrc[0].left = -32000;
+    params.rgrc[0].top = -32000;
+    params.rgrc[0].right = -31840;
+    params.rgrc[0].bottom = -31972;
+    SendMessage(hwnd, WM_NCCALCSIZE, TRUE, (LPARAM)&params);
+    CHECK_INT(params.rgrc[0].left, -32000);
+    CHECK_INT(params.rgrc[0].top, -32000);
+
+    /* Proposed maximized monitor rect must resolve to the monitor's work area */
+    SDL_zero(params);
+    params.rgrc[0] = minfo.rcMonitor;
+    SendMessage(hwnd, WM_NCCALCSIZE, TRUE, (LPARAM)&params);
+    CHECK_INT(params.rgrc[0].left, minfo.rcWork.left);
+    CHECK_INT(params.rgrc[0].top, minfo.rcWork.top);
+    CHECK_INT(params.rgrc[0].right, minfo.rcWork.right);
+    CHECK_INT(params.rgrc[0].bottom, minfo.rcWork.bottom);
+
+    SetWindowLongPtr(hwnd, GWL_STYLE, orig_style);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
     { "erase_background_gdi_objects", erase_background_gdi_objects },
     { "popup_menu_loses_focus", popup_menu_loses_focus },
     { "borderless_maximize_minmaxinfo", borderless_maximize_minmaxinfo },
+    { "borderless_nccalcsize_maximize", borderless_nccalcsize_maximize },
     { NULL, NULL }
 };
 
