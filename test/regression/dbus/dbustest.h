@@ -72,7 +72,7 @@ static inline void SendSignalToSDL(const char *service_name, DBusMessage *signal
 }
 
 /* The handler of the service calls this for calls that it doesn't know. */
-static bool HandleSendSignal(DBusConnection *service, DBusMessage *call)
+static inline bool HandleSendSignal(DBusConnection *service, DBusMessage *call)
 {
     DBusMessage *reply;
 

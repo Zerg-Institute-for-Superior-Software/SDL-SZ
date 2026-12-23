@@ -71,3 +71,11 @@ add_sdl_regression_test(dbus/ibus
         preedit_attribute_with_wrong_types
         text_with_wrong_struct_name
 )
+
+add_sdl_regression_test(dbus/realtime
+    SOURCES regress_dbus_realtime.c testbus.c
+    LIBRARIES PkgConfig::PkgDBus
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    CASES
+        priority_of_first_thread
+)
