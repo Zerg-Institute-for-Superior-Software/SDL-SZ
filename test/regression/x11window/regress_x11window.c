@@ -1860,6 +1860,73 @@ static void mode_of_unplugged_monitor(void)
     QuitPeer();
 }
 
+static int video_errors;
+
+static void SDLCALL CountVideoErrors(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+    if (category == SDL_LOG_CATEGORY_VIDEO && priority == SDL_LOG_PRIORITY_ERROR) {
+        ++video_errors;
+    }
+}
+
+/* Lets SDL handle events after the time for a window to become fullscreen on a monitor with a new mode is over */
+static void PumpEventsAfterModeSwitch(int monitor)
+{
+    SDL_DisplayData *data = SDL_GetVideoDisplay(GetMonitorDisplay(monitor))->internal;
+
+    if (data->mode_switch_deadline_ns) {
+        data->mode_switch_deadline_ns = 1;
+    }
+    video_errors = 0;
+    SDL_PumpEvents();
+    CHECK(data->mode_switch_deadline_ns == 0);
+}
+
+/* A monitor gets its old mode back if no window becomes fullscreen there, but a monitor without a new mode needs nothing */
+static void mode_switch_timeout(void)
+{
+    SDL_DisplayMode mode;
+
+    StartPeer();
+    StartWindowManager();
+    StartWithTwoMonitors();
+    SDL_SetLogOutputFunction(CountVideoErrors, NULL);
+    CreateWindow(300, 220, SDL_WINDOW_RESIZABLE);
+
+    mode = GetSmallMode(1);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    SDL_SyncWindow(window);
+    CHECK(IsFullscreen());
+    PumpEventsAfterModeSwitch(1);
+    CHECK_INT(monitors[1].mode, 1);
+    CHECK_INT(video_errors, 0);
+
+    /* The window uses the other monitor now */
+    mode = GetSmallMode(0);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK_INT(monitors[0].mode, 1);
+    CHECK_INT(monitors[1].mode, 0);
+    PumpEventsAfterModeSwitch(1);
+    CHECK_INT(monitors[1].mode, 0);
+    CHECK_INT(video_errors, 0);
+
+    SDL_DestroyWindow(window);
+    CHECK_INT(monitors[0].mode, 0);
+    PumpEventsAfterModeSwitch(0);
+    CHECK_INT(monitors[0].mode, 0);
+    CHECK_INT(video_errors, 0);
+
+    mode = GetSmallMode(1);
+    CHECK(SDL_SetDisplayModeForDisplay(SDL_GetVideoDisplay(GetMonitorDisplay(1)), &mode));
+    CHECK_INT(monitors[1].mode, 1);
+    PumpEventsAfterModeSwitch(1);
+    CHECK_INT(monitors[1].mode, 0);
+    CHECK_INT(video_errors, 1);
+
+    QuitPeer();
+}
+
 #else
 
 static void fullscreen_on_unplugged_monitor(void)
@@ -1878,6 +1945,11 @@ static void minimize_on_unplugged_monitor(void)
 }
 
 static void mode_of_unplugged_monitor(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
+static void mode_switch_timeout(void)
 {
     SKIP("SDL was built without XRandR");
 }
@@ -1906,6 +1978,7 @@ static const RegressionCase cases[] = {
     { "fullscreen_on_unplugged_monitor_without_wm", fullscreen_on_unplugged_monitor_without_wm },
     { "minimize_on_unplugged_monitor", minimize_on_unplugged_monitor },
     { "mode_of_unplugged_monitor", mode_of_unplugged_monitor },
+    { "mode_switch_timeout", mode_switch_timeout },
     { NULL, NULL }
 };
 

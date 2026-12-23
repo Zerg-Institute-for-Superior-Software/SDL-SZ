@@ -2522,9 +2522,12 @@ void X11_PumpEvents(SDL_VideoDevice *_this)
             if (_this->displays[i]->fullscreen_window) {
                 _this->displays[i]->internal->mode_switch_deadline_ns = 0;
             } else if (SDL_GetTicksNS() >= _this->displays[i]->internal->mode_switch_deadline_ns) {
-                SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                             "Time out elapsed after mode switch on display %" SDL_PRIu32 " with no window becoming fullscreen; reverting", _this->displays[i]->id);
-                SDL_SetDisplayModeForDisplay(_this->displays[i], NULL);
+                // There is nothing to revert if it was a switch back to the desktop mode.
+                if (_this->displays[i]->current_mode != &_this->displays[i]->desktop_mode) {
+                    SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                                 "Time out elapsed after mode switch on display %" SDL_PRIu32 " with no window becoming fullscreen; reverting", _this->displays[i]->id);
+                    SDL_SetDisplayModeForDisplay(_this->displays[i], NULL);
+                }
                 _this->displays[i]->internal->mode_switch_deadline_ns = 0;
             }
         }

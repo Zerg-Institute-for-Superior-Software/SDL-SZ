@@ -26,6 +26,7 @@ add_sdl_regression_test(x11window
         fullscreen_on_unplugged_monitor_without_wm
         minimize_on_unplugged_monitor
         mode_of_unplugged_monitor
+        mode_switch_timeout
 )
 
 # The cases change the input focus and the settings of the X server, so they can't run at the same time
