@@ -127,23 +127,137 @@ static bool IsProteusDongle(Uint16 product_id)
             product_id == USB_PRODUCT_VALVE_STEAM_NEREID_DONGLE);
 }
 
+typedef struct
+{
+    Uint8 seq_num;
+    Uint32 buttons;
+    Sint16 sTriggerLeft;
+    Sint16 sTriggerRight;
+    Sint16 sLeftStickX;
+    Sint16 sLeftStickY;
+    Sint16 sRightStickX;
+    Sint16 sRightStickY;
+    Sint16 sLeftPadX;
+    Sint16 sLeftPadY;
+    Uint16 unPressureLeft;
+    Sint16 sRightPadX;
+    Sint16 sRightPadY;
+    Uint16 unPressureRight;
+    Uint32 imu_timestamp;
+    Sint16 sAccelX;
+    Sint16 sAccelY;
+    Sint16 sAccelZ;
+    Sint16 sGyroX;
+    Sint16 sGyroY;
+    Sint16 sGyroZ;
+} TritonStateParsed;
+
+static inline Uint16 TritonLoadU16LE(const Uint8 *p)
+{
+    return (Uint16)p[0] | ((Uint16)p[1] << 8);
+}
+
+static inline Sint16 TritonLoadS16LE(const Uint8 *p)
+{
+    return (Sint16)TritonLoadU16LE(p);
+}
+
+static inline Uint32 TritonLoadU32LE(const Uint8 *p)
+{
+    return (Uint32)p[0] | ((Uint32)p[1] << 8) | ((Uint32)p[2] << 16) | ((Uint32)p[3] << 24);
+}
+
+static inline void TritonStoreU16LE(Uint8 *p, Uint16 v)
+{
+    p[0] = (Uint8)(v & 0xFF);
+    p[1] = (Uint8)((v >> 8) & 0xFF);
+}
+
+static inline void TritonWriteSetting(Uint8 *buffer, int index, Uint8 setting_num, Uint16 setting_value)
+{
+    Uint8 *dst = buffer + 3 + index * 3;
+    dst[0] = setting_num;
+    TritonStoreU16LE(dst + 1, setting_value);
+}
+
+#define TRITON_SETTING_SIZE         3
+#define TRITON_MTU_NO_QUAT_SIZE     45
+#define TRITON_MTU_NO_QUAT_32TS_SIZE 45
+#define TRITON_BATTERY_STATUS_SIZE  14
+#define TRITON_WIRELESS_STATUS_SIZE 1
+
+SDL_COMPILE_TIME_ASSERT(triton_setting_size, sizeof(ControllerSetting) == TRITON_SETTING_SIZE);
+SDL_COMPILE_TIME_ASSERT(triton_mtu_no_quat_size, sizeof(TritonMTUNoQuat_t) == TRITON_MTU_NO_QUAT_SIZE);
+SDL_COMPILE_TIME_ASSERT(triton_mtu_no_quat_32ts_size, sizeof(TritonMTUNoQuat32TS_t) == TRITON_MTU_NO_QUAT_32TS_SIZE);
+SDL_COMPILE_TIME_ASSERT(triton_battery_size, sizeof(TritonBatteryStatus_t) == TRITON_BATTERY_STATUS_SIZE);
+SDL_COMPILE_TIME_ASSERT(triton_wireless_size, sizeof(TritonWirelessStatus_t) == TRITON_WIRELESS_STATUS_SIZE);
+SDL_COMPILE_TIME_ASSERT(triton_no_quat_imu_off, offsetof(TritonMTUNoQuat_t, imu.timestamp) == 29);
+SDL_COMPILE_TIME_ASSERT(triton_32ts_imu_off, offsetof(TritonMTUNoQuat32TS_t, imu.timestamp) == 31);
+SDL_COMPILE_TIME_ASSERT(triton_rumble_left_off, offsetof(OutputReportMsg, payload.hapticRumble.left.speed) == 4);
+SDL_COMPILE_TIME_ASSERT(triton_rumble_right_off, offsetof(OutputReportMsg, payload.hapticRumble.right.speed) == 7);
+
+static bool TritonParseStatePayload(const Uint8 *p, int payload_size, bool has_32us_ts, TritonStateParsed *out)
+{
+    const int min_size = has_32us_ts ? TRITON_MTU_NO_QUAT_32TS_SIZE : TRITON_MTU_NO_QUAT_SIZE;
+    if (payload_size < min_size) {
+        return false;
+    }
+
+    out->seq_num = p[0];
+    out->buttons = TritonLoadU32LE(p + 1);
+    out->sTriggerLeft = TritonLoadS16LE(p + 5);
+    out->sTriggerRight = TritonLoadS16LE(p + 7);
+    out->sLeftStickX = TritonLoadS16LE(p + 9);
+    out->sLeftStickY = TritonLoadS16LE(p + 11);
+    out->sRightStickX = TritonLoadS16LE(p + 13);
+    out->sRightStickY = TritonLoadS16LE(p + 15);
+
+    if (has_32us_ts) {
+        out->sLeftPadX = TritonLoadS16LE(p + 19);
+        out->sLeftPadY = TritonLoadS16LE(p + 21);
+        out->unPressureLeft = TritonLoadU16LE(p + 23);
+        out->sRightPadX = TritonLoadS16LE(p + 25);
+        out->sRightPadY = TritonLoadS16LE(p + 27);
+        out->unPressureRight = TritonLoadU16LE(p + 29);
+        out->imu_timestamp = TritonLoadU16LE(p + 31);
+        out->sAccelX = TritonLoadS16LE(p + 33);
+        out->sAccelY = TritonLoadS16LE(p + 35);
+        out->sAccelZ = TritonLoadS16LE(p + 37);
+        out->sGyroX = TritonLoadS16LE(p + 39);
+        out->sGyroY = TritonLoadS16LE(p + 41);
+        out->sGyroZ = TritonLoadS16LE(p + 43);
+    } else {
+        out->sLeftPadX = TritonLoadS16LE(p + 17);
+        out->sLeftPadY = TritonLoadS16LE(p + 19);
+        out->unPressureLeft = TritonLoadU16LE(p + 21);
+        out->sRightPadX = TritonLoadS16LE(p + 23);
+        out->sRightPadY = TritonLoadS16LE(p + 25);
+        out->unPressureRight = TritonLoadU16LE(p + 27);
+        out->imu_timestamp = TritonLoadU32LE(p + 29);
+        out->sAccelX = TritonLoadS16LE(p + 33);
+        out->sAccelY = TritonLoadS16LE(p + 35);
+        out->sAccelZ = TritonLoadS16LE(p + 37);
+        out->sGyroX = TritonLoadS16LE(p + 39);
+        out->sGyroY = TritonLoadS16LE(p + 41);
+        out->sGyroZ = TritonLoadS16LE(p + 43);
+    }
+    return true;
+}
+
 static bool MaintainTritonState(SDL_HIDAPI_Device *device)
 {
     SDL_DriverSteamTriton_Context *ctx = (SDL_DriverSteamTriton_Context *)device->context;
 
     int rc;
     Uint8 buffer[HID_FEATURE_REPORT_BYTES] = { 1 };
-    FeatureReportMsg *msg = (FeatureReportMsg *)(buffer + 1);
 
-    msg->header.type = ID_SET_SETTINGS_VALUES;
-    msg->header.length = 1 * sizeof(ControllerSetting);
-    msg->payload.setSettingsValues.settings[0].settingNum = SETTING_LIZARD_MODE;
-    msg->payload.setSettingsValues.settings[0].settingValue = LIZARD_MODE_OFF;
+    buffer[1] = ID_SET_SETTINGS_VALUES;
+    buffer[2] = 1 * TRITON_SETTING_SIZE;
+    TritonWriteSetting(buffer, 0, SETTING_LIZARD_MODE, LIZARD_MODE_OFF);
 
     if (ctx->report_sensors) {
-        msg->header.length += 1 * sizeof(ControllerSetting);
-        msg->payload.setSettingsValues.settings[1].settingNum = SETTING_IMU_MODE;
-        msg->payload.setSettingsValues.settings[1].settingValue = (SETTING_GYRO_MODE_SEND_RAW_ACCEL | SETTING_GYRO_MODE_SEND_RAW_GYRO);
+        buffer[2] += 1 * TRITON_SETTING_SIZE;
+        TritonWriteSetting(buffer, 1, SETTING_IMU_MODE, (SETTING_GYRO_MODE_SEND_RAW_ACCEL | SETTING_GYRO_MODE_SEND_RAW_GYRO));
     }
 
     rc = SDL_hid_send_feature_report(device->dev, buffer, sizeof(buffer));
@@ -154,9 +268,7 @@ static bool MaintainTritonState(SDL_HIDAPI_Device *device)
     return true;
 }
 
-// Triton newer state MTUs are identical until touchpads. Parse them using this routine.
-// Expects report to be a TritonMTUNoQuat_t, so cast as needed
-static void HIDAPI_DriverSteamTriton_HandleGenericState(SDL_DriverSteamTriton_Context *ctx, SDL_Joystick *joystick, Uint64 timestamp, TritonMTUNoQuat_t *pTritonReport)
+static void HIDAPI_DriverSteamTriton_HandleGenericState(SDL_DriverSteamTriton_Context *ctx, SDL_Joystick *joystick, Uint64 timestamp, const TritonStateParsed *pTritonReport)
 {
     if (pTritonReport->buttons != ctx->last_button_state) {
         Uint8 hat = 0;
@@ -250,70 +362,14 @@ static void HIDAPI_DriverSteamTriton_HandleGenericState(SDL_DriverSteamTriton_Co
 
 static void HIDAPI_DriverSteamTriton_HandleState(SDL_HIDAPI_Device *device,
                                                  SDL_Joystick *joystick,
-                                                 TritonMTUNoQuat_t *pTritonReport)
+                                                 const TritonStateParsed *pTritonReport,
+                                                 bool has_32us_ts)
 {
     float values[3];
     SDL_DriverSteamTriton_Context *ctx = (SDL_DriverSteamTriton_Context *)device->context;
     Uint64 timestamp = SDL_GetTicksNS();
 
     HIDAPI_DriverSteamTriton_HandleGenericState(ctx, joystick, timestamp, pTritonReport);
-
-    bool left_touch_down = (pTritonReport->buttons & TRITON_LEFT_TOUCHPAD_TOUCH) ? true : false;
-    bool right_touch_down = (pTritonReport->buttons & TRITON_RIGHT_TOUCHPAD_TOUCH) ? true : false;
- 
-    if (left_touch_down || ctx->left_touch_down) {
-        if (left_touch_down) {
-            ctx->left_touch_x = pTritonReport->sLeftPadX / 65536.0f + 0.5f;
-            ctx->left_touch_y = -(float)pTritonReport->sLeftPadY / 65536.0f + 0.5f;
-        }
-        SDL_SendJoystickTouchpad(timestamp, joystick, 0, 0,
-                                    left_touch_down,
-                                    ctx->left_touch_x,
-                                    ctx->left_touch_y,
-                                    pTritonReport->unPressureLeft / 32768.0f);
-        ctx->left_touch_down = left_touch_down;
-    }
-    if (right_touch_down || ctx->right_touch_down) {
-        if (right_touch_down) {
-            ctx->right_touch_x = pTritonReport->sRightPadX / 65536.0f + 0.5f;
-            ctx->right_touch_y = -(float)pTritonReport->sRightPadY / 65536.0f + 0.5f;
-        }
-        SDL_SendJoystickTouchpad(timestamp, joystick, 1, 0,
-                                    right_touch_down,
-                                    ctx->right_touch_x,
-                                    ctx->right_touch_y,
-                                    pTritonReport->unPressureRight / 32768.0f);
-        ctx->right_touch_down = right_touch_down;
-    }
-
-    if (ctx->report_sensors && pTritonReport->imu.timestamp != ctx->last_sensor_tick32) {
-        Uint32 delta_us = (pTritonReport->imu.timestamp - ctx->last_sensor_tick32);
-
-        ctx->sensor_timestamp_ns += SDL_US_TO_NS(delta_us);
-
-        values[0] = (pTritonReport->imu.sGyroX / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-        values[1] = (pTritonReport->imu.sGyroZ / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-        values[2] = (-pTritonReport->imu.sGyroY / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-        SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_GYRO, ctx->sensor_timestamp_ns, values, 3);
-
-        values[0] = (pTritonReport->imu.sAccelX / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-        values[1] = (pTritonReport->imu.sAccelZ / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-        values[2] = (-pTritonReport->imu.sAccelY / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-        SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, ctx->sensor_timestamp_ns, values, 3);
-
-        ctx->last_sensor_tick32 = pTritonReport->imu.timestamp;
-    }
-}
-
-static void HIDAPI_DriverSteamTriton_HandleState_Timestamp(SDL_HIDAPI_Device *device,
-                                                           SDL_Joystick *joystick,
-                                                           TritonMTUNoQuat32TS_t *pTritonReport)
-{
-    float values[3];
-    SDL_DriverSteamTriton_Context *ctx = (SDL_DriverSteamTriton_Context *)device->context;
-    Uint64 timestamp = SDL_GetTicksNS();
-
-    HIDAPI_DriverSteamTriton_HandleGenericState(ctx, joystick, timestamp, (TritonMTUNoQuat_t *) pTritonReport);
 
     bool left_touch_down = (pTritonReport->buttons & TRITON_LEFT_TOUCHPAD_TOUCH) ? true : false;
     bool right_touch_down = (pTritonReport->buttons & TRITON_RIGHT_TOUCHPAD_TOUCH) ? true : false;
@@ -343,33 +399,48 @@ static void HIDAPI_DriverSteamTriton_HandleState_Timestamp(SDL_HIDAPI_Device *de
         ctx->right_touch_down = right_touch_down;
     }
 
-    if (ctx->report_sensors && pTritonReport->imu.timestamp != ctx->last_sensor_tick16) {
-        // The timestamp is in units of 32 microseconds
-        Uint32 delta_us = (Uint32)(Uint16)(pTritonReport->imu.timestamp - ctx->last_sensor_tick16) * 32;
+    if (ctx->report_sensors) {
+        bool send_imu = false;
+        Uint32 delta_us = 0;
 
-        ctx->sensor_timestamp_ns += SDL_US_TO_NS(delta_us);
+        if (has_32us_ts) {
+            Uint16 tick16 = (Uint16)pTritonReport->imu_timestamp;
+            if (tick16 != ctx->last_sensor_tick16) {
+                // The timestamp is in units of 32 microseconds
+                delta_us = (Uint32)(Uint16)(tick16 - ctx->last_sensor_tick16) * 32;
+                ctx->last_sensor_tick16 = tick16;
+                send_imu = true;
+            }
+        } else if (pTritonReport->imu_timestamp != ctx->last_sensor_tick32) {
+            delta_us = (pTritonReport->imu_timestamp - ctx->last_sensor_tick32);
+            ctx->last_sensor_tick32 = pTritonReport->imu_timestamp;
+            send_imu = true;
+        }
 
-        values[0] = (pTritonReport->imu.sGyroX / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-        values[1] = (pTritonReport->imu.sGyroZ / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-        values[2] = (-pTritonReport->imu.sGyroY / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-        SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_GYRO, ctx->sensor_timestamp_ns, values, 3);
+        if (send_imu) {
+            ctx->sensor_timestamp_ns += SDL_US_TO_NS(delta_us);
 
-        values[0] = (pTritonReport->imu.sAccelX / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-        values[1] = (pTritonReport->imu.sAccelZ / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-        values[2] = (-pTritonReport->imu.sAccelY / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-        SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, ctx->sensor_timestamp_ns, values, 3);
+            values[0] = (pTritonReport->sGyroX / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
+            values[1] = (pTritonReport->sGyroZ / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
+            values[2] = (-pTritonReport->sGyroY / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
+            SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_GYRO, ctx->sensor_timestamp_ns, values, 3);
 
-        ctx->last_sensor_tick16 = pTritonReport->imu.timestamp;
+            values[0] = (pTritonReport->sAccelX / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
+            values[1] = (pTritonReport->sAccelZ / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
+            values[2] = (-pTritonReport->sAccelY / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
+            SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, ctx->sensor_timestamp_ns, values, 3);
+        }
     }
 }
 
 static void HIDAPI_DriverSteamTriton_HandleBatteryStatus(SDL_HIDAPI_Device *device,
                                                          SDL_Joystick *joystick,
-                                                         TritonBatteryStatus_t *pTritonBatteryStatus)
+                                                         Uint8 ucChargeState,
+                                                         Uint8 ucBatteryLevel)
 {
     SDL_PowerState state;
 
-    switch (pTritonBatteryStatus->ucChargeState) {
+    switch (ucChargeState) {
     case k_EChargeStateDischarging:
         state = SDL_POWERSTATE_ON_BATTERY;
         break;
@@ -384,7 +455,7 @@ static void HIDAPI_DriverSteamTriton_HandleBatteryStatus(SDL_HIDAPI_Device *devi
         state = SDL_POWERSTATE_UNKNOWN;
         break;
     }
-    SDL_SendJoystickPowerInfo(joystick, state, SDL_min(pTritonBatteryStatus->ucBatteryLevel, 100));
+    SDL_SendJoystickPowerInfo(joystick, state, SDL_min(ucBatteryLevel, 100));
 }
 
 static bool HIDAPI_DriverSteamTriton_SetControllerConnected(SDL_HIDAPI_Device *device, bool connected)
@@ -409,9 +480,9 @@ static bool HIDAPI_DriverSteamTriton_SetControllerConnected(SDL_HIDAPI_Device *d
 }
 
 static void HIDAPI_DriverSteamTriton_HandleWirelessStatus(SDL_HIDAPI_Device *device,
-                                                          TritonWirelessStatus_t *pTritonWirelessStatus)
+                                                          Uint8 state)
 {
-    switch (pTritonWirelessStatus->state) {
+    switch (state) {
     case k_ETritonWirelessStateConnect:
         HIDAPI_DriverSteamTriton_SetControllerConnected(device, true);
         break;
@@ -537,9 +608,11 @@ static bool HIDAPI_DriverSteamTriton_UpdateDevice(SDL_HIDAPI_Device *device)
                     joystick = SDL_GetJoystickFromID(device->joysticks[0]);
                 }
             }
-            if (joystick && r >= (1 + sizeof(TritonMTUNoQuat_t))) {
-                TritonMTUNoQuat_t *pTritonReport = (TritonMTUNoQuat_t *)&data[1];
-                HIDAPI_DriverSteamTriton_HandleState(device, joystick, pTritonReport);
+            if (joystick) {
+                TritonStateParsed parsed;
+                if (TritonParseStatePayload(&data[1], r - 1, false, &parsed)) {
+                    HIDAPI_DriverSteamTriton_HandleState(device, joystick, &parsed, false);
+                }
             }
             break;
         case ID_TRITON_CONTROLLER_STATE_TIMESTAMP:
@@ -549,22 +622,22 @@ static bool HIDAPI_DriverSteamTriton_UpdateDevice(SDL_HIDAPI_Device *device)
                     joystick = SDL_GetJoystickFromID(device->joysticks[0]);
                 }
             }
-            if (joystick && r >= (1 + sizeof(TritonMTUNoQuat32TS_t))) {
-                TritonMTUNoQuat32TS_t *pTritonReport = (TritonMTUNoQuat32TS_t *)&data[1];
-                HIDAPI_DriverSteamTriton_HandleState_Timestamp(device, joystick, pTritonReport);
+            if (joystick) {
+                TritonStateParsed parsed;
+                if (TritonParseStatePayload(&data[1], r - 1, true, &parsed)) {
+                    HIDAPI_DriverSteamTriton_HandleState(device, joystick, &parsed, true);
+                }
             }
             break;
         case ID_TRITON_BATTERY_STATUS:
-            if (joystick && r >= (1 + sizeof(TritonBatteryStatus_t))) {
-                TritonBatteryStatus_t *pTritonBatteryStatus = (TritonBatteryStatus_t *)&data[1];
-                HIDAPI_DriverSteamTriton_HandleBatteryStatus(device, joystick, pTritonBatteryStatus);
+            if (joystick && r >= (1 + TRITON_BATTERY_STATUS_SIZE)) {
+                HIDAPI_DriverSteamTriton_HandleBatteryStatus(device, joystick, data[1], data[2]);
             }
             break;
         case ID_TRITON_WIRELESS_STATUS_X:
         case ID_TRITON_WIRELESS_STATUS:
-            if (r >= (1 + sizeof(TritonWirelessStatus_t))) {
-                TritonWirelessStatus_t *pTritonWirelessStatus = (TritonWirelessStatus_t *)&data[1];
-                HIDAPI_DriverSteamTriton_HandleWirelessStatus(device, pTritonWirelessStatus);
+            if (r >= (1 + TRITON_WIRELESS_STATUS_SIZE)) {
+                HIDAPI_DriverSteamTriton_HandleWirelessStatus(device, data[1]);
             }
             break;
         default:
@@ -614,15 +687,14 @@ static bool HIDAPI_DriverSteamTriton_RumbleJoystick(SDL_HIDAPI_Device *device, S
     ctx->last_rumble_time = SDL_GetTicks();
 
     Uint8 buffer[HID_RUMBLE_OUTPUT_REPORT_BYTES] = { 0 };
-    OutputReportMsg *msg = (OutputReportMsg *)(buffer);
 
-    msg->report_id = ID_OUT_REPORT_HAPTIC_RUMBLE;
-    msg->payload.hapticRumble.type = 0;
-    msg->payload.hapticRumble.intensity = 0;
-    msg->payload.hapticRumble.left.speed = low_frequency_rumble;
-    msg->payload.hapticRumble.left.gain = 0;
-    msg->payload.hapticRumble.right.speed = high_frequency_rumble;
-    msg->payload.hapticRumble.right.gain = 0;
+    buffer[0] = ID_OUT_REPORT_HAPTIC_RUMBLE;
+    buffer[1] = 0; // type
+    TritonStoreU16LE(buffer + 2, 0); // intensity
+    TritonStoreU16LE(buffer + 4, low_frequency_rumble);
+    buffer[6] = 0; // left.gain
+    TritonStoreU16LE(buffer + 7, high_frequency_rumble);
+    buffer[9] = 0; // right.gain
 
     if (SDL_HIDAPI_SendRumble(device, buffer, sizeof(buffer)) != sizeof(buffer)) {
         return SDL_SetError("Couldn't send rumble packet");
@@ -685,16 +757,11 @@ static bool HIDAPI_DriverSteamTriton_SetSensorsEnabled(SDL_HIDAPI_Device *device
     SDL_DriverSteamTriton_Context *ctx = (SDL_DriverSteamTriton_Context *)device->context;
     int rc;
     Uint8 buffer[HID_FEATURE_REPORT_BYTES] = { 1 };
-    FeatureReportMsg *msg = (FeatureReportMsg *)(buffer + 1);
 
-    msg->header.type = ID_SET_SETTINGS_VALUES;
-    msg->header.length = 1 * sizeof(ControllerSetting);
-    msg->payload.setSettingsValues.settings[0].settingNum = SETTING_IMU_MODE;
-    if (enabled) {
-        msg->payload.setSettingsValues.settings[0].settingValue = (SETTING_GYRO_MODE_SEND_RAW_ACCEL | SETTING_GYRO_MODE_SEND_RAW_GYRO);
-    } else {
-        msg->payload.setSettingsValues.settings[0].settingValue = SETTING_GYRO_MODE_OFF;
-    }
+    buffer[1] = ID_SET_SETTINGS_VALUES;
+    buffer[2] = 1 * TRITON_SETTING_SIZE;
+    TritonWriteSetting(buffer, 0, SETTING_IMU_MODE,
+                       enabled ? (SETTING_GYRO_MODE_SEND_RAW_ACCEL | SETTING_GYRO_MODE_SEND_RAW_GYRO) : SETTING_GYRO_MODE_OFF);
 
     rc = SDL_hid_send_feature_report(device->dev, buffer, sizeof(buffer));
     if (rc != sizeof(buffer)) {

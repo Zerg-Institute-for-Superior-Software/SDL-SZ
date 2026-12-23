@@ -163,9 +163,6 @@ typedef struct
 #undef clamp
 #define clamp(val, min, max) (((val) > (max)) ? (max) : (((val) < (min)) ? (min) : (val)))
 
-#undef offsetof
-#define offsetof(s, m) (size_t) & (((s *)0)->m)
-
 #ifdef DEBUG_STEAM_CONTROLLER
 #define DPRINTF(format, ...) SDL_Log(format, ##__VA_ARGS__)
 #define HEXDUMP(ptr, len)    hexdump(ptr, len)
@@ -437,6 +434,42 @@ static int ReadResponse(SDL_HIDAPI_Device *dev, uint8_t uBuffer[65], int nExpect
     return -1;
 }
 
+static inline Uint16 SteamLoadU16LE(const uint8_t *p)
+{
+    return (Uint16)p[0] | ((Uint16)p[1] << 8);
+}
+
+static inline Sint16 SteamLoadS16LE(const uint8_t *p)
+{
+    return (Sint16)SteamLoadU16LE(p);
+}
+
+static inline Uint32 SteamLoadU32LE(const uint8_t *p)
+{
+    return (Uint32)p[0] | ((Uint32)p[1] << 8) | ((Uint32)p[2] << 16) | ((Uint32)p[3] << 24);
+}
+
+static inline Uint64 SteamLoadU64LE(const uint8_t *p)
+{
+    return (Uint64)SteamLoadU32LE(p) | ((Uint64)SteamLoadU32LE(p + 4) << 32);
+}
+
+static inline float SteamLoadFloatLE(const uint8_t *p)
+{
+    float v;
+    Uint32 bits = SteamLoadU32LE(p);
+    SDL_memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+#define VALVE_IN_REPORT_HEADER_SIZE     4
+#define VALVE_CONTROLLER_STATE_SIZE     44
+#define VALVE_CONTROLLER_BLE_STATE_SIZE 29
+
+SDL_COMPILE_TIME_ASSERT(steam_header_size, sizeof(ValveInReportHeader_t) == VALVE_IN_REPORT_HEADER_SIZE);
+SDL_COMPILE_TIME_ASSERT(steam_state_size, sizeof(ValveControllerStatePacket_t) == VALVE_CONTROLLER_STATE_SIZE);
+SDL_COMPILE_TIME_ASSERT(steam_ble_state_size, sizeof(ValveControllerBLEStatePacket_t) == VALVE_CONTROLLER_BLE_STATE_SIZE);
+
 //---------------------------------------------------------------------------
 // Reset steam controller (unmap buttons and pads) and re-fetch capability bits
 //---------------------------------------------------------------------------
@@ -444,11 +477,10 @@ static bool ResetSteamController(SDL_HIDAPI_Device *dev, bool bSuppressErrorSpew
 {
     // Firmware quirk: Set Feature and Get Feature requests always require a 65-byte buffer.
     unsigned char buf[65];
-    unsigned int i;
+    int offset;
     int res = -1;
     int nSettings = 0;
     int nAttributesLength;
-    FeatureReportMsg *msg;
     uint32_t unUpdateRateUS = 9000; // Good default rate
 
     DPRINTF("ResetSteamController hid=%p\n", dev);
@@ -484,10 +516,10 @@ static bool ResetSteamController(SDL_HIDAPI_Device *dev, bool bSuppressErrorSpew
         return false;
     }
 
-    msg = (FeatureReportMsg *)&buf[1];
-    for (i = 0; i < (int)msg->header.length / sizeof(ControllerAttribute); ++i) {
-        uint8_t unAttribute = msg->payload.getAttributes.attributes[i].attributeTag;
-        uint32_t unValue = msg->payload.getAttributes.attributes[i].attributeValue;
+    for (offset = 0; offset + 5 <= nAttributesLength; offset += 5) {
+        const uint8_t *attr = &buf[3 + offset];
+        uint8_t unAttribute = attr[0];
+        uint32_t unValue = SteamLoadU32LE(attr + 1);
 
         switch (unAttribute) {
         case ATTRIB_UNIQUE_ID:
@@ -707,15 +739,23 @@ static void RotatePad(int *pX, int *pY, float flAngleInRad)
 }
 
 //---------------------------------------------------------------------------
-// Format the first part of the state packet
+// Format the first part of the state packet (20-byte common prefix of ValveControllerStatePacket_t / ValveControllerBLEStatePacket_t)
 //---------------------------------------------------------------------------
-static void FormatStatePacketUntilGyro(SteamControllerStateInternal_t *pState, ValveControllerStatePacket_t *pStatePacket)
+static void FormatStatePacketUntilGyro(SteamControllerStateInternal_t *pState, const uint8_t *pPayload)
 {
     int nLeftPadX;
     int nLeftPadY;
     int nRightPadX;
     int nRightPadY;
     int nPadOffset;
+    const Uint32 unPacketNum = SteamLoadU32LE(pPayload + 0);
+    const Uint64 ulRawButtons = SteamLoadU64LE(pPayload + 4);
+    const uint8_t nTriggerLeft = pPayload[7];
+    const uint8_t nTriggerRight = pPayload[8];
+    const Sint16 sLeftPadX = SteamLoadS16LE(pPayload + 12);
+    const Sint16 sLeftPadY = SteamLoadS16LE(pPayload + 14);
+    const Sint16 sRightPadX = SteamLoadS16LE(pPayload + 16);
+    const Sint16 sRightPadY = SteamLoadS16LE(pPayload + 18);
 
     // 15 degrees in rad
     const float flRotationAngle = 0.261799f;
@@ -724,19 +764,18 @@ static void FormatStatePacketUntilGyro(SteamControllerStateInternal_t *pState, V
 
     // pState->eControllerType = m_eControllerType;
     pState->eControllerType = 2; // k_eControllerType_SteamController;
-    pState->unPacketNum = pStatePacket->unPacketNum;
+    pState->unPacketNum = unPacketNum;
 
     // We have a chunk of trigger data in the packet format here, so zero it out afterwards
-    SDL_memcpy(&pState->ulButtons, &pStatePacket->ButtonTriggerData.ulButtons, 8);
-    pState->ulButtons &= ~0xFFFF000000LL;
+    pState->ulButtons = ulRawButtons & ~0xFFFF000000ULL;
 
     // The firmware uses this bit to tell us what kind of data is packed into the left two axes
-    if (pStatePacket->ButtonTriggerData.ulButtons & STEAM_LEFTPAD_FINGERDOWN_MASK) {
-        // Finger-down bit not set; "left pad" is actually trackpad
-        pState->sLeftPadX = pState->sPrevLeftPad[0] = pStatePacket->sLeftPadX;
-        pState->sLeftPadY = pState->sPrevLeftPad[1] = pStatePacket->sLeftPadY;
+    if (ulRawButtons & STEAM_LEFTPAD_FINGERDOWN_MASK) {
+        // Finger-down bit set; "left pad" is actually trackpad
+        pState->sLeftPadX = pState->sPrevLeftPad[0] = sLeftPadX;
+        pState->sLeftPadY = pState->sPrevLeftPad[1] = sLeftPadY;
 
-        if (pStatePacket->ButtonTriggerData.ulButtons & STEAM_LEFTPAD_AND_JOYSTICK_MASK) {
+        if (ulRawButtons & STEAM_LEFTPAD_AND_JOYSTICK_MASK) {
             // The controller is interleaving both stick and pad data, both are active
             pState->sLeftStickX = pState->sPrevLeftStick[0];
             pState->sLeftStickY = pState->sPrevLeftStick[1];
@@ -747,26 +786,10 @@ static void FormatStatePacketUntilGyro(SteamControllerStateInternal_t *pState, V
         }
     } else {
         // Finger-down bit not set; "left pad" is actually joystick
+        pState->sPrevLeftStick[0] = pState->sLeftStickX = sLeftPadX;
+        pState->sPrevLeftStick[1] = pState->sLeftStickY = sLeftPadY;
 
-        // XXX there's a firmware bug where sometimes padX is 0 and padY is a large number (actually the battery voltage)
-        // If that happens skip this packet and report last frames stick
-        /*
-                if ( m_eControllerType == k_eControllerType_SteamControllerV2 && pStatePacket->sLeftPadY > 900 ) {
-                    pState->sLeftStickX = pState->sPrevLeftStick[0];
-                    pState->sLeftStickY = pState->sPrevLeftStick[1];
-                } else
-        */
-        {
-            pState->sPrevLeftStick[0] = pState->sLeftStickX = pStatePacket->sLeftPadX;
-            pState->sPrevLeftStick[1] = pState->sLeftStickY = pStatePacket->sLeftPadY;
-        }
-        /*
-                if (m_eControllerType == k_eControllerType_SteamControllerV2) {
-                    UpdateV2JoystickCap(&state);
-                }
-        */
-
-        if (pStatePacket->ButtonTriggerData.ulButtons & STEAM_LEFTPAD_AND_JOYSTICK_MASK) {
+        if (ulRawButtons & STEAM_LEFTPAD_AND_JOYSTICK_MASK) {
             // The controller is interleaving both stick and pad data, both are active
             pState->sLeftPadX = pState->sPrevLeftPad[0];
             pState->sLeftPadY = pState->sPrevLeftPad[1];
@@ -785,12 +808,12 @@ static void FormatStatePacketUntilGyro(SteamControllerStateInternal_t *pState, V
 
     // Fingerdown bit indicates if the packed left axis data was joystick or pad,
     // but if we are interleaving both, the left finger is definitely on the pad.
-    if (pStatePacket->ButtonTriggerData.ulButtons & STEAM_LEFTPAD_AND_JOYSTICK_MASK) {
+    if (ulRawButtons & STEAM_LEFTPAD_AND_JOYSTICK_MASK) {
         pState->ulButtons |= STEAM_LEFTPAD_FINGERDOWN_MASK;
     }
 
-    pState->sRightPadX = pStatePacket->sRightPadX;
-    pState->sRightPadY = pStatePacket->sRightPadY;
+    pState->sRightPadX = sRightPadX;
+    pState->sRightPadY = sRightPadY;
 
     nLeftPadX = pState->sLeftPadX;
     nLeftPadY = pState->sLeftPadY;
@@ -819,8 +842,8 @@ static void FormatStatePacketUntilGyro(SteamControllerStateInternal_t *pState, V
     pState->sRightPadX = (short)clamp(nRightPadX + nPadOffset, SDL_MIN_SINT16, SDL_MAX_SINT16);
     pState->sRightPadY = (short)clamp(nRightPadY + nPadOffset, SDL_MIN_SINT16, SDL_MAX_SINT16);
 
-    pState->sTriggerL = (unsigned short)RemapValClamped((float)((pStatePacket->ButtonTriggerData.Triggers.nLeft << 7) | pStatePacket->ButtonTriggerData.Triggers.nLeft), 0, STEAMCONTROLLER_TRIGGER_MAX_ANALOG, 0, SDL_MAX_SINT16);
-    pState->sTriggerR = (unsigned short)RemapValClamped((float)((pStatePacket->ButtonTriggerData.Triggers.nRight << 7) | pStatePacket->ButtonTriggerData.Triggers.nRight), 0, STEAMCONTROLLER_TRIGGER_MAX_ANALOG, 0, SDL_MAX_SINT16);
+    pState->sTriggerL = (unsigned short)RemapValClamped((float)((nTriggerLeft << 7) | nTriggerLeft), 0, STEAMCONTROLLER_TRIGGER_MAX_ANALOG, 0, SDL_MAX_SINT16);
+    pState->sTriggerR = (unsigned short)RemapValClamped((float)((nTriggerRight << 7) | nTriggerRight), 0, STEAMCONTROLLER_TRIGGER_MAX_ANALOG, 0, SDL_MAX_SINT16);
 }
 
 //---------------------------------------------------------------------------
@@ -828,6 +851,7 @@ static void FormatStatePacketUntilGyro(SteamControllerStateInternal_t *pState, V
 //---------------------------------------------------------------------------
 static bool UpdateBLESteamControllerState(const uint8_t *pData, int nDataSize, SteamControllerStateInternal_t *pState)
 {
+    const uint8_t *pEnd;
     int nLeftPadX;
     int nLeftPadY;
     int nRightPadX;
@@ -838,35 +862,60 @@ static bool UpdateBLESteamControllerState(const uint8_t *pData, int nDataSize, S
     // 15 degrees in rad
     const float flRotationAngle = 0.261799f;
 
-    pState->unPacketNum++;
+    if (nDataSize < 2) {
+        return false;
+    }
+    pEnd = pData + nDataSize;
+
     ucOptionDataMask = (*pData++ & 0xF0);
     ucOptionDataMask |= (uint32_t)(*pData++) << 8;
+    pState->unPacketNum++;
+
     if (ucOptionDataMask & k_EBLEButtonChunk1) {
-        SDL_memcpy(&pState->ulButtons, pData, 3);
+        if ((pEnd - pData) < 3) {
+            return false;
+        }
+        pState->ulButtons = (pState->ulButtons & ~0x0000000000FFFFFFULL) |
+                            ((Uint64)pData[0]) |
+                            ((Uint64)pData[1] << 8) |
+                            ((Uint64)pData[2] << 16);
         pData += 3;
     }
     if (ucOptionDataMask & k_EBLEButtonChunk2) {
+        if ((pEnd - pData) < 2) {
+            return false;
+        }
         // The middle 2 bytes of the button bits over the wire are triggers when over the wire and non-SC buttons in the internal controller state packet
         pState->sTriggerL = (unsigned short)RemapValClamped((float)((pData[0] << 7) | pData[0]), 0, STEAMCONTROLLER_TRIGGER_MAX_ANALOG, 0, SDL_MAX_SINT16);
         pState->sTriggerR = (unsigned short)RemapValClamped((float)((pData[1] << 7) | pData[1]), 0, STEAMCONTROLLER_TRIGGER_MAX_ANALOG, 0, SDL_MAX_SINT16);
         pData += 2;
     }
     if (ucOptionDataMask & k_EBLEButtonChunk3) {
-        uint8_t *pButtonByte = (uint8_t *)&pState->ulButtons;
-        pButtonByte[5] = *pData++;
-        pButtonByte[6] = *pData++;
-        pButtonByte[7] = *pData++;
+        if ((pEnd - pData) < 3) {
+            return false;
+        }
+        pState->ulButtons = (pState->ulButtons & 0x000000FFFFFFFFFFULL) |
+                            ((Uint64)pData[0] << 40) |
+                            ((Uint64)pData[1] << 48) |
+                            ((Uint64)pData[2] << 56);
+        pData += 3;
     }
     if (ucOptionDataMask & k_EBLELeftJoystickChunk) {
         // This doesn't handle any of the special headcrab stuff for raw joystick which is OK for now since that FW doesn't support
         // this protocol yet either
-        int nLength = sizeof(pState->sLeftStickX) + sizeof(pState->sLeftStickY);
-        SDL_memcpy(&pState->sLeftStickX, pData, nLength);
-        pData += nLength;
+        if ((pEnd - pData) < 4) {
+            return false;
+        }
+        pState->sLeftStickX = SteamLoadS16LE(pData + 0);
+        pState->sLeftStickY = SteamLoadS16LE(pData + 2);
+        pData += 4;
     }
     if (ucOptionDataMask & k_EBLELeftTrackpadChunk) {
-        int nLength = sizeof(pState->sLeftPadX) + sizeof(pState->sLeftPadY);
-        SDL_memcpy(&pState->sLeftPadX, pData, nLength);
+        if ((pEnd - pData) < 4) {
+            return false;
+        }
+        pState->sLeftPadX = SteamLoadS16LE(pData + 0);
+        pState->sLeftPadY = SteamLoadS16LE(pData + 2);
         if (pState->ulButtons & STEAM_LEFTPAD_FINGERDOWN_MASK) {
             nPadOffset = 1000;
         } else {
@@ -878,12 +927,14 @@ static bool UpdateBLESteamControllerState(const uint8_t *pData, int nDataSize, S
         RotatePad(&nLeftPadX, &nLeftPadY, -flRotationAngle);
         pState->sLeftPadX = (short)clamp(nLeftPadX + nPadOffset, SDL_MIN_SINT16, SDL_MAX_SINT16);
         pState->sLeftPadY = (short)clamp(nLeftPadY + nPadOffset, SDL_MIN_SINT16, SDL_MAX_SINT16);
-        pData += nLength;
+        pData += 4;
     }
     if (ucOptionDataMask & k_EBLERightTrackpadChunk) {
-        int nLength = sizeof(pState->sRightPadX) + sizeof(pState->sRightPadY);
-
-        SDL_memcpy(&pState->sRightPadX, pData, nLength);
+        if ((pEnd - pData) < 4) {
+            return false;
+        }
+        pState->sRightPadX = SteamLoadS16LE(pData + 0);
+        pState->sRightPadY = SteamLoadS16LE(pData + 2);
 
         if (pState->ulButtons & STEAM_RIGHTPAD_FINGERDOWN_MASK) {
             nPadOffset = 1000;
@@ -896,22 +947,35 @@ static bool UpdateBLESteamControllerState(const uint8_t *pData, int nDataSize, S
         RotatePad(&nRightPadX, &nRightPadY, flRotationAngle);
         pState->sRightPadX = (short)clamp(nRightPadX + nPadOffset, SDL_MIN_SINT16, SDL_MAX_SINT16);
         pState->sRightPadY = (short)clamp(nRightPadY + nPadOffset, SDL_MIN_SINT16, SDL_MAX_SINT16);
-        pData += nLength;
+        pData += 4;
     }
     if (ucOptionDataMask & k_EBLEIMUAccelChunk) {
-        int nLength = sizeof(pState->sAccelX) + sizeof(pState->sAccelY) + sizeof(pState->sAccelZ);
-        SDL_memcpy(&pState->sAccelX, pData, nLength);
-        pData += nLength;
+        if ((pEnd - pData) < 6) {
+            return false;
+        }
+        pState->sAccelX = SteamLoadS16LE(pData + 0);
+        pState->sAccelY = SteamLoadS16LE(pData + 2);
+        pState->sAccelZ = SteamLoadS16LE(pData + 4);
+        pData += 6;
     }
     if (ucOptionDataMask & k_EBLEIMUGyroChunk) {
-        int nLength = sizeof(pState->sAccelX) + sizeof(pState->sAccelY) + sizeof(pState->sAccelZ);
-        SDL_memcpy(&pState->sGyroX, pData, nLength);
-        pData += nLength;
+        if ((pEnd - pData) < 6) {
+            return false;
+        }
+        pState->sGyroX = SteamLoadS16LE(pData + 0);
+        pState->sGyroY = SteamLoadS16LE(pData + 2);
+        pState->sGyroZ = SteamLoadS16LE(pData + 4);
+        pData += 6;
     }
     if (ucOptionDataMask & k_EBLEIMUQuatChunk) {
-        int nLength = sizeof(pState->sGyroQuatW) + sizeof(pState->sGyroQuatX) + sizeof(pState->sGyroQuatY) + sizeof(pState->sGyroQuatZ);
-        SDL_memcpy(&pState->sGyroQuatW, pData, nLength);
-        pData += nLength;
+        if ((pEnd - pData) < 16) {
+            return false;
+        }
+        pState->sGyroQuatW = SteamLoadFloatLE(pData + 0);
+        pState->sGyroQuatX = SteamLoadFloatLE(pData + 4);
+        pState->sGyroQuatY = SteamLoadFloatLE(pData + 8);
+        pState->sGyroQuatZ = SteamLoadFloatLE(pData + 12);
+        pData += 16;
     }
     return true;
 }
@@ -921,72 +985,96 @@ static bool UpdateBLESteamControllerState(const uint8_t *pData, int nDataSize, S
 //---------------------------------------------------------------------------
 static bool UpdateSteamControllerState(const uint8_t *pData, int nDataSize, SteamControllerStateInternal_t *pState)
 {
-    ValveInReport_t *pInReport = (ValveInReport_t *)pData;
+    Uint16 unReportVersion;
+    uint8_t ucType;
+    const uint8_t *pPayload;
 
-    if (pInReport->header.unReportVersion != k_ValveInReportMsgVersion) {
+    if (nDataSize < 1) {
+        return false;
+    }
+
+    if (nDataSize < VALVE_IN_REPORT_HEADER_SIZE) {
         if ((pData[0] & 0x0F) == k_EBLEReportState) {
             return UpdateBLESteamControllerState(pData, nDataSize, pState);
         }
         return false;
     }
 
-    if ((pInReport->header.ucType != ID_CONTROLLER_STATE) &&
-        (pInReport->header.ucType != ID_CONTROLLER_BLE_STATE)) {
+    unReportVersion = SteamLoadU16LE(pData + 0);
+    ucType = pData[2];
+
+    if (unReportVersion != k_ValveInReportMsgVersion) {
+        if ((pData[0] & 0x0F) == k_EBLEReportState) {
+            return UpdateBLESteamControllerState(pData, nDataSize, pState);
+        }
         return false;
     }
 
-    if (pInReport->header.ucType == ID_CONTROLLER_STATE) {
-        ValveControllerStatePacket_t *pStatePacket = &pInReport->payload.controllerState;
+    if ((ucType != ID_CONTROLLER_STATE) &&
+        (ucType != ID_CONTROLLER_BLE_STATE)) {
+        return false;
+    }
+
+    pPayload = pData + VALVE_IN_REPORT_HEADER_SIZE;
+
+    if (ucType == ID_CONTROLLER_STATE) {
+        if (nDataSize < VALVE_IN_REPORT_HEADER_SIZE + VALVE_CONTROLLER_STATE_SIZE) {
+            return false;
+        }
 
         // No new data to process; indicate that we received a state packet, but otherwise do nothing.
-        if (pState->unPacketNum == pStatePacket->unPacketNum) {
+        if (pState->unPacketNum == SteamLoadU32LE(pPayload + 0)) {
             return true;
         }
 
-        FormatStatePacketUntilGyro(pState, pStatePacket);
+        FormatStatePacketUntilGyro(pState, pPayload);
 
-        pState->sAccelX = pStatePacket->sAccelX;
-        pState->sAccelY = pStatePacket->sAccelY;
-        pState->sAccelZ = pStatePacket->sAccelZ;
+        pState->sAccelX = SteamLoadS16LE(pPayload + 24);
+        pState->sAccelY = SteamLoadS16LE(pPayload + 26);
+        pState->sAccelZ = SteamLoadS16LE(pPayload + 28);
 
-        pState->sGyroQuatW = pStatePacket->sGyroQuatW;
-        pState->sGyroQuatX = pStatePacket->sGyroQuatX;
-        pState->sGyroQuatY = pStatePacket->sGyroQuatY;
-        pState->sGyroQuatZ = pStatePacket->sGyroQuatZ;
+        pState->sGyroX = SteamLoadS16LE(pPayload + 30);
+        pState->sGyroY = SteamLoadS16LE(pPayload + 32);
+        pState->sGyroZ = SteamLoadS16LE(pPayload + 34);
 
-        pState->sGyroX = pStatePacket->sGyroX;
-        pState->sGyroY = pStatePacket->sGyroY;
-        pState->sGyroZ = pStatePacket->sGyroZ;
+        pState->sGyroQuatW = (float)SteamLoadS16LE(pPayload + 36);
+        pState->sGyroQuatX = (float)SteamLoadS16LE(pPayload + 38);
+        pState->sGyroQuatY = (float)SteamLoadS16LE(pPayload + 40);
+        pState->sGyroQuatZ = (float)SteamLoadS16LE(pPayload + 42);
 
-    } else if (pInReport->header.ucType == ID_CONTROLLER_BLE_STATE) {
-        ValveControllerBLEStatePacket_t *pBLEStatePacket = &pInReport->payload.controllerBLEState;
-        ValveControllerStatePacket_t *pStatePacket = &pInReport->payload.controllerState;
+    } else if (ucType == ID_CONTROLLER_BLE_STATE) {
+        uint8_t ucGyroDataType;
+
+        if (nDataSize < VALVE_IN_REPORT_HEADER_SIZE + VALVE_CONTROLLER_BLE_STATE_SIZE) {
+            return false;
+        }
 
         // No new data to process; indicate that we received a state packet, but otherwise do nothing.
-        if (pState->unPacketNum == pStatePacket->unPacketNum) {
+        if (pState->unPacketNum == SteamLoadU32LE(pPayload + 0)) {
             return true;
         }
 
-        FormatStatePacketUntilGyro(pState, pStatePacket);
+        FormatStatePacketUntilGyro(pState, pPayload);
 
-        switch (pBLEStatePacket->ucGyroDataType) {
+        ucGyroDataType = pPayload[20];
+        switch (ucGyroDataType) {
         case 1:
-            pState->sGyroQuatW = ((float)pBLEStatePacket->sGyro[0]);
-            pState->sGyroQuatX = ((float)pBLEStatePacket->sGyro[1]);
-            pState->sGyroQuatY = ((float)pBLEStatePacket->sGyro[2]);
-            pState->sGyroQuatZ = ((float)pBLEStatePacket->sGyro[3]);
+            pState->sGyroQuatW = (float)SteamLoadS16LE(pPayload + 21);
+            pState->sGyroQuatX = (float)SteamLoadS16LE(pPayload + 23);
+            pState->sGyroQuatY = (float)SteamLoadS16LE(pPayload + 25);
+            pState->sGyroQuatZ = (float)SteamLoadS16LE(pPayload + 27);
             break;
 
         case 2:
-            pState->sAccelX = pBLEStatePacket->sGyro[0];
-            pState->sAccelY = pBLEStatePacket->sGyro[1];
-            pState->sAccelZ = pBLEStatePacket->sGyro[2];
+            pState->sAccelX = SteamLoadS16LE(pPayload + 21);
+            pState->sAccelY = SteamLoadS16LE(pPayload + 23);
+            pState->sAccelZ = SteamLoadS16LE(pPayload + 25);
             break;
 
         case 3:
-            pState->sGyroX = pBLEStatePacket->sGyro[0];
-            pState->sGyroY = pBLEStatePacket->sGyro[1];
-            pState->sGyroZ = pBLEStatePacket->sGyro[2];
+            pState->sGyroX = SteamLoadS16LE(pPayload + 21);
+            pState->sGyroY = SteamLoadS16LE(pPayload + 23);
+            pState->sGyroZ = SteamLoadS16LE(pPayload + 25);
             break;
 
         default:

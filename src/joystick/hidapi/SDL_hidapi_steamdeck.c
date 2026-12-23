@@ -92,30 +92,128 @@ typedef struct
     float right_touch_y;
 } SDL_DriverSteamDeck_Context;
 
+typedef struct
+{
+    Uint32 unPacketNum;
+    Uint64 ulButtons;
+    Uint32 ulButtonsL;
+    Uint32 ulButtonsH;
+    Sint16 sLeftPadX;
+    Sint16 sLeftPadY;
+    Sint16 sRightPadX;
+    Sint16 sRightPadY;
+    Sint16 sAccelX;
+    Sint16 sAccelY;
+    Sint16 sAccelZ;
+    Sint16 sGyroX;
+    Sint16 sGyroY;
+    Sint16 sGyroZ;
+    Uint16 sTriggerRawL;
+    Uint16 sTriggerRawR;
+    Sint16 sLeftStickX;
+    Sint16 sLeftStickY;
+    Sint16 sRightStickX;
+    Sint16 sRightStickY;
+    Uint16 sPressurePadLeft;
+    Uint16 sPressurePadRight;
+} SteamDeckStateParsed;
+
+static inline Uint16 SteamDeckLoadU16LE(const Uint8 *p)
+{
+    return (Uint16)p[0] | ((Uint16)p[1] << 8);
+}
+
+static inline Sint16 SteamDeckLoadS16LE(const Uint8 *p)
+{
+    return (Sint16)SteamDeckLoadU16LE(p);
+}
+
+static inline Uint32 SteamDeckLoadU32LE(const Uint8 *p)
+{
+    return (Uint32)p[0] | ((Uint32)p[1] << 8) | ((Uint32)p[2] << 16) | ((Uint32)p[3] << 24);
+}
+
+static inline void SteamDeckStoreU16LE(Uint8 *p, Uint16 v)
+{
+    p[0] = (Uint8)(v & 0xFF);
+    p[1] = (Uint8)((v >> 8) & 0xFF);
+}
+
+static inline void SteamDeckWriteSetting(Uint8 *buffer, int index, Uint8 setting_num, Uint16 setting_value)
+{
+    Uint8 *dst = buffer + 3 + index * 3;
+    dst[0] = setting_num;
+    SteamDeckStoreU16LE(dst + 1, setting_value);
+}
+
+#define STEAMDECK_IN_REPORT_HEADER_SIZE 4
+#define STEAMDECK_STATE_PACKET_SIZE     56
+#define STEAMDECK_SETTING_SIZE          3
+
+SDL_COMPILE_TIME_ASSERT(steamdeck_header_size, sizeof(ValveInReportHeader_t) == STEAMDECK_IN_REPORT_HEADER_SIZE);
+SDL_COMPILE_TIME_ASSERT(steamdeck_state_size, sizeof(SteamDeckStatePacket_t) == STEAMDECK_STATE_PACKET_SIZE);
+SDL_COMPILE_TIME_ASSERT(steamdeck_setting_size, sizeof(ControllerSetting) == STEAMDECK_SETTING_SIZE);
+SDL_COMPILE_TIME_ASSERT(steamdeck_rumble_left_off, offsetof(FeatureReportMsg, payload.simpleRumble.unLeftMotorSpeed) == 5);
+SDL_COMPILE_TIME_ASSERT(steamdeck_rumble_right_off, offsetof(FeatureReportMsg, payload.simpleRumble.unRightMotorSpeed) == 7);
+SDL_COMPILE_TIME_ASSERT(steamdeck_pressure_right_off, offsetof(SteamDeckStatePacket_t, sPressurePadRight) == 54);
+
+static bool SteamDeckParseStateReport(const Uint8 *data, int size, SteamDeckStateParsed *out)
+{
+    const Uint8 *p;
+
+    if (size != 64) {
+        return false;
+    }
+    if (SteamDeckLoadU16LE(data + 0) != k_ValveInReportMsgVersion ||
+        data[2] != ID_CONTROLLER_DECK_STATE ||
+        data[3] != 64) {
+        return false;
+    }
+
+    p = data + STEAMDECK_IN_REPORT_HEADER_SIZE;
+    out->unPacketNum = SteamDeckLoadU32LE(p + 0);
+    out->ulButtonsL = SteamDeckLoadU32LE(p + 4);
+    out->ulButtonsH = SteamDeckLoadU32LE(p + 8);
+    out->ulButtons = (Uint64)out->ulButtonsL | ((Uint64)out->ulButtonsH << 32);
+    out->sLeftPadX = SteamDeckLoadS16LE(p + 12);
+    out->sLeftPadY = SteamDeckLoadS16LE(p + 14);
+    out->sRightPadX = SteamDeckLoadS16LE(p + 16);
+    out->sRightPadY = SteamDeckLoadS16LE(p + 18);
+    out->sAccelX = SteamDeckLoadS16LE(p + 20);
+    out->sAccelY = SteamDeckLoadS16LE(p + 22);
+    out->sAccelZ = SteamDeckLoadS16LE(p + 24);
+    out->sGyroX = SteamDeckLoadS16LE(p + 26);
+    out->sGyroY = SteamDeckLoadS16LE(p + 28);
+    out->sGyroZ = SteamDeckLoadS16LE(p + 30);
+    out->sTriggerRawL = SteamDeckLoadU16LE(p + 40);
+    out->sTriggerRawR = SteamDeckLoadU16LE(p + 42);
+    out->sLeftStickX = SteamDeckLoadS16LE(p + 44);
+    out->sLeftStickY = SteamDeckLoadS16LE(p + 46);
+    out->sRightStickX = SteamDeckLoadS16LE(p + 48);
+    out->sRightStickY = SteamDeckLoadS16LE(p + 50);
+    out->sPressurePadLeft = SteamDeckLoadU16LE(p + 52);
+    out->sPressurePadRight = SteamDeckLoadU16LE(p + 54);
+    return true;
+}
+
 static bool DisableDeckLizardMode(SDL_hid_device *dev)
 {
     int rc;
     Uint8 buffer[HID_FEATURE_REPORT_BYTES + 1] = { 0 };
-    FeatureReportMsg *msg = (FeatureReportMsg *)(buffer + 1);
 
-    msg->header.type = ID_CLEAR_DIGITAL_MAPPINGS;
+    buffer[1] = ID_CLEAR_DIGITAL_MAPPINGS;
 
     rc = SDL_hid_send_feature_report(dev, buffer, sizeof(buffer));
     if (rc != sizeof(buffer))
         return false;
 
-    msg->header.type = ID_SET_SETTINGS_VALUES;
-    msg->header.length = 5 * sizeof(ControllerSetting);
-    msg->payload.setSettingsValues.settings[0].settingNum = SETTING_SMOOTH_ABSOLUTE_MOUSE;
-    msg->payload.setSettingsValues.settings[0].settingValue = 0;
-    msg->payload.setSettingsValues.settings[1].settingNum = SETTING_LEFT_TRACKPAD_MODE;
-    msg->payload.setSettingsValues.settings[1].settingValue = TRACKPAD_NONE;
-    msg->payload.setSettingsValues.settings[2].settingNum = SETTING_RIGHT_TRACKPAD_MODE; // disable mouse
-    msg->payload.setSettingsValues.settings[2].settingValue = TRACKPAD_NONE;
-    msg->payload.setSettingsValues.settings[3].settingNum = SETTING_LEFT_TRACKPAD_CLICK_PRESSURE; // disable clicky pad
-    msg->payload.setSettingsValues.settings[3].settingValue = 0xFFFF;
-    msg->payload.setSettingsValues.settings[4].settingNum = SETTING_RIGHT_TRACKPAD_CLICK_PRESSURE; // disable clicky pad
-    msg->payload.setSettingsValues.settings[4].settingValue = 0xFFFF;
+    buffer[1] = ID_SET_SETTINGS_VALUES;
+    buffer[2] = 5 * STEAMDECK_SETTING_SIZE;
+    SteamDeckWriteSetting(buffer, 0, SETTING_SMOOTH_ABSOLUTE_MOUSE, 0);
+    SteamDeckWriteSetting(buffer, 1, SETTING_LEFT_TRACKPAD_MODE, TRACKPAD_NONE);
+    SteamDeckWriteSetting(buffer, 2, SETTING_RIGHT_TRACKPAD_MODE, TRACKPAD_NONE); // disable mouse
+    SteamDeckWriteSetting(buffer, 3, SETTING_LEFT_TRACKPAD_CLICK_PRESSURE, 0xFFFF); // disable clicky pad
+    SteamDeckWriteSetting(buffer, 4, SETTING_RIGHT_TRACKPAD_CLICK_PRESSURE, 0xFFFF); // disable clicky pad
 
     rc = SDL_hid_send_feature_report(dev, buffer, sizeof(buffer));
     if (rc != sizeof(buffer))
@@ -132,18 +230,16 @@ static bool FeedDeckLizardWatchdog(SDL_hid_device *dev)
 {
     int rc;
     Uint8 buffer[HID_FEATURE_REPORT_BYTES + 1] = { 0 };
-    FeatureReportMsg *msg = (FeatureReportMsg *)(buffer + 1);
 
-    msg->header.type = ID_CLEAR_DIGITAL_MAPPINGS;
+    buffer[1] = ID_CLEAR_DIGITAL_MAPPINGS;
 
     rc = SDL_hid_send_feature_report(dev, buffer, sizeof(buffer));
     if (rc != sizeof(buffer))
         return false;
 
-    msg->header.type = ID_SET_SETTINGS_VALUES;
-    msg->header.length = 1 * sizeof(ControllerSetting);
-    msg->payload.setSettingsValues.settings[0].settingNum = SETTING_RIGHT_TRACKPAD_MODE;
-    msg->payload.setSettingsValues.settings[0].settingValue = TRACKPAD_NONE;
+    buffer[1] = ID_SET_SETTINGS_VALUES;
+    buffer[2] = 1 * STEAMDECK_SETTING_SIZE;
+    SteamDeckWriteSetting(buffer, 0, SETTING_RIGHT_TRACKPAD_MODE, TRACKPAD_NONE);
 
     rc = SDL_hid_send_feature_report(dev, buffer, sizeof(buffer));
     if (rc != sizeof(buffer))
@@ -158,130 +254,130 @@ static bool FeedDeckLizardWatchdog(SDL_hid_device *dev)
 
 static void HIDAPI_DriverSteamDeck_HandleState(SDL_HIDAPI_Device *device,
                                                SDL_Joystick *joystick,
-                                               ValveInReport_t *pInReport)
+                                               const SteamDeckStateParsed *deckState)
 {
     float values[3];
     SDL_DriverSteamDeck_Context *ctx = (SDL_DriverSteamDeck_Context *)device->context;
     Uint64 timestamp = SDL_GetTicksNS();
 
-    if (pInReport->payload.deckState.ulButtons != ctx->last_button_state) {
+    if (deckState->ulButtons != ctx->last_button_state) {
         Uint8 hat = 0;
 
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_SOUTH,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_A) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_A) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_EAST,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_B) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_B) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_WEST,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_X) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_X) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_NORTH,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_Y) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_Y) != 0));
 
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_L) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_L) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_R) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_R) != 0));
 
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_BACK,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_VIEW) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_VIEW) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_START,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_MENU) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_MENU) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_STEAM) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_STEAM) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_STEAM_DECK_QAM,
-                               ((pInReport->payload.deckState.ulButtonsH & STEAMDECK_HBUTTON_QAM) != 0));
+                               ((deckState->ulButtonsH & STEAMDECK_HBUTTON_QAM) != 0));
 
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_L3) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_L3) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_R3) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_R3) != 0));
 
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_PADDLE1,
-                               ((pInReport->payload.deckState.ulButtonsH & STEAMDECK_HBUTTON_R4) != 0));
+                               ((deckState->ulButtonsH & STEAMDECK_HBUTTON_R4) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_PADDLE1,
-                               ((pInReport->payload.deckState.ulButtonsH & STEAMDECK_HBUTTON_L4) != 0));
+                               ((deckState->ulButtonsH & STEAMDECK_HBUTTON_L4) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_PADDLE2,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_R5) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_R5) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_PADDLE2,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_L5) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_L5) != 0));
 
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_STEAM_DECK_RIGHT_TOUCHPAD,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_RIGHT_PAD) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_RIGHT_PAD) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_STEAM_DECK_LEFT_TOUCHPAD,
-                               ((pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_LEFT_PAD) != 0));
+                               ((deckState->ulButtonsL & STEAMDECK_LBUTTON_LEFT_PAD) != 0));
 
         SDL_SendJoystickCapSense(timestamp, joystick, SDL_GAMEPAD_CAPSENSE_RIGHT_STICK,
-                                 ((pInReport->payload.deckState.ulButtonsH & STEAMDECK_HBUTTON_RSTICK_TOUCH) != 0));
+                                 ((deckState->ulButtonsH & STEAMDECK_HBUTTON_RSTICK_TOUCH) != 0));
         SDL_SendJoystickCapSense(timestamp, joystick, SDL_GAMEPAD_CAPSENSE_LEFT_STICK,
-                                 ((pInReport->payload.deckState.ulButtonsH & STEAMDECK_HBUTTON_LSTICK_TOUCH) != 0));
+                                 ((deckState->ulButtonsH & STEAMDECK_HBUTTON_LSTICK_TOUCH) != 0));
 
-        if (pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_DPAD_UP) {
+        if (deckState->ulButtonsL & STEAMDECK_LBUTTON_DPAD_UP) {
             hat |= SDL_HAT_UP;
         }
-        if (pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_DPAD_DOWN) {
+        if (deckState->ulButtonsL & STEAMDECK_LBUTTON_DPAD_DOWN) {
             hat |= SDL_HAT_DOWN;
         }
-        if (pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_DPAD_LEFT) {
+        if (deckState->ulButtonsL & STEAMDECK_LBUTTON_DPAD_LEFT) {
             hat |= SDL_HAT_LEFT;
         }
-        if (pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_DPAD_RIGHT) {
+        if (deckState->ulButtonsL & STEAMDECK_LBUTTON_DPAD_RIGHT) {
             hat |= SDL_HAT_RIGHT;
         }
         SDL_SendJoystickHat(timestamp, joystick, 0, hat);
 
-        ctx->last_button_state = pInReport->payload.deckState.ulButtons;
+        ctx->last_button_state = deckState->ulButtons;
     }
 
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER,
-                         (int)pInReport->payload.deckState.sTriggerRawL * 2 - 32768);
+                         (int)deckState->sTriggerRawL * 2 - 32768);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,
-                         (int)pInReport->payload.deckState.sTriggerRawR * 2 - 32768);
+                         (int)deckState->sTriggerRawR * 2 - 32768);
 
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX,
-                         pInReport->payload.deckState.sLeftStickX);
+                         deckState->sLeftStickX);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY,
-                         SDL_min(-pInReport->payload.deckState.sLeftStickY, SDL_MAX_SINT16));
+                         SDL_min(-deckState->sLeftStickY, SDL_MAX_SINT16));
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX,
-                         pInReport->payload.deckState.sRightStickX);
+                         deckState->sRightStickX);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY,
-                         SDL_min(-pInReport->payload.deckState.sRightStickY, SDL_MAX_SINT16));
+                         SDL_min(-deckState->sRightStickY, SDL_MAX_SINT16));
 
     ctx->sensor_timestamp_ns += SDL_US_TO_NS(ctx->update_rate_us);
 
-    values[0] = (pInReport->payload.deckState.sGyroX / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-    values[1] = (pInReport->payload.deckState.sGyroZ / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
-    values[2] = (-pInReport->payload.deckState.sGyroY / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
+    values[0] = (deckState->sGyroX / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
+    values[1] = (deckState->sGyroZ / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
+    values[2] = (-deckState->sGyroY / 32768.0f) * (2000.0f * (SDL_PI_F / 180.0f));
     SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_GYRO, ctx->sensor_timestamp_ns, values, 3);
 
-    values[0] = (pInReport->payload.deckState.sAccelX / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-    values[1] = (pInReport->payload.deckState.sAccelZ / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
-    values[2] = (-pInReport->payload.deckState.sAccelY / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
+    values[0] = (deckState->sAccelX / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
+    values[1] = (deckState->sAccelZ / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
+    values[2] = (-deckState->sAccelY / 32768.0f) * 2.0f * SDL_STANDARD_GRAVITY;
     SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, ctx->sensor_timestamp_ns, values, 3);
 
-    bool left_touch_down = (pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_LEFT_TOUCHPAD_TOUCH) ? true : false;
-    bool right_touch_down = (pInReport->payload.deckState.ulButtonsL & STEAMDECK_LBUTTON_RIGHT_TOUCHPAD_TOUCH) ? true : false;
+    bool left_touch_down = (deckState->ulButtonsL & STEAMDECK_LBUTTON_LEFT_TOUCHPAD_TOUCH) ? true : false;
+    bool right_touch_down = (deckState->ulButtonsL & STEAMDECK_LBUTTON_RIGHT_TOUCHPAD_TOUCH) ? true : false;
     if (left_touch_down || ctx->left_touch_down) {
         if (left_touch_down) {
-            ctx->left_touch_x = pInReport->payload.deckState.sLeftPadX / 65536.0f + 0.5f;
-            ctx->left_touch_y = -(float)pInReport->payload.deckState.sLeftPadY / 65536.0f + 0.5f;
+            ctx->left_touch_x = deckState->sLeftPadX / 65536.0f + 0.5f;
+            ctx->left_touch_y = -(float)deckState->sLeftPadY / 65536.0f + 0.5f;
 
         }
         SDL_SendJoystickTouchpad(timestamp, joystick, 0, 0,
                 left_touch_down,
                 ctx->left_touch_x,
                 ctx->left_touch_y,
-                pInReport->payload.deckState.sPressurePadLeft / 32768.0f);
+                deckState->sPressurePadLeft / 32768.0f);
         ctx->left_touch_down = left_touch_down;
     }
     if (right_touch_down || ctx->right_touch_down) {
         if (right_touch_down) {
-            ctx->right_touch_x = pInReport->payload.deckState.sRightPadX / 65536.0f + 0.5f;
-            ctx->right_touch_y = -(float)pInReport->payload.deckState.sRightPadY / 65536.0f + 0.5f;
+            ctx->right_touch_x = deckState->sRightPadX / 65536.0f + 0.5f;
+            ctx->right_touch_y = -(float)deckState->sRightPadY / 65536.0f + 0.5f;
         }
         SDL_SendJoystickTouchpad(timestamp, joystick, 1, 0,
                 right_touch_down,
                 ctx->right_touch_x,
                 ctx->right_touch_y,
-                pInReport->payload.deckState.sPressurePadRight / 32768.0f);
+                deckState->sPressurePadRight / 32768.0f);
         ctx->right_touch_down = right_touch_down;
     }
 }
@@ -355,8 +451,8 @@ static bool HIDAPI_DriverSteamDeck_UpdateDevice(SDL_HIDAPI_Device *device)
     SDL_DriverSteamDeck_Context *ctx = (SDL_DriverSteamDeck_Context *)device->context;
     SDL_Joystick *joystick = NULL;
     int r;
-    uint8_t data[64];
-    ValveInReport_t *pInReport = (ValveInReport_t *)data;
+    Uint8 data[64];
+    SteamDeckStateParsed deckState;
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
@@ -382,11 +478,8 @@ static bool HIDAPI_DriverSteamDeck_UpdateDevice(SDL_HIDAPI_Device *device)
             // Failed to read from controller
             HIDAPI_JoystickDisconnected(device, device->joysticks[0]);
             return false;
-        } else if (r == 64 &&
-                   pInReport->header.unReportVersion == k_ValveInReportMsgVersion &&
-                   pInReport->header.ucType == ID_CONTROLLER_DECK_STATE &&
-                   pInReport->header.ucLength == 64) {
-            HIDAPI_DriverSteamDeck_HandleState(device, joystick, pInReport);
+        } else if (SteamDeckParseStateReport(data, r, &deckState)) {
+            HIDAPI_DriverSteamDeck_HandleState(device, joystick, &deckState);
         }
     } while (r > 0);
 
@@ -423,15 +516,14 @@ static bool HIDAPI_DriverSteamDeck_RumbleJoystick(SDL_HIDAPI_Device *device, SDL
 {
     int rc;
     Uint8 buffer[HID_FEATURE_REPORT_BYTES + 1] = { 0 };
-    FeatureReportMsg *msg = (FeatureReportMsg *)(buffer + 1);
 
-    msg->header.type = ID_TRIGGER_RUMBLE_CMD;
-    msg->payload.simpleRumble.unRumbleType = 0;
-    msg->payload.simpleRumble.unIntensity = HAPTIC_INTENSITY_SYSTEM;
-    msg->payload.simpleRumble.unLeftMotorSpeed = low_frequency_rumble;
-    msg->payload.simpleRumble.unRightMotorSpeed = high_frequency_rumble;
-    msg->payload.simpleRumble.nLeftGain = 2;
-    msg->payload.simpleRumble.nRightGain = 0;
+    buffer[1] = ID_TRIGGER_RUMBLE_CMD;
+    buffer[3] = 0; // unRumbleType
+    SteamDeckStoreU16LE(buffer + 4, HAPTIC_INTENSITY_SYSTEM);
+    SteamDeckStoreU16LE(buffer + 6, low_frequency_rumble);
+    SteamDeckStoreU16LE(buffer + 8, high_frequency_rumble);
+    buffer[10] = (Uint8)(Sint8)2; // nLeftGain
+    buffer[11] = (Uint8)(Sint8)0; // nRightGain
 
     rc = SDL_hid_send_feature_report(device->dev, buffer, sizeof(buffer));
     if (rc != sizeof(buffer))
