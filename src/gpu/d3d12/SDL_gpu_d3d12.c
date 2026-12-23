@@ -9408,6 +9408,24 @@ static bool D3D12_INTERNAL_CleanInvalidCommandBuffer(
     return D3D12_INTERNAL_CleanCommandBuffer(renderer, commandBuffer, true);
 }
 
+// Makes room for one more submitted command buffer
+static bool D3D12_INTERNAL_ReserveSubmittedCommandBuffer(
+    D3D12Renderer *renderer)
+{
+    if (renderer->submittedCommandBufferCount == renderer->submittedCommandBufferCapacity) {
+        D3D12CommandBuffer **submittedCommandBuffers = (D3D12CommandBuffer **)SDL_realloc(
+            renderer->submittedCommandBuffers,
+            sizeof(D3D12CommandBuffer *) * (renderer->submittedCommandBufferCapacity + 1));
+        if (!submittedCommandBuffers) {
+            return false;
+        }
+        renderer->submittedCommandBuffers = submittedCommandBuffers;
+        renderer->submittedCommandBufferCapacity += 1;
+    }
+
+    return true;
+}
+
 static bool D3D12_INTERNAL_Submit(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUFence **fence)
@@ -9473,7 +9491,9 @@ static bool D3D12_INTERNAL_Submit(
 
     // Acquire a fence and set it to the in-flight fence. This is done first
     // because the command buffer can't be given back once it is executed.
-    d3d12CommandBuffer->inFlightFence = D3D12_INTERNAL_AcquireFence(renderer);
+    if (D3D12_INTERNAL_ReserveSubmittedCommandBuffer(renderer)) {
+        d3d12CommandBuffer->inFlightFence = D3D12_INTERNAL_AcquireFence(renderer);
+    }
     if (!d3d12CommandBuffer->inFlightFence) {
         D3D12_INTERNAL_ReleasePresentTextures(d3d12CommandBuffer);
         D3D12_INTERNAL_CleanCommandBuffer(renderer, d3d12CommandBuffer, true);
@@ -9516,14 +9536,6 @@ static bool D3D12_INTERNAL_Submit(
     }
 
     // Mark the command buffer as submitted
-    if (renderer->submittedCommandBufferCount + 1 >= renderer->submittedCommandBufferCapacity) {
-        renderer->submittedCommandBufferCapacity = renderer->submittedCommandBufferCount + 1;
-
-        renderer->submittedCommandBuffers = (D3D12CommandBuffer **)SDL_realloc(
-            renderer->submittedCommandBuffers,
-            sizeof(D3D12CommandBuffer *) * renderer->submittedCommandBufferCapacity);
-    }
-
     renderer->submittedCommandBuffers[renderer->submittedCommandBufferCount] = d3d12CommandBuffer;
     renderer->submittedCommandBufferCount += 1;
 

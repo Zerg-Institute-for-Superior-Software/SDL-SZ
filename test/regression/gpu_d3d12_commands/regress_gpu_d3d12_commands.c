@@ -3267,6 +3267,50 @@ static void recording_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Without memory, the commands aren't executed and the texture of the window is given back. */
+static void submission_out_of_memory(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    ID3D12Fence *gate;
+    bool failed;
+    int i = 0;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    gate = CloseGate();
+    while (test_renderer->submittedCommandBufferCount < test_renderer->submittedCommandBufferCapacity) {
+        CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+    }
+    do {
+        const Uint32 num_submitted = test_renderer->submittedCommandBufferCount;
+        SDL_GPUCommandBuffer *commands = DrawFrame(device, window, 64, 48);
+        bool submitted;
+
+        SDL_ClearError();
+        allocations_until_failure = ++i;
+        submitted = SDL_SubmitGPUCommandBuffer(commands);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        CHECK(submitted == !failed);
+        CHECK((*SDL_GetError() != '\0') == failed);
+        CHECK_INT(test_renderer->submittedCommandBufferCount, num_submitted + (failed ? 0 : 1));
+        CHECK(test_renderer->submittedCommandBufferCount <= test_renderer->submittedCommandBufferCapacity);
+        CHECK_INT(D3D12_INTERNAL_FetchWindowData(window)->acquiredTextureCount, 0);
+    } while (failed);
+    CHECK(i > 2);
+    OpenGate(gate);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(test_renderer->submittedCommandBufferCount, 0);
+    CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+
+    ID3D12Fence_Release(gate);
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -3311,6 +3355,7 @@ static const RegressionCase cases[] = {
     { "texture_uploads_out_of_memory", texture_uploads_out_of_memory },
     { "descriptors_out_of_memory", descriptors_out_of_memory },
     { "recording_out_of_memory", recording_out_of_memory },
+    { "submission_out_of_memory", submission_out_of_memory },
     { NULL, NULL }
 };
 
