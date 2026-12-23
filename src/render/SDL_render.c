@@ -1726,6 +1726,7 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     SDL_Palette *palette = (SDL_Palette *)SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_PALETTE_POINTER, NULL);
     SDL_Colorspace default_colorspace;
     bool texture_is_fourcc_and_target;
+    bool draw_as_srgb;
 
     CHECK_RENDERER_MAGIC(renderer, NULL);
 
@@ -1801,7 +1802,11 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     // FOURCC format cannot be used directly by renderer back-ends for target texture
     texture_is_fourcc_and_target = (access == SDL_TEXTUREACCESS_TARGET && SDL_ISPIXELFORMAT_FOURCC(format));
 
-    if (!texture_is_fourcc_and_target && IsSupportedFormat(renderer, format)) {
+    // The software renderer can't convert colors to HDR10, so it draws to a native texture that is sRGB
+    draw_as_srgb = (renderer->software && access == SDL_TEXTUREACCESS_TARGET);
+
+    if (!texture_is_fourcc_and_target && IsSupportedFormat(renderer, format) &&
+        !(draw_as_srgb && SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_TRANSFER_CHARACTERISTICS_PQ)) {
         if (!renderer->CreateTexture(renderer, texture, props)) {
             SDL_DestroyTexture(texture);
             return NULL;
@@ -1821,7 +1826,7 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
         if (format == SDL_PIXELFORMAT_MJPG && closest_format == SDL_PIXELFORMAT_NV12) {
             native_colorspace = SDL_COLORSPACE_JPEG;
         } else {
-            default_colorspace = SDL_GetDefaultColorspaceForFormat(closest_format);
+            default_colorspace = draw_as_srgb ? SDL_COLORSPACE_SRGB : SDL_GetDefaultColorspaceForFormat(closest_format);
             if (SDL_COLORSPACETYPE(texture->colorspace) == SDL_COLORSPACETYPE(default_colorspace) &&
                 SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_COLORSPACETRANSFER(default_colorspace)) {
                 native_colorspace = texture->colorspace;

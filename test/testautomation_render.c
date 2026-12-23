@@ -6475,6 +6475,163 @@ static int SDLCALL render_testSoftware10BitColors(void *arg)
 }
 
 /**
+ * Tests that the software renderer draws the right colors to render targets that are HDR10 or linear by default
+ *
+ * \sa SDL_CreateTexture
+ * \sa SDL_SetRenderTarget
+ */
+static int SDLCALL render_testSoftware10BitTargets(void *arg)
+{
+    static const SDL_PixelFormat surface_formats[] = {
+        SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_ABGR2101010, SDL_PIXELFORMAT_XRGB8888
+    };
+    static const SDL_PixelFormat target_formats[] = {
+        SDL_PIXELFORMAT_XRGB2101010, SDL_PIXELFORMAT_ABGR2101010, SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_PIXELFORMAT_ARGB8888
+    };
+    const SDL_FRect fill_rect = { 0.0f, 0.0f, 8.0f, 8.0f };
+    const SDL_FRect copy_rect = { 8.0f, 0.0f, 8.0f, 8.0f };
+    const SDL_FRect mod_rect = { 16.0f, 0.0f, 8.0f, 8.0f };
+    const SDL_FRect rotated_rect = { 24.0f, 0.0f, 8.0f, 8.0f };
+    const SDL_FRect blend_rect = { 0.0f, 8.0f, 8.0f, 8.0f };
+    const struct
+    {
+        const char *name;
+        int x, y;
+        int max_error;
+    } checks[] = {
+        { "a filled rectangle", 4, 4, 1 },
+        { "a texture", 12, 4, 1 },
+        { "a texture with a color mod", 20, 4, 2 },
+        { "a rotated texture", 28, 4, 1 },
+        { "a blended rectangle", 4, 12, 2 },
+        { "a triangle", 10, 10, 1 },
+        { "a triangle with a texture", 18, 10, 1 },
+        { "the cleared background", 28, 12, 1 }
+    };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(surface_formats); ++i) {
+        for (j = 0; j < SDL_arraysize(target_formats); ++j) {
+            SDL_Surface *surface = SDL_CreateSurface(32, 16, surface_formats[i]);
+            SDL_Surface *image = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_XRGB8888);
+            SDL_Surface *target_image, *pixels;
+            SDL_Renderer *software;
+            SDL_Texture *texture, *target;
+            SDL_Vertex vertices[3];
+
+            SDLTest_Log("%s target on a surface with %s", SDL_GetPixelFormatName(target_formats[j]), SDL_GetPixelFormatName(surface_formats[i]));
+
+            SDL_SetSurfaceColorspace(surface, SDL_COLORSPACE_SRGB);
+            software = SDL_CreateSoftwareRenderer(surface);
+            SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result");
+            SDL_FillSurfaceRect(image, NULL, SDL_MapSurfaceRGB(image, 0xCC, 0x88, 0x22));
+            texture = SDL_CreateTextureFromSurface(software, image);
+            SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTextureFromSurface() result");
+            target = SDL_CreateTexture(software, target_formats[j], SDL_TEXTUREACCESS_TARGET, 32, 16);
+            SDLTest_AssertCheck(target != NULL, "Verify SDL_CreateTexture() result");
+            if (!texture || !target) {
+                SDL_DestroyRenderer(software);
+                SDL_DestroySurface(image);
+                SDL_DestroySurface(surface);
+                return TEST_ABORTED;
+            }
+
+            /* Everything gets the color 0xCC, 0x88, 0x22 */
+            CHECK_FUNC(SDL_SetRenderTarget, (software, target))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0xCC, 0x88, 0x22, 0xFF))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 0xFF))
+            for (k = 0; k < SDL_arraysize(checks) - 1; ++k) {
+                const SDL_FRect rect = { (float)checks[k].x - 2.0f, (float)checks[k].y - 2.0f, 4.0f, 4.0f };
+                CHECK_FUNC(SDL_RenderFillRect, (software, &rect))
+            }
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0xCC, 0x88, 0x22, 0xFF))
+            CHECK_FUNC(SDL_RenderFillRect, (software, &fill_rect))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &copy_rect))
+            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &rotated_rect, 90.0, NULL, SDL_FLIP_NONE))
+
+            /* The color mod makes 0x66, 0x44, 0x11 from the texture, and the same is added by a rectangle */
+            CHECK_FUNC(SDL_SetTextureColorModFloat, (texture, 0.5f, 0.5f, 0.5f))
+            CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &mod_rect))
+            CHECK_FUNC(SDL_SetTextureColorModFloat, (texture, 1.0f, 1.0f, 1.0f))
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, SDL_BLENDMODE_ADD))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0x66, 0x44, 0x11, 0xFF))
+            CHECK_FUNC(SDL_RenderFillRect, (software, &mod_rect))
+
+            /* The average of two colors */
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, SDL_BLENDMODE_NONE))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0x98, 0x10, 0x44, 0xFF))
+            CHECK_FUNC(SDL_RenderFillRect, (software, &blend_rect))
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, SDL_BLENDMODE_BLEND))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0xFF, 0xFF, 0x00, 0x80))
+            CHECK_FUNC(SDL_RenderFillRect, (software, &blend_rect))
+            CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, SDL_BLENDMODE_NONE))
+
+            /* Triangles that aren't half of a rectangle */
+            SDL_zeroa(vertices);
+            for (k = 0; k < 3; ++k) {
+                vertices[k].color.r = 0xCC / 255.0f;
+                vertices[k].color.g = 0x88 / 255.0f;
+                vertices[k].color.b = 0x22 / 255.0f;
+                vertices[k].color.a = 1.0f;
+            }
+            vertices[0].position.x = 8.0f;
+            vertices[0].position.y = 8.0f;
+            vertices[1].position.x = 16.0f;
+            vertices[1].position.y = 8.0f;
+            vertices[2].position.x = 9.0f;
+            vertices[2].position.y = 16.0f;
+            CHECK_FUNC(SDL_RenderGeometry, (software, NULL, vertices, 3, NULL, 0))
+            for (k = 0; k < 3; ++k) {
+                vertices[k].position.x += 8.0f;
+                vertices[k].color.r = 1.0f;
+                vertices[k].color.g = 1.0f;
+                vertices[k].color.b = 1.0f;
+            }
+            vertices[1].tex_coord.x = 1.0f;
+            vertices[2].tex_coord.y = 1.0f;
+            CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 3, NULL, 0))
+
+            pixels = SDL_RenderReadPixels(software, NULL);
+            SDLTest_AssertCheck(pixels != NULL, "Verify SDL_RenderReadPixels() result");
+            CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+            CHECK_FUNC(SDL_RenderTexture, (software, target, NULL, NULL))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            for (k = 0; k < SDL_arraysize(checks); ++k) {
+                char what[64];
+                SDL_snprintf(what, sizeof(what), "%s in the target", checks[k].name);
+                check10BitPixel(pixels, checks[k].x, checks[k].y, checks[k].max_error, what);
+                SDL_snprintf(what, sizeof(what), "%s on the surface", checks[k].name);
+                check10BitPixel(surface, checks[k].x, checks[k].y, checks[k].max_error, what);
+            }
+            SDL_DestroySurface(pixels);
+
+            /* The pixels for the target have its format and colorspace */
+            target_image = SDL_ConvertSurface(image, target_formats[j]);
+            SDLTest_AssertCheck(target_image != NULL, "Verify SDL_ConvertSurface() result");
+            if (target_image) {
+                const SDL_Rect rect = { 16, 0, 8, 8 };
+                CHECK_FUNC(SDL_SetRenderTarget, (software, target))
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 0xFF))
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_SetRenderTarget, (software, NULL))
+                CHECK_FUNC(SDL_UpdateTexture, (target, &rect, target_image->pixels, target_image->pitch))
+                CHECK_FUNC(SDL_RenderTexture, (software, target, NULL, NULL))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+                check10BitPixel(surface, 20, 4, 4, "the updated pixels");
+                SDL_DestroySurface(target_image);
+            }
+
+            SDL_DestroyRenderer(software);
+            SDL_DestroySurface(image);
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Read all pixels of the viewport, and check the size of the surface and that it has one color, given as 0xRRGGBB
  */
 static void checkReadPixels(SDL_Renderer *target, int expected_w, int expected_h, Uint32 color, const char *what)
@@ -8451,6 +8608,10 @@ static const SDLTest_TestCaseReference renderTestSoftware10BitColors = {
     render_testSoftware10BitColors, "render_testSoftware10BitColors", "Tests the colors of images on surfaces with 10 bits per channel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftware10BitTargets = {
+    render_testSoftware10BitTargets, "render_testSoftware10BitTargets", "Tests the colors of render targets with 10 bits per channel", TEST_ENABLED
+};
+
 /* Sequence of Render test cases */
 static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetNumRenderDrivers,
@@ -8540,6 +8701,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
+    &renderTestSoftware10BitTargets,
     NULL
 };
 
