@@ -51,7 +51,13 @@ bool RISCOS_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *button
 
     SDL_strlcpy(buttonstring, "", 1024);
     for (i = 0; i < messageboxdata->numbuttons; i++) {
+        char *label = buttonstring + SDL_strlen(buttonstring);
+
         SDL_strlcat(buttonstring, messageboxdata->buttons[i].text, 1024);
+        // The labels are separated by commas, so they can't contain any
+        while ((label = SDL_strchr(label, ',')) != NULL) {
+            *label = ';';
+        }
         if (i + 1 < messageboxdata->numbuttons) {
             SDL_strlcat(buttonstring, ",", 1024);
         }

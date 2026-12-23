@@ -16,5 +16,6 @@
 
 #define OS_SpriteOp              0x2e
 #define ColourTrans_WritePalette 0x4075c
+#define Wimp_ReportError         0x400df
 
 #endif /* fake_swis_h_ */

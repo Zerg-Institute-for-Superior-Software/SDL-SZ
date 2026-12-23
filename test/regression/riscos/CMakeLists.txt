@@ -13,5 +13,17 @@ add_sdl_regression_test(riscos/framebuffer
     CASES
         sprite_errors
 )
+
+add_sdl_regression_test(riscos/messagebox
+    SOURCES
+        regress_riscos_messagebox.c
+        "${SDL3_SOURCE_DIR}/src/video/riscos/SDL_riscosmessagebox.c"
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    DEFINITIONS SDL_VIDEO_DRIVER_RISCOS=1
+    CASES
+        comma_in_label
+)
+
 # Pointers have 32 bits on RISC OS, and are passed to the system in integers
 target_compile_options(regress_riscos_framebuffer PRIVATE -Wno-pointer-to-int-cast)
+target_compile_options(regress_riscos_messagebox PRIVATE -Wno-pointer-to-int-cast)
