@@ -794,6 +794,82 @@ static void filter_events_waits_for_callback(void)
     CheckNextCallbacks();
 }
 
+/* The callbacks that were called, in this order. The one with the name 'n' pumps events. */
+static char called[16];
+
+static void SDLCALL RecordCallback(void *userdata);
+
+static int SDLCALL QueueNamedCallbacks(void *userdata)
+{
+    const char *name;
+
+    for (name = (const char *)userdata; *name; ++name) {
+        CHECK(SDL_RunOnMainThread(RecordCallback, (void *)name, false));
+    }
+    return 0;
+}
+
+static void SDLCALL RecordCallback(void *userdata)
+{
+    const char name[2] = { *(const char *)userdata, '\0' };
+
+    SDL_strlcat(called, name, sizeof(called));
+    if (*name == 'n') {
+        RunThread(QueueNamedCallbacks, "xy");
+        SDL_PumpEvents();
+    } else if (*name == 'q') {
+        SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    }
+}
+
+static bool SDLCALL WaitAfterQuitCallback(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_USER) {
+        QueueNamedCallbacks("aqb");
+        SDL_SignalSemaphore(callback_waiting);
+        CHECK(!SDL_RunOnMainThread(CountCallback, NULL, true));
+        CHECK(SDL_strcmp(SDL_GetError(), "Callback canceled") == 0);
+    }
+    return true;
+}
+
+static void event_watch_waits_for_callback_after_quit(void)
+{
+    InitCanceledCallbacks();
+
+    /* A callback that pumps events also runs new callbacks, but the ones that were queued before still come after it */
+    RunThread(QueueNamedCallbacks, "anbc");
+    CHECK(*called == '\0');
+    SDL_PumpEvents();
+    CHECK(SDL_strcmp(called, "anxybc") == 0);
+
+    REQUIRE(SDL_AddEventWatch(WaitAfterQuitCallback, NULL));
+    StartLateThread();
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+    SDL_Delay(100); /* Give the thread the time to queue the callback that it waits for */
+    *called = '\0';
+    SDL_PumpEvents();
+    CHECK(SDL_strcmp(called, "aqb") == 0);
+    SDL_WaitThread(late_thread, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 0);
+
+    /* A thread that isn't in an event watch gets its result, even if another callback quits the events first */
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_SetAtomicInt(&late_thread_done, 0);
+    RunThread(QueueNamedCallbacks, "q");
+    late_thread = SDL_CreateThread(RunCallback, "run_callback", NULL);
+    REQUIRE(late_thread != NULL);
+    SDL_Delay(100);
+    SDL_PumpEvents();
+    SDL_WaitThread(late_thread, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 1);
+
+    SDL_Quit();
+    SDL_DestroySemaphore(main_waiting);
+    SDL_DestroySemaphore(callback_waiting);
+    SDL_DestroySemaphore(callbacks_canceled);
+}
+
 /* SDL_RunOnMainThread() allocates memory after it has checked that the events are initialized. */
 static SDL_ThreadID slow_malloc_thread;
 
@@ -974,6 +1050,7 @@ static const RegressionCase cases[] = {
     { "event_watch_queues_late_callback", event_watch_queues_late_callback },
     { "event_filter_waits_for_late_callback", event_filter_waits_for_late_callback },
     { "filter_events_waits_for_callback", filter_events_waits_for_callback },
+    { "event_watch_waits_for_callback_after_quit", event_watch_waits_for_callback_after_quit },
     { "callback_queued_after_events_quit", callback_queued_after_events_quit },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },

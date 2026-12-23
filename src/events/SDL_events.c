@@ -1108,10 +1108,16 @@ void SDL_StopEventLoop(void)
     SDL_UnlockMutex(SDL_EventQ.lock);
 }
 
+static void SDL_CancelRunningMainThreadCallbacks(void);
+
 static void SDL_QuitEventWatches(void)
 {
     // Another thread may be calling the event watches, this waits until it's done
-    SDL_LockMutex(SDL_event_lock);
+    if (!SDL_TryLockMutex(SDL_event_lock)) {
+        // An event watch may wait for a callback that comes after the one that is quitting the events
+        SDL_CancelRunningMainThreadCallbacks();
+        SDL_LockMutex(SDL_event_lock);
+    }
     SDL_QuitEventWatchList(&SDL_event_watchers);
     SDL_QuitWindowEventWatch();
     SDL_UnlockMutex(SDL_event_lock);
@@ -1433,6 +1439,7 @@ typedef struct SDL_MainThreadCallbackEntry
 // These are protected by SDL_main_callbacks_lock
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_head;
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_tail;
+static SDL_MainThreadCallbackEntry *SDL_main_callbacks_running; // Taken out of the queue by SDL_RunMainThreadCallbacks(), but not called yet
 static bool SDL_main_callbacks_canceled; // Set by SDL_QuitEvents() until the events are initialized again
 
 static SDL_MainThreadCallbackEntry *SDL_CreateMainThreadCallback(SDL_MainThreadCallback callback, void *userdata, bool wait_complete)
@@ -1478,19 +1485,8 @@ void SDL_InitMainThreadCallbacks(void)
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 }
 
-static void SDL_QuitMainThreadCallbacks(void)
+static void SDL_CancelMainThreadCallbacks(SDL_MainThreadCallbackEntry *entry)
 {
-    SDL_MainThreadCallbackEntry *entry;
-
-    SDL_LockMutex(SDL_main_callbacks_lock);
-    {
-        entry = SDL_main_callbacks_head;
-        SDL_main_callbacks_head = NULL;
-        SDL_main_callbacks_tail = NULL;
-        SDL_main_callbacks_canceled = true;
-    }
-    SDL_UnlockMutex(SDL_main_callbacks_lock);
-
     while (entry) {
         SDL_MainThreadCallbackEntry *next = entry->next;
 
@@ -1506,7 +1502,7 @@ static void SDL_QuitMainThreadCallbacks(void)
     }
 }
 
-static void SDL_RunMainThreadCallbacks(void)
+static void SDL_QuitMainThreadCallbacks(void)
 {
     SDL_MainThreadCallbackEntry *entry;
 
@@ -1515,11 +1511,71 @@ static void SDL_RunMainThreadCallbacks(void)
         entry = SDL_main_callbacks_head;
         SDL_main_callbacks_head = NULL;
         SDL_main_callbacks_tail = NULL;
+        SDL_main_callbacks_canceled = true;
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 
-    while (entry) {
-        SDL_MainThreadCallbackEntry *next = entry->next;
+    SDL_CancelMainThreadCallbacks(entry);
+}
+
+// Cancels the callbacks that SDL_RunMainThreadCallbacks() hasn't called yet, if other threads are waiting for them
+static void SDL_CancelRunningMainThreadCallbacks(void)
+{
+    SDL_MainThreadCallbackEntry *canceled = NULL;
+
+    SDL_LockMutex(SDL_main_callbacks_lock);
+    {
+        SDL_MainThreadCallbackEntry **link = &SDL_main_callbacks_running;
+        while (*link) {
+            SDL_MainThreadCallbackEntry *entry = *link;
+            if (entry->semaphore) {
+                *link = entry->next;
+                entry->next = canceled;
+                canceled = entry;
+            } else {
+                link = &entry->next;
+            }
+        }
+    }
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+    SDL_CancelMainThreadCallbacks(canceled);
+}
+
+static void SDL_RunMainThreadCallbacks(void)
+{
+    SDL_MainThreadCallbackEntry *entry;
+    int count = 0;
+
+    SDL_LockMutex(SDL_main_callbacks_lock);
+    {
+        for (entry = SDL_main_callbacks_head; entry; entry = entry->next) {
+            ++count;
+        }
+        if (count > 0) {
+            // A callback may pump events, then the ones that come after it are still here
+            SDL_main_callbacks_tail->next = SDL_main_callbacks_running;
+            SDL_main_callbacks_running = SDL_main_callbacks_head;
+            SDL_main_callbacks_head = NULL;
+            SDL_main_callbacks_tail = NULL;
+        }
+    }
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+    while (count-- > 0) {
+        SDL_LockMutex(SDL_main_callbacks_lock);
+        {
+            entry = SDL_main_callbacks_running;
+            if (entry) {
+                SDL_main_callbacks_running = entry->next;
+            }
+        }
+        SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+        if (!entry) {
+            // The rest was canceled
+            break;
+        }
 
         entry->callback(entry->userdata);
 
@@ -1531,7 +1587,6 @@ static void SDL_RunMainThreadCallbacks(void)
             // Nobody's waiting for this, clean it up
             SDL_DestroyMainThreadCallback(entry);
         }
-        entry = next;
     }
 }
 
