@@ -2643,6 +2643,84 @@ static void descriptor_heaps_without_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Releasing can't fail, and what a command buffer still uses must exist until it is done. */
+static void releasing_without_memory(void)
+{
+    static Uint32 data[NUM_USED * (TEXTURE_BYTES / 4 + 1)];
+    SDL_GPUDevice *device;
+    SDL_GPUTransferBuffer *results;
+    SDL_GPUCommandBuffer *commands;
+    const D3D12StagingDescriptorPool *samplers;
+    UsedResources used;
+    UsedResources unused;
+    Uint32 free_samplers;
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    results = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, sizeof(data));
+    CreateUsedResources(device, &used);
+    CreateUsedResources(device, &unused);
+    CreateFences(device);
+    samplers = test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER];
+    free_samplers = samplers->freeDescriptorCount;
+
+    commands = AcquireCommandBuffer(device);
+    UseResources(commands, &used, results);
+    out_of_memory = true;
+    ReleaseUsedResources(device, &unused);
+    ReleaseUsedResources(device, &used);
+    out_of_memory = false;
+    WaitWithoutMemory(device);
+    CHECK_INT(CountUsedObjects(&used), used.num_objects);
+    CHECK_INT(CountUsedObjects(&unused), 0);
+    CHECK_INT(samplers->freeDescriptorCount, free_samplers + NUM_USED);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    WaitWithoutMemory(device);
+    CHECK_INT(CountUsedObjects(&used), 0);
+    CHECK_INT(samplers->freeDescriptorCount, free_samplers + 2 * NUM_USED);
+
+    ReadTransferBuffer(device, results, data, sizeof(data));
+    for (i = 0; i < NUM_USED; ++i) {
+        CHECK_INT(SDL_Swap32LE(data[(i + 1) * TEXTURE_BYTES / 4 - 1]), 0x281E140A + i);
+        CHECK_INT(data[NUM_USED * TEXTURE_BYTES / 4 + i], 50 + i);
+    }
+    for (i = 0; i < used.num_objects; ++i) {
+        IUnknown_Release(used.objects[i]);
+        IUnknown_Release(unused.objects[i]);
+    }
+    SDL_ReleaseGPUTransferBuffer(device, results);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
+static void releasing_fences_without_memory(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUFence *fences[NUM_USED];
+    int round, i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    for (round = 0; round < 2; ++round) {
+        for (i = 0; i < NUM_USED; ++i) {
+            fences[i] = SubmitAndAcquireFence(device);
+        }
+        /* This uses another fence. */
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(test_renderer->availableFenceCount, 1);
+        out_of_memory = true;
+        for (i = 0; i < NUM_USED; ++i) {
+            SDL_ReleaseGPUFence(device, fences[i]);
+        }
+        out_of_memory = false;
+        CHECK_INT(test_renderer->availableFenceCount, 1 + NUM_USED);
+        CHECK(test_renderer->availableFenceCount <= test_renderer->availableFenceCapacity);
+    }
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -2680,6 +2758,8 @@ static const RegressionCase cases[] = {
     { "cycled_resources_without_memory", cycled_resources_without_memory },
     { "uniform_buffers_without_memory", uniform_buffers_without_memory },
     { "descriptor_heaps_without_memory", descriptor_heaps_without_memory },
+    { "releasing_without_memory", releasing_without_memory },
+    { "releasing_fences_without_memory", releasing_fences_without_memory },
     { NULL, NULL }
 };
 

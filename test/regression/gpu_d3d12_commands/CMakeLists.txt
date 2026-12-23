@@ -41,4 +41,6 @@ add_sdl_regression_test(gpu_d3d12_commands
         cycled_resources_without_memory
         uniform_buffers_without_memory
         descriptor_heaps_without_memory
+        releasing_without_memory
+        releasing_fences_without_memory
 )

@@ -860,6 +860,7 @@ struct D3D12Texture
     D3D12StagingDescriptor srvHandle;
 
     SDL_AtomicInt referenceCount;
+    D3D12Texture *nextToDestroy;
 
     // XR swapchain images are managed by OpenXR runtime
     bool externallyManaged;
@@ -870,6 +871,7 @@ typedef struct D3D12Sampler
     SDL_GPUSamplerCreateInfo createInfo;
     D3D12StagingDescriptor handle;
     SDL_AtomicInt referenceCount;
+    struct D3D12Sampler *nextToDestroy;
 } D3D12Sampler;
 
 typedef struct D3D12WindowData
@@ -997,27 +999,13 @@ struct D3D12Renderer
 
     SDL_AtomicInt allResourcesReferenceCount; // adds to the reference count of every resource
 
-    // Deferred resource releasing
+    // Deferred resource releasing, these are linked lists because releasing can't fail
 
-    D3D12Buffer **buffersToDestroy;
-    Uint32 buffersToDestroyCount;
-    Uint32 buffersToDestroyCapacity;
-
-    D3D12Texture **texturesToDestroy;
-    Uint32 texturesToDestroyCount;
-    Uint32 texturesToDestroyCapacity;
-
-    D3D12Sampler **samplersToDestroy;
-    Uint32 samplersToDestroyCount;
-    Uint32 samplersToDestroyCapacity;
-
-    D3D12GraphicsPipeline **graphicsPipelinesToDestroy;
-    Uint32 graphicsPipelinesToDestroyCount;
-    Uint32 graphicsPipelinesToDestroyCapacity;
-
-    D3D12ComputePipeline **computePipelinesToDestroy;
-    Uint32 computePipelinesToDestroyCount;
-    Uint32 computePipelinesToDestroyCapacity;
+    D3D12Buffer *buffersToDestroy;
+    D3D12Texture *texturesToDestroy;
+    D3D12Sampler *samplersToDestroy;
+    D3D12GraphicsPipeline *graphicsPipelinesToDestroy;
+    D3D12ComputePipeline *computePipelinesToDestroy;
 
     // Locks
     SDL_Mutex *acquireCommandBufferLock;
@@ -1227,6 +1215,7 @@ struct D3D12GraphicsPipeline
     Uint32 vertexStrides[MAX_VERTEX_BUFFERS];
 
     SDL_AtomicInt referenceCount;
+    D3D12GraphicsPipeline *nextToDestroy;
 };
 
 typedef struct D3D12ComputeRootSignature
@@ -1250,6 +1239,7 @@ struct D3D12ComputePipeline
     D3D12ComputeRootSignature *rootSignature;
 
     SDL_AtomicInt referenceCount;
+    D3D12ComputePipeline *nextToDestroy;
 };
 
 struct D3D12TextureDownload
@@ -1291,6 +1281,7 @@ struct D3D12Buffer
     D3D12_GPU_VIRTUAL_ADDRESS virtualAddress;
     Uint8 *mapPointer; // NULL except for upload buffers and fast uniform buffers
     SDL_AtomicInt referenceCount;
+    D3D12Buffer *nextToDestroy;
     bool transitioned; // used for initial resource barrier
 };
 
@@ -1455,15 +1446,8 @@ static void D3D12_INTERNAL_ReleaseBuffer(
 {
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->buffersToDestroy,
-        D3D12Buffer *,
-        renderer->buffersToDestroyCount + 1,
-        renderer->buffersToDestroyCapacity,
-        renderer->buffersToDestroyCapacity * 2);
-
-    renderer->buffersToDestroy[renderer->buffersToDestroyCount] = buffer;
-    renderer->buffersToDestroyCount += 1;
+    buffer->nextToDestroy = renderer->buffersToDestroy;
+    renderer->buffersToDestroy = buffer;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -1529,15 +1513,8 @@ static void D3D12_INTERNAL_ReleaseTexture(
 {
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->texturesToDestroy,
-        D3D12Texture *,
-        renderer->texturesToDestroyCount + 1,
-        renderer->texturesToDestroyCapacity,
-        renderer->texturesToDestroyCapacity * 2);
-
-    renderer->texturesToDestroy[renderer->texturesToDestroyCount] = texture;
-    renderer->texturesToDestroyCount += 1;
+    texture->nextToDestroy = renderer->texturesToDestroy;
+    renderer->texturesToDestroy = texture;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -1622,13 +1599,6 @@ static void D3D12_INTERNAL_ReleaseFenceToPool(
     D3D12Fence *fence)
 {
     SDL_LockMutex(renderer->fenceLock);
-
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->availableFences,
-        D3D12Fence *,
-        renderer->availableFenceCount + 1,
-        renderer->availableFenceCapacity,
-        renderer->availableFenceCapacity * 2);
 
     renderer->availableFences[renderer->availableFenceCount] = fence;
     renderer->availableFenceCount += 1;
@@ -1785,11 +1755,6 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
     SDL_free(renderer->uniformBufferPool);
     SDL_free(renderer->claimedWindows);
     SDL_free(renderer->availableFences);
-    SDL_free(renderer->buffersToDestroy);
-    SDL_free(renderer->texturesToDestroy);
-    SDL_free(renderer->samplersToDestroy);
-    SDL_free(renderer->graphicsPipelinesToDestroy);
-    SDL_free(renderer->computePipelinesToDestroy);
 
     SDL_DestroyProperties(renderer->props);
 
@@ -4303,15 +4268,8 @@ static void D3D12_ReleaseSampler(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->samplersToDestroy,
-        D3D12Sampler *,
-        renderer->samplersToDestroyCount + 1,
-        renderer->samplersToDestroyCapacity,
-        renderer->samplersToDestroyCapacity * 2);
-
-    renderer->samplersToDestroy[renderer->samplersToDestroyCount] = d3d12Sampler;
-    renderer->samplersToDestroyCount += 1;
+    d3d12Sampler->nextToDestroy = renderer->samplersToDestroy;
+    renderer->samplersToDestroy = d3d12Sampler;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -4363,15 +4321,8 @@ static void D3D12_ReleaseComputePipeline(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->computePipelinesToDestroy,
-        D3D12ComputePipeline *,
-        renderer->computePipelinesToDestroyCount + 1,
-        renderer->computePipelinesToDestroyCapacity,
-        renderer->computePipelinesToDestroyCapacity * 2);
-
-    renderer->computePipelinesToDestroy[renderer->computePipelinesToDestroyCount] = d3d12ComputePipeline;
-    renderer->computePipelinesToDestroyCount += 1;
+    d3d12ComputePipeline->nextToDestroy = renderer->computePipelinesToDestroy;
+    renderer->computePipelinesToDestroy = d3d12ComputePipeline;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -4385,15 +4336,8 @@ static void D3D12_ReleaseGraphicsPipeline(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->graphicsPipelinesToDestroy,
-        D3D12GraphicsPipeline *,
-        renderer->graphicsPipelinesToDestroyCount + 1,
-        renderer->graphicsPipelinesToDestroyCapacity,
-        renderer->graphicsPipelinesToDestroyCapacity * 2);
-
-    renderer->graphicsPipelinesToDestroy[renderer->graphicsPipelinesToDestroyCount] = d3d12GraphicsPipeline;
-    renderer->graphicsPipelinesToDestroyCount += 1;
+    d3d12GraphicsPipeline->nextToDestroy = renderer->graphicsPipelinesToDestroy;
+    renderer->graphicsPipelinesToDestroy = d3d12GraphicsPipeline;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -8742,6 +8686,16 @@ static D3D12Fence *D3D12_INTERNAL_AcquireFence(
     SDL_LockMutex(renderer->fenceLock);
 
     if (renderer->availableFenceCount == 0) {
+        // Make room for returning it to the pool, because that can't fail
+        D3D12Fence **availableFences = (D3D12Fence **)SDL_realloc(
+            renderer->availableFences,
+            (renderer->availableFenceCapacity + 1) * sizeof(D3D12Fence *));
+        if (!availableFences) {
+            SDL_UnlockMutex(renderer->fenceLock);
+            return NULL;
+        }
+        renderer->availableFences = availableFences;
+
         res = ID3D12Device_CreateFence(
             renderer->device,
             D3D12_FENCE_UNSIGNALED_VALUE,
@@ -8763,6 +8717,7 @@ static D3D12Fence *D3D12_INTERNAL_AcquireFence(
         fence->handle = handle;
         fence->event = CreateEvent(NULL, FALSE, FALSE, NULL);
         SDL_SetAtomicInt(&fence->referenceCount, 0);
+        renderer->availableFenceCapacity += 1;
     } else {
         fence = renderer->availableFences[renderer->availableFenceCount - 1];
         renderer->availableFenceCount -= 1;
@@ -9174,59 +9129,26 @@ static bool D3D12_WaitAndAcquireSwapchainTexture(
         swapchain_texture_height);
 }
 
+#define DESTROY_UNREFERENCED(type, list, destroyFunction)                       \
+    for (type **next = &renderer->list; *next != NULL;) {                       \
+        type *resource = *next;                                                 \
+        if (D3D12_INTERNAL_IsReferenced(renderer, &resource->referenceCount)) { \
+            next = &resource->nextToDestroy;                                    \
+        } else {                                                                \
+            *next = resource->nextToDestroy;                                    \
+            destroyFunction(resource);                                          \
+        }                                                                       \
+    }
+
 static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer)
 {
     SDL_LockMutex(renderer->disposeLock);
 
-    for (Sint32 i = renderer->buffersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->buffersToDestroy[i]->referenceCount)) {
-            D3D12_INTERNAL_DestroyBuffer(
-                renderer->buffersToDestroy[i]);
-
-            renderer->buffersToDestroy[i] = renderer->buffersToDestroy[renderer->buffersToDestroyCount - 1];
-            renderer->buffersToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->texturesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->texturesToDestroy[i]->referenceCount)) {
-            D3D12_INTERNAL_DestroyTexture(
-                renderer->texturesToDestroy[i]);
-
-            renderer->texturesToDestroy[i] = renderer->texturesToDestroy[renderer->texturesToDestroyCount - 1];
-            renderer->texturesToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->samplersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->samplersToDestroy[i]->referenceCount)) {
-            D3D12_INTERNAL_DestroySampler(
-                renderer->samplersToDestroy[i]);
-
-            renderer->samplersToDestroy[i] = renderer->samplersToDestroy[renderer->samplersToDestroyCount - 1];
-            renderer->samplersToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->graphicsPipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->graphicsPipelinesToDestroy[i]->referenceCount)) {
-            D3D12_INTERNAL_DestroyGraphicsPipeline(
-                renderer->graphicsPipelinesToDestroy[i]);
-
-            renderer->graphicsPipelinesToDestroy[i] = renderer->graphicsPipelinesToDestroy[renderer->graphicsPipelinesToDestroyCount - 1];
-            renderer->graphicsPipelinesToDestroyCount -= 1;
-        }
-    }
-
-    for (Sint32 i = renderer->computePipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->computePipelinesToDestroy[i]->referenceCount)) {
-            D3D12_INTERNAL_DestroyComputePipeline(
-                renderer->computePipelinesToDestroy[i]);
-
-            renderer->computePipelinesToDestroy[i] = renderer->computePipelinesToDestroy[renderer->computePipelinesToDestroyCount - 1];
-            renderer->computePipelinesToDestroyCount -= 1;
-        }
-    }
+    DESTROY_UNREFERENCED(D3D12Buffer, buffersToDestroy, D3D12_INTERNAL_DestroyBuffer)
+    DESTROY_UNREFERENCED(D3D12Texture, texturesToDestroy, D3D12_INTERNAL_DestroyTexture)
+    DESTROY_UNREFERENCED(D3D12Sampler, samplersToDestroy, D3D12_INTERNAL_DestroySampler)
+    DESTROY_UNREFERENCED(D3D12GraphicsPipeline, graphicsPipelinesToDestroy, D3D12_INTERNAL_DestroyGraphicsPipeline)
+    DESTROY_UNREFERENCED(D3D12ComputePipeline, computePipelinesToDestroy, D3D12_INTERNAL_DestroyComputePipeline)
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -11585,53 +11507,6 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
                 return NULL;
             }
         }
-    }
-
-    // Deferred resource releasing
-
-    renderer->buffersToDestroyCapacity = 4;
-    renderer->buffersToDestroyCount = 0;
-    renderer->buffersToDestroy = (D3D12Buffer **)SDL_calloc(
-        renderer->buffersToDestroyCapacity, sizeof(D3D12Buffer *));
-    if (!renderer->buffersToDestroy) {
-        D3D12_INTERNAL_DestroyRenderer(renderer);
-        return NULL;
-    }
-
-    renderer->texturesToDestroyCapacity = 4;
-    renderer->texturesToDestroyCount = 0;
-    renderer->texturesToDestroy = (D3D12Texture **)SDL_calloc(
-        renderer->texturesToDestroyCapacity, sizeof(D3D12Texture *));
-    if (!renderer->texturesToDestroy) {
-        D3D12_INTERNAL_DestroyRenderer(renderer);
-        return NULL;
-    }
-
-    renderer->samplersToDestroyCapacity = 4;
-    renderer->samplersToDestroyCount = 0;
-    renderer->samplersToDestroy = (D3D12Sampler **)SDL_calloc(
-        renderer->samplersToDestroyCapacity, sizeof(D3D12Sampler *));
-    if (!renderer->samplersToDestroy) {
-        D3D12_INTERNAL_DestroyRenderer(renderer);
-        return NULL;
-    }
-
-    renderer->graphicsPipelinesToDestroyCapacity = 4;
-    renderer->graphicsPipelinesToDestroyCount = 0;
-    renderer->graphicsPipelinesToDestroy = (D3D12GraphicsPipeline **)SDL_calloc(
-        renderer->graphicsPipelinesToDestroyCapacity, sizeof(D3D12GraphicsPipeline *));
-    if (!renderer->graphicsPipelinesToDestroy) {
-        D3D12_INTERNAL_DestroyRenderer(renderer);
-        return NULL;
-    }
-
-    renderer->computePipelinesToDestroyCapacity = 4;
-    renderer->computePipelinesToDestroyCount = 0;
-    renderer->computePipelinesToDestroy = (D3D12ComputePipeline **)SDL_calloc(
-        renderer->computePipelinesToDestroyCapacity, sizeof(D3D12ComputePipeline *));
-    if (!renderer->computePipelinesToDestroy) {
-        D3D12_INTERNAL_DestroyRenderer(renderer);
-        return NULL;
     }
 
     // Locks
