@@ -22,6 +22,7 @@ add_sdl_regression_test(x11toolkit
         thai_between_latin
         closed_without_button
         locale_after_failure
+        box_out_of_memory
         persian_is_right_to_left
         frees_preferred_locales
         centered_on_parent

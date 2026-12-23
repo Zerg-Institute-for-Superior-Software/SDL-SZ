@@ -227,6 +227,7 @@ static bool X11_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, int
     SDL_Window *parent_window = NULL;
     SDL_MessageBoxX11 controls;
     const SDL_MessageBoxColor *colorhints;
+    bool result = false;
     int i;
     int w;
     int h;
@@ -259,10 +260,16 @@ static bool X11_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, int
     /* Create controls */
     controls.buttonID = buttonID;
     controls.buttons = SDL_calloc(messageboxdata->numbuttons, sizeof(SDL_ToolkitControlX11 *));
+    if (!controls.buttons) {
+        goto done;
+    }
     controls.icon = X11Toolkit_CreateIconControl(controls.window, messageboxdata->flags);
     controls.message = X11Toolkit_CreateLabelControl(controls.window, (char *)messageboxdata->message);
     for (i = 0; i < messageboxdata->numbuttons; i++) {
         controls.buttons[i] = X11Toolkit_CreateButtonControl(controls.window, &messageboxdata->buttons[i]);
+        if (!controls.buttons[i]) {
+            goto done;
+        }
         X11Toolkit_RegisterCallbackForButtonControl(controls.buttons[i], &controls, X11_MessageBoxButtonCallback);
     }
 
@@ -270,11 +277,15 @@ static bool X11_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, int
     X11_PositionMessageBox(&controls, &w, &h);
 
     /* Actually create window, do event loop, cleanup */
-    X11Toolkit_CreateWindowRes(controls.window, w, h, 0, 0, (char *)messageboxdata->title);
-    X11Toolkit_DoWindowEventLoop(controls.window);
+    result = X11Toolkit_CreateWindowRes(controls.window, w, h, 0, 0, (char *)messageboxdata->title);
+    if (result) {
+        X11Toolkit_DoWindowEventLoop(controls.window);
+    }
+
+done:
     X11Toolkit_DestroyWindow(controls.window);
     SDL_free(controls.buttons);
-    return true;
+    return result;
 }
 
 // Display an x11 message box.

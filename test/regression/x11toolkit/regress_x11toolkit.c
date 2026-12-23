@@ -1239,6 +1239,78 @@ static void locale_after_failure(void)
     CHECK_INT(SDL_GetAtomicInt(&live_blocks), blocks);
 }
 
+static size_t failing_size;
+static size_t failing_count;
+static int failed_allocations;
+
+static void *SDLCALL PickyMalloc(size_t size)
+{
+    if (size == failing_size) {
+        ++failed_allocations;
+        return NULL;
+    }
+    return malloc(size);
+}
+
+static void *SDLCALL PickyCalloc(size_t nmemb, size_t size)
+{
+    if (nmemb == failing_count && size == sizeof(void *)) {
+        ++failed_allocations;
+        return NULL;
+    }
+    return calloc(nmemb, size);
+}
+
+static GC FailingCreateGC(Display *display, Drawable drawable, unsigned long mask, XGCValues *values)
+{
+    ++failed_allocations;
+    return NULL;
+}
+
+/* A message box that can't be created is an error, and the ones after it work again. */
+static void box_out_of_memory(void)
+{
+    static const UserStep press_return[] = { PressReturn, NULL };
+    SDL_MessageBoxButtonData buttons[7];
+    SDL_DYNX11FN_XCreateGC real_XCreateGC;
+    SDL_MessageBoxData data;
+    int button_id;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(PickyMalloc, PickyCalloc, realloc, free));
+    NeedXServer();
+    real_XCreateGC = X11_XCreateGC;
+
+    for (i = 0; i < SDL_arraysize(buttons); ++i) {
+        buttons[i].flags = 0;
+        buttons[i].buttonID = i;
+        buttons[i].text = "OK";
+    }
+    buttons[1].flags = SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "Message";
+    data.numbuttons = SDL_arraysize(buttons);
+    data.buttons = buttons;
+
+    for (i = 0; i < 4; ++i) {
+        failing_count = (i == 0) ? SDL_arraysize(buttons) : 0;
+        failing_size = (i == 1) ? sizeof(SDL_ToolkitButtonControlX11) : 0;
+        X11_XCreateGC = (i == 2) ? FailingCreateGC : real_XCreateGC;
+        failed_allocations = 0;
+        button_id = 777;
+        if (i < 3) {
+            CHECK(!ShowBox(&data, &button_id, NULL));
+            CHECK(failed_allocations > 0);
+            CHECK_INT(button_id, -1);
+        } else {
+            CHECK(ShowBox(&data, &button_id, press_return));
+            CHECK_INT(button_id, 1);
+        }
+    }
+}
+
 static bool IsRightToLeft(const char *locale)
 {
     SDL_SetHintWithPriority(SDL_HINT_PREFERRED_LOCALES, locale, SDL_HINT_OVERRIDE);
@@ -1515,6 +1587,7 @@ static const RegressionCase cases[] = {
     { "thai_between_latin", thai_between_latin },
     { "closed_without_button", closed_without_button },
     { "locale_after_failure", locale_after_failure },
+    { "box_out_of_memory", box_out_of_memory },
     { "persian_is_right_to_left", persian_is_right_to_left },
     { "frees_preferred_locales", frees_preferred_locales },
     { "centered_on_parent", centered_on_parent },

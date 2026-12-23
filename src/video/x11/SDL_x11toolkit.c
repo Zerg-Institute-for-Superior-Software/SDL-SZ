@@ -2343,7 +2343,9 @@ void X11Toolkit_DestroyWindow(SDL_ToolkitWindowX11 *data) {
         xsettings_client_destroy(data->xsettings);
     }
 
-    X11_XFreeGC(data->display, data->ctx);
+    if (data->ctx) {
+        X11_XFreeGC(data->display, data->ctx);
+    }
 
     if (data->display) {
         if (data->window != None) {
