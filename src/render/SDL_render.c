@@ -1917,6 +1917,8 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *renderer, SDL_PixelFormat format, S
 static bool SDL_UpdateTextureFromSurface(SDL_Texture *texture, SDL_Rect *rect, SDL_Surface *surface)
 {
     bool direct_update;
+    bool result;
+
     if (surface->format == texture->format &&
         SDL_GetSurfaceColorspace(surface) == texture->colorspace) {
         if (SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
@@ -1937,22 +1939,25 @@ static bool SDL_UpdateTextureFromSurface(SDL_Texture *texture, SDL_Rect *rect, S
 
     if (direct_update) {
         if (SDL_MUSTLOCK(surface)) {
-            if (SDL_LockSurface(surface)) {
-                SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
+            result = SDL_LockSurface(surface);
+            if (result) {
+                result = SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
                 SDL_UnlockSurface(surface);
             }
         } else {
-            SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
+            result = SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
         }
     } else {
         // Set up a destination surface for the texture update
         SDL_Surface *temp = SDL_ConvertSurfaceAndColorspace(surface, texture->format, texture->public_palette, texture->colorspace, SDL_GetSurfaceProperties(surface));
+        result = false;
         if (temp) {
-            SDL_UpdateTexture(texture, NULL, temp->pixels, temp->pitch);
+            result = SDL_UpdateTexture(texture, NULL, temp->pixels, temp->pitch);
             SDL_DestroySurface(temp);
-        } else {
-            return false;
         }
+    }
+    if (!result) {
+        return false;
     }
 
     {
@@ -2441,7 +2446,7 @@ static bool SDL_UpdateTextureYUV(SDL_Texture *texture, const SDL_Rect *rect,
             }
             result = SDL_SW_CopyYUVToRGB(texture->yuv, rect, native->format, rect->w, rect->h, temp_pixels, temp_pitch);
             if (result) {
-                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
             }
             SDL_free(temp_pixels);
         }
@@ -2501,7 +2506,7 @@ static bool SDL_UpdateTextureNative(SDL_Texture *texture, const SDL_Rect *rect, 
                                                     texture->format, texture->colorspace, 0, pixels, pitch,
                                                     native->format, native->colorspace, 0, temp_pixels, temp_pitch);
             if (result) {
-                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
             }
             SDL_free(temp_pixels);
         }
@@ -2596,7 +2601,7 @@ static bool SDL_UpdateTextureYUVPlanar(SDL_Texture *texture, const SDL_Rect *rec
             }
             result = SDL_SW_CopyYUVToRGB(texture->yuv, rect, native->format, rect->w, rect->h, temp_pixels, temp_pitch);
             if (result) {
-                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
             }
             SDL_free(temp_pixels);
         }
@@ -2647,7 +2652,7 @@ static bool SDL_UpdateTextureNVPlanar(SDL_Texture *texture, const SDL_Rect *rect
             }
             result = SDL_SW_CopyYUVToRGB(texture->yuv, rect, native->format, rect->w, rect->h, temp_pixels, temp_pitch);
             if (result) {
-                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
             }
             SDL_free(temp_pixels);
         }

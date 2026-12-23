@@ -433,6 +433,73 @@ static void failed_render_target(void)
     DestroyRenderer(renderer);
 }
 
+/* This fails like a renderer that has lost its device */
+static bool FailToUpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch)
+{
+    return SDL_SetError("Texture is not currently available");
+}
+
+/* The renderer didn't update the texture, but the functions returned success if the pixels had to be converted for it */
+static void failed_texture_update(void)
+{
+    static const Uint8 pixels[8 * 8 * 4];
+    /* The renderer only supports the first format */
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12 };
+    static const SDL_PixelFormat surface_formats[] = { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB24 };
+    SDL_Renderer *renderer = CreateRenderer();
+    bool (*RealUpdateTexture)(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch) = renderer->UpdateTexture;
+    int i, pass;
+
+    for (pass = 0; pass < 2; ++pass) {
+        const bool success = (pass == 0);
+
+        for (i = 0; i < SDL_arraysize(formats); ++i) {
+            SDL_Texture *texture = SDL_CreateTexture(renderer, formats[i], SDL_TEXTUREACCESS_STATIC, 8, 8);
+
+            if (!texture && SDL_ISPIXELFORMAT_FOURCC(formats[i])) {
+                continue; /* SDL was built without support for YUV */
+            }
+            REQUIRE(texture != NULL);
+            CHECK((texture->native != NULL) == (i > 0));
+
+            printf("%s, %s\n", SDL_GetPixelFormatName(formats[i]), success ? "success" : "failure");
+            renderer->UpdateTexture = success ? RealUpdateTexture : FailToUpdateTexture;
+            CHECK(SDL_UpdateTexture(texture, NULL, pixels, 8 * (SDL_ISPIXELFORMAT_FOURCC(formats[i]) ? 1 : SDL_BYTESPERPIXEL(formats[i]))) == success);
+            if (formats[i] == SDL_PIXELFORMAT_IYUV) {
+                CHECK(SDL_UpdateYUVTexture(texture, NULL, pixels, 8, pixels, 4, pixels, 4) == success);
+            } else if (formats[i] == SDL_PIXELFORMAT_NV12) {
+                CHECK(SDL_UpdateNVTexture(texture, NULL, pixels, 8, pixels, 8) == success);
+            }
+            renderer->UpdateTexture = RealUpdateTexture;
+            SDL_DestroyTexture(texture);
+        }
+
+        /* A texture without the pixels of the surface isn't returned */
+        for (i = 0; i < SDL_arraysize(surface_formats); ++i) {
+            SDL_Surface *surface = SDL_CreateSurface(8, 8, surface_formats[i]);
+            SDL_Texture *texture;
+            int rle;
+
+            REQUIRE(surface != NULL);
+            for (rle = 0; rle < 2; ++rle) {
+                printf("%s surface, RLE %d, %s\n", SDL_GetPixelFormatName(surface_formats[i]), rle, success ? "success" : "failure");
+                REQUIRE(SDL_SetSurfaceRLE(surface, rle != 0));
+                renderer->UpdateTexture = success ? RealUpdateTexture : FailToUpdateTexture;
+                texture = SDL_CreateTextureFromSurface(renderer, surface);
+                renderer->UpdateTexture = RealUpdateTexture;
+                CHECK((texture != NULL) == success);
+                CHECK(!surface->pixels || !(surface->flags & SDL_SURFACE_LOCKED));
+                if (texture) {
+                    SDL_DestroyTexture(texture);
+                }
+            }
+            SDL_DestroySurface(surface);
+        }
+    }
+
+    DestroyRenderer(renderer);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -440,6 +507,7 @@ int main(int argc, char *argv[])
         { "uniforms_without_memory", uniforms_without_memory },
         { "destroy_current_gpu_state", destroy_current_gpu_state },
         { "failed_render_target", failed_render_target },
+        { "failed_texture_update", failed_texture_update },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

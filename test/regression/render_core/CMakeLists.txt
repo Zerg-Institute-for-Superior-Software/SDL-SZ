@@ -11,4 +11,5 @@ add_sdl_regression_test(render_core
         uniforms_without_memory
         destroy_current_gpu_state
         failed_render_target
+        failed_texture_update
 )
