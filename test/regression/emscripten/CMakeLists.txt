@@ -42,6 +42,7 @@ add_sdl_regression_script(emscripten/javascript
         dialog_wasm64
         drop_complete_after_files
         drop_wasm64
+        dummy_audio_wasm64
         microphone_allowed_after_close
         start_wasm64
 )

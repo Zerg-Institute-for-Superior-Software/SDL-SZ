@@ -127,6 +127,15 @@ class Page {
         }));
     }
 
+    // Emscripten's dynCall(). "functions" has the compiled functions by address. The first letter of "types" is for
+    // the result, and only pointers are converted.
+    dynCall(functions, types, address, args) {
+        if (!(address in functions)) {
+            throw new Error(`There is no function at ${address}`);
+        }
+        return functions[address](...args.map((arg, i) => (types[i + 1] === 'p' ? this.pointer(arg) : arg)));
+    }
+
     // The blocks of JavaScript in a C function
     blocks(name) {
         const blocks = BLOCKS[this.platform].filter((block) => block.function === name);
@@ -306,6 +315,42 @@ async function microphoneAllowedAfterClose() {
     stream = await page.allowMicrophone();
     check('microphone during playback', stream.track.readyState, 'ended');
     page.close(false);
+}
+
+async function dummyAudioWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const timers = [];
+        const calls = [];
+        const iterate = (name) => page.compiled('p', (device) => calls.push(`${name} ${device - page.heap.base}`));
+        const page = new Page(platform, {
+            clearInterval: (id) => { timers[id] = undefined; },
+            dynCall: (...args) => page.dynCall({ 100: iterate('playback'), 200: iterate('recording') }, ...args),
+            setInterval: (callback, ms) => timers.push({ callback, ms }) - 1,
+        });
+        const runTimers = () => {
+            timers.filter((timer) => timer).forEach((timer) => timer.callback());
+            return calls.splice(0);
+        };
+        const open = (recording, address) => page.run('DUMMYAUDIO_OpenDevice', {
+            'device': page.heap.base + address,
+            'device->recording ? 1 : 0': recording ? 1 : 0,
+            'device->recording ? SDL_RecordingAudioThreadIterate : SDL_PlaybackAudioThreadIterate': recording ? 200 : 100,
+            'device->sample_frames': 1024,
+            'device->spec.freq': 8000,
+        });
+        const close = (recording) => page.run('DUMMYAUDIO_CloseDevice', { 'device->recording ? 1 : 0': recording ? 1 : 0 });
+
+        page.run('DUMMYAUDIO_Init', {});
+        open(false, 16);
+        check(`${platform}: calls during playback`, runTimers(), ['playback 16']);
+        open(true, 32);
+        check(`${platform}: calls with both devices`, runTimers(), ['playback 16', 'recording 32']);
+        check(`${platform}: milliseconds between the calls`, timers.map((timer) => timer.ms), [128, 128]);
+        close(false);
+        check(`${platform}: calls during recording`, runTimers(), ['recording 32']);
+        close(true);
+        check(`${platform}: calls without a device`, runTimers(), []);
+    }
 }
 
 //
@@ -739,11 +784,7 @@ class StartPage extends Page {
             Module: {},
             IDBFS: {},
             window: { location: { search } },
-            dynCall: (types, callback, args) => {
-                check('function pointer', callback, 500);
-                // The first letter is for the result. Emscripten only converts the pointers.
-                setenv(...args.map((arg, i) => (types[i + 1] === 'p' ? this.pointer(arg) : arg)));
-            },
+            dynCall: (...args) => this.dynCall({ 500: setenv }, ...args),
             _CallSDLEmscriptenMainFunction: this.compiled('ipp', (...args) => this.calls.push(args)),
         });
         Object.assign(this.globals.FS, {
@@ -785,6 +826,7 @@ const CASES = {
     dialog_wasm64: dialogWasm64,
     drop_complete_after_files: dropCompleteAfterFiles,
     drop_wasm64: dropWasm64,
+    dummy_audio_wasm64: dummyAudioWasm64,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
     start_wasm64: startWasm64,
 };
