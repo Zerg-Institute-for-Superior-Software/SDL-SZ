@@ -1095,6 +1095,11 @@ int HID_API_EXPORT_CALL hid_get_indexed_string(hid_device *dev, int string_index
 	size_t dstleft;
 	size_t ic_res;
 
+	if (!string || !maxlen) {
+		register_device_error(dev, "Zero buffer/length");
+		return -1;
+	}
+
 	/* First let us get the supported language IDs. */
 	usd.usd_string_index = 0;
 	usd.usd_language_id = 0;

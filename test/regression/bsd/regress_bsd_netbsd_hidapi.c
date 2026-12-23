@@ -90,6 +90,20 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
     } else if (fd >= FD_UHID && request == USB_GET_REPORT_ID) {
         *(int *)arg = fd - FD_UHID + 1;
         return 0;
+    } else if (fd >= FD_UHID && request == USB_GET_STRING_DESC) {
+        /* The supported languages, a string, and an empty string, all in UTF-16 */
+        static const usb_string_descriptor_t descriptors[] = {
+            { 4, 3, { { 0x09, 0x04 } } },
+            { 8, 3, { { 'P', 0 }, { 'a', 0 }, { 'd', 0 } } },
+            { 2, 3, { { 0, 0 } } },
+        };
+        struct usb_string_desc *desc = (struct usb_string_desc *)arg;
+        if (desc->usd_string_index >= SDL_arraysize(descriptors)) {
+            errno = EINVAL;
+            return -1;
+        }
+        desc->usd_desc = descriptors[desc->usd_string_index];
+        return 0;
     } else if (fd >= FD_UHID && request == USB_GET_DEVICEINFO) {
         struct usb_device_info *info = (struct usb_device_info *)arg;
         memset(info, 0, sizeof(*info));
@@ -241,10 +255,38 @@ static void non_ascii_strings(void)
     hid_exit();
 }
 
+/* The buffer can have a length of 0 */
+static void indexed_strings(void)
+{
+    wchar_t buffer[8];
+    hid_device *device;
+    int i;
+
+    device = hid_open_path("uhidev0");
+    REQUIRE(device != NULL);
+
+    CHECK_INT(hid_get_indexed_string(device, 1, buffer, SDL_arraysize(buffer)), 0);
+    CHECK(wcscmp(buffer, L"Pad") == 0);
+    CHECK_INT(hid_get_indexed_string(device, 2, buffer, SDL_arraysize(buffer)), 0);
+    CHECK(wcscmp(buffer, L"") == 0);
+    CHECK_INT(hid_get_indexed_string(device, 3, buffer, SDL_arraysize(buffer)), -1);
+
+    for (i = 1; i < 3; ++i) {
+        wmemset(buffer, L'x', SDL_arraysize(buffer));
+        CHECK_INT(hid_get_indexed_string(device, i, &buffer[4], 0), -1);
+        CHECK(wmemcmp(buffer, L"xxxxxxxx", SDL_arraysize(buffer)) == 0);
+    }
+    fflush(stdout);
+    CHECK_INT(hid_get_indexed_string(device, 1, NULL, 0), -1);
+    hid_close(device);
+    hid_exit();
+}
+
 static const RegressionCase cases[] = {
     { "strings_of_unplugged_device", strings_of_unplugged_device },
     { "descriptor_leak", descriptor_leak },
     { "non_ascii_strings", non_ascii_strings },
+    { "indexed_strings", indexed_strings },
     { NULL, NULL }
 };
 

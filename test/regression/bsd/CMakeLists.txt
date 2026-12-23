@@ -68,4 +68,5 @@ add_bsd_regression_test(netbsd_hidapi
         strings_of_unplugged_device
         descriptor_leak
         non_ascii_strings
+        indexed_strings
 )
