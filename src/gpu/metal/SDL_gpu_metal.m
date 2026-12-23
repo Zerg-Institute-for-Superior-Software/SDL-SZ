@@ -458,6 +458,8 @@ typedef struct MetalTextureContainer
     MetalTexture **textures;
 
     char *debugName;
+
+    struct MetalTextureContainer *nextToDestroy;
 } MetalTextureContainer;
 
 typedef struct MetalFence
@@ -535,6 +537,8 @@ typedef struct MetalBufferContainer
     bool isPrivate;
     bool isWriteOnly;
     char *debugName;
+
+    struct MetalBufferContainer *nextToDestroy;
 } MetalBufferContainer;
 
 typedef struct MetalUniformBuffer
@@ -688,13 +692,9 @@ struct MetalRenderer
     Uint32 uniformBufferPoolCount;
     Uint32 uniformBufferPoolCapacity;
 
-    MetalBufferContainer **bufferContainersToDestroy;
-    Uint32 bufferContainersToDestroyCount;
-    Uint32 bufferContainersToDestroyCapacity;
-
-    MetalTextureContainer **textureContainersToDestroy;
-    Uint32 textureContainersToDestroyCount;
-    Uint32 textureContainersToDestroyCapacity;
+    // Linked lists, because releasing something can't fail
+    MetalBufferContainer *bufferContainersToDestroy;
+    MetalTextureContainer *textureContainersToDestroy;
 
     SDL_AtomicInt allResourcesReferenceCount; // adds to the reference count of every resource
 
@@ -782,10 +782,6 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
         SDL_free(renderer->uniformBufferPool[i]);
     }
     SDL_free(renderer->uniformBufferPool);
-
-    // Release destroyed resource lists
-    SDL_free(renderer->bufferContainersToDestroy);
-    SDL_free(renderer->textureContainersToDestroy);
 
     // Release command buffer infrastructure
     for (Uint32 i = 0; i < renderer->availableCommandBufferCount; i += 1) {
@@ -1022,15 +1018,8 @@ static void METAL_ReleaseTexture(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->textureContainersToDestroy,
-        MetalTextureContainer *,
-        renderer->textureContainersToDestroyCount + 1,
-        renderer->textureContainersToDestroyCapacity,
-        renderer->textureContainersToDestroyCapacity + 1);
-
-    renderer->textureContainersToDestroy[renderer->textureContainersToDestroyCount] = container;
-    renderer->textureContainersToDestroyCount += 1;
+    container->nextToDestroy = renderer->textureContainersToDestroy;
+    renderer->textureContainersToDestroy = container;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -1069,15 +1058,8 @@ static void METAL_ReleaseBuffer(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->bufferContainersToDestroy,
-        MetalBufferContainer *,
-        renderer->bufferContainersToDestroyCount + 1,
-        renderer->bufferContainersToDestroyCapacity,
-        renderer->bufferContainersToDestroyCapacity + 1);
-
-    renderer->bufferContainersToDestroy[renderer->bufferContainersToDestroyCount] = container;
-    renderer->bufferContainersToDestroyCount += 1;
+    container->nextToDestroy = renderer->bufferContainersToDestroy;
+    renderer->bufferContainersToDestroy = container;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -4272,38 +4254,41 @@ static void METAL_INTERNAL_PerformPendingDestroys(
     MetalRenderer *renderer)
 {
     Sint32 referenceCount = 0;
-    Sint32 i;
-    Uint32 j;
+    Uint32 i;
 
     SDL_LockMutex(renderer->disposeLock);
 
-    for (i = renderer->bufferContainersToDestroyCount - 1; i >= 0; i -= 1) {
+    MetalBufferContainer **bufferContainer = &renderer->bufferContainersToDestroy;
+    while (*bufferContainer) {
+        MetalBufferContainer *container = *bufferContainer;
+
         referenceCount = SDL_GetAtomicInt(&renderer->allResourcesReferenceCount);
-        for (j = 0; j < renderer->bufferContainersToDestroy[i]->bufferCount; j += 1) {
-            referenceCount += SDL_GetAtomicInt(&renderer->bufferContainersToDestroy[i]->buffers[j]->referenceCount);
+        for (i = 0; i < container->bufferCount; i += 1) {
+            referenceCount += SDL_GetAtomicInt(&container->buffers[i]->referenceCount);
         }
 
         if (referenceCount == 0) {
-            METAL_INTERNAL_DestroyBufferContainer(
-                renderer->bufferContainersToDestroy[i]);
-
-            renderer->bufferContainersToDestroy[i] = renderer->bufferContainersToDestroy[renderer->bufferContainersToDestroyCount - 1];
-            renderer->bufferContainersToDestroyCount -= 1;
+            *bufferContainer = container->nextToDestroy;
+            METAL_INTERNAL_DestroyBufferContainer(container);
+        } else {
+            bufferContainer = &container->nextToDestroy;
         }
     }
 
-    for (i = renderer->textureContainersToDestroyCount - 1; i >= 0; i -= 1) {
+    MetalTextureContainer **textureContainer = &renderer->textureContainersToDestroy;
+    while (*textureContainer) {
+        MetalTextureContainer *container = *textureContainer;
+
         referenceCount = SDL_GetAtomicInt(&renderer->allResourcesReferenceCount);
-        for (j = 0; j < renderer->textureContainersToDestroy[i]->textureCount; j += 1) {
-            referenceCount += SDL_GetAtomicInt(&renderer->textureContainersToDestroy[i]->textures[j]->referenceCount);
+        for (i = 0; i < container->textureCount; i += 1) {
+            referenceCount += SDL_GetAtomicInt(&container->textures[i]->referenceCount);
         }
 
         if (referenceCount == 0) {
-            METAL_INTERNAL_DestroyTextureContainer(
-                renderer->textureContainersToDestroy[i]);
-
-            renderer->textureContainersToDestroy[i] = renderer->textureContainersToDestroy[renderer->textureContainersToDestroyCount - 1];
-            renderer->textureContainersToDestroyCount -= 1;
+            *textureContainer = container->nextToDestroy;
+            METAL_INTERNAL_DestroyTextureContainer(container);
+        } else {
+            textureContainer = &container->nextToDestroy;
         }
     }
 
@@ -5493,17 +5478,6 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
             renderer->uniformBufferPool[i] = uniformBuffer;
             renderer->uniformBufferPoolCount += 1;
         }
-
-        // Create deferred destroy arrays
-        renderer->bufferContainersToDestroyCapacity = 2;
-        renderer->bufferContainersToDestroyCount = 0;
-        renderer->bufferContainersToDestroy = SDL_calloc(
-            renderer->bufferContainersToDestroyCapacity, sizeof(MetalBufferContainer *));
-
-        renderer->textureContainersToDestroyCapacity = 2;
-        renderer->textureContainersToDestroyCount = 0;
-        renderer->textureContainersToDestroy = SDL_calloc(
-            renderer->textureContainersToDestroyCapacity, sizeof(MetalTextureContainer *));
 
         // Create claimed window list
         renderer->claimedWindowCapacity = 1;

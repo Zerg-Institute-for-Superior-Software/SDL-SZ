@@ -32,6 +32,7 @@
 #include "regression.h"
 
 #include "fake_metal.h"
+#include "objc_runtime.h"
 
 static SDL_GPUDevice *CreateDevice(void)
 {
@@ -926,6 +927,23 @@ static void FailReallocations(bool fail)
 /* A command buffer has lists of what it uses. This is more than a new one has room for. */
 #define NUM_USED 6
 
+static void UseBufferAndTexture(SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer *buffer, SDL_GPUTexture *texture)
+{
+    SDL_GPUBufferBinding binding;
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *pass;
+
+    SDL_zero(target);
+    target.texture = texture;
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(cmd, &target, 1, NULL);
+    SDL_zero(binding);
+    binding.buffer = buffer;
+    SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+    SDL_EndGPURenderPass(pass);
+}
+
 /* Lets the command buffer use all of them, without memory to remember that */
 static void UseResources(SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer *const *buffers, SDL_GPUTexture *const *textures)
 {
@@ -933,19 +951,7 @@ static void UseResources(SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer *const *buffer
 
     FailReallocations(true);
     for (i = 0; i < NUM_USED; ++i) {
-        SDL_GPUBufferBinding binding;
-        SDL_GPUColorTargetInfo target;
-        SDL_GPURenderPass *pass;
-
-        SDL_zero(target);
-        target.texture = textures[i];
-        target.load_op = SDL_GPU_LOADOP_CLEAR;
-        target.store_op = SDL_GPU_STOREOP_STORE;
-        pass = SDL_BeginGPURenderPass(cmd, &target, 1, NULL);
-        SDL_zero(binding);
-        binding.buffer = buffers[i];
-        SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
-        SDL_EndGPURenderPass(pass);
+        UseBufferAndTexture(cmd, buffers[i], textures[i]);
     }
     FailReallocations(false);
 }
@@ -956,11 +962,18 @@ static void SubmitEmptyCommandBuffer(SDL_GPUDevice *device)
     CHECK(SDL_WaitForGPUIdle(device));
 }
 
+/* The number of Metal buffers and textures that exist */
+static int CountResources(void)
+{
+    FakeMetal_CountObjects(); /* this releases the last render pass, which has a reference to its textures */
+    return FakeObjC_CountObjects("FakeMetalBuffer") + FakeObjC_CountObjects("FakeMetalTexture");
+}
+
 /* What was released must exist until the command buffer that uses it is done */
 static void released_resources_without_memory(void)
 {
     SDL_GPUDevice *device = CreateDevice();
-    const MetalRenderer *renderer = (const MetalRenderer *)device->driverData;
+    const int num_resources = CountResources();
     int i, cancel;
 
     for (cancel = 0; cancel < 2; ++cancel) {
@@ -981,8 +994,7 @@ static void released_resources_without_memory(void)
         }
 
         SubmitEmptyCommandBuffer(device);
-        CHECK_INT(renderer->bufferContainersToDestroyCount, NUM_USED);
-        CHECK_INT(renderer->textureContainersToDestroyCount, NUM_USED);
+        CHECK_INT(CountResources(), num_resources + 2 * NUM_USED);
 
         if (cancel) {
             CHECK(SDL_CancelGPUCommandBuffer(cmd));
@@ -990,8 +1002,47 @@ static void released_resources_without_memory(void)
             CHECK(SDL_SubmitGPUCommandBuffer(cmd));
         }
         SubmitEmptyCommandBuffer(device);
-        CHECK_INT(renderer->bufferContainersToDestroyCount, 0);
-        CHECK_INT(renderer->textureContainersToDestroyCount, 0);
+        CHECK_INT(CountResources(), num_resources);
+    }
+    DestroyDevice(device);
+}
+
+/* The application can't see a failure of the release functions, so they have to work without memory */
+static void release_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const int num_resources = CountResources();
+    int round, i;
+
+    for (round = 0; round < 3; ++round) {
+        SDL_GPUBuffer *buffers[NUM_USED];
+        SDL_GPUTexture *textures[NUM_USED];
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+
+        /* A third of them is still in use */
+        for (i = 0; i < NUM_USED; ++i) {
+            buffers[i] = CreateBuffer(device, 16);
+            REQUIRE(buffers[i] != NULL);
+            textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 16, 16);
+            if (i % 3 == round) {
+                UseBufferAndTexture(cmd, buffers[i], textures[i]);
+            }
+        }
+
+        FailReallocations(true);
+        for (i = 0; i < NUM_USED; ++i) {
+            SDL_ReleaseGPUBuffer(device, buffers[i]);
+            SDL_ReleaseGPUTexture(device, textures[i]);
+        }
+        FailReallocations(false);
+        CHECK_INT(CountResources(), num_resources + 2 * NUM_USED);
+
+        SubmitEmptyCommandBuffer(device);
+        CHECK_INT(CountResources(), num_resources + 2 * (NUM_USED / 3));
+
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        SubmitEmptyCommandBuffer(device);
+        CHECK_INT(CountResources(), num_resources);
     }
     DestroyDevice(device);
 }
@@ -1421,6 +1472,7 @@ static const RegressionCase cases[] = {
     { "missing_uniform_buffers", missing_uniform_buffers },
     { "no_uniform_buffer_for_data", no_uniform_buffer_for_data },
     { "released_resources_without_memory", released_resources_without_memory },
+    { "release_without_memory", release_without_memory },
     { "cycled_resources_without_memory", cycled_resources_without_memory },
     { "uniform_buffer_without_memory", uniform_buffer_without_memory },
     { "second_window_without_memory", second_window_without_memory },

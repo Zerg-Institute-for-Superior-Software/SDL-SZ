@@ -66,6 +66,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             missing_uniform_buffers
             no_uniform_buffer_for_data
             released_resources_without_memory
+            release_without_memory
             cycled_resources_without_memory
             uniform_buffer_without_memory
             second_window_without_memory
