@@ -368,6 +368,7 @@ extern void sceImeParamInit(SceImeParam *param);
 extern int sceImeOpen(SceImeParam *param);
 extern int sceImeSetText(const SceWChar16 *text, SceUInt32 length);
 extern int sceImeSetCaret(const SceImeCaret *caret);
+extern int sceImeUpdate(void);
 extern int sceImeClose(void);
 
 /* The windows of the PowerVR driver */
@@ -391,6 +392,19 @@ typedef struct
     SceUInt32 numFlipBuffers;
     SceUInt32 flipChainThrdAffinity;
 } Psp2NativeWindow;
+
+/* The modules of the PowerVR driver */
+
+typedef struct
+{
+    char szGLES1[256];
+    char szGLES2[256];
+    char szWindowSystem[256];
+} PVRSRV_PSP2_APPHINT;
+
+extern int PVRSRVInitializeAppHint(PVRSRV_PSP2_APPHINT *hint);
+extern int PVRSRVCreateVirtualAppHint(PVRSRV_PSP2_APPHINT *hint);
+extern SceUID sceKernelLoadStartModule(const char *path, SceUInt args, const void *argp, int flags, void *options, int *status);
 
 /* Power saving */
 

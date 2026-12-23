@@ -8,6 +8,7 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 foreach(header
+    gpu_es4/psp2_pvr_hint.h
     psp2/appmgr.h
     psp2/apputil.h
     psp2/audioin.h
@@ -17,6 +18,7 @@ foreach(header
     psp2/ime_dialog.h
     psp2/libime.h
     psp2/kernel/error.h
+    psp2/kernel/modulemgr.h
     psp2/kernel/threadmgr.h
     psp2/message_dialog.h
     psp2/motion.h
