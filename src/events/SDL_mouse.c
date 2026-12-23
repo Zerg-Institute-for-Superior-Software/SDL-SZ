@@ -347,7 +347,10 @@ void SDL_AddMouse(SDL_MouseID mouseID, const char *name)
     if (!name) {
         name = "Mouse";
     }
-    SDL_InsertIntoHashTable(SDL_mouse_names, (const void *)(uintptr_t)mouseID, SDL_strdup(name), true);
+    char *name_copy = SDL_strdup(name);
+    if (!SDL_InsertIntoHashTable(SDL_mouse_names, (const void *)(uintptr_t)mouseID, name_copy, true)) {
+        SDL_free(name_copy);
+    }
 
     SDL_Event event;
     SDL_zero(event);

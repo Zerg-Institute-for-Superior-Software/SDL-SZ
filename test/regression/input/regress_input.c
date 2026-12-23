@@ -20,6 +20,7 @@
 #include "video/SDL_sysvideo.h"
 
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define HAVE_ASAN
@@ -1367,6 +1368,39 @@ static void replace_keymap(void)
     SDL_Quit();
 }
 
+static void add_mouse_out_of_memory(void)
+{
+    bool failed = true;
+    int i;
+
+    CountAllocations();
+    for (i = 0; failed; ++i) {
+        SDL_MouseID mouseID;
+        int before;
+
+        InitVideo();
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        for (mouseID = 1; mouseID <= 3; ++mouseID) {
+            SDL_AddMouse(mouseID, "mouse");
+        }
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        before = SDL_GetAtomicInt(&num_allocations);
+
+        /* The table for the names has to grow for the fourth mouse */
+        FailAllocation(i);
+        SDL_AddMouse(4, "mouse");
+        failed = RestoreAllocations();
+        SDL_RemoveMouse(4);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+        /* The names of removed mice are kept until the video subsystem quits */
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), before + (failed ? 0 : 1));
+        CHECK(failed || SDL_strcmp(SDL_GetMouseNameForID(4), "mouse") == 0);
+        SDL_Quit();
+    }
+    CHECK_INT(i, 4); /* The list of mice, the copy of the name, and the table */
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -1393,6 +1427,7 @@ static const RegressionCase cases[] = {
     { "key_names_on_french_keyboard", key_names_on_french_keyboard },
     { "add_keyboard_without_video", add_keyboard_without_video },
     { "replace_keymap", replace_keymap },
+    { "add_mouse_out_of_memory", add_mouse_out_of_memory },
     { NULL, NULL }
 };
 

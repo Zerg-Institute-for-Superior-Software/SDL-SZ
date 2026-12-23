@@ -26,4 +26,5 @@ add_sdl_regression_test(input
         key_names_on_french_keyboard
         add_keyboard_without_video
         replace_keymap
+        add_mouse_out_of_memory
 )
