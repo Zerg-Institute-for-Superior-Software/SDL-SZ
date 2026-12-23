@@ -21,4 +21,6 @@ add_sdl_regression_test(hid_drivers
         8bitdo_short_reports
         sinput_short_reports
         ps5_short_reports
+        8bitdo_battery_level
+        flydigi_battery_level
 )

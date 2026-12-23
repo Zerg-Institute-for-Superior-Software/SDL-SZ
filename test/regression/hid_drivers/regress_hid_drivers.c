@@ -212,7 +212,10 @@ static void ps4_rumble_and_led_bluetooth(void)
     CheckPS4Effects(SDL_HID_API_BUS_BLUETOOTH);
 }
 
-/* Answers like an Apex 5 controller that lets other applications use it */
+static Uint8 flydigi_device_id = 128;
+static Uint8 flydigi_battery;
+
+/* Answers like an Apex 5 or 6 controller that lets other applications use it */
 static void AnswerFlydigi(const Uint8 *data, int size)
 {
     Uint8 answer[32] = { 0x5a, 0xa5 };
@@ -222,9 +225,10 @@ static void AnswerFlydigi(const Uint8 *data, int size)
     }
     answer[2] = data[3];
     switch (data[3]) {
-    case 0x01: /* Which controller it is, wired, and its firmware */
-        answer[5] = 128;
+    case 0x01: /* Which controller it is, wired, the battery, and its firmware */
+        answer[5] = flydigi_device_id;
         answer[6] = 1;
+        answer[11] = flydigi_battery;
         answer[15] = 0x71;
         break;
     case 0x07: /* Which protocol it uses */
@@ -736,6 +740,75 @@ static void short_reports_ps5(void)
     SDL_CloseJoystick(joystick);
 }
 
+static void CheckBatteryLevel(SDL_Joystick *joystick, SDL_PowerState expected_state, int expected_percent)
+{
+    int percent = -2;
+
+    CHECK_INT(SDL_GetJoystickPowerInfo(joystick, &percent), expected_state);
+    CHECK_INT(percent, expected_percent);
+}
+
+static void battery_level_8bitdo(void)
+{
+    Uint8 report[34] = { 0x04, 0x0f, 0x7f, 0x7f, 0x7f, 0x7f };
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(0x2dc8, 0x6003, 0, 0, 0);
+    FakeHid_SetFeatureReader(Read8BitDoFeatures);
+    InitJoysticks();
+    joystick = OpenJoystick();
+
+    report[14] = 99;
+    SendReport(report, sizeof(report));
+    CheckBatteryLevel(joystick, SDL_POWERSTATE_ON_BATTERY, 99);
+    report[14] = 101;
+    SendReport(report, sizeof(report));
+    CheckBatteryLevel(joystick, SDL_POWERSTATE_ON_BATTERY, 100);
+    report[14] = 0x80 | 127;
+    SendReport(report, sizeof(report));
+    CheckBatteryLevel(joystick, SDL_POWERSTATE_CHARGING, 100);
+
+    SDL_CloseJoystick(joystick);
+}
+
+static void flydigi_battery_level(void)
+{
+    /* An Apex 5 has 5 steps, and an Apex 6 has 10 */
+    static const struct
+    {
+        Uint8 device_id, level;
+        int percent;
+    } levels[] = { { 128, 3, 60 }, { 128, 5, 100 }, { 128, 6, 100 }, { 128, 15, 100 }, { 149, 9, 90 }, { 149, 11, 100 } };
+    int i;
+
+    FakeHid_Plug(0x37d7, 0x2501, 0, 0, 0);
+    FakeHid_SetWriteHook(AnswerFlydigi);
+
+    for (i = 0; i < (int)SDL_arraysize(levels); ++i) {
+        SDL_Joystick *joystick;
+
+        flydigi_device_id = levels[i].device_id;
+        InitJoysticks();
+        joystick = OpenJoystick();
+
+        /* SDL asks for the level after it has opened the controller */
+        flydigi_battery = levels[i].level;
+        SDL_UpdateJoysticks();
+        SDL_UpdateJoysticks();
+        CheckBatteryLevel(joystick, SDL_POWERSTATE_ON_BATTERY, levels[i].percent);
+
+        SDL_CloseJoystick(joystick);
+        joystick = OpenJoystick();
+        flydigi_battery = 0x10 | levels[i].level;
+        SDL_UpdateJoysticks();
+        SDL_UpdateJoysticks();
+        CheckBatteryLevel(joystick, SDL_POWERSTATE_CHARGING, levels[i].percent);
+
+        SDL_CloseJoystick(joystick);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -751,6 +824,8 @@ static const RegressionCase cases[] = {
     { "8bitdo_short_reports", short_reports_8bitdo },
     { "sinput_short_reports", short_reports_sinput },
     { "ps5_short_reports", short_reports_ps5 },
+    { "8bitdo_battery_level", battery_level_8bitdo },
+    { "flydigi_battery_level", flydigi_battery_level },
     { NULL, NULL }
 };
 

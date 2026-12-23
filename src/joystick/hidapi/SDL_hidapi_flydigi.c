@@ -570,7 +570,7 @@ static void HIDAPI_DriverFlydigi_HandleInfoResponse(SDL_Joystick *joystick, SDL_
         percent = 0;
         break;
     }
-    SDL_SendJoystickPowerInfo(joystick, state, percent);
+    SDL_SendJoystickPowerInfo(joystick, state, SDL_min(percent, 100));
 }
 
 static bool SDL_HIDAPI_Flydigi_SendAcquireRequest(SDL_HIDAPI_Device *device, bool acquire)

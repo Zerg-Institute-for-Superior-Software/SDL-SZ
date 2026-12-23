@@ -678,7 +678,7 @@ static void HIDAPI_Driver8BitDo_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
             percent = 0;
             break;
         }
-        SDL_SendJoystickPowerInfo(joystick, state, percent);
+        SDL_SendJoystickPowerInfo(joystick, state, SDL_min(percent, 100));
     }
 
     if (ctx->sensors_enabled && size >= 27) {
