@@ -597,6 +597,14 @@ static void HIDAPI_DriverXboxOne_RumbleSent(void *userdata)
     ctx->rumble_time = SDL_GetTicks();
 }
 
+// The time when the controller is ready for the next rumble packet
+static Uint64 GetNextRumbleTime(SDL_DriverXboxOne_Context *ctx)
+{
+    const int RUMBLE_BUSY_TIME_MS = ctx->device->is_bluetooth ? 50 : 10;
+
+    return ctx->rumble_time + RUMBLE_BUSY_TIME_MS;
+}
+
 static bool HIDAPI_DriverXboxOne_UpdateRumble(SDL_DriverXboxOne_Context *ctx)
 {
     if (ctx->rumble_state == XBOX_ONE_RUMBLE_STATE_QUEUED) {
@@ -606,8 +614,7 @@ static bool HIDAPI_DriverXboxOne_UpdateRumble(SDL_DriverXboxOne_Context *ctx)
     }
 
     if (ctx->rumble_state == XBOX_ONE_RUMBLE_STATE_BUSY) {
-        const int RUMBLE_BUSY_TIME_MS = ctx->device->is_bluetooth ? 50 : 10;
-        if (SDL_GetTicks() >= (ctx->rumble_time + RUMBLE_BUSY_TIME_MS)) {
+        if (SDL_GetTicks() >= GetNextRumbleTime(ctx)) {
             ctx->rumble_time = 0;
             ctx->rumble_state = XBOX_ONE_RUMBLE_STATE_IDLE;
         }
@@ -2124,6 +2131,22 @@ static bool HIDAPI_DriverXboxOne_UpdateDevice(SDL_HIDAPI_Device *device)
 static void HIDAPI_DriverXboxOne_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
     SDL_DriverXboxOne_Context *ctx = (SDL_DriverXboxOne_Context *)device->context;
+
+    if (ctx->rumble_pending) {
+        // This is the last chance to send the current values, which usually stop the rumble
+        const Uint64 now = SDL_GetTicks();
+        const Uint64 next_rumble = GetNextRumbleTime(ctx);
+        if (now < next_rumble) {
+            SDL_Delay((Uint32)(next_rumble - now));
+        }
+        ctx->rumble_state = XBOX_ONE_RUMBLE_STATE_IDLE;
+        HIDAPI_DriverXboxOne_UpdateRumble(ctx);
+
+        // HIDAPI_JoystickClose() has already waited for the rumble before this
+        for (int i = 0; i < 3 && SDL_GetAtomicInt(&device->rumble_pending) > 0; ++i) {
+            SDL_Delay(10);
+        }
+    }
 
     SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_XBOX_ONE_HOME_LED,
                         SDL_HomeLEDHintChanged, ctx);

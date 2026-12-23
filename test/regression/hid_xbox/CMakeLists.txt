@@ -42,4 +42,6 @@ add_sdl_regression_test(hid_xbox
         gip_high_bits
         gip_no_memory
         xboxone_no_memory
+        xboxone_stop_rumble_on_close
+        xboxone_stop_bluetooth_rumble_on_close
 )

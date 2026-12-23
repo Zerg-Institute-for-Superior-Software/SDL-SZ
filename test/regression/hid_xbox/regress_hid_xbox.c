@@ -1278,6 +1278,83 @@ static void xboxone_short_bluetooth_reports(void)
     CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE));
 }
 
+/* The strength of the left trigger, right trigger, left and right motor in the last rumble packet, one byte for each */
+static SDL_AtomicInt motors;
+
+static void ReadMotors(const Uint8 *data, int size)
+{
+    if (data[0] == GIP_CMD_DIRECT_MOTOR && size == 13) {
+        SDL_SetAtomicInt(&motors, (data[6] << 24) | (data[7] << 16) | (data[8] << 8) | data[9]);
+    } else if (data[0] == 0x03 && size == 9) { /* The same over Bluetooth */
+        SDL_SetAtomicInt(&motors, (data[2] << 24) | (data[3] << 16) | (data[4] << 8) | data[5]);
+    }
+}
+
+static void WaitForMotors(int expected)
+{
+    int i;
+
+    for (i = 0; i < 2000 && SDL_GetAtomicInt(&motors) != expected; ++i) {
+        SDL_Delay(1);
+        ++fake_ticks;
+        SDL_UpdateJoysticks();
+    }
+    CHECK_INT(SDL_GetAtomicInt(&motors), expected);
+}
+
+static void StartRumble(SDL_Joystick *joystick)
+{
+    CHECK(SDL_RumbleJoystick(joystick, 0xffff, 0x8000, 0xffff));
+    WaitForMotors(0x00006432);
+    CHECK(SDL_RumbleJoystickTriggers(joystick, 0x8000, 0xffff, 0xffff));
+    WaitForMotors(0x32646432);
+}
+
+static void CheckRumbleStopsOnClose(SDL_Joystick *joystick)
+{
+    int i;
+
+    for (i = 0; i < 3; ++i) {
+        StartRumble(joystick);
+
+        if (i == 0) {
+            /* The driver doesn't send all of these now, because the controller is busy for a moment after each */
+            CHECK(SDL_RumbleJoystick(joystick, 0x4000, 0x4000, 0xffff));
+            CHECK(SDL_RumbleJoystick(joystick, 0, 0, 0));
+            CHECK(SDL_RumbleJoystickTriggers(joystick, 0, 0, 0));
+        } else if (i == 1) {
+            CHECK(SDL_RumbleJoystick(joystick, 0, 0, 0));
+            CHECK(SDL_RumbleJoystickTriggers(joystick, 0, 0, 0));
+            WaitForMotors(0);
+        }
+
+        /* Closing it stops everything that is still on. Nothing may start again when it's opened. */
+        SDL_CloseJoystick(joystick);
+        joystick = SDL_OpenJoystick(FindJoystick());
+        REQUIRE(joystick != NULL);
+        WaitForMotors(0);
+    }
+
+    /* Nothing is written after quitting */
+    StartRumble(joystick);
+    SDL_CloseJoystick(joystick);
+    SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
+    CHECK_INT(SDL_GetAtomicInt(&motors), 0);
+}
+
+static void xboxone_stop_rumble_on_close(void)
+{
+    FakeHid_SetWriteHook(ReadMotors);
+    CheckRumbleStopsOnClose(OpenXboxOneController(0x02ea));
+}
+
+static void xboxone_stop_bluetooth_rumble_on_close(void)
+{
+    FakeHid_SetWriteHook(ReadMotors);
+    FakeHid_SetBusType(SDL_HID_API_BUS_BLUETOOTH);
+    CheckRumbleStopsOnClose(OpenXboxOneController(0x02fd));
+}
+
 /* Opens the first of the four buzzers of an Xbox 360 Big Button receiver */
 static SDL_Joystick *OpenBigButtonController(void)
 {
@@ -1527,6 +1604,8 @@ static const RegressionCase cases[] = {
     { "gip_high_bits", gip_high_bits },
     { "gip_no_memory", gip_no_memory },
     { "xboxone_no_memory", xboxone_no_memory },
+    { "xboxone_stop_rumble_on_close", xboxone_stop_rumble_on_close },
+    { "xboxone_stop_bluetooth_rumble_on_close", xboxone_stop_bluetooth_rumble_on_close },
     { NULL, NULL }
 };
 
