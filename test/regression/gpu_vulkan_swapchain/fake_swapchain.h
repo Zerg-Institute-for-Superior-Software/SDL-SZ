@@ -27,6 +27,7 @@ typedef struct FakeSwapchain
     Uint64 surface;
     Uint32 num_images;
     Uint32 next_image;
+    Uint32 acquired_images; /* a bit for each image that has to be presented */
 } FakeSwapchain;
 
 static struct
@@ -55,6 +56,18 @@ static int FakeCountObjects(VkObjectType type)
         }
     }
     return count;
+}
+
+/* A semaphore is signaled and waited for in turns */
+static void FakeSignalSemaphore(VkSemaphore semaphore, bool signal)
+{
+    FakeObject *object = FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(semaphore));
+    if (object) {
+        if (object->signaled == signal) {
+            FakeError(signal ? "a semaphore is signaled twice" : "nothing signals a semaphore");
+        }
+        object->signaled = signal;
+    }
 }
 
 /* Surfaces */
@@ -225,6 +238,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
     const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain));
     const VkResult result = FakeSurfaceIsLost() ? VK_ERROR_SURFACE_LOST_KHR : fake_queue.acquire_result;
     FakeSwapchain *data;
+    Uint32 i;
 
     if (!object) {
         return VK_ERROR_UNKNOWN;
@@ -239,7 +253,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
         return result;
     }
     data = (FakeSwapchain *)object->memory;
+    for (i = 0; i < data->num_images && (data->acquired_images & (1u << data->next_image)); ++i) {
+        data->next_image = (data->next_image + 1) % data->num_images;
+    }
+    if (i == data->num_images) {
+        FakeError("all images are acquired already, this would wait forever");
+        return VK_ERROR_UNKNOWN;
+    }
+    if (semaphore) {
+        FakeSignalSemaphore(semaphore, true);
+    }
     *index = data->next_image;
+    data->acquired_images |= 1u << data->next_image;
     data->next_image = (data->next_image + 1) % data->num_images;
     return VK_SUCCESS;
 }
@@ -248,11 +273,22 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, cons
 {
     const VkResult result = fake_queue.present_result;
     Uint32 i;
+
+    if (FakeFails("vkQueuePresentKHR")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY; /* the images and semaphores stay as they are */
+    }
     for (i = 0; i < info->waitSemaphoreCount; ++i) {
-        FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(info->pWaitSemaphores[i]));
+        FakeSignalSemaphore(info->pWaitSemaphores[i], false);
     }
     for (i = 0; i < info->swapchainCount; ++i) {
-        FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(info->pSwapchains[i]));
+        const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(info->pSwapchains[i]));
+        if (object) {
+            FakeSwapchain *data = (FakeSwapchain *)object->memory;
+            if (!(data->acquired_images & (1u << info->pImageIndices[i]))) {
+                FakeError("an image is presented that wasn't acquired");
+            }
+            data->acquired_images &= ~(1u << info->pImageIndices[i]);
+        }
         ++fake_queue.num_presents;
     }
     fake_queue.present_result = VK_SUCCESS;
@@ -299,16 +335,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue
 {
     Uint32 i, j;
 
+    if (FakeFails("vkQueueSubmit")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY; /* the semaphores and fences stay as they are */
+    }
     for (i = 0; i < count; ++i) {
         for (j = 0; j < submits[i].waitSemaphoreCount; ++j) {
-            FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(submits[i].pWaitSemaphores[j]));
+            FakeSignalSemaphore(submits[i].pWaitSemaphores[j], false);
             /* The image must not be written before it was acquired */
             if (submits[i].pWaitDstStageMask[j] != VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) {
                 FakeError("a submission waits for a semaphore in the wrong stage");
             }
         }
         for (j = 0; j < submits[i].signalSemaphoreCount; ++j) {
-            FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(submits[i].pSignalSemaphores[j]));
+            FakeSignalSemaphore(submits[i].pSignalSemaphores[j], true);
         }
     }
     FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
@@ -347,9 +386,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint
     return VK_SUCCESS;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkEndCommandBuffer(VkCommandBuffer command_buffer)
+{
+    return FakeFails("vkEndCommandBuffer") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkResetFences(VkDevice device, uint32_t count, const VkFence *fences)
 {
     Uint32 i;
+
+    if (FakeFails("vkResetFences")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     for (i = 0; i < count; ++i) {
         FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
         if (FakeIsPending(fences[i])) {
@@ -387,6 +435,7 @@ static const struct
     { "vkDestroySurfaceKHR", (PFN_vkVoidFunction)fake_vkDestroySurfaceKHR },
     { "vkDestroySwapchainKHR", (PFN_vkVoidFunction)fake_vkDestroySwapchainKHR },
     { "vkDeviceWaitIdle", (PFN_vkVoidFunction)fake_swapchain_vkDeviceWaitIdle },
+    { "vkEndCommandBuffer", (PFN_vkVoidFunction)fake_swapchain_vkEndCommandBuffer },
     { "vkGetFenceStatus", (PFN_vkVoidFunction)fake_swapchain_vkGetFenceStatus },
     { "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", (PFN_vkVoidFunction)fake_vkGetPhysicalDeviceSurfaceCapabilitiesKHR },
     { "vkGetPhysicalDeviceSurfaceFormatsKHR", (PFN_vkVoidFunction)fake_vkGetPhysicalDeviceSurfaceFormatsKHR },

@@ -56,6 +56,8 @@ typedef struct FakeObject
     Uint32 num_sets; /* pipeline layouts, and pipelines of that layout */
     struct FakeObject *set_layouts[4];
 
+    bool signaled; /* semaphores */
+
     void *user_data; /* a test can put something here that is freed with the object */
 } FakeObject;
 

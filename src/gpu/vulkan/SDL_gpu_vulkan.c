@@ -12282,14 +12282,24 @@ static void VULKAN_INTERNAL_ReleaseCommandBuffer(VulkanCommandBuffer *vulkanComm
     renderer->submittedCommandBufferCount += 1;
 }
 
+static void VULKAN_INTERNAL_AbandonSwapchainImages(
+    VulkanCommandBuffer *vulkanCommandBuffer,
+    Uint32 firstPresentData)
+{
+    // An image that was acquired can't be given back without presenting it, only together with its swapchain.
+    for (Uint32 i = firstPresentData; i < vulkanCommandBuffer->presentDataCount; i += 1) {
+        vulkanCommandBuffer->presentDatas[i].windowData->needsSwapchainRecreate = true;
+    }
+}
+
 static void VULKAN_INTERNAL_AbandonCommandBuffer(
     VulkanRenderer *renderer,
     VulkanCommandBuffer *vulkanCommandBuffer)
 {
-    // The application can't use the command buffer anymore. Without a swapchain image it can be reused.
-    if (vulkanCommandBuffer->presentDataCount == 0) {
-        VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
-    }
+    VULKAN_INTERNAL_AbandonSwapchainImages(vulkanCommandBuffer, 0);
+
+    // The application can't use the command buffer anymore, so it can be reused.
+    VULKAN_INTERNAL_CleanCommandBuffer(renderer, vulkanCommandBuffer, true);
 }
 
 static bool VULKAN_INTERNAL_Submit(
@@ -12411,6 +12421,7 @@ static bool VULKAN_INTERNAL_Submit(
             presentData->windowData->needsSwapchainRecreate = true;
             presentData->windowData->needsSurfaceRecreate = true;
         } else {
+            VULKAN_INTERNAL_AbandonSwapchainImages(vulkanCommandBuffer, j);
             VULKAN_INTERNAL_ReleaseCommandBuffer(vulkanCommandBuffer);
             SDL_UnlockMutex(renderer->submitLock);
 

@@ -736,6 +736,55 @@ static void surface_lost_during_recreation(void)
     SDL_Quit();
 }
 
+/* Frames that can't be submitted or presented are lost, but the next ones are presented again */
+static void failed_submission(void)
+{
+    static const char *const functions[] = { "vkEndCommandBuffer", "vkResetFences", "vkQueueSubmit", "vkQueuePresentKHR" };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *windows[2];
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPUTexture *texture;
+    int i, j, frame, num_presents, num_command_buffers;
+
+    windows[0] = CreateClaimedWindow(device);
+    windows[1] = CreateClaimedWindow(device);
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        printf("%s\n", functions[i]);
+        CHECK_INT(PresentFrame(device, windows[0]), FRAME_PRESENTED);
+        CHECK_INT(PresentFrame(device, windows[1]), FRAME_PRESENTED);
+        CHECK(SDL_WaitForGPUIdle(device));
+        num_command_buffers = FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER);
+        num_presents = fake_queue.num_presents;
+
+        for (frame = 0; frame < 4; ++frame) {
+            command_buffer = SDL_AcquireGPUCommandBuffer(device);
+            REQUIRE(command_buffer != NULL);
+            for (j = 0; j < SDL_arraysize(windows); ++j) {
+                texture = NULL;
+                CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, windows[j], &texture, NULL, NULL));
+                CHECK(texture != NULL);
+            }
+            fake.failing_function = functions[i];
+            CHECK(!SDL_SubmitGPUCommandBuffer(command_buffer));
+            fake.failing_function = NULL;
+        }
+        CHECK_INT(fake_queue.num_presents, num_presents);
+
+        CHECK_INT(PresentFrame(device, windows[0]), FRAME_PRESENTED);
+        CHECK_INT(PresentFrame(device, windows[1]), FRAME_PRESENTED);
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER), num_command_buffers);
+        CHECK_INT(fake.num_errors, 0);
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(windows[0]);
+    SDL_DestroyWindow(windows[1]);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -750,6 +799,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_claim", out_of_memory_claim },
     { "out_of_memory_acquire", out_of_memory_acquire },
     { "surface_lost_during_recreation", surface_lost_during_recreation },
+    { "failed_submission", failed_submission },
     { NULL, NULL }
 };
 
