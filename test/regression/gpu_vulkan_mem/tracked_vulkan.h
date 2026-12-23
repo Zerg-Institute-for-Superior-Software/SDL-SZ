@@ -103,7 +103,7 @@ static void TrackNewImage(VkImage image, const VkImageCreateInfo *info)
 {
     TrackedObject *tracked = TrackNewObject(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(image));
     tracked->levels = info->mipLevels;
-    tracked->layers = info->arrayLayers;
+    tracked->layers = (info->imageType == VK_IMAGE_TYPE_3D) ? info->extent.depth : info->arrayLayers;
     if (tracked->levels * tracked->layers > SDL_arraysize(tracked->memory)) {
         abort();
     }

@@ -4673,13 +4673,29 @@ static void D3D12_BeginRenderPass(
 
     for (Uint32 i = 0; i < numColorTargets; i += 1) {
         D3D12TextureContainer *container = (D3D12TextureContainer *)colorTargetInfos[i].texture;
-        D3D12TextureSubresource *subresource = D3D12_INTERNAL_PrepareTextureSubresourceForWrite(
-            d3d12CommandBuffer,
-            container,
-            container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? 0 : colorTargetInfos[i].layer_or_depth_plane,
-            colorTargetInfos[i].mip_level,
-            colorTargetInfos[i].cycle,
-            D3D12_RESOURCE_STATE_RENDER_TARGET);
+        D3D12TextureSubresource *subresource = NULL;
+
+        // 3D textures share a single subresource per mip level across all depth slices.
+        // Deduplicate preparation so we only cycle and transition each subresource once.
+        if (container->header.info.type == SDL_GPU_TEXTURETYPE_3D) {
+            for (Uint32 j = 0; j < i; j += 1) {
+                if (colorTargetInfos[j].texture == colorTargetInfos[i].texture &&
+                    colorTargetInfos[j].mip_level == colorTargetInfos[i].mip_level) {
+                    subresource = d3d12CommandBuffer->colorTargetSubresources[j];
+                    break;
+                }
+            }
+        }
+
+        if (subresource == NULL) {
+            subresource = D3D12_INTERNAL_PrepareTextureSubresourceForWrite(
+                d3d12CommandBuffer,
+                container,
+                container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? 0 : colorTargetInfos[i].layer_or_depth_plane,
+                colorTargetInfos[i].mip_level,
+                colorTargetInfos[i].cycle,
+                D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
 
         Uint32 rtvIndex = container->header.info.type == SDL_GPU_TEXTURETYPE_3D ? colorTargetInfos[i].layer_or_depth_plane : 0;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = subresource->rtvHandles[rtvIndex].cpuHandle;
@@ -5956,6 +5972,17 @@ static void D3D12_EndRenderPass(
 
     for (i = 0; i < MAX_COLOR_TARGET_BINDINGS; i += 1) {
         if (d3d12CommandBuffer->colorTargetSubresources[i] != NULL) {
+            bool alreadyTransitioned = false;
+            for (Uint32 j = 0; j < i; j += 1) {
+                if (d3d12CommandBuffer->colorTargetSubresources[j] == d3d12CommandBuffer->colorTargetSubresources[i]) {
+                    alreadyTransitioned = true;
+                    break;
+                }
+            }
+            if (alreadyTransitioned) {
+                continue;
+            }
+
             if (d3d12CommandBuffer->colorResolveSubresources[i] != NULL) {
                 // Resolving requires some extra barriers
                 D3D12_INTERNAL_TextureSubresourceBarrier(

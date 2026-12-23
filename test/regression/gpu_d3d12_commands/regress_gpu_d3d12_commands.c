@@ -3691,8 +3691,79 @@ static void names_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Binding multiple depth slices of the same 3D texture mip level as color targets
+   must transition and cycle the shared subresource only once per render pass. */
+static void render_pass_3d_texture_slices(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTextureCreateInfo tex_info;
+    SDL_GPUTexture *texture;
+    D3D12TextureContainer *container;
+    D3D12Texture *initial_texture;
+    SDL_GPUColorTargetInfo targets[2];
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+
+    SDL_zero(tex_info);
+    tex_info.type = SDL_GPU_TEXTURETYPE_3D;
+    tex_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    tex_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    tex_info.width = 16;
+    tex_info.height = 16;
+    tex_info.layer_count_or_depth = 2;
+    tex_info.num_levels = 1;
+    texture = SDL_CreateGPUTexture(device, &tex_info);
+    REQUIRE(texture != NULL);
+
+    container = (D3D12TextureContainer *)texture;
+    initial_texture = container->activeTexture;
+
+    SDL_zeroa(targets);
+    targets[0].texture = texture;
+    targets[0].layer_or_depth_plane = 0;
+    targets[0].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[0].store_op = SDL_GPU_STOREOP_STORE;
+    targets[1].texture = texture;
+    targets[1].layer_or_depth_plane = 1;
+    targets[1].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[1].store_op = SDL_GPU_STOREOP_STORE;
+
+    checked_texture = initial_texture->resource;
+    checked_barriers = 0;
+    wrong_barriers = 0;
+
+    commands = AcquireCommandBuffer(device);
+    pass = SDL_BeginGPURenderPass(commands, targets, SDL_arraysize(targets), NULL);
+    REQUIRE(pass != NULL);
+    SDL_EndGPURenderPass(pass);
+    CHECK_INT(wrong_barriers, 0);
+    CHECK_INT(checked_barriers, 2);
+
+    /* Cycling both depth slices in a second pass while the first texture is still in use
+       must cycle the 3D texture container once (not twice) and emit one enter/exit barrier pair. */
+    targets[0].cycle = true;
+    targets[1].cycle = true;
+    pass = SDL_BeginGPURenderPass(commands, targets, SDL_arraysize(targets), NULL);
+    REQUIRE(pass != NULL);
+    CHECK(container->activeTexture != initial_texture);
+    CHECK_INT(container->textureCount, 2);
+    checked_texture = container->activeTexture->resource;
+    checked_barriers = 0;
+    SDL_EndGPURenderPass(pass);
+    CHECK_INT(wrong_barriers, 0);
+    CHECK_INT(checked_barriers, 1);
+
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    checked_texture = NULL;
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
+    { "render_pass_3d_texture_slices", render_pass_3d_texture_slices },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
     { "other_thread_after_failed_wait", other_thread_after_failed_wait },
     { "other_thread_after_failed_wait_for_idle", other_thread_after_failed_wait_for_idle },

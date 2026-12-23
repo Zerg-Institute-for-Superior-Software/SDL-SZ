@@ -8577,19 +8577,35 @@ static void VULKAN_BeginRenderPass(
 
     for (i = 0; i < numColorTargets; i += 1) {
         VulkanTextureContainer *textureContainer = (VulkanTextureContainer *)colorTargetInfos[i].texture;
-        VulkanTextureSubresource *subresource = VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
-            renderer,
-            vulkanCommandBuffer,
-            textureContainer,
-            textureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D ? 0 : colorTargetInfos[i].layer_or_depth_plane,
-            colorTargetInfos[i].mip_level,
-            colorTargetInfos[i].cycle,
-            VULKAN_TEXTURE_USAGE_MODE_COLOR_ATTACHMENT);
+        bool alreadyPrepared = false;
 
-        vulkanCommandBuffer->colorAttachmentSubresources[vulkanCommandBuffer->colorAttachmentSubresourceCount] = subresource;
-        vulkanCommandBuffer->colorAttachmentSubresourceCount += 1;
-        VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, subresource->parent);
-        VULKAN_INTERNAL_TrackTextureMemory(vulkanCommandBuffer, subresource->parent);
+        // 3D textures share a single subresource per mip level across all depth slices.
+        // Deduplicate preparation so we only cycle and transition each subresource once.
+        if (textureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D) {
+            for (Uint32 j = 0; j < i; j += 1) {
+                if (colorTargetInfos[j].texture == colorTargetInfos[i].texture &&
+                    colorTargetInfos[j].mip_level == colorTargetInfos[i].mip_level) {
+                    alreadyPrepared = true;
+                    break;
+                }
+            }
+        }
+
+        if (!alreadyPrepared) {
+            VulkanTextureSubresource *subresource = VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
+                renderer,
+                vulkanCommandBuffer,
+                textureContainer,
+                textureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D ? 0 : colorTargetInfos[i].layer_or_depth_plane,
+                colorTargetInfos[i].mip_level,
+                colorTargetInfos[i].cycle,
+                VULKAN_TEXTURE_USAGE_MODE_COLOR_ATTACHMENT);
+
+            vulkanCommandBuffer->colorAttachmentSubresources[vulkanCommandBuffer->colorAttachmentSubresourceCount] = subresource;
+            vulkanCommandBuffer->colorAttachmentSubresourceCount += 1;
+            VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, subresource->parent);
+            VULKAN_INTERNAL_TrackTextureMemory(vulkanCommandBuffer, subresource->parent);
+        }
         totalColorAttachmentCount += 1;
         clearCount += 1;
 

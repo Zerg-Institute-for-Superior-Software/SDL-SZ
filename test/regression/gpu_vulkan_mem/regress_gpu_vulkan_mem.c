@@ -104,6 +104,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL test_vkCreateImageView(VkDevice device, co
     return result;
 }
 
+static const FakeObject *recorded_barrier_image;
+static int recorded_image_barriers;
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer command_buffer, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, VkDependencyFlags flags, uint32_t num_memory_barriers, const VkMemoryBarrier *memory_barriers, uint32_t num_buffer_barriers, const VkBufferMemoryBarrier *buffer_barriers, uint32_t num_image_barriers, const VkImageMemoryBarrier *image_barriers)
 {
     Uint32 i;
@@ -117,6 +120,9 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer comm
         TrackBufferBarrier(command_buffer, &buffer_barriers[i], src_stages, dst_stages);
     }
     for (i = 0; i < num_image_barriers; ++i) {
+        if (recorded_barrier_image && FAKE_HANDLE(image_barriers[i].image) == FAKE_HANDLE(recorded_barrier_image)) {
+            ++recorded_image_barriers;
+        }
         TrackImageBarrier(command_buffer, &image_barriers[i], src_stages, dst_stages);
     }
 }
@@ -2434,8 +2440,65 @@ static void buffer_image_granularity(void)
     }
 }
 
+/* Binding multiple depth slices of a 3D texture mip level as color targets must only
+   transition and cycle the shared 3D subresource once per render pass. */
+static void render_pass_3d_texture_slices(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTextureOfType(device, SDL_GPU_TEXTURETYPE_3D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4, 2, 1);
+    const FakeObject *initial_image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    SDL_GPUColorTargetInfo targets[2];
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPURenderPass *pass;
+    int images_before_cycle;
+
+    /* Flush any initial layout transition before counting render pass barriers */
+    SubmitEmptyCommandBuffer(device);
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    SDL_zeroa(targets);
+    targets[0].texture = texture;
+    targets[0].layer_or_depth_plane = 0;
+    targets[0].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[0].store_op = SDL_GPU_STOREOP_STORE;
+    targets[1].texture = texture;
+    targets[1].layer_or_depth_plane = 1;
+    targets[1].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[1].store_op = SDL_GPU_STOREOP_STORE;
+
+    recorded_barrier_image = initial_image;
+    recorded_image_barriers = 0;
+
+    commands = AcquireCommandBuffer(device);
+    pass = SDL_BeginGPURenderPass(commands, targets, SDL_arraysize(targets), NULL);
+    REQUIRE(pass != NULL);
+    SDL_EndGPURenderPass(pass);
+    CHECK_INT(recorded_image_barriers, 2);
+
+    /* Second pass cycling both slices while the first pass still references the image
+       must cycle the 3D texture only once (1 new VkImage, not 2). */
+    images_before_cycle = CountObjects(VK_OBJECT_TYPE_IMAGE);
+    targets[0].cycle = true;
+    targets[1].cycle = true;
+    pass = SDL_BeginGPURenderPass(commands, targets, SDL_arraysize(targets), NULL);
+    REQUIRE(pass != NULL);
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), images_before_cycle + 1);
+    recorded_barrier_image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    recorded_image_barriers = 0;
+    SDL_EndGPURenderPass(pass);
+    CHECK_INT(recorded_image_barriers, 1);
+
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    recorded_barrier_image = NULL;
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
+    { "render_pass_3d_texture_slices", render_pass_3d_texture_slices },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "recording_during_defragmentation", recording_during_defragmentation },
     { "acquiring_during_defragmentation", acquiring_during_defragmentation },
