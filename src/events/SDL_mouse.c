@@ -178,6 +178,9 @@ static void SDLCALL SDL_MouseTouchEventsChanged(void *userdata, const char *name
             SDL_DelTouch(SDL_MOUSE_TOUCHID);
             mouse->added_mouse_touch_device = false;
         }
+
+        // We don't look for the release of the button while this is disabled
+        track_mouse_down = false;
     }
 }
 
@@ -1211,6 +1214,7 @@ void SDL_QuitMouse(void)
         SDL_DelTouch(SDL_MOUSE_TOUCHID);
         mouse->added_mouse_touch_device = false;
     }
+    track_mouse_down = false;
 
     if (mouse->added_pen_touch_device) {
         SDL_DelTouch(SDL_PEN_TOUCHID);

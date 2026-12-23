@@ -12,4 +12,6 @@ add_sdl_regression_test(input
         quit_with_finger_down
         mouse_emulation_disabled_during_touch
         mouse_emulation_disabled_during_pen_stroke
+        touch_emulation_disabled_during_click
+        quit_during_click_with_touch_emulation
 )

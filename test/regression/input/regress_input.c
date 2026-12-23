@@ -636,6 +636,60 @@ static void mouse_emulation_disabled_during_pen_stroke(void)
     SDL_Quit();
 }
 
+/* Moves the mouse without and with a pressed button, which has to be the only touch. */
+static void CheckTouchEmulation(SDL_Window *window)
+{
+    MoveMouse(window, false, 50.0f, 60.0f);
+    MoveMouse(window, false, 60.0f, 60.0f);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_MOTION, NULL), 0);
+    CHECK_INT(CountFingers(SDL_MOUSE_TOUCHID), 0);
+
+    PressMouse(window, true);
+    MoveMouse(window, false, 70.0f, 60.0f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_MOTION, NULL), 1);
+    PressMouse(window, false);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+}
+
+static void touch_emulation_disabled_during_click(void)
+{
+    SDL_Window *window;
+
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"));
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    CheckTouchEmulation(window);
+
+    PressMouse(window, true);
+    CHECK_INT(CountFingers(SDL_MOUSE_TOUCHID), 1);
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0"));
+    PressMouse(window, false);
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"));
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    CheckTouchEmulation(window);
+
+    SDL_Quit();
+}
+
+static void quit_during_click_with_touch_emulation(void)
+{
+    SDL_Window *window;
+
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"));
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    PressMouse(window, true);
+    CHECK_INT(CountFingers(SDL_MOUSE_TOUCHID), 1);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    CheckTouchEmulation(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -648,6 +702,8 @@ static const RegressionCase cases[] = {
     { "quit_with_finger_down", quit_with_finger_down },
     { "mouse_emulation_disabled_during_touch", mouse_emulation_disabled_during_touch },
     { "mouse_emulation_disabled_during_pen_stroke", mouse_emulation_disabled_during_pen_stroke },
+    { "touch_emulation_disabled_during_click", touch_emulation_disabled_during_click },
+    { "quit_during_click_with_touch_emulation", quit_during_click_with_touch_emulation },
     { NULL, NULL }
 };
 
