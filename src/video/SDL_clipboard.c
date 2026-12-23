@@ -73,22 +73,19 @@ bool SDL_SaveClipboardMimeTypes(const char *const *mime_types, size_t num_mime_t
     SDL_FreeClipboardMimeTypes(_this);
 
     if (mime_types && num_mime_types > 0) {
-        size_t num_allocated = 0;
-
-        _this->clipboard_mime_types = (char **)SDL_malloc(num_mime_types * sizeof(char *));
-        if (_this->clipboard_mime_types) {
-            for (size_t i = 0; i < num_mime_types; ++i) {
-                _this->clipboard_mime_types[i] = SDL_strdup(mime_types[i]);
-                if (_this->clipboard_mime_types[i]) {
-                    ++num_allocated;
-                }
-            }
-        }
-        if (num_allocated < num_mime_types) {
-            SDL_FreeClipboardMimeTypes(_this);
+        _this->clipboard_mime_types = (char **)SDL_calloc(num_mime_types, sizeof(char *));
+        if (!_this->clipboard_mime_types) {
             return false;
         }
         _this->num_clipboard_mime_types = num_mime_types;
+
+        for (size_t i = 0; i < num_mime_types; ++i) {
+            _this->clipboard_mime_types[i] = SDL_strdup(mime_types[i]);
+            if (!_this->clipboard_mime_types[i]) {
+                SDL_FreeClipboardMimeTypes(_this);
+                return false;
+            }
+        }
     }
     return true;
 }
