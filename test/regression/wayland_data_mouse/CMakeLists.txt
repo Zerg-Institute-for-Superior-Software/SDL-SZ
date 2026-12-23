@@ -42,6 +42,7 @@ add_sdl_regression_test(wayland_data_mouse
         drag_during_slow_drop
         seat_removed_after_drop
         seat_removed_during_drag
+        drop_out_of_memory
         selection_out_of_memory
         clear_primary_selection_without_clipboard
         set_selection_out_of_memory

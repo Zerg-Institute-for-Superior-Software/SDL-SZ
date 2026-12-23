@@ -1164,8 +1164,11 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
 
             // Keep the drops in the order in which they happened.
             WAYLAND_wl_list_insert(data_device->pending_drops.prev, &drop->link);
-            Wayland_AddJob(ctx, drop_dispatch_handler, drop, &drop->id);
+            if (!Wayland_AddJob(ctx, drop_dispatch_handler, drop, &drop->id)) {
+                FinishDrop(data_device->seat->display, drop);
+            }
         } else {
+            SDL_SendDropComplete(data_device->dnd_window);
             DestroyDataOffer(data_device->drag_offer);
         }
     } else {
