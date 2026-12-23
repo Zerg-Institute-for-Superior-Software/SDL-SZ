@@ -4166,6 +4166,12 @@ static void METAL_INTERNAL_CleanCommandBuffer(
     }
 
     // Reset presentation
+    if (cancel) {
+        for (i = 0; i < commandBuffer->windowDataCount; i += 1) {
+            commandBuffer->windowDatas[i]->drawable = nil;
+            commandBuffer->windowDatas[i]->texture.handle = nil;
+        }
+    }
     commandBuffer->windowDataCount = 0;
 
     // Reset bindings

@@ -1604,6 +1604,7 @@ static void submission_without_memory(void)
         SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func);
         CHECK(*SDL_GetError() != '\0');
         CHECK_INT(renderer->availableCommandBufferCount, renderer->availableCommandBufferCapacity);
+        CHECK_INT(FakeObjC_CountObjects("FakeMetalDrawable"), 0);
     }
 
     PresentFrame(device, window);
