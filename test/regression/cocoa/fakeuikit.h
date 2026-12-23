@@ -117,6 +117,22 @@ typedef CGFloat UIWindowLevel;
 - (void)setScreen:(UIScreen *)screen;
 @end
 
+/* OpenGL ES */
+
+typedef unsigned int GLuint;
+
+typedef NSUInteger EAGLRenderingAPI;
+
+@interface EAGLSharegroup : NSObject
+@end
+
+@interface EAGLContext : NSObject
+- (instancetype)initWithAPI:(EAGLRenderingAPI)api sharegroup:(EAGLSharegroup *)sharegroup;
++ (BOOL)setCurrentContext:(EAGLContext *)context;
++ (EAGLContext *)currentContext;
+@property(strong) EAGLSharegroup *sharegroup;
+@end
+
 /* Alerts */
 
 typedef enum

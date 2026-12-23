@@ -19,6 +19,8 @@ endforeach()
 
 foreach(header
     Metal/Metal.h
+    OpenGLES/EAGL.h
+    OpenGLES/ES3/gl.h
     QuartzCore/CAMetalLayer.h
     UIKit/UIKit.h
 )
@@ -118,6 +120,11 @@ if(SDL_DUMMYVIDEO)
             rotate_current_mode
             rotate_fullscreen
             standby_display_mode
+    )
+
+    add_cocoa_regression_test(uikit_opengles
+        CASES
+            srgb_hint
     )
 
     add_cocoa_regression_test(uikit_visionos

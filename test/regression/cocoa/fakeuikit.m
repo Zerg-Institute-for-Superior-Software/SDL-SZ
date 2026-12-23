@@ -129,6 +129,34 @@ static UIViewController *fake_presented_controller;
 
 @end
 
+@implementation EAGLSharegroup
+
+@end
+
+static EAGLContext *fake_current_context;
+
+@implementation EAGLContext
+
+- (instancetype)initWithAPI:(EAGLRenderingAPI)api sharegroup:(EAGLSharegroup *)sharegroup
+{
+    self = [super init];
+    self.sharegroup = sharegroup ? sharegroup : [[EAGLSharegroup alloc] init];
+    return self;
+}
+
++ (BOOL)setCurrentContext:(EAGLContext *)context
+{
+    fake_current_context = context;
+    return YES;
+}
+
++ (EAGLContext *)currentContext
+{
+    return fake_current_context;
+}
+
+@end
+
 @implementation UIAlertAction
 
 + (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(UIAlertAction *action))handler
