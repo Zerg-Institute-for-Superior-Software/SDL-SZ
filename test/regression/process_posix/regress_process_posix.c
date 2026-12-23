@@ -25,10 +25,25 @@
 static void (*pipe_hook)(void);
 static void (*spawn_hook)(void);
 
+/* How many more pipes can be created until that fails, or -1 */
+static int available_pipes = -1;
+
+static bool CanCreatePipe(void)
+{
+    if (available_pipes == 0) {
+        errno = EMFILE;
+        return false;
+    }
+    if (available_pipes > 0) {
+        --available_pipes;
+    }
+    return true;
+}
+
 #ifdef HAVE_PIPE2
 static int Pipe2WithHook(int fds[2], int flags)
 {
-    const int result = pipe2(fds, flags);
+    const int result = CanCreatePipe() ? pipe2(fds, flags) : -1;
     if (pipe_hook) {
         pipe_hook();
     }
@@ -37,7 +52,7 @@ static int Pipe2WithHook(int fds[2], int flags)
 #else
 static int PipeWithHook(int fds[2])
 {
-    const int result = pipe(fds);
+    const int result = CanCreatePipe() ? pipe(fds) : -1;
     if (pipe_hook) {
         pipe_hook();
     }
@@ -790,6 +805,34 @@ static void fork_failure(void)
     CHECK_INT(CountDescriptors(), descriptors);
 }
 
+static void pipe_failure(void)
+{
+    const char *args[] = { "cat", NULL };
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    const int descriptors = CountDescriptors();
+    int i;
+
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_APP);
+
+    /* One pipe for each stream, and one for the PID */
+    for (i = 0; i < 4; ++i) {
+        available_pipes = i;
+        SDL_ClearError();
+        CHECK(!SDL_CreateProcessWithProperties(props));
+        CHECK_INT(available_pipes, 0);
+        CHECK(SDL_strstr(SDL_GetError(), strerror(EMFILE)) != NULL);
+        CHECK_INT(CountDescriptors(), descriptors);
+        CHECK(!HasChildren());
+    }
+    available_pipes = -1;
+    SDL_DestroyProperties(props);
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -802,6 +845,7 @@ static const RegressionCase cases[] = {
     { "create_out_of_memory", create_out_of_memory },
     { "create_options_out_of_memory", create_options_out_of_memory },
     { "fork_failure", fork_failure },
+    { "pipe_failure", pipe_failure },
     { NULL, NULL }
 };
 

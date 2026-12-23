@@ -16,6 +16,7 @@ add_sdl_regression_test(process_posix
         create_out_of_memory
         create_options_out_of_memory
         fork_failure
+        pipe_failure
 )
 
 # The same for platforms that don't have pipe2()

@@ -126,11 +126,12 @@ static bool CreatePipe(int fds[2])
     // Make sure the pipe isn't accidentally inherited by another thread creating a process
 #ifdef HAVE_PIPE2
     if (pipe2(fds, O_CLOEXEC) < 0) {
-        return false;
+        return SDL_SetError("pipe2() failed: %s", strerror(errno));
     }
 #else
     LockInheritance();
     if (pipe(fds) < 0) {
+        SDL_SetError("pipe() failed: %s", strerror(errno));
         UnlockInheritance();
         return false;
     }
