@@ -10552,7 +10552,7 @@ static bool BlitForUnalignedTest(SDL_Surface *src, SDL_Surface *dst, const Unali
     return SDL_BlitSurface(src, &srcrect, dst, NULL);
 }
 
-/* Check that blits from and to unaligned pixels have the same result as with aligned ones */
+/* Check that blits from and (without RLE) to unaligned pixels have the same result as with aligned ones */
 static void CheckUnalignedBlits(SDL_PixelFormat src_format, SDL_PixelFormat dst_format, const UnalignedBlit *blit, bool rle)
 {
     enum { WIDTH = 24, HEIGHT = 4 };
@@ -10577,13 +10577,13 @@ static void CheckUnalignedBlits(SDL_PixelFormat src_format, SDL_PixelFormat dst_
     }
     for (layout = 0; layout < num_layouts; ++layout) {
         SDL_Surface *unaligned_src = CreateUnalignedSurface(src, layout);
-        SDL_Surface *unaligned_dst = CreateUnalignedSurface(background, layout);
+        SDL_Surface *unaligned_dst = rle ? NULL : CreateUnalignedSurface(background, layout);
         SDL_Surface *dst = SDL_DuplicateSurface(background);
         const int row_length = (int)GetRowLength(dst);
         int y, wrong_rows = 0;
         bool equal;
 
-        if (unaligned_src && unaligned_dst && dst) {
+        if (unaligned_src && dst) {
             CHECK_FUNC(BlitForUnalignedTest, (unaligned_src, dst, blit, rle));
             for (y = 0; y < dst->h; ++y) {
                 wrong_rows += (SDL_memcmp((Uint8 *)dst->pixels + y * dst->pitch, (Uint8 *)expected->pixels + y * expected->pitch, row_length) != 0);
@@ -10592,7 +10592,8 @@ static void CheckUnalignedBlits(SDL_PixelFormat src_format, SDL_PixelFormat dst_
                 SDLTest_AssertCheck(wrong_rows == 0, "%s blit from an unaligned %s surface to %s, layout %d, expected: 0 wrong rows, got: %d",
                                     blit->name, SDL_GetPixelFormatName(src_format), SDL_GetPixelFormatName(dst_format), layout, wrong_rows);
             }
-
+        }
+        if (unaligned_src && unaligned_dst) {
             CHECK_FUNC(BlitForUnalignedTest, (src, unaligned_dst, blit, rle));
             equal = IsUnalignedSurfaceEqual(unaligned_dst, layout, expected);
             if (!equal) {
@@ -10650,6 +10651,27 @@ static int SDLCALL surface_testBlitUnalignedPitch(void *arg)
                 }
                 CheckUnalignedBlits(formats[i], formats[j], &blits[k], false);
             }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests RLE blits from surfaces with a pitch that isn't a multiple of the pixel size
+ */
+static int SDLCALL surface_testRLEUnalignedPitch(void *arg)
+{
+    const SDL_PixelFormat src_formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGBA8888, SDL_PIXELFORMAT_ABGR8888 };
+    const SDL_PixelFormat dst_formats[] = {
+        SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR8888
+    };
+    const UnalignedBlit blend = { "RLE blend", SDL_BLENDMODE_BLEND, 255, false, false };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(src_formats); ++i) {
+        for (j = 0; j < SDL_arraysize(dst_formats); ++j) {
+            CheckUnalignedBlits(src_formats[i], dst_formats[j], &blend, true);
         }
     }
 
@@ -14401,6 +14423,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitUnalignedPitch = {
     surface_testBlitUnalignedPitch, "surface_testBlitUnalignedPitch", "Test blitting surfaces with a pitch that isn't a multiple of the pixel size.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRLEUnalignedPitch = {
+    surface_testRLEUnalignedPitch, "surface_testRLEUnalignedPitch", "Test RLE blits of surfaces with a pitch that isn't a multiple of the pixel size.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPalette = {
     surface_testPalette, "surface_testPalette", "Test surface palette operations.", TEST_ENABLED
 };
@@ -14707,6 +14733,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSharedPaletteReferences,
     &surfaceTestBlitLargePitch,
     &surfaceTestBlitUnalignedPitch,
+    &surfaceTestRLEUnalignedPitch,
     &surfaceTestSavePNGLargePitch,
     &surfaceTestPalette,
     &surfaceTestPalettization,

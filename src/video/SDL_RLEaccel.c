@@ -964,6 +964,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
     int max_transl_run = 65535;
     unsigned masksum;
     Uint8 *rlebuf, *dst;
+    Uint32 *aligned_row = NULL;
     int (*copy_opaque)(void *, const Uint32 *, int,
                        const SDL_PixelFormatDetails *, const SDL_PixelFormatDetails *);
     int (*copy_transl)(void *, const Uint32 *, int,
@@ -1036,6 +1037,13 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
     if (!rlebuf) {
         return false;
     }
+    if (!SDL_PixelsAligned(surface->format, surface->pixels, surface->pitch)) {
+        aligned_row = (Uint32 *)SDL_malloc((size_t)surface->w * sizeof(Uint32));
+        if (!aligned_row) {
+            SDL_free(rlebuf);
+            return false;
+        }
+    }
     // save the destination format so we can undo the encoding later
     *(SDL_PixelFormat *)rlebuf = dest->format;
     dst = rlebuf + sizeof(SDL_PixelFormat);
@@ -1045,7 +1053,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
         int x, y;
         int h = surface->h, w = surface->w;
         const SDL_PixelFormatDetails *sf = surface->fmt;
-        Uint32 *src = (Uint32 *)surface->pixels;
+        const Uint8 *row = (const Uint8 *)surface->pixels;
         Uint8 *lastline = dst; // end of last non-blank line
 
         // opaque counts are 8 or 16 bits, depending on target depth
@@ -1065,8 +1073,15 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
     (((Uint16 *)dst)[0] = (Uint16)n, ((Uint16 *)dst)[1] = (Uint16)m, dst += 4)
 
         for (y = 0; y < h; y++) {
+            const Uint32 *src = (const Uint32 *)row;
             int runstart, skipstart;
             int blankline = 0;
+
+            if (aligned_row) {
+                SDL_memcpy(aligned_row, row, (size_t)w * sizeof(Uint32));
+                src = aligned_row;
+            }
+
             // First encode all opaque pixels of a scan line
             x = 0;
             do {
@@ -1141,7 +1156,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
                 }
             } while (x < w);
 
-            src += surface->pitch >> 2;
+            row += surface->pitch;
         }
         dst = lastline; // back up past trailing blank lines
         ADD_OPAQUE_COUNTS(0, 0);
@@ -1149,6 +1164,8 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
 
 #undef ADD_OPAQUE_COUNTS
 #undef ADD_TRANSL_COUNTS
+
+    SDL_free(aligned_row);
 
     // reallocate the buffer to release unused memory
     {
