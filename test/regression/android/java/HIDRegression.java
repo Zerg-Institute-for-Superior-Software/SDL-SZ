@@ -255,25 +255,68 @@ public class HIDRegression {
         }
     }
 
-    /* If the answer for the input notifications takes long, SDL enables them again */
-    private static void bleSlowAnswer() {
+    /* The Bluetooth stack doesn't accept a request while it is busy, and doesn't call back for it */
+    private static void bleRefusedRequest() {
         HIDDeviceManager manager = startBluetooth(TRITON);
-        gatt.answerDelay = 700;
-        Handler.advance(10000);
-        checkEqual(gatt.descriptorWrites, 2, "number of descriptor writes");
+        gatt.refuse = 2;
+        Handler.advance(2000);
         checkEqual(countNativeCalls("HIDDeviceConnected"), 1, "number of connected devices");
 
-        byte[] report = makeReport(0x80, 10);
-        checkEqual(manager.writeReport(DEVICE, report, false), 10, "result for an output report");
-        Handler.advance(1000);
+        /* Nothing is lost, sent twice or sent in another order */
+        byte[][] expected = new byte[5][];
+        gatt.refuse = 3;
+        for (int i = 0; i < expected.length; i++) {
+            byte[] report = makeReport(0x80, 3 + i);
+            expected[i] = withoutID(report);
+            checkEqual(manager.writeReport(DEVICE, report, false), report.length, "result for an output report");
+        }
+        Handler.advance(2000);
+        checkWrites(expected);
+
+        gatt.refuse = 1;
+        check(manager.readReport(DEVICE, makeReport(1, 64), true), "readReport() works");
+        Handler.advance(2000);
+        checkEqual(countNativeCalls("HIDDeviceReportResponse"), 1, "number of responses");
+
+        /* A request that is never accepted doesn't stop the next ones */
+        gatt.refuse = Integer.MAX_VALUE;
+        manager.writeReport(DEVICE, makeReport(0x80, 10), false);
+        Handler.advance(10000);
+        gatt.refuse = 0;
+        byte[] report = makeReport(0x82, 4);
+        manager.writeReport(DEVICE, report, false);
+        Handler.advance(2000);
         checkWrites(withoutID(report));
         HIDDeviceManager.release(manager);
+    }
+
+    /* If the answer for the input notifications takes long, SDL enables them again */
+    private static void bleSlowAnswer() {
+        for (String name : new String[] { TRITON, STEAM_CONTROLLER }) {
+            nativeCalls.clear();
+
+            HIDDeviceManager manager = startBluetooth(name);
+            gatt.answerDelay = 700;
+            Handler.advance(10000);
+            checkEqual(gatt.descriptorWrites, 2, "number of descriptor writes");
+            checkEqual(countNativeCalls("HIDDeviceConnected"), 1, "number of connected devices");
+
+            gatt.writes.clear();
+            byte[] report = makeReport(0x80, 10);
+            checkEqual(manager.writeReport(DEVICE, report, false), 10, "result for an output report");
+            Handler.advance(1000);
+            checkWrites(name.equals(TRITON) ? withoutID(report) : report);
+            HIDDeviceManager.release(manager);
+        }
     }
 
     public static void main(String[] args) {
         switch (args[0]) {
             case "ble_early_disconnect":
                 bleEarlyDisconnect();
+                break;
+            case "ble_refused_request":
+                bleRefusedRequest();
                 break;
             case "ble_report_length":
                 bleReportLength();
