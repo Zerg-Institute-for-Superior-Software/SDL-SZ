@@ -18,4 +18,5 @@ add_sdl_regression_test(video_core
         rejected_popup_window
         leave_fullscreen_to_other_display
         no_memory_for_window
+        no_memory_for_window_options
 )

@@ -945,6 +945,94 @@ static void no_memory_for_window(void)
     REQUIRE(SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func));
 }
 
+static SDL_malloc_func original_malloc;
+static SDL_realloc_func original_realloc;
+static int allocations_left = -1; /* The allocation after these fails, -1 if none should fail */
+static bool allocation_failed;
+
+static bool FailAllocation(void)
+{
+    if (allocations_left < 0 || allocations_left-- > 0) {
+        return false;
+    }
+    allocation_failed = true;
+    return true;
+}
+
+static void *SDLCALL OptionsMalloc(size_t size)
+{
+    return FailAllocation() ? NULL : original_malloc(size);
+}
+
+static void *SDLCALL OptionsCalloc(size_t count, size_t size)
+{
+    if (size == sizeof(SDL_Window)) {
+        /* All options are stored now, and this is about nothing else */
+        allocations_left = -1;
+    }
+    return FailAllocation() ? NULL : original_calloc(count, size);
+}
+
+static void *SDLCALL OptionsRealloc(void *mem, size_t size)
+{
+    return FailAllocation() ? NULL : original_realloc(mem, size);
+}
+
+/* A window has everything that was requested, or it isn't created. */
+static void no_memory_for_window_options(void)
+{
+    SDL_free_func free_func;
+    SDL_Window *parent;
+    SDL_Window *window;
+    int popup;
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &free_func);
+    REQUIRE(SDL_SetMemoryFunctions(OptionsMalloc, OptionsCalloc, OptionsRealloc, free_func));
+    StartVideo();
+    SDL_GetVideoDevice()->device_caps |= VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT;
+    parent = CreateTestWindow();
+
+    for (popup = 0; popup < 2; ++popup) {
+        int count = 0;
+
+        /* Every allocation for the options fails once, and there is enough memory in the last pass */
+        do {
+            allocation_failed = false;
+            allocations_left = count++;
+            if (popup) {
+                window = SDL_CreatePopupWindow(parent, 5, 6, 10, 20, SDL_WINDOW_TOOLTIP);
+            } else {
+                window = SDL_CreateWindow("options", 300, 150, SDL_WINDOW_RESIZABLE);
+            }
+            allocations_left = -1;
+
+            if (window) {
+                int x = -1, y = -1, w = -1, h = -1;
+                const SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+
+                SDL_GetWindowPosition(window, &x, &y);
+                SDL_GetWindowSize(window, &w, &h);
+                if (popup) {
+                    CHECK(SDL_GetWindowParent(window) == parent);
+                    CHECK(x == 5 && y == 6 && w == 10 && h == 20);
+                    CHECK((flags & SDL_WINDOW_TOOLTIP) != 0);
+                } else {
+                    CHECK(SDL_strcmp(SDL_GetWindowTitle(window), "options") == 0);
+                    CHECK(w == 300 && h == 150);
+                    CHECK((flags & SDL_WINDOW_RESIZABLE) != 0);
+                }
+                SDL_DestroyWindow(window);
+            } else {
+                REQUIRE(allocation_failed);
+            }
+        } while (allocation_failed);
+        CHECK(count > 5);
+    }
+
+    SDL_Quit();
+    REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, free_func));
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -963,6 +1051,7 @@ static const RegressionCase cases[] = {
     { "rejected_popup_window", rejected_popup_window },
     { "leave_fullscreen_to_other_display", leave_fullscreen_to_other_display },
     { "no_memory_for_window", no_memory_for_window },
+    { "no_memory_for_window_options", no_memory_for_window_options },
     { NULL, NULL }
 };
 
