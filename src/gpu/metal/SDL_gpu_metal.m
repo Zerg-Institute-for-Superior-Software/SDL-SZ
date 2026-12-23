@@ -1625,6 +1625,9 @@ static MetalTexture *METAL_INTERNAL_PrepareTextureForWrite(
             renderer,
             &container->header.info,
             container->debugName);
+        if (container->textures[container->textureCount] == NULL) {
+            return container->activeTexture;
+        }
         container->textureCount += 1;
 
         container->activeTexture = container->textures[container->textureCount - 1];
@@ -1701,6 +1704,13 @@ static MetalBufferContainer *METAL_INTERNAL_CreateBufferContainer(
         size,
         resourceOptions,
         debugName);
+
+    if (container->buffers[0] == NULL) {
+        SDL_free(container->debugName);
+        SDL_free(container->buffers);
+        SDL_free(container);
+        SET_STRING_ERROR_AND_RETURN("Failed to create buffer", NULL);
+    }
 
     container->activeBuffer = container->buffers[0];
 
@@ -1801,6 +1811,9 @@ static MetalBuffer *METAL_INTERNAL_PrepareBufferForWrite(
             container->size,
             resourceOptions,
             container->debugName);
+        if (container->buffers[container->bufferCount] == NULL) {
+            return container->activeBuffer;
+        }
         container->bufferCount += 1;
 
         container->activeBuffer = container->buffers[container->bufferCount - 1];

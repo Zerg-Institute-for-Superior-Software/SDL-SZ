@@ -1,0 +1,32 @@
+# SDL's Apple code, compiled on the host against fake headers of the Apple frameworks.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    return()
+endif()
+
+# The Objective-C code runs on the small runtime in objc_runtime.c. Only clang can compile it, because GCC has neither
+# automatic reference counting nor blocks. It's compiled as C with additional options, so that the build doesn't need
+# to enable the language.
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    function(add_apple_objc_regression_test NAME)
+        cmake_parse_arguments(AAT "" "" "SOURCES;CASES" ${ARGN})
+        add_sdl_regression_test(apple/${NAME}
+            SOURCES ${AAT_SOURCES} foundation.m objc_runtime.c
+            CASES ${AAT_CASES}
+            INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        )
+        set_source_files_properties(${AAT_SOURCES} foundation.m PROPERTIES
+            LANGUAGE C
+            COMPILE_OPTIONS "-x;objective-c;-fobjc-runtime=gnustep-1.9;-fobjc-legacy-dispatch;-fobjc-arc;-fblocks;-fno-exceptions;-fno-objc-exceptions"
+        )
+    endfunction()
+
+    add_apple_objc_regression_test(metal
+        SOURCES regress_apple_metal.m fake_metal.m
+        CASES
+            failed_buffer
+            failed_buffer_cycle
+            failed_texture_cycle
+    )
+else()
+    message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")
+endif()

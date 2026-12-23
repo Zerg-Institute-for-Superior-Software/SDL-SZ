@@ -1,0 +1,40 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* A Metal device that keeps buffers in memory and doesn't draw. Copies are
+ * done at once, but a command buffer is only completed when somebody waits for
+ * it. The device has the features of a Mac with a GPU that is not from Apple.
+ */
+#ifndef fake_metal_h_
+#define fake_metal_h_
+
+#include <Metal/Metal.h>
+
+typedef struct FakeMetal
+{
+    /* What the test can change */
+    NSUInteger max_buffer_length; /* larger buffers can't be created */
+    BOOL fail_textures;           /* textures can't be created */
+
+    /* What the driver did */
+    int num_errors; /* things that a real device doesn't allow */
+} FakeMetal;
+
+extern FakeMetal fake_metal;
+
+/* The descriptor of the last render pass */
+extern MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void);
+
+/* The number of objects of the driver that are still alive */
+extern int FakeMetal_CountObjects(void);
+
+#endif /* fake_metal_h_ */
