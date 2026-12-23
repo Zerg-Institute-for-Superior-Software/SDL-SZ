@@ -10,6 +10,7 @@ if(WIN32)
             recreate_with_shape
             transparent_shape
             display_change_in_fullscreen
+            remove_display_while_changing_mode
             drop_unterminated_text
             drop_releases_formats
             drop_out_of_memory

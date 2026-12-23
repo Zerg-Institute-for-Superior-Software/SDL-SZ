@@ -879,6 +879,7 @@ static void WIN_LogMonitor(SDL_VideoDevice *_this, HMONITOR mon)
 
 bool WIN_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_DisplayMode *mode)
 {
+    const SDL_DisplayID displayID = display->id;
     SDL_DisplayData *displaydata = display->internal;
     SDL_DisplayModeData *data = (SDL_DisplayModeData *)mode->internal;
     LONG status;
@@ -926,6 +927,11 @@ bool WIN_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_D
             break;
         }
         return SDL_SetError("ChangeDisplaySettingsEx() failed: %s", reason);
+    }
+
+    // Our windows can get WM_DISPLAYCHANGE in this call, so the display may be gone.
+    if (!SDL_GetVideoDisplay(displayID)) {
+        return SDL_SetError("The display was removed");
     }
 
 #ifdef DEBUG_MODES

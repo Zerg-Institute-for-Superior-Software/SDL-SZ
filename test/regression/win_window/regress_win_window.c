@@ -24,6 +24,8 @@ static LONG WINAPI FakeChangeDisplaySettingsExW(LPCWSTR device, DEVMODEW *mode, 
 #undef ChangeDisplaySettingsExW
 #define EnumDisplaySettingsW FakeEnumDisplaySettingsW
 #define ChangeDisplaySettingsExW FakeChangeDisplaySettingsExW
+static BOOL WINAPI FakeEnumDisplayMonitors(HDC hdc, LPCRECT rect, MONITORENUMPROC proc, LPARAM param);
+#define EnumDisplayMonitors FakeEnumDisplayMonitors
 
 #include "../../../src/video/windows/SDL_windowsmodes.c"
 #include "../../../src/events/SDL_keyboard_c.h"
@@ -35,6 +37,16 @@ static const SIZE fake_modes[] = { { 1024, 768 }, { 800, 600 }, { 640, 480 } };
 static WCHAR changed_display[32];
 static int changed_mode;
 
+/* All displays are unplugged during the next change of a mode, and this window hears about it */
+static HWND window_to_notify;
+static bool unplugged;
+
+#undef EnumDisplayMonitors
+static BOOL WINAPI FakeEnumDisplayMonitors(HDC hdc, LPCRECT rect, MONITORENUMPROC proc, LPARAM param)
+{
+    return unplugged ? TRUE : EnumDisplayMonitors(hdc, rect, proc, param);
+}
+
 static int GetFakeMode(LPCWSTR device)
 {
     return SDL_wcscmp(device, changed_display) == 0 ? changed_mode : 0;
@@ -45,7 +57,7 @@ static BOOL WINAPI FakeEnumDisplaySettingsW(LPCWSTR device, DWORD index, DEVMODE
     if (index == ENUM_CURRENT_SETTINGS) {
         index = (DWORD)GetFakeMode(device);
     }
-    if (index >= SDL_arraysize(fake_modes)) {
+    if (unplugged || index >= SDL_arraysize(fake_modes)) {
         return FALSE;
     }
     mode->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION;
@@ -73,6 +85,13 @@ static LONG WINAPI FakeChangeDisplaySettingsExW(LPCWSTR device, DEVMODEW *mode, 
     CHECK(!changed_mode || SDL_wcscmp(device, changed_display) == 0);
     SDL_wcslcpy(changed_display, device, SDL_arraysize(changed_display));
     changed_mode = i;
+    if (window_to_notify) {
+        const HWND window = window_to_notify;
+
+        window_to_notify = NULL;
+        unplugged = true;
+        SendMessageW(window, WM_DISPLAYCHANGE, 32, MAKELPARAM(fake_modes[0].cx, fake_modes[0].cy));
+    }
     return DISP_CHANGE_SUCCESSFUL;
 }
 
@@ -529,6 +548,83 @@ static void display_change_in_fullscreen(void)
     CHECK_INT(SDL_GetDesktopDisplayMode(display)->w, 800);
 
     SDL_Quit();
+}
+
+/* Keeps the data of a mode after it was freed, to see whether something is written to it */
+#define FREED_BYTE 0xDD
+
+static SDL_free_func original_free;
+static void *watched_mode;
+static bool watched_mode_freed;
+
+static void SDLCALL WatchedFree(void *mem)
+{
+    if (mem && mem == watched_mode) {
+        SDL_memset(mem, FREED_BYTE, sizeof(SDL_DisplayModeData));
+        watched_mode_freed = true;
+        return;
+    }
+    original_free(mem);
+}
+
+static bool FreedModeWasChanged(void)
+{
+    const Uint8 *bytes = (const Uint8 *)watched_mode;
+    bool changed = false;
+
+    REQUIRE(watched_mode_freed);
+    for (size_t i = 0; i < sizeof(SDL_DisplayModeData); ++i) {
+        if (bytes[i] != FREED_BYTE) {
+            changed = true;
+        }
+    }
+    watched_mode_freed = false;
+    original_free(watched_mode);
+    watched_mode = NULL;
+    return changed;
+}
+
+/* The display of a window is unplugged while the window enters or leaves fullscreen. */
+static void remove_display_while_changing_mode(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, WatchedFree));
+
+    for (int i = 0; i < 2; ++i) {
+        const bool enter = (i == 0);
+        const SDL_DisplayMode *mode;
+        SDL_DisplayID display;
+        SDL_Window *window;
+
+        InitVideo();
+        window = CreateTestWindow(0, NULL);
+        display = SDL_GetDisplayForWindow(window);
+        EnterTestFullscreen(window, display);
+        if (enter) {
+            REQUIRE(SDL_SetWindowFullscreen(window, false));
+        }
+        CheckDisplayMode(display, enter ? 1024 : 640);
+
+        /* The mode that is set now */
+        mode = enter ? SDL_GetWindowFullscreenMode(window) : SDL_GetDesktopDisplayMode(display);
+        REQUIRE(mode != NULL && mode->internal != NULL);
+        watched_mode = mode->internal;
+
+        window_to_notify = window->internal->hwnd;
+        CHECK(SDL_SetWindowFullscreen(window, enter) == !enter);
+        CHECK(window_to_notify == NULL);
+        CHECK(!FreedModeWasChanged());
+        CHECK(SDL_GetDisplayName(display) == NULL);
+        CHECK(!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+
+        SDL_Quit();
+        unplugged = false;
+        changed_mode = 0;
+    }
 }
 
 /* What another program drags onto a window: one block of global memory in one format. */
@@ -1221,6 +1317,7 @@ static const RegressionCase cases[] = {
     { "recreate_with_shape", recreate_with_shape },
     { "transparent_shape", transparent_shape },
     { "display_change_in_fullscreen", display_change_in_fullscreen },
+    { "remove_display_while_changing_mode", remove_display_while_changing_mode },
     { "drop_unterminated_text", drop_unterminated_text },
     { "drop_releases_formats", drop_releases_formats },
     { "drop_out_of_memory", drop_out_of_memory },
