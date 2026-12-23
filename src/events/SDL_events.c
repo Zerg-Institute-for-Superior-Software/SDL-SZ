@@ -146,6 +146,7 @@ static SDL_TLSID SDL_temporary_memory;
 typedef struct SDL_EventEntry
 {
     SDL_Event event;
+    Uint64 serial; // The order in which the entries were added to the queue, 0 if this isn't in the queue
     SDL_TemporaryMemory *memory;
     struct SDL_EventEntry *prev;
     struct SDL_EventEntry *next;
@@ -161,7 +162,9 @@ static struct
     SDL_EventEntry *tail;
     SDL_EventEntry *free;
     SDL_AtomicInt app_calls; // Not 0 while the thread that has the lock is calling the application
-} SDL_EventQ = { NULL, false, { 0 }, 0, NULL, NULL, NULL, { 0 } };
+    Uint64 last_serial;
+    Uint64 last_freed_serial; // Entries up to this one were freed in SDL_StopEventLoop()
+} SDL_EventQ = { NULL, false, { 0 }, 0, NULL, NULL, NULL, { 0 }, 0, 0 };
 
 
 SDL_Mutex *SDL_event_lock = NULL; // This needs to support recursive locks
@@ -1143,6 +1146,7 @@ void SDL_StopEventLoop(void)
     SDL_EventQ.head = NULL;
     SDL_EventQ.tail = NULL;
     SDL_EventQ.free = NULL;
+    SDL_EventQ.last_freed_serial = SDL_EventQ.last_serial;
     SDL_SetAtomicInt(&SDL_sentinel_pending, 0);
 
     // Clear disabled event state
@@ -1258,6 +1262,7 @@ static int SDL_AddEvent(SDL_Event *event)
         entry->prev = NULL;
         entry->next = NULL;
     }
+    entry->serial = ++SDL_EventQ.last_serial;
 
     final_count = SDL_AddAtomicInt(&SDL_EventQ.count, 1) + 1;
     if (final_count > SDL_EventQ.max_events_seen) {
@@ -1292,10 +1297,44 @@ static void SDL_CutEvent(SDL_EventEntry *entry)
         SDL_AddAtomicInt(&SDL_sentinel_pending, -1);
     }
 
+    entry->serial = 0;
     entry->next = SDL_EventQ.free;
     SDL_EventQ.free = entry;
     SDL_assert(SDL_GetAtomicInt(&SDL_EventQ.count) > 0);
     SDL_AddAtomicInt(&SDL_EventQ.count, -1);
+}
+
+// Cut all events not accepted by the filter -- called with the queue locked
+static void SDL_FilterQueuedEvents(SDL_EventFilter filter, void *userdata)
+{
+    // Events that the filter adds aren't passed to it, a filter that replaces events would never be done
+    const Uint64 last_serial = SDL_EventQ.last_serial;
+    SDL_EventEntry *entry, *next;
+
+    for (entry = SDL_EventQ.head; entry && entry->serial <= last_serial; entry = next) {
+        const Uint64 serial = entry->serial;
+        Uint64 next_serial;
+        bool accepted;
+
+        next = entry->next;
+        next_serial = next ? next->serial : 0;
+
+        accepted = filter(userdata, &entry->event);
+
+        // The filter may have used the queue, so these entries may have been cut, added again or freed
+        if (serial <= SDL_EventQ.last_freed_serial) {
+            break;
+        }
+        if (entry->serial == serial) {
+            next = entry->next;
+            if (!accepted) {
+                SDL_CutEvent(entry);
+            }
+        } else if (next && next->serial != next_serial) {
+            for (next = SDL_EventQ.head; next && next->serial < serial; next = next->next) {
+            }
+        }
+    }
 }
 
 static void SDL_SendWakeupEvent(void)
@@ -2146,7 +2185,6 @@ bool SDL_PushEvent(SDL_Event *event)
 
 void SDL_SetEventFilter(SDL_EventFilter filter, void *userdata)
 {
-    SDL_EventEntry *event, *next;
     SDL_LockMutex(SDL_event_lock);
     {
         SDL_RemoveOutdatedEventWatches();
@@ -2155,16 +2193,10 @@ void SDL_SetEventFilter(SDL_EventFilter filter, void *userdata)
         SDL_event_watchers.filter.callback = filter;
         SDL_event_watchers.filter.userdata = userdata;
         if (filter) {
-            // Cut all events not accepted by the filter
             SDL_LockMutex(SDL_EventQ.lock);
             SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
             {
-                for (event = SDL_EventQ.head; event; event = next) {
-                    next = event->next;
-                    if (!filter(userdata, &event->event)) {
-                        SDL_CutEvent(event);
-                    }
-                }
+                SDL_FilterQueuedEvents(filter, userdata);
             }
             SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
             SDL_UnlockMutex(SDL_EventQ.lock);
@@ -2222,13 +2254,7 @@ void SDL_FilterEvents(SDL_EventFilter filter, void *userdata)
     SDL_LockMutex(SDL_EventQ.lock);
     SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
     {
-        SDL_EventEntry *entry, *next;
-        for (entry = SDL_EventQ.head; entry; entry = next) {
-            next = entry->next;
-            if (!filter(userdata, &entry->event)) {
-                SDL_CutEvent(entry);
-            }
-        }
+        SDL_FilterQueuedEvents(filter, userdata);
     }
     SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
     SDL_UnlockMutex(SDL_EventQ.lock);

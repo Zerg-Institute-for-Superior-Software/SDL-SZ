@@ -1305,6 +1305,340 @@ static void drop_begin_disabled(void)
     SDL_Quit();
 }
 
+/* Adds more events than the queue had before, so that it uses all of its free entries and allocates others. */
+static bool QueueWorks(void)
+{
+    SDL_Event event;
+    int i;
+
+    for (i = 0; i < 20; ++i) {
+        SDL_zero(event);
+        event.type = SDL_EVENT_USER;
+        event.user.code = i;
+        if (SDL_PeepEvents(&event, 1, SDL_ADDEVENT, 0, 0) != 1) {
+            return false;
+        }
+    }
+    for (i = 0; i < 20; ++i) {
+        if (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_USER, SDL_EVENT_USER) != 1 || event.user.code != i) {
+            return false;
+        }
+    }
+    return !SDL_HasEvent(SDL_EVENT_USER);
+}
+
+/* What a filter does with the queue before it returns. The events in the test have the types SDL_EVENT_USER, SDL_EVENT_USER + 1 etc. */
+typedef enum FilterAction
+{
+    ACTION_KEEP,
+    ACTION_REJECT,
+    ACTION_TAKE_AND_KEEP,
+    ACTION_TAKE_AND_REJECT,
+    ACTION_TAKE_WITH_NEXT,
+    ACTION_TAKE_NEXT_AND_REJECT,
+    ACTION_TAKE_FIRST,
+    ACTION_FLUSH,
+    ACTION_REPLACE,
+    ACTION_MOVE_TO_END,
+    ACTION_FILTER_IN_FILTER,
+    NUM_ACTIONS
+} FilterAction;
+
+#define FILTERED_EVENTS 4
+
+typedef struct FilterTest
+{
+    FilterAction actions[FILTERED_EVENTS];
+
+    /* What the queue should contain now */
+    Uint32 types[16];
+    int num_types;
+    int calls;
+    bool failed;
+} FilterTest;
+
+static int FindType(const FilterTest *test, Uint32 type)
+{
+    for (int i = 0; i < test->num_types; ++i) {
+        if (test->types[i] == type) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void ExpectRemoval(FilterTest *test, Uint32 type)
+{
+    const int index = FindType(test, type);
+
+    if (index >= 0) {
+        --test->num_types;
+        SDL_memmove(&test->types[index], &test->types[index + 1], (test->num_types - index) * sizeof(test->types[0]));
+    }
+}
+
+static void TakeType(FilterTest *test, Uint32 type)
+{
+    SDL_Event event;
+
+    if (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) != ((FindType(test, type) >= 0) ? 1 : 0)) {
+        test->failed = true;
+    }
+    ExpectRemoval(test, type);
+}
+
+static void AddType(FilterTest *test, Uint32 type)
+{
+    SDL_Event event;
+
+    /* SDL_PushEvent() would call the event filter */
+    SDL_zero(event);
+    event.type = type;
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_ADDEVENT, 0, 0) == 1);
+    test->types[test->num_types++] = type;
+}
+
+static bool SDLCALL RejectOddTypes(void *userdata, SDL_Event *event)
+{
+    if (event->type & 1) {
+        ExpectRemoval((FilterTest *)userdata, event->type);
+        return false;
+    }
+    return true;
+}
+
+static bool SDLCALL ChangeQueue(void *userdata, SDL_Event *event)
+{
+    FilterTest *test = (FilterTest *)userdata;
+    const Uint32 type = event->type;
+    const int index = (int)(type - SDL_EVENT_USER);
+    const FilterAction action = (index >= 0 && index < FILTERED_EVENTS) ? test->actions[index] : ACTION_KEEP;
+    bool result = true;
+
+    /* Each event that was in the queue at the start is passed once and in order, unless it was taken out before */
+    if (index < test->calls || index >= FILTERED_EVENTS || FindType(test, type) < 0) {
+        /* This could go on forever */
+        printf("the filter was called for event %d after %d with the actions %d, %d, %d, %d\n", index, test->calls - 1,
+               test->actions[0], test->actions[1], test->actions[2], test->actions[3]);
+        exit(1);
+    }
+    for (int i = test->calls; i < index; ++i) {
+        if (FindType(test, SDL_EVENT_USER + i) >= 0) {
+            test->failed = true;
+        }
+    }
+    test->calls = index + 1;
+
+    switch (action) {
+    case ACTION_REJECT:
+        result = false;
+        break;
+    case ACTION_TAKE_AND_KEEP:
+        TakeType(test, type);
+        break;
+    case ACTION_TAKE_AND_REJECT:
+        TakeType(test, type);
+        result = false;
+        break;
+    case ACTION_TAKE_WITH_NEXT:
+        TakeType(test, type);
+        TakeType(test, type + 1);
+        result = false;
+        break;
+    case ACTION_TAKE_NEXT_AND_REJECT:
+        TakeType(test, type + 1);
+        result = false;
+        break;
+    case ACTION_TAKE_FIRST:
+        TakeType(test, test->types[0]);
+        break;
+    case ACTION_FLUSH:
+        SDL_FlushEvents(SDL_EVENT_USER, SDL_EVENT_LAST);
+        test->num_types = 0;
+        result = false;
+        break;
+    case ACTION_REPLACE:
+        AddType(test, SDL_EVENT_USER + 100 + index);
+        result = false;
+        break;
+    case ACTION_MOVE_TO_END:
+        /* The new events aren't the one that is rejected */
+        TakeType(test, type);
+        AddType(test, SDL_EVENT_USER + 200 + index);
+        AddType(test, SDL_EVENT_USER + 300 + index);
+        result = false;
+        break;
+    case ACTION_FILTER_IN_FILTER:
+        SDL_FilterEvents(RejectOddTypes, test);
+        break;
+    default:
+        break;
+    }
+    if (!result) {
+        ExpectRemoval(test, type);
+    }
+    return result;
+}
+
+static void CheckFilterActions(int combination, bool event_filter)
+{
+    FilterTest test;
+    SDL_Event events[SDL_arraysize(test.types) + 1];
+    int i, count, rest = combination;
+
+    SDL_zero(test);
+    for (i = 0; i < FILTERED_EVENTS; ++i) {
+        test.actions[i] = (FilterAction)(rest % NUM_ACTIONS);
+        rest /= NUM_ACTIONS;
+        AddType(&test, SDL_EVENT_USER + i);
+    }
+
+    if (event_filter) {
+        SDL_SetEventFilter(ChangeQueue, &test);
+        SDL_SetEventFilter(NULL, NULL);
+    } else {
+        SDL_FilterEvents(ChangeQueue, &test);
+    }
+
+    for (i = test.calls; i < FILTERED_EVENTS; ++i) {
+        if (FindType(&test, SDL_EVENT_USER + i) >= 0) {
+            test.failed = true;
+        }
+    }
+    count = SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, SDL_EVENT_USER, SDL_EVENT_LAST);
+    if (count != test.num_types) {
+        test.failed = true;
+    } else {
+        for (i = 0; i < count; ++i) {
+            if (events[i].type != test.types[i]) {
+                test.failed = true;
+            }
+        }
+    }
+    if (test.failed) {
+        printf("%s with a filter that does %d, %d, %d, %d: %d events are left, expected %d\n",
+               event_filter ? "SDL_SetEventFilter()" : "SDL_FilterEvents()",
+               test.actions[0], test.actions[1], test.actions[2], test.actions[3], count, test.num_types);
+    }
+    REQUIRE(!test.failed);
+    REQUIRE(QueueWorks());
+}
+
+/* An event that the filter had taken out of the queue was removed a second time, and the ones after it were lost. */
+static void filter_changes_queue(void)
+{
+    int combination, num_combinations = 1;
+
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    for (int i = 0; i < FILTERED_EVENTS; ++i) {
+        num_combinations *= NUM_ACTIONS;
+    }
+    for (combination = 0; combination < num_combinations; ++combination) {
+        CheckFilterActions(combination, false);
+        CheckFilterActions(combination, true);
+    }
+    SDL_Quit();
+}
+
+static bool SDLCALL PollInFilter(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_USER) {
+        SDL_Event polled;
+
+        ++*(int *)userdata;
+        CHECK(SDL_PollEvent(&polled));
+        CHECK_INT(polled.type, SDL_EVENT_USER);
+        return false;
+    }
+    return true;
+}
+
+static void filter_polls_events(void)
+{
+    for (int i = 0; i < 2; ++i) {
+        int calls = 0;
+
+        REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+        PushUserEvent(NULL);
+        if (i == 0) {
+            SDL_FilterEvents(PollInFilter, &calls);
+        } else {
+            SDL_SetEventFilter(PollInFilter, &calls);
+            SDL_SetEventFilter(NULL, NULL);
+        }
+        CHECK_INT(calls, 1);
+        CHECK(!SDL_HasEvent(SDL_EVENT_USER));
+
+        CHECK(QueueWorks());
+
+        /* This frees the entries of the queue */
+        SDL_Quit();
+    }
+}
+
+typedef struct QuitInFilterTest
+{
+    bool restart;
+    bool result;
+    int calls;
+} QuitInFilterTest;
+
+static bool SDLCALL QuitInFilter(void *userdata, SDL_Event *event)
+{
+    QuitInFilterTest *test = (QuitInFilterTest *)userdata;
+
+    if (test->calls++ == 0) {
+        SDL_QuitSubSystem(SDL_INIT_EVENTS);
+        if (test->restart) {
+            REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+            PushUserEvent(NULL);
+        }
+        return test->result;
+    }
+    return true;
+}
+
+/* The entries of the queue were used after they had been freed. */
+static void filter_quits_events(void)
+{
+    for (int i = 0; i < 8; ++i) {
+        QuitInFilterTest test;
+
+        SDL_zero(test);
+        test.restart = (i & 1) != 0;
+        test.result = (i & 2) != 0;
+
+        REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        for (int j = 0; j < 3; ++j) {
+            PushUserEvent(NULL);
+        }
+        if (i & 4) {
+            SDL_SetEventFilter(QuitInFilter, &test);
+            SDL_SetEventFilter(NULL, NULL);
+        } else {
+            SDL_FilterEvents(QuitInFilter, &test);
+        }
+        CHECK_INT(test.calls, 1);
+
+        if (test.restart) {
+            /* Only the event that was pushed after the restart is in the queue */
+            CHECK_INT(TakeEvents(SDL_EVENT_USER, NULL), 1);
+        } else {
+            CHECK(!SDL_WasInit(SDL_INIT_EVENTS));
+            REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+            CHECK_INT(TakeEvents(SDL_EVENT_USER, NULL), 0);
+        }
+        PushUserEvent(NULL);
+        CHECK_INT(TakeEvents(SDL_EVENT_USER, NULL), 1);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "register_all_events", register_all_events },
@@ -1329,6 +1663,9 @@ static const RegressionCase cases[] = {
     { "event_watch_waits_for_quitting_callback", event_watch_waits_for_quitting_callback },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },
+    { "filter_changes_queue", filter_changes_queue },
+    { "filter_polls_events", filter_polls_events },
+    { "filter_quits_events", filter_quits_events },
     { NULL, NULL }
 };
 

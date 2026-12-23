@@ -1664,6 +1664,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_RemoveEventWatch(SDL_EventFilter filter, vo
  * this function does not change the filter permanently, it only uses the
  * supplied filter until this function returns.
  *
+ * The filter function may use the event queue. It isn't called for events that
+ * are added to the queue while this function runs, or that were taken out of
+ * the queue before it got to them.
+ *
  * \param filter the SDL_EventFilter function to call when an event happens.
  * \param userdata a pointer that is passed to `filter`.
  *
