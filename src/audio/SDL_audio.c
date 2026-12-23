@@ -1249,6 +1249,39 @@ static bool SDLCALL DestroyOnePhysicalAudioDevice(void *userdata, const SDL_Hash
     return true;  // keep iterating.
 }
 
+static bool SDLCALL FindAudioDeviceToClose(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    SDL_AudioDevice *dev = (SDL_AudioDevice *) value;
+    if (dev->closed_by_quit || !RefFoundPhysicalAudioDevice(dev)) {
+        return true;  // keep iterating.
+    }
+    dev->closed_by_quit = true;
+    *(SDL_AudioDevice **) userdata = dev;
+    return false;  // stop iterating, we found one.
+}
+
+// Close all devices, which waits for their audio threads, so there are no more callbacks after this. Until then, a callback can still use
+//  any other device, and even destroy one, so this looks for the next device each time. shutting_down makes sure that nothing opens them again.
+static void CloseAllAudioDevices(void)
+{
+    SDL_AudioDevice *device;
+    do {
+        device = NULL;
+        SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+        SDL_IterateHashTable(current_audio.device_hash_physical, FindAudioDeviceToClose, &device);
+        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+        if (device) {
+            SDL_LockMutex(device->lock);
+            while (device->logical_devices) {
+                DestroyLogicalAudioDevice(device->logical_devices);
+            }
+            ClosePhysicalAudioDevice(device);
+            ReleaseAudioDevice(device);
+        }
+    } while (device);
+}
+
 void SDL_QuitAudio(void)
 {
     if (!current_audio.name) {  // not initialized?!
@@ -1256,6 +1289,14 @@ void SDL_QuitAudio(void)
     }
 
     current_audio.impl.DeinitializeStart();
+
+    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+    SDL_SetAtomicInt(&current_audio.shutting_down, 1);
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+    JoinAudioDeviceClosers(true);  // there are no new ones anymore, and these might still need the device lists.
+
+    CloseAllAudioDevices();  // callbacks might use anything that we destroy below.
 
     // Destroy any audio streams that still exist...unless app asked to keep it.
     SDL_AudioStream *next = NULL;
@@ -1269,12 +1310,6 @@ void SDL_QuitAudio(void)
             i->next = NULL;
         }
     }
-
-    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
-    SDL_SetAtomicInt(&current_audio.shutting_down, 1);
-    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-
-    JoinAudioDeviceClosers(true);  // there are no new ones anymore, and these might still need the device lists.
 
     SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
     SDL_HashTable *device_hash_physical = current_audio.device_hash_physical;
@@ -2404,7 +2439,9 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
 
     if (device) {
         SDL_LogicalAudioDevice *logdev = NULL;
-        if (!wants_default && SDL_GetAtomicInt(&device->zombie)) {
+        if (SDL_GetAtomicInt(&current_audio.shutting_down)) {  // this is an audio callback, and SDL_QuitAudio might have closed this device already.
+            SDL_SetError("Audio subsystem is shutting down");
+        } else if (!wants_default && SDL_GetAtomicInt(&device->zombie)) {
             // uhoh, this device is undead, and just waiting to be cleaned up. Refuse explicit opens.
             SDL_SetError("Device was already lost and can't accept new opens");
         } else if ((logdev = (SDL_LogicalAudioDevice *) SDL_calloc(1, sizeof (SDL_LogicalAudioDevice))) == NULL) {

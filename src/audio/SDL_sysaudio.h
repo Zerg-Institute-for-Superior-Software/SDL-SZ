@@ -382,6 +382,9 @@ struct SDL_AudioDevice
     // true if a callback closed the last logical device. The audio thread has a reference to the physical device then, and lets another thread close it.
     bool close_when_processed;
 
+    // true if SDL_QuitAudio has closed this device, or is about to.
+    bool closed_by_quit;
+
     // A thread to feed the audio device
     SDL_Thread *thread;
 

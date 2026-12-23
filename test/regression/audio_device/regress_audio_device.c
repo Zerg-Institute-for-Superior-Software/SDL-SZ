@@ -2408,6 +2408,130 @@ static void open_better_format_in_callback(void)
     }
 }
 
+static SDL_AudioDevice *callback_device;
+static SDL_AudioDevice *other_device;  /* the callback uses this one */
+static SDL_AudioDeviceID other_id;
+static SDL_Semaphore *callback_waits;
+static SDL_Semaphore *quit_waits;
+
+static void WaitForSemaphore(SDL_Semaphore *semaphore)
+{
+    REQUIRE(SDL_WaitSemaphoreTimeout(semaphore, TIMEOUT_MS));
+}
+
+static void QuitIsWaiting(void)
+{
+    SDL_SignalSemaphore(quit_waits);
+}
+
+/* The callback has found the other device, and is about to lock it. Let SDL_QuitAudio() do as much as it can before that. */
+static void WaitForQuit(void)
+{
+    hooked_mutex = callback_device->lock;
+    on_next_lock = QuitIsWaiting;
+    SDL_SignalSemaphore(callback_waits);
+    WaitForSemaphore(quit_waits);
+    REQUIRE(!IsDeviceDestroyed(other_device));  /* its mutex would be gone, too */
+}
+
+static void SDLCALL UseOtherDeviceInPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    hooked_mutex = other_device->lock;
+    on_next_lock = WaitForQuit;
+    SDL_SetAudioDeviceGain(other_id, 0.5f);
+}
+
+static void SDLCALL UseStreamsInPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    hooked_mutex = callback_device->lock;
+    on_next_lock = QuitIsWaiting;
+    SDL_SignalSemaphore(callback_waits);
+    WaitForSemaphore(quit_waits);
+    DestroyEffect();
+    CreateStream();  /* this belongs to the audio subsystem, too */
+    CHECK_INT(SDL_OpenAudioDevice(other_device->instance_id, NULL), 0);
+}
+
+static void IterateCallbackDevice(void)
+{
+    CHECK(Iterate(callback_device));
+}
+
+/* Quits while the postmix callback of a device is running in another thread. */
+static void QuitDuringPostmix(SDL_AudioDeviceID callback_id, SDL_AudioPostmixCallback postmix)
+{
+    Helper helper;
+
+    callback_waits = SDL_CreateSemaphore(0);
+    quit_waits = SDL_CreateSemaphore(0);
+    REQUIRE(callback_waits && quit_waits);
+    CHECK(SDL_SetAudioPostmixCallback(callback_id, postmix, NULL));
+    hardware.num_destroyed = 0;
+
+    StartHelper(&helper, IterateCallbackDevice);
+    WaitForSemaphore(callback_waits);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    FinishHelper(&helper);
+    CHECK(on_next_lock == NULL);
+    CHECK_INT(hardware.num_open, 0);
+    CHECK_INT(hardware.num_destroyed, 3);
+    SDL_DestroySemaphore(callback_waits);
+    SDL_DestroySemaphore(quit_waits);
+    SDL_Quit();
+}
+
+/* SDL_QuitAudio() has to wait for an audio callback, before it destroys anything that the callback might use. */
+static void use_other_device_during_quit(void)
+{
+    int expected = 0;
+    int i;
+
+    /* it handles the devices in any order, so try it both ways */
+    for (i = 0; i < 4; ++i) {
+        SDL_AudioDevice *playback;
+        SDL_AudioDeviceID callback_id;
+
+        StartAudio();
+        playback = (i < 2) ? speakers : headphones;
+        callback_device = (i % 2) ? microphone : playback;
+        other_device = (i % 2) ? playback : microphone;
+        callback_id = SDL_OpenAudioDevice(callback_device->instance_id, NULL);
+        other_id = SDL_OpenAudioDevice(other_device->instance_id, NULL);
+        REQUIRE(callback_id != 0 && other_id != 0);
+        QuitDuringPostmix(callback_id, UseOtherDeviceInPostmix);
+        if (i == 0) {
+            expected = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
+/* The same, but the callback destroys a stream that SDL_QuitAudio() wants to destroy, too, creates a new one, and tries to open a device. */
+static void use_streams_during_quit(void)
+{
+    int expected;
+    int i;
+
+    StartAudio();
+    SDL_Quit();
+    expected = SDL_GetAtomicInt(&num_allocations);
+    for (i = 0; i < 4; ++i) {
+        SDL_AudioDeviceID callback_id;
+
+        StartAudio();
+        callback_device = (i % 2) ? headphones : speakers;
+        other_device = (i % 2) ? speakers : headphones;
+        callback_id = SDL_OpenAudioDevice(callback_device->instance_id, NULL);
+        REQUIRE(callback_id != 0);
+        /* the stream can also have its own device */
+        effect = (i < 2) ? CreateStream() : SDL_OpenAudioDeviceStream(other_device->instance_id, NULL, NULL, NULL);
+        REQUIRE(effect != NULL);
+        CHECK(SDL_BindAudioStream(callback_id, CreateStream()));
+        QuitDuringPostmix(callback_id, UseStreamsInPostmix);
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -2439,6 +2563,8 @@ static const RegressionCase cases[] = {
     { "close_last_device_in_callback", close_last_device_in_callback },
     { "close_last_device_during_quit", close_last_device_during_quit },
     { "open_better_format_in_callback", open_better_format_in_callback },
+    { "use_other_device_during_quit", use_other_device_during_quit },
+    { "use_streams_during_quit", use_streams_during_quit },
     { NULL, NULL }
 };
 
