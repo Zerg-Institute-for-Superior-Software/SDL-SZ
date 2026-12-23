@@ -176,6 +176,7 @@ if(SDL_VULKAN)
         CASES
             bundled_library
             unusable_library
+            default_names
             application_symbol
     )
 endif()

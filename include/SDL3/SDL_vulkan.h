@@ -112,9 +112,9 @@ struct VkAllocationCallbacks;
  * library). If it is not found, on macOS, SDL will attempt to load
  * `vulkan.framework/vulkan`, `libvulkan.1.dylib`,
  * `MoltenVK.framework/MoltenVK`, and `libMoltenVK.dylib`, in that order. On
- * iOS, SDL will attempt to load `libMoltenVK.dylib`. Applications using a
- * dynamic framework or .dylib must ensure it is included in its application
- * bundle.
+ * iOS, SDL will attempt to load `libvulkan.dylib` and `libMoltenVK.dylib`, in
+ * that order. Applications using a dynamic framework or .dylib must ensure it
+ * is included in its application bundle.
  *
  * On non-Apple devices, application linking with a static libvulkan is not
  * supported. Either do not link to the Vulkan loader or link to a dynamic

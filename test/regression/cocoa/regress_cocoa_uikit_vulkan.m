@@ -57,12 +57,14 @@ void *UIKit_Metal_GetLayer(SDL_VideoDevice *_this, SDL_MetalView view)
 }
 
 /* The libraries that exist */
-static const char *library_path; /* The only file that can be loaded */
+static const char *library_path; /* A file that can be loaded */
 static bool library_has_vulkan;  /* Whether vkGetInstanceProcAddr is in it */
+static const char *second_path;  /* Another one, it always has vkGetInstanceProcAddr */
 static bool vulkan_is_linked;    /* Whether vkGetInstanceProcAddr is in the application */
 static const char *extensions[2];
 
 static int library; /* Its address is the handle of the library */
+static int second_library;
 static int num_loads;
 static int num_unloads;
 
@@ -98,24 +100,32 @@ static void *Fake_dlsym(void *handle, const char *name)
 
 static SDL_SharedObject *Fake_LoadObject(const char *path)
 {
-    if (!library_path || SDL_strcmp(path, library_path) != 0) {
-        SDL_SetError("%s doesn't exist", path);
-        return NULL;
+    if (library_path && SDL_strcmp(path, library_path) == 0) {
+        ++num_loads;
+        return (SDL_SharedObject *)&library;
     }
-    ++num_loads;
-    return (SDL_SharedObject *)&library;
+    if (second_path && SDL_strcmp(path, second_path) == 0) {
+        ++num_loads;
+        return (SDL_SharedObject *)&second_library;
+    }
+    SDL_SetError("%s doesn't exist", path);
+    return NULL;
 }
 
 static SDL_FunctionPointer Fake_LoadFunction(SDL_SharedObject *handle, const char *name)
 {
-    CHECK(handle == (SDL_SharedObject *)&library);
+    CHECK(handle == (SDL_SharedObject *)&library || handle == (SDL_SharedObject *)&second_library);
     CHECK(SDL_strcmp(name, "vkGetInstanceProcAddr") == 0);
-    return library_has_vulkan ? (SDL_FunctionPointer)Fake_vkGetInstanceProcAddr : NULL;
+    if (handle == (SDL_SharedObject *)&library && !library_has_vulkan) {
+        SDL_SetError("%s doesn't exist", name);
+        return NULL;
+    }
+    return (SDL_FunctionPointer)Fake_vkGetInstanceProcAddr;
 }
 
 static void Fake_UnloadObject(SDL_SharedObject *handle)
 {
-    CHECK(handle == (SDL_SharedObject *)&library);
+    CHECK(handle == (SDL_SharedObject *)&library || handle == (SDL_SharedObject *)&second_library);
     ++num_unloads;
 }
 
@@ -125,6 +135,7 @@ static void setup(SDL_VideoDevice *device)
     SDL_zerop(device);
     library_path = "libvulkan.dylib";
     library_has_vulkan = true;
+    second_path = NULL;
     vulkan_is_linked = false;
     extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
     extensions[1] = VK_EXT_METAL_SURFACE_EXTENSION_NAME;
@@ -203,6 +214,65 @@ static void test_unusable_library(void)
     CHECK_INT(num_unloads, 0);
 }
 
+/* Without a path, libvulkan.dylib and libMoltenVK.dylib are tried in this order. */
+static void test_default_names(void)
+{
+    SDL_VideoDevice device;
+
+    /* Both are there */
+    setup(&device);
+    second_path = "libMoltenVK.dylib";
+    CHECK(UIKit_Vulkan_LoadLibrary(&device, NULL));
+    CHECK(device.vulkan_config.loader_handle == (SDL_SharedObject *)&library);
+    CHECK(SDL_strcmp(device.vulkan_config.loader_path, "libvulkan.dylib") == 0);
+    UIKit_Vulkan_UnloadLibrary(&device);
+    CHECK_INT(num_loads, 1);
+    CHECK_INT(num_unloads, 1);
+
+    /* Only the second one */
+    setup(&device);
+    library_path = NULL;
+    second_path = "libMoltenVK.dylib";
+    CHECK(UIKit_Vulkan_LoadLibrary(&device, NULL));
+    CHECK(device.vulkan_config.loader_handle == (SDL_SharedObject *)&second_library);
+    CHECK(SDL_strcmp(device.vulkan_config.loader_path, "libMoltenVK.dylib") == 0);
+    CHECK(device.vulkan_config.vkGetInstanceProcAddr == (void *)Fake_vkGetInstanceProcAddr);
+    UIKit_Vulkan_UnloadLibrary(&device);
+    CHECK_INT(num_loads, 1);
+    CHECK_INT(num_unloads, 1);
+
+    /* The first one isn't a Vulkan loader */
+    setup(&device);
+    library_has_vulkan = false;
+    second_path = "libMoltenVK.dylib";
+    CHECK(UIKit_Vulkan_LoadLibrary(&device, NULL));
+    CHECK(device.vulkan_config.loader_handle == (SDL_SharedObject *)&second_library);
+    CHECK(SDL_strcmp(device.vulkan_config.loader_path, "libMoltenVK.dylib") == 0);
+    CHECK_INT(num_loads, 2);
+    CHECK_INT(num_unloads, 1);
+    UIKit_Vulkan_UnloadLibrary(&device);
+    CHECK_INT(num_unloads, 2);
+
+    /* The first one isn't a Vulkan loader, and there is no other */
+    setup(&device);
+    library_has_vulkan = false;
+    CHECK(!UIKit_Vulkan_LoadLibrary(&device, NULL));
+    CHECK(SDL_strstr(SDL_GetError(), "vkGetInstanceProcAddr") != NULL);
+    CHECK(device.vulkan_config.loader_handle == NULL);
+    CHECK_INT(num_loads, 1);
+    CHECK_INT(num_unloads, 1);
+
+    /* The names aren't used if there is a path or a hint */
+    setup(&device);
+    second_path = "libMoltenVK.dylib";
+    CHECK(!UIKit_Vulkan_LoadLibrary(&device, "other.dylib"));
+    CHECK(SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "other.dylib"));
+    CHECK(!UIKit_Vulkan_LoadLibrary(&device, NULL));
+    CHECK(SDL_ResetHint(SDL_HINT_VULKAN_LIBRARY));
+    CHECK(device.vulkan_config.loader_handle == NULL);
+    CHECK_INT(num_loads, 0);
+}
+
 extern const char *GetApplicationPath(void);
 
 /* See uikit_vulkan_application.c */
@@ -214,6 +284,7 @@ static void test_application_symbol(void)
 static const RegressionCase cases[] = {
     { "bundled_library", test_bundled_library },
     { "unusable_library", test_unusable_library },
+    { "default_names", test_default_names },
     { "application_symbol", test_application_symbol },
     { NULL, NULL }
 };
