@@ -300,7 +300,9 @@ extern SDL_DECLSPEC SDL_InitFlags SDLCALL SDL_WasInit(SDL_InitFlags flags);
  * application is shutdown, but it is not wise to do this from a library or
  * other dynamically loaded code.
  *
- * \threadsafety This function should only be called on the main thread.
+ * \threadsafety This function should only be called on the main thread. All
+ *               other threads that still use SDL must have finished before
+ *               calling this function.
  *
  * \since This function is available since SDL 3.2.0.
  *
