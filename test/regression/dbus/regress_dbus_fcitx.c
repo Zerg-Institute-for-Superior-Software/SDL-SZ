@@ -26,6 +26,9 @@
 #define IC_INTERFACE "org.fcitx.Fcitx.InputContext1"
 #define IC_PATH      "/org/freedesktop/portal/inputcontext/7"
 
+/* The calls for the input context. SDL doesn't wait for them, so they are only complete after SendSignalToSDL(). */
+static char ic_calls[256];
+
 static bool HandleCall(DBusConnection *service, DBusMessage *call)
 {
     DBusMessage *reply;
@@ -35,6 +38,12 @@ static bool HandleCall(DBusConnection *service, DBusMessage *call)
     }
 
     reply = dbus_message_new_method_return(call);
+    if (dbus_message_has_interface(call, IC_INTERFACE)) {
+        SDL_strlcat(ic_calls, dbus_message_get_path(call), sizeof(ic_calls));
+        SDL_strlcat(ic_calls, " ", sizeof(ic_calls));
+        SDL_strlcat(ic_calls, dbus_message_get_member(call), sizeof(ic_calls));
+        SDL_strlcat(ic_calls, ";", sizeof(ic_calls));
+    }
     if (dbus_message_is_method_call(call, IM_INTERFACE, "CreateInputContext")) {
         const char *path = IC_PATH;
         unsigned char uuid[16] = { 0 };
@@ -121,8 +130,45 @@ static void commit_string_with_wrong_types(void)
     Stop();
 }
 
+/* The strings in a message are gone when it is freed. libdbus keeps the memory for later messages, so make that visible. */
+static void ClearMessage(DBusMessage *message)
+{
+    DBusMessageIter iter;
+    int type;
+
+    for (dbus_message_iter_init(message, &iter); (type = dbus_message_iter_get_arg_type(&iter)) != DBUS_TYPE_INVALID; dbus_message_iter_next(&iter)) {
+        if (type == DBUS_TYPE_STRING || type == DBUS_TYPE_OBJECT_PATH) {
+            char *text;
+            dbus_message_iter_get_basic(&iter, &text);
+            SDL_memset(text + 1, 'x', SDL_strlen(text + 1));
+        }
+    }
+    dbus_message_unref(message);
+}
+
+static void input_context_path(void)
+{
+    REQUIRE(StartTestService(SERVICE_NAME, HandleCall));
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    HookDBus();
+    test_dbus->message_unref = ClearMessage;
+    REQUIRE(SDL_Fcitx_Init());
+    SDL_Fcitx_SetFocus(true);
+    SDL_Fcitx_SetFocus(false);
+    SDL_Fcitx_Quit();
+
+    SendSignalToSDL(SERVICE_NAME, dbus_message_new_signal("/test", "test.Service", "Done"));
+    if (SDL_strcmp(ic_calls, IC_PATH " SetCapability;" IC_PATH " FocusIn;" IC_PATH " FocusOut;" IC_PATH " DestroyIC;") != 0) {
+        printf("calls are \"%s\"\n", ic_calls);
+        CHECK(!"the calls are wrong");
+    }
+    SDL_Quit();
+    StopTestService();
+}
+
 static const RegressionCase cases[] = {
     { "commit_string_with_wrong_types", commit_string_with_wrong_types },
+    { "input_context_path", input_context_path },
     { NULL, NULL }
 };
 

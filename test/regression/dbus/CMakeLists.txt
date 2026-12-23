@@ -54,4 +54,5 @@ add_sdl_regression_test(dbus/fcitx
     DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     CASES
         commit_string_with_wrong_types
+        input_context_path
 )
