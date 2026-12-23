@@ -1381,12 +1381,11 @@ static void d3d12_update_after_failed_batch(void)
     CloseRenderer();
 }
 
-static void d3d12_update_after_failed_present(void)
+static void CheckFailedPresents(void)
 {
     IDXGISwapChain4 *swapchain;
     SDL_Texture *texture;
 
-    OpenRenderer("direct3d12");
     swapchain = (IDXGISwapChain4 *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D12_SWAPCHAIN_POINTER, NULL);
     REQUIRE(swapchain != NULL);
     texture = CreateSolidTexture(0xFF0000);
@@ -1410,6 +1409,32 @@ static void d3d12_update_after_failed_present(void)
     CHECK(SDL_RenderPresent(renderer));
 
     ReplaceMethod((void *)&swapchain->lpVtbl->Present, (void *)RealPresent);
+}
+
+static void d3d12_update_after_failed_present(void)
+{
+    OpenRenderer("direct3d12");
+    CheckFailedPresents();
+    CloseRenderer();
+}
+
+/* The debug layer ends the process if the renderer makes a mistake */
+static void d3d12_failed_present_with_debug_layer(void)
+{
+    SDL_Texture *texture;
+
+    if (!LoadLibraryA("d3d12SDKLayers.dll")) {
+        SKIP("the debug layer isn't installed");
+    }
+    SDL_SetHint(SDL_HINT_RENDER_DIRECT3D11_DEBUG, "1");
+    OpenRenderer("direct3d12");
+    CheckFailedPresents();
+
+    texture = CreateSolidTexture(0xFF0000);
+    Clear(0, 0, 0);
+    DrawTextureAt(texture, 0, 0, 8, 8);
+    LoseD3D12Device();
+    CheckRecovery();
     CloseRenderer();
 }
 
@@ -1442,6 +1467,7 @@ int main(int argc, char *argv[])
         { "d3d12_lock_after_failed_map", d3d12_lock_after_failed_map },
         { "d3d12_update_after_failed_batch", d3d12_update_after_failed_batch },
         { "d3d12_update_after_failed_present", d3d12_update_after_failed_present },
+        { "d3d12_failed_present_with_debug_layer", d3d12_failed_present_with_debug_layer },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

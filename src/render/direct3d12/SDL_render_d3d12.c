@@ -3676,6 +3676,14 @@ static bool D3D12_RenderPresent(SDL_Renderer *renderer)
 #endif
 
     if (FAILED(result) && result != DXGI_ERROR_WAS_STILL_DRAWING) {
+        // Everything below needs an open command list
+        D3D12_WaitForGPU(data);
+        D3D12_ResetCommandList(data);
+        D3D12_TransitionResource(data,
+                                 data->renderTargets[data->currentBackBufferIndex],
+                                 D3D12_RESOURCE_STATE_PRESENT,
+                                 D3D12_RESOURCE_STATE_RENDER_TARGET);
+
         /* If the device was removed either by a disconnect or a driver upgrade, we
          * must recreate all device resources.
          */
