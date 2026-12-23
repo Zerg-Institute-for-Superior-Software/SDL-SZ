@@ -822,13 +822,18 @@ static void SDLCALL RecordCallback(void *userdata)
     }
 }
 
+/* The callback is canceled if userdata is NULL. */
 static bool SDLCALL WaitAfterQuitCallback(void *userdata, SDL_Event *event)
 {
     if (event->type == SDL_EVENT_USER) {
         QueueNamedCallbacks("aqb");
         SDL_SignalSemaphore(callback_waiting);
-        CHECK(!SDL_RunOnMainThread(CountCallback, NULL, true));
-        CHECK(SDL_strcmp(SDL_GetError(), "Callback canceled") == 0);
+        if (userdata) {
+            CHECK(SDL_RunOnMainThread(CountCallback, NULL, true));
+        } else {
+            CHECK(!SDL_RunOnMainThread(CountCallback, NULL, true));
+            CHECK(SDL_strcmp(SDL_GetError(), "Callback canceled") == 0);
+        }
     }
     return true;
 }
@@ -843,7 +848,7 @@ static void event_watch_waits_for_callback_after_quit(void)
     SDL_PumpEvents();
     CHECK(SDL_strcmp(called, "anxybc") == 0);
 
-    REQUIRE(SDL_AddEventWatch(WaitAfterQuitCallback, NULL));
+    REQUIRE(SDL_AddEventWatch(WaitAfterQuitCallback, called));
     StartLateThread();
     REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
     SDL_Delay(100); /* Give the thread the time to queue the callback that it waits for */
@@ -851,7 +856,7 @@ static void event_watch_waits_for_callback_after_quit(void)
     SDL_PumpEvents();
     CHECK(SDL_strcmp(called, "aqb") == 0);
     SDL_WaitThread(late_thread, NULL);
-    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 0);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 1);
 
     /* A thread that isn't in an event watch gets its result, even if another callback quits the events first */
     REQUIRE(SDL_Init(SDL_INIT_EVENTS));
@@ -862,7 +867,7 @@ static void event_watch_waits_for_callback_after_quit(void)
     SDL_Delay(100);
     SDL_PumpEvents();
     SDL_WaitThread(late_thread, NULL);
-    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 1);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 2);
 
     SDL_Quit();
     SDL_DestroySemaphore(main_waiting);
@@ -1052,6 +1057,135 @@ static void callbacks_after_cancel(void)
     SDL_DestroySemaphore(callbacks_canceled);
 }
 
+static int watched_events;
+
+static bool SDLCALL CountEvents(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_USER) {
+        ++watched_events;
+    }
+    return true;
+}
+
+static void SDLCALL QuitEventsCallback(void *userdata)
+{
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+}
+
+static void SDLCALL QuitEverythingCallback(void *userdata)
+{
+    SDL_Quit();
+}
+
+static void SDLCALL QuitEventsAndSignalCallback(void *userdata)
+{
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    SDL_SignalSemaphore(main_waiting);
+}
+
+static void SDLCALL RestartEventsCallback(void *userdata)
+{
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    CHECK(SDL_Init(SDL_INIT_EVENTS));
+}
+
+/* An event watch or filter that waits for the callback in userdata, which quits the events. */
+static bool SDLCALL WaitForQuitCallback(void *userdata, SDL_Event *event)
+{
+    const SDL_MainThreadCallback callback = *(const SDL_MainThreadCallback *)userdata;
+
+    if (event->type == SDL_EVENT_USER) {
+        SDL_SignalSemaphore(callback_waiting);
+        if (callback == QuitEventsAndSignalCallback) {
+            CHECK(SDL_RunOnMainThread(callback, NULL, false));
+            CHECK(SDL_WaitSemaphoreTimeout(main_waiting, 10000));
+        } else {
+            CHECK(SDL_RunOnMainThread(callback, NULL, true));
+        }
+        if (callback == RestartEventsCallback) {
+            /* This belongs to the new events */
+            CHECK(SDL_AddEventWatch(CountEvents, NULL));
+            CHECK(SDL_RunOnMainThread(CountCallback, NULL, true));
+        }
+    }
+    return true;
+}
+
+static void PumpWhileThreadWaitsForQuit(void)
+{
+    SDL_SetAtomicInt(&late_thread_started, 0);
+    SDL_SetAtomicInt(&late_thread_done, 0);
+    StartLateThread();
+    SDL_DetachThread(late_thread); /* SDL_Quit() forgets all threads */
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+    SDL_Delay(50); /* Give the thread the time to queue the callback */
+    SDL_PumpEvents();
+}
+
+/* The old event watches and the filter are gone, and new ones work. */
+static void CheckNewEventWatches(void)
+{
+    SDL_EventFilter filter;
+
+    CHECK(!SDL_GetEventFilter(&filter, NULL));
+    CHECK(filter == NULL);
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    watched_events = 0;
+    PushUserEvent(NULL);
+    CHECK_INT(watched_events, 0);
+    REQUIRE(SDL_AddEventWatch(CountEvents, NULL));
+    PushUserEvent(NULL);
+    CHECK_INT(watched_events, 1);
+    SDL_RemoveEventWatch(CountEvents, NULL);
+    PushUserEvent(NULL);
+    CHECK_INT(watched_events, 1);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+static void event_watch_waits_for_quitting_callback(void)
+{
+    static SDL_MainThreadCallback callbacks[] = { QuitEventsCallback, QuitEventsAndSignalCallback, QuitEverythingCallback };
+    static SDL_MainThreadCallback restart = RestartEventsCallback;
+
+    InitCanceledCallbacks();
+    for (int i = 0; i < SDL_arraysize(callbacks); ++i) {
+        for (int filter = 0; filter < 2; ++filter) {
+            if (filter) {
+                SDL_SetEventFilter(WaitForQuitCallback, &callbacks[i]);
+            } else {
+                REQUIRE(SDL_AddEventWatch(WaitForQuitCallback, &callbacks[i]));
+            }
+            REQUIRE(SDL_AddEventWatch(CountEvents, NULL));
+            PumpWhileThreadWaitsForQuit();
+            CHECK(!SDL_WasInit(SDL_INIT_EVENTS));
+            for (int j = 0; j < 1000 && !SDL_GetAtomicInt(&late_thread_done); ++j) {
+                SDL_Delay(5);
+            }
+            REQUIRE(SDL_GetAtomicInt(&late_thread_done));
+            CheckNewEventWatches();
+        }
+    }
+
+    /* The events are initialized again while the event watch is still running, and it adds another one */
+    REQUIRE(SDL_AddEventWatch(WaitForQuitCallback, &restart));
+    REQUIRE(SDL_AddEventWatch(CountEvents, NULL));
+    PumpWhileThreadWaitsForQuit();
+    for (int i = 0; i < 1000 && !SDL_GetAtomicInt(&late_thread_done); ++i) {
+        SDL_Delay(5);
+        SDL_PumpEvents();
+    }
+    REQUIRE(SDL_GetAtomicInt(&late_thread_done));
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 1);
+    watched_events = 0;
+    PushUserEvent(NULL);
+    CHECK_INT(watched_events, 1);
+
+    SDL_Quit();
+    SDL_DestroySemaphore(main_waiting);
+    SDL_DestroySemaphore(callback_waiting);
+    SDL_DestroySemaphore(callbacks_canceled);
+}
+
 static bool SDLCALL RejectEventType(void *userdata, SDL_Event *event)
 {
     return event->type != *(const Uint32 *)userdata;
@@ -1192,6 +1326,7 @@ static const RegressionCase cases[] = {
     { "callback_queued_after_events_quit", callback_queued_after_events_quit },
     { "filter_events_waits_for_callback_after_quit", filter_events_waits_for_callback_after_quit },
     { "callbacks_after_cancel", callbacks_after_cancel },
+    { "event_watch_waits_for_quitting_callback", event_watch_waits_for_quitting_callback },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },
     { NULL, NULL }

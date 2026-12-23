@@ -175,6 +175,30 @@ static SDL_Mutex *SDL_wakeup_lock = NULL;
 // Other threads can't use SDL_GetVideoDevice() instead, because the main thread may be freeing the device.
 static SDL_VideoDevice *SDL_wakeup_device = NULL;
 
+// The number of callbacks for the main thread that are running, only used in this thread
+static int SDL_main_callbacks_depth = 0;
+
+// Set if SDL_QuitEvents() couldn't remove the event watches, because another thread was calling them
+static SDL_AtomicInt SDL_event_watches_outdated;
+
+// Call this with SDL_event_lock locked
+static void SDL_RemoveOutdatedEventWatches(void)
+{
+    if (SDL_GetAtomicInt(&SDL_event_watches_outdated)) {
+        if (SDL_event_watchers.dispatching > 0) {
+            // This is called in an event watch, so the list is still in use
+            for (int i = 0; i < SDL_event_watchers.count; ++i) {
+                SDL_event_watchers.watchers[i].removed = true;
+            }
+            SDL_event_watchers.removed = true;
+            SDL_zero(SDL_event_watchers.filter);
+        } else {
+            SDL_QuitEventWatchList(&SDL_event_watchers);
+        }
+        SDL_SetAtomicInt(&SDL_event_watches_outdated, 0);
+    }
+}
+
 void SDL_CreateEventLock(void)
 {
     if (!SDL_event_lock) {
@@ -194,8 +218,16 @@ void SDL_CreateEventLock(void)
 void SDL_DestroyEventLock(void)
 {
     if (SDL_event_lock) {
-        SDL_DestroyMutex(SDL_event_lock);
-        SDL_event_lock = NULL;
+        if (!SDL_GetAtomicInt(&SDL_event_watches_outdated)) {
+            SDL_DestroyMutex(SDL_event_lock);
+            SDL_event_lock = NULL;
+        } else if (SDL_TryLockMutex(SDL_event_lock)) {
+            SDL_RemoveOutdatedEventWatches();
+            SDL_UnlockMutex(SDL_event_lock);
+            SDL_DestroyMutex(SDL_event_lock);
+            SDL_event_lock = NULL;
+        }
+        // Otherwise an event watch is still running in another thread, keep the lock until the next time
     }
     if (SDL_joystick_lock) {
         SDL_DestroyMutex(SDL_joystick_lock);
@@ -1126,14 +1158,21 @@ void SDL_StopEventLoop(void)
 static void SDL_QuitEventWatches(void)
 {
     // Another thread may be calling the event watches, this waits until it's done
-    if (!SDL_TryLockMutex(SDL_event_lock)) {
-        // An event watch may wait for a callback that comes after the one that is quitting the events
-        SDL_CancelRunningMainThreadCallbacks();
+    bool locked = true;
+    if (SDL_main_callbacks_depth == 0) {
         SDL_LockMutex(SDL_event_lock);
+    } else {
+        // But if a callback is quitting the events, the event watch may be waiting for it or for one that comes after it
+        locked = SDL_TryLockMutex(SDL_event_lock);
     }
-    SDL_QuitEventWatchList(&SDL_event_watchers);
-    SDL_QuitWindowEventWatch();
-    SDL_UnlockMutex(SDL_event_lock);
+    if (locked) {
+        SDL_QuitEventWatchList(&SDL_event_watchers);
+    }
+    SDL_SetAtomicInt(&SDL_event_watches_outdated, locked ? 0 : 1);
+    SDL_QuitWindowEventWatch(); // Only the main thread uses these
+    if (locked) {
+        SDL_UnlockMutex(SDL_event_lock);
+    }
 }
 
 // This function (and associated calls) may be called more than once
@@ -1600,7 +1639,9 @@ static void SDL_RunMainThreadCallbacks(void)
             break;
         }
 
+        ++SDL_main_callbacks_depth;
         entry->callback(entry->userdata);
+        --SDL_main_callbacks_depth;
 
         if (entry->semaphore) {
             // Let the waiting thread know this is done
@@ -2063,6 +2104,10 @@ static bool SDL_CallEventWatchers(SDL_Event *event)
     if (event->common.type == SDL_EVENT_POLL_SENTINEL) {
         return true;
     }
+    if (SDL_GetAtomicInt(&SDL_event_watches_outdated)) {
+        // Nothing was added since SDL_QuitEvents()
+        return true;
+    }
 
     // The callbacks may pump events, and that must not free the memory of this event
     state = SDL_GetTemporaryMemoryState(false);
@@ -2104,6 +2149,8 @@ void SDL_SetEventFilter(SDL_EventFilter filter, void *userdata)
     SDL_EventEntry *event, *next;
     SDL_LockMutex(SDL_event_lock);
     {
+        SDL_RemoveOutdatedEventWatches();
+
         // Set filter and discard pending events
         SDL_event_watchers.filter.callback = filter;
         SDL_event_watchers.filter.userdata = userdata;
@@ -2132,6 +2179,7 @@ bool SDL_GetEventFilter(SDL_EventFilter *filter, void **userdata)
 
     SDL_LockMutex(SDL_event_lock);
     {
+        SDL_RemoveOutdatedEventWatches();
         event_ok = SDL_event_watchers.filter;
     }
     SDL_UnlockMutex(SDL_event_lock);
@@ -2147,12 +2195,26 @@ bool SDL_GetEventFilter(SDL_EventFilter *filter, void **userdata)
 
 bool SDL_AddEventWatch(SDL_EventFilter filter, void *userdata)
 {
-    return SDL_AddEventWatchList(&SDL_event_watchers, filter, userdata);
+    bool result;
+
+    SDL_LockMutex(SDL_event_lock);
+    {
+        SDL_RemoveOutdatedEventWatches();
+        result = SDL_AddEventWatchList(&SDL_event_watchers, filter, userdata);
+    }
+    SDL_UnlockMutex(SDL_event_lock);
+
+    return result;
 }
 
 void SDL_RemoveEventWatch(SDL_EventFilter filter, void *userdata)
 {
-    SDL_RemoveEventWatchList(&SDL_event_watchers, filter, userdata);
+    SDL_LockMutex(SDL_event_lock);
+    {
+        SDL_RemoveOutdatedEventWatches();
+        SDL_RemoveEventWatchList(&SDL_event_watchers, filter, userdata);
+    }
+    SDL_UnlockMutex(SDL_event_lock);
 }
 
 void SDL_FilterEvents(SDL_EventFilter filter, void *userdata)
