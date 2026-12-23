@@ -517,8 +517,8 @@ static Uint8 sinput_features;
 
 static void AnswerSInput(const Uint8 *data, int size)
 {
-    /* Reports every 1000 us, 8 g, 2000 degrees per second, and which buttons there are */
-    Uint8 answer[64] = { 0x02, 0x02, 1, 0, 0, 0, SDL_GAMEPAD_TYPE_STANDARD, 0, 0xe8, 0x03, 8, 0, 0xd0, 0x07, 0xff, 0x0f, 0x07 };
+    /* Reports every 1000 us, 8 g, 2000 degrees per second, which buttons there are, and a touchpad for two fingers */
+    Uint8 answer[64] = { 0x02, 0x02, 1, 0, 0, 0x01, SDL_GAMEPAD_TYPE_STANDARD, 0, 0xe8, 0x03, 8, 0, 0xd0, 0x07, 0xff, 0x0f, 0x07, 0, 1, 2 };
 
     if (size >= 2 && data[0] == 0x03 && data[1] == 0x02) {
         answer[4] = sinput_features;
@@ -702,6 +702,19 @@ static void short_reports_8bitdo(void)
     CheckShortReports(report, sizeof(report), 9);
 }
 
+static void short_reports_sinput(void)
+{
+    /* On battery, with the south button pressed and the triggers released */
+    Uint8 report[64] = { 0x01, 4, 55, 0x02 };
+
+    report[16] = 0x80;
+    report[18] = 0x80;
+    sinput_features = 0xfc;
+    FakeHid_Plug(0x2e8a, 0x10c6, 0, 0, 0);
+    FakeHid_SetWriteHook(AnswerSInput);
+    CheckShortReports(report, sizeof(report), 0);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -715,6 +728,7 @@ static const RegressionCase cases[] = {
     { "sinput_single_analog_trigger", sinput_single_analog_trigger },
     { "ultimate3_trigger_rumble_property", ultimate3_trigger_rumble_property },
     { "8bitdo_short_reports", short_reports_8bitdo },
+    { "sinput_short_reports", short_reports_sinput },
     { NULL, NULL }
 };
 

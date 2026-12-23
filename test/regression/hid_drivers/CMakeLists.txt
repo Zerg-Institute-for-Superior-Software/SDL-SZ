@@ -19,4 +19,5 @@ add_sdl_regression_test(hid_drivers
         sinput_single_analog_trigger
         ultimate3_trigger_rumble_property
         8bitdo_short_reports
+        sinput_short_reports
 )

@@ -839,6 +839,11 @@ static void HIDAPI_DriverSInput_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
     float imu_values[3] = { 0 };
     Uint8 output_idx = 0;
 
+    // The pressure of the second finger is the last value that is used
+    if (size < SINPUT_REPORT_IDX_TOUCH2_P + 2) {
+        return;
+    }
+
     // Process digital buttons according to the supplied
     // button mask to create a contiguous button input set
     for (Uint8 processes = 0; processes < 4; ++processes) {
