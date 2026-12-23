@@ -81,6 +81,62 @@ static void draws_of_unfinished_frames(void)
     DestroyRenderer(renderer);
 }
 
+/* If a frame can't be presented, the queue still works on it, and the next frame must not touch what it uses */
+static void failed_present(void)
+{
+    static const Uint32 pixels[4 * 4];
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *texture = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 4, 4);
+    const int num_images = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_VULKAN_SWAPCHAIN_IMAGE_COUNT_NUMBER, 0);
+    int run, frame;
+
+    for (run = 0; run < 2; ++run) {
+        int num_failures = 0;
+
+        fake_queue.busy = (run == 1);
+        fake_queue.num_presents = 0;
+        fake_render.num_draws = 0;
+        for (frame = 0; frame < 16; ++frame) {
+            const bool fails = (frame == 2 || (frame >= 5 && frame < 9) || frame == 11 || frame == 13);
+
+            /* What comes first after a failed frame isn't always a draw */
+            if (frame == 6) {
+                CHECK(SDL_UpdateTexture(texture, NULL, pixels, 4 * sizeof(*pixels)));
+            } else if (frame == 12) {
+                SDL_Surface *surface = SDL_RenderReadPixels(renderer, NULL);
+                CHECK(surface != NULL);
+                SDL_DestroySurface(surface);
+            } else if (frame == 14) {
+                CHECK(SDL_SetRenderVSync(renderer, run == 0)); /* this needs a new swapchain */
+            }
+            DrawRect(renderer, texture, 1.0f + frame, 2.0f);
+            if (frame == 7) {
+                CHECK(SDL_UpdateTexture(texture, NULL, pixels, 4 * sizeof(*pixels)));
+            }
+
+            SDL_ClearError();
+            fake.failing_function = fails ? "vkQueuePresentKHR" : NULL;
+            SDL_RenderPresent(renderer);
+            fake.failing_function = NULL;
+            CHECK((SDL_strstr(SDL_GetError(), "vkQueuePresentKHR") != NULL) == fails);
+            if (fails) {
+                ++num_failures;
+            }
+            CHECK_INT(fake_queue.num_presents, frame + 1 - num_failures);
+            CHECK(fake_queue.num_submissions < num_images);
+        }
+        fake_vkQueueWaitIdle(VK_NULL_HANDLE);
+
+        CHECK_INT(fake_render.num_draws, 16);
+        for (frame = 0; frame < 16; ++frame) {
+            CHECK_INT(fake_render.draws[frame].position[0], 1 + frame);
+        }
+    }
+    fake_queue.busy = false;
+
+    DestroyRenderer(renderer);
+}
+
 static void FillStackWithGarbage(void)
 {
     volatile Uint8 garbage[32 * 1024];
@@ -689,6 +745,7 @@ static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "draws_of_unfinished_frames", draws_of_unfinished_frames },
+    { "failed_present", failed_present },
     { "out_of_memory_constants", out_of_memory_constants },
     { "out_of_memory_read_pixels", out_of_memory_read_pixels },
     { "update_planar_texture", update_planar_texture },

@@ -5429,9 +5429,12 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         presentInfo.pSwapchains = &rendererData->swapchain;
         presentInfo.pImageIndices = &rendererData->currentSwapchainImageIndex;
         result = vkQueuePresentKHR(rendererData->presentQueue, &presentInfo);
-        if ((result != VK_SUCCESS) && (result != VK_ERROR_OUT_OF_DATE_KHR) && (result != VK_ERROR_SURFACE_LOST_KHR) && (result != VK_SUBOPTIMAL_KHR )) {
+        const bool presented = (result == VK_SUCCESS) || (result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_ERROR_SURFACE_LOST_KHR) || (result == VK_SUBOPTIMAL_KHR);
+        if (!presented) {
             SET_ERROR_CODE("vkQueuePresentKHR()", result);
-            return false;
+
+            // The image is still acquired and its semaphore gets signaled, so the next submission has to wait for that
+            rendererData->currentImageAvailableSemaphore = rendererData->renderingFinishedSemaphores[rendererData->currentSwapchainImageIndex];
         }
 
         rendererData->currentCommandBufferIndex = ( rendererData->currentCommandBufferIndex + 1 ) % rendererData->swapchainImageCount;
@@ -5448,6 +5451,10 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
             } else {
                 SET_ERROR_CODE("vkWaitForFences()", result);
             }
+            return false;
+        }
+
+        if (!presented) {
             return false;
         }
 
