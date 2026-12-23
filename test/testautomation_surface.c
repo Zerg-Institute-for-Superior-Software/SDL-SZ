@@ -10418,6 +10418,244 @@ static int SDLCALL surface_testBlitLargePitch(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Where the pixels of unaligned surfaces start and how many bytes follow after each row */
+static const struct {
+    int offset;
+    int padding;
+} unalignedLayouts[] = { { 0, 3 }, { 1, 2 }, { 2, 2 } };
+
+static size_t GetRowLength(SDL_Surface *surface)
+{
+    if (SDL_BITSPERPIXEL(surface->format) < 8) {
+        return ((size_t)surface->w * SDL_BITSPERPIXEL(surface->format) + 7) / 8;
+    }
+    return (size_t)surface->w * SDL_BYTESPERPIXEL(surface->format);
+}
+
+/* Create a surface with different pixels, also in the padding of the rows */
+static SDL_Surface *CreatePatternSurface(int w, int h, SDL_PixelFormat format)
+{
+    SDL_Surface *surface = SDL_CreateSurface(w, h, format);
+    int x, y;
+
+    if (surface && SDL_ISPIXELFORMAT_INDEXED(format)) {
+        SDL_Palette *palette = SDL_CreateSurfacePalette(surface);
+        if (palette) {
+            DitherPalette(palette);
+        }
+        for (x = 0; x < h * surface->pitch; ++x) {
+            ((Uint8 *)surface->pixels)[x] = (Uint8)(x * 59 + 7);
+        }
+    } else if (surface) {
+        for (y = 0; y < h; ++y) {
+            for (x = 0; x < w; ++x) {
+                const int i = y * w + x;
+                SDL_WriteSurfacePixel(surface, x, y, (Uint8)(i * 37), (Uint8)(i * 91 + 50), (Uint8)(i * 13 + 100), (Uint8)((i % 3) ? i * 67 : 255));
+            }
+        }
+    }
+    SDLTest_AssertCheck(surface != NULL, "Create a %s surface", SDL_GetPixelFormatName(format));
+    return surface;
+}
+
+/* Create a surface with the same pixels, but unaligned ones. The other bytes are 0xA5. */
+static SDL_Surface *CreateUnalignedSurface(SDL_Surface *surface, int layout)
+{
+    const int offset = unalignedLayouts[layout].offset;
+    const size_t length = GetRowLength(surface);
+    const int pitch = (int)length + unalignedLayouts[layout].padding;
+    const size_t size = offset + (size_t)pitch * surface->h;
+    Uint8 *memory = (Uint8 *)SDL_malloc(size);
+    SDL_Surface *result = NULL;
+    int y;
+
+    if (memory) {
+        SDL_memset(memory, 0xA5, size);
+        SDL_LockSurface(surface);
+        for (y = 0; y < surface->h; ++y) {
+            SDL_memcpy(memory + offset + y * pitch, (Uint8 *)surface->pixels + y * surface->pitch, length);
+        }
+        SDL_UnlockSurface(surface);
+        result = SDL_CreateSurfaceFrom(surface->w, surface->h, surface->format, memory + offset, pitch);
+        if (result && SDL_GetSurfacePalette(surface)) {
+            SDL_SetSurfacePalette(result, SDL_GetSurfacePalette(surface));
+        }
+    }
+    SDLTest_AssertCheck(result != NULL, "Create an unaligned %s surface", SDL_GetPixelFormatName(surface->format));
+    return result;
+}
+
+static void DestroyUnalignedSurface(SDL_Surface *surface, int layout)
+{
+    if (surface) {
+        Uint8 *memory = (Uint8 *)surface->pixels - unalignedLayouts[layout].offset;
+        SDL_DestroySurface(surface);
+        SDL_free(memory);
+    }
+}
+
+/* Check that an unaligned surface has the same pixels as another one, and that the bytes around them are unchanged */
+static bool IsUnalignedSurfaceEqual(SDL_Surface *surface, int layout, SDL_Surface *expected)
+{
+    const size_t length = GetRowLength(surface);
+    const Uint8 *row = (const Uint8 *)surface->pixels - unalignedLayouts[layout].offset;
+    int i, y;
+
+    for (i = 0; i < unalignedLayouts[layout].offset; ++i) {
+        if (*row++ != 0xA5) {
+            return false;
+        }
+    }
+    for (y = 0; y < surface->h; ++y) {
+        if (SDL_memcmp(row, (const Uint8 *)expected->pixels + y * expected->pitch, length) != 0) {
+            return false;
+        }
+        for (i = 0; i < unalignedLayouts[layout].padding; ++i) {
+            if (row[length + i] != 0xA5) {
+                return false;
+            }
+        }
+        row += surface->pitch;
+    }
+    return true;
+}
+
+typedef struct {
+    const char *name;
+    SDL_BlendMode blendmode;
+    Uint8 alphamod;
+    bool colorkey;
+    bool scaled;
+} UnalignedBlit;
+
+static bool BlitForUnalignedTest(SDL_Surface *src, SDL_Surface *dst, const UnalignedBlit *blit, bool rle)
+{
+    const SDL_Rect srcrect = { 4, 0, src->w - 4, src->h };
+
+    SDL_SetSurfaceBlendMode(src, blit->blendmode);
+    SDL_SetSurfaceAlphaMod(src, blit->alphamod);
+    if (blit->colorkey) {
+        Uint32 key = 0;
+        SDL_LockSurface(src);
+        if (SDL_BITSPERPIXEL(src->format) < 8) {
+            key = 1;
+        } else {
+            SDL_memcpy(&key, (Uint8 *)src->pixels + 5 * SDL_BYTESPERPIXEL(src->format), SDL_BYTESPERPIXEL(src->format));
+        }
+        SDL_UnlockSurface(src);
+        SDL_SetSurfaceColorKey(src, true, key);
+    }
+    SDL_SetSurfaceRLE(src, rle);
+    if (blit->scaled) {
+        return SDL_BlitSurfaceScaled(src, &srcrect, dst, NULL, SDL_SCALEMODE_NEAREST);
+    }
+    return SDL_BlitSurface(src, &srcrect, dst, NULL);
+}
+
+/* Check that blits from and to unaligned pixels have the same result as with aligned ones */
+static void CheckUnalignedBlits(SDL_PixelFormat src_format, SDL_PixelFormat dst_format, const UnalignedBlit *blit, bool rle)
+{
+    enum { WIDTH = 24, HEIGHT = 4 };
+    SDL_Surface *src = CreatePatternSurface(WIDTH, HEIGHT, src_format);
+    SDL_Surface *background = CreatePatternSurface(blit->scaled ? WIDTH * 2 : WIDTH, blit->scaled ? HEIGHT * 2 + 1 : HEIGHT, dst_format);
+    SDL_Surface *expected = background ? SDL_DuplicateSurface(background) : NULL;
+    int num_layouts = SDL_arraysize(unalignedLayouts);
+    int layout;
+
+    if (!src || !expected || !BlitForUnalignedTest(src, expected, blit, rle)) {
+        /* Some combinations of formats and modes aren't supported at all */
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(background);
+        SDL_DestroySurface(expected);
+        return;
+    }
+    SDLTest_AssertCheck(true, "%s blit from %s to %s", blit->name, SDL_GetPixelFormatName(src_format), SDL_GetPixelFormatName(dst_format));
+
+    if (SDL_BYTESPERPIXEL(src_format) == 2 || SDL_BYTESPERPIXEL(dst_format) == 2) {
+        /* 16-bit pixels are aligned in the last layout */
+        --num_layouts;
+    }
+    for (layout = 0; layout < num_layouts; ++layout) {
+        SDL_Surface *unaligned_src = CreateUnalignedSurface(src, layout);
+        SDL_Surface *unaligned_dst = CreateUnalignedSurface(background, layout);
+        SDL_Surface *dst = SDL_DuplicateSurface(background);
+        const int row_length = (int)GetRowLength(dst);
+        int y, wrong_rows = 0;
+        bool equal;
+
+        if (unaligned_src && unaligned_dst && dst) {
+            CHECK_FUNC(BlitForUnalignedTest, (unaligned_src, dst, blit, rle));
+            for (y = 0; y < dst->h; ++y) {
+                wrong_rows += (SDL_memcmp((Uint8 *)dst->pixels + y * dst->pitch, (Uint8 *)expected->pixels + y * expected->pitch, row_length) != 0);
+            }
+            if (wrong_rows > 0) {
+                SDLTest_AssertCheck(wrong_rows == 0, "%s blit from an unaligned %s surface to %s, layout %d, expected: 0 wrong rows, got: %d",
+                                    blit->name, SDL_GetPixelFormatName(src_format), SDL_GetPixelFormatName(dst_format), layout, wrong_rows);
+            }
+
+            CHECK_FUNC(BlitForUnalignedTest, (src, unaligned_dst, blit, rle));
+            equal = IsUnalignedSurfaceEqual(unaligned_dst, layout, expected);
+            if (!equal) {
+                SDLTest_AssertCheck(equal, "%s blit from %s to an unaligned %s surface, layout %d, expected: the same pixels as in an aligned surface",
+                                    blit->name, SDL_GetPixelFormatName(src_format), SDL_GetPixelFormatName(dst_format), layout);
+            }
+
+            DestroyUnalignedSurface(unaligned_dst, layout);
+            unaligned_dst = CreateUnalignedSurface(background, layout);
+            CHECK_FUNC(BlitForUnalignedTest, (unaligned_src, unaligned_dst, blit, rle));
+            equal = IsUnalignedSurfaceEqual(unaligned_dst, layout, expected);
+            if (!equal) {
+                SDLTest_AssertCheck(equal, "%s blit from an unaligned %s surface to an unaligned %s surface, layout %d, expected: the same pixels as in an aligned surface",
+                                    blit->name, SDL_GetPixelFormatName(src_format), SDL_GetPixelFormatName(dst_format), layout);
+            }
+        }
+        DestroyUnalignedSurface(unaligned_src, layout);
+        DestroyUnalignedSurface(unaligned_dst, layout);
+        SDL_DestroySurface(dst);
+    }
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(background);
+    SDL_DestroySurface(expected);
+}
+
+/**
+ * Tests blits from and to surfaces with a pitch that isn't a multiple of the pixel size
+ */
+static int SDLCALL surface_testBlitUnalignedPitch(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX4MSB, SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_ARGB4444,
+        SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_BGRA8888, SDL_PIXELFORMAT_ABGR2101010, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_RGBA128_FLOAT
+    };
+    const UnalignedBlit blits[] = {
+        { "copy", SDL_BLENDMODE_NONE, 255, false, false },
+        { "scaled", SDL_BLENDMODE_BLEND, 255, false, true },
+        { "colorkey", SDL_BLENDMODE_NONE, 255, true, false },
+        { "blend", SDL_BLENDMODE_BLEND, 255, false, false },
+        { "alpha 128", SDL_BLENDMODE_BLEND, 128, false, false },
+        { "alpha 100", SDL_BLENDMODE_BLEND, 100, false, false }
+    };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            if (SDL_BITSPERPIXEL(formats[j]) < 8) {
+                /* These can't be the destination of a blit */
+                continue;
+            }
+            for (k = 0; k < SDL_arraysize(blits); ++k) {
+                if (blits[k].colorkey && SDL_BYTESPERPIXEL(formats[i]) > 4) {
+                    continue;
+                }
+                CheckUnalignedBlits(formats[i], formats[j], &blits[k], false);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests saving a surface with more than 2 GB between the first and the last row as PNG
  */
@@ -14159,6 +14397,10 @@ static const SDLTest_TestCaseReference surfaceTestBlitLargePitch = {
     surface_testBlitLargePitch, "surface_testBlitLargePitch", "Test blitting pixels more than 2 GB after the start of a surface.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestBlitUnalignedPitch = {
+    surface_testBlitUnalignedPitch, "surface_testBlitUnalignedPitch", "Test blitting surfaces with a pitch that isn't a multiple of the pixel size.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPalette = {
     surface_testPalette, "surface_testPalette", "Test surface palette operations.", TEST_ENABLED
 };
@@ -14464,6 +14706,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestSharedAlternateImage,
     &surfaceTestSharedPaletteReferences,
     &surfaceTestBlitLargePitch,
+    &surfaceTestBlitUnalignedPitch,
     &surfaceTestSavePNGLargePitch,
     &surfaceTestPalette,
     &surfaceTestPalettization,

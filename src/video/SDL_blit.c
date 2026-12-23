@@ -28,6 +28,119 @@
 #include "SDL_RLEaccel_c.h"
 #include "SDL_pixels_c.h"
 
+// Check whether the pixels of all rows can be accessed as 16-bit or 32-bit values
+bool SDL_PixelsAligned(SDL_PixelFormat format, const void *pixels, int pitch)
+{
+    size_t alignment;
+
+    switch (SDL_PIXELTYPE(format)) {
+    case SDL_PIXELTYPE_PACKED16:
+    case SDL_PIXELTYPE_ARRAYU16:
+    case SDL_PIXELTYPE_ARRAYF16:
+        alignment = 2;
+        break;
+    case SDL_PIXELTYPE_PACKED32:
+    case SDL_PIXELTYPE_ARRAYU32:
+    case SDL_PIXELTYPE_ARRAYF32:
+        alignment = 4;
+        break;
+    default:
+        return true;
+    }
+    return ((((uintptr_t)pixels | (uintptr_t)pitch) & (alignment - 1)) == 0);
+}
+
+static void SDL_CopyRows(Uint8 *dst, int dst_pitch, const Uint8 *src, int src_pitch, int length, int rows)
+{
+    while (rows--) {
+        SDL_memcpy(dst, src, length);
+        src += src_pitch;
+        dst += dst_pitch;
+    }
+}
+
+static Uint8 *SDL_AllocateRows(int length, int rows)
+{
+    size_t size;
+
+    if (!SDL_size_mul_check_overflow(length, rows, &size)) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
+    return (Uint8 *)SDL_malloc(size);
+}
+
+// The blitters need aligned pixels, and many of them step over whole pixels to get to the next row
+static bool SDL_RunBlit(SDL_BlitFunc RunBlit, SDL_BlitInfo *info)
+{
+    bool src_aligned = true;
+    bool dst_aligned = true;
+
+    // Multiples of 4 are aligned for all formats
+    if ((((uintptr_t)info->src | (uintptr_t)info->src_pitch | (uintptr_t)info->dst | (uintptr_t)info->dst_pitch) & 3) != 0 && RunBlit != SDL_BlitCopy) {
+        src_aligned = SDL_PixelsAligned(info->src_fmt->format, info->src, info->src_pitch);
+        dst_aligned = SDL_PixelsAligned(info->dst_fmt->format, info->dst, info->dst_pitch);
+    }
+    if (src_aligned && dst_aligned) {
+        RunBlit(info);
+        return true;
+    }
+
+    // Use aligned copies of the pixels, one row at a time if the blit isn't scaled
+    const bool scaled = (info->src_w != info->dst_w || info->src_h != info->dst_h);
+    const int src_rows = scaled ? info->src_h : 1;
+    const int dst_rows = scaled ? info->dst_h : 1;
+    const int src_length = info->src_w * info->src_fmt->bytes_per_pixel;
+    const int dst_length = info->dst_w * info->dst_fmt->bytes_per_pixel;
+    Uint8 *src = NULL;
+    Uint8 *dst = NULL;
+    bool result = false;
+
+    if (!src_aligned) {
+        src = SDL_AllocateRows(src_length, src_rows);
+        if (!src) {
+            goto done;
+        }
+    }
+    if (!dst_aligned) {
+        dst = SDL_AllocateRows(dst_length, dst_rows);
+        if (!dst) {
+            goto done;
+        }
+    }
+
+    for (int y = 0; y < info->dst_h; y += dst_rows) {
+        SDL_BlitInfo rows = *info;
+
+        rows.src_h = src_rows;
+        rows.src += (size_t)y * info->src_pitch;
+        if (src) {
+            SDL_CopyRows(src, src_length, rows.src, info->src_pitch, src_length, src_rows);
+            rows.src = src;
+            rows.src_pitch = src_length;
+            rows.src_skip = 0;
+        }
+        rows.dst_h = dst_rows;
+        rows.dst += (size_t)y * info->dst_pitch;
+        if (dst) {
+            SDL_CopyRows(dst, dst_length, rows.dst, info->dst_pitch, dst_length, dst_rows);
+            rows.dst = dst;
+            rows.dst_pitch = dst_length;
+            rows.dst_skip = 0;
+        }
+        RunBlit(&rows);
+        if (dst) {
+            SDL_CopyRows(info->dst + (size_t)y * info->dst_pitch, info->dst_pitch, dst, dst_length, dst_length, dst_rows);
+        }
+    }
+    result = true;
+
+done:
+    SDL_free(src);
+    SDL_free(dst);
+    return result;
+}
+
 // The slow blitters need at least one byte per pixel, so expand the pixels of bitmaps for them
 static bool SDL_RunSlowBitmapBlit(SDL_BlitFunc RunBlit, const SDL_BlitInfo *info)
 {
@@ -37,6 +150,7 @@ static bool SDL_RunSlowBitmapBlit(SDL_BlitFunc RunBlit, const SDL_BlitInfo *info
     SDL_BlitInfo expanded = *info;
     size_t size;
     Uint8 *pixels, *dst;
+    bool result;
 
     if (!info->src_pal) {
         return SDL_SetError("src does not have a palette set");
@@ -69,10 +183,10 @@ static bool SDL_RunSlowBitmapBlit(SDL_BlitFunc RunBlit, const SDL_BlitInfo *info
     expanded.src_pitch = info->src_w;
     expanded.src_skip = 0;
     expanded.leading_skip = 0;
-    RunBlit(&expanded);
+    result = SDL_RunBlit(RunBlit, &expanded);
 
     SDL_free(pixels);
-    return true;
+    return result;
 }
 
 // The general purpose software blit routine
@@ -143,7 +257,7 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
             (RunBlit == SDL_Blit_Slow || RunBlit == SDL_Blit_Slow_Float)) {
             okay = SDL_RunSlowBitmapBlit(RunBlit, info);
         } else {
-            RunBlit(info);
+            okay = SDL_RunBlit(RunBlit, info);
         }
     }
 
