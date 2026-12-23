@@ -411,6 +411,75 @@ static bool ColormapExists(Colormap colormap)
     return x_error == Success;
 }
 
+static Window settings_window;
+
+/* Publishes the desktop settings of the user, with the resolution for text as the only one. See the XSETTINGS specification. */
+static void PublishSettings(int dpi)
+{
+    static const char name[] = "Xft/DPI";
+    static Uint32 serial;
+    struct
+    {
+        Uint8 byte_order;
+        Uint8 unused[3];
+        Uint32 serial;
+        Uint32 count;
+        Uint8 type;
+        Uint8 unused2;
+        Uint16 name_length;
+        char name[8];
+        Uint32 setting_serial;
+        Uint32 value;
+    } settings;
+
+    SDL_COMPILE_TIME_ASSERT(settings_size, sizeof(settings) == 32);
+
+    SDL_zero(settings);
+    settings.byte_order = (SDL_BYTEORDER == SDL_BIG_ENDIAN) ? MSBFirst : LSBFirst;
+    settings.serial = settings.setting_serial = ++serial;
+    settings.count = 1;
+    settings.name_length = (Uint16)SDL_strlen(name);
+    SDL_memcpy(settings.name, name, sizeof(name));
+    settings.value = (Uint32)dpi * 1024;
+    X11_XChangeProperty(peer, settings_window, PeerAtom("_XSETTINGS_SETTINGS"), PeerAtom("_XSETTINGS_SETTINGS"), 8, PropModeReplace,
+                        (const unsigned char *)&settings, sizeof(settings));
+    X11_XSync(peer, False);
+}
+
+/* Starts the program that manages the desktop settings */
+static void StartSettingsManager(int dpi)
+{
+    const Atom selection = PeerAtom("_XSETTINGS_S0");
+    XEvent event;
+
+    settings_window = X11_XCreateWindow(peer, root, 0, 0, 1, 1, 0, CopyFromParent, InputOnly, CopyFromParent, 0, NULL);
+    PublishSettings(dpi);
+    X11_XSetSelectionOwner(peer, selection, settings_window, CurrentTime);
+
+    SDL_zero(event);
+    event.xclient.type = ClientMessage;
+    event.xclient.window = root;
+    event.xclient.message_type = PeerAtom("MANAGER");
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = CurrentTime;
+    event.xclient.data.l[1] = (long)selection;
+    event.xclient.data.l[2] = (long)settings_window;
+    X11_XSendEvent(peer, root, False, StructureNotifyMask, &event);
+    X11_XSync(peer, False);
+}
+
+static float GetContentScale(void)
+{
+    int i;
+
+    /* SDL looks for the settings when it hears of a new manager, and for events of its window after that */
+    for (i = 0; i < 3; ++i) {
+        X11_XSync(SDL_GetVideoDevice()->internal->display, False);
+        SDL_PumpEvents();
+    }
+    return SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+}
+
 /* What the window manager does with the window when its border changes */
 static enum
 {
@@ -1029,6 +1098,42 @@ static void colormap_is_freed(void)
     QuitPeer();
 }
 
+/* The program that manages the desktop settings can start, or start again, while there is a window */
+static void settings_manager_starts_late(void)
+{
+    static const long workarea[] = { 10, 20, 100, 50 };
+
+    StartPeer();
+    SDL_unsetenv_unsafe("GDK_SCALE");
+    if (DefaultScreen(peer) != 0) {
+        SKIP("the settings are for screen 0");
+    }
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, 0);
+    CHECK(GetContentScale() == 1.0f);
+
+    StartSettingsManager(192);
+    CHECK(GetContentScale() == 2.0f);
+    PublishSettings(144);
+    CHECK(GetContentScale() == 1.5f);
+
+    X11_XDestroyWindow(peer, settings_window);
+    X11_XSync(peer, False);
+    GetContentScale();
+    StartSettingsManager(288);
+    CHECK(GetContentScale() == 3.0f);
+
+    /* SDL also needs to hear of other changes on the desktop */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_WORKAREA"), XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)workarea, 4);
+    X11_XSync(peer, False);
+    SDL_PumpEvents();
+    CHECK(SDL_HasEvent(SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED));
+    X11_XDeleteProperty(peer, root, PeerAtom("_NET_WORKAREA"));
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -1043,6 +1148,7 @@ static const RegressionCase cases[] = {
     { "parent_of_former_modal_window", parent_of_former_modal_window },
     { "parent_of_recreated_window", parent_of_recreated_window },
     { "colormap_is_freed", colormap_is_freed },
+    { "settings_manager_starts_late", settings_manager_starts_late },
     { NULL, NULL }
 };
 

@@ -891,8 +891,10 @@ bool X11_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
 
     SetupWindowInput(_this, window);
 
-    // For _ICC_PROFILE.
-    X11_XSelectInput(display, RootWindow(display, screen), PropertyChangeMask);
+    // For _ICC_PROFILE. Keep the events that were selected for XSETTINGS.
+    XWindowAttributes root_attr;
+    X11_XGetWindowAttributes(display, RootWindow(display, screen), &root_attr);
+    X11_XSelectInput(display, RootWindow(display, screen), root_attr.your_event_mask | PropertyChangeMask);
 
     X11_XFlush(display);
 
