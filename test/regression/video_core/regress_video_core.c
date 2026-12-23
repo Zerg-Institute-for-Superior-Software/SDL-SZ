@@ -883,6 +883,34 @@ static void popup_on_second_display(void)
     SDL_Quit();
 }
 
+/* A window keeps its display until most of it is on another one. */
+static void popup_moved_to_second_display(void)
+{
+    SDL_Window *parent;
+    SDL_Window *popup;
+
+    StartVideoWithPopups();
+    parent = CreateTestWindow();
+    REQUIRE(SDL_SetWindowPosition(parent, 500, 100));
+    popup = SDL_CreatePopupWindow(parent, 0, 0, 100, 100, SDL_WINDOW_TOOLTIP);
+    REQUIRE(popup != NULL);
+    CheckWindowDisplay(popup, 0);
+
+    /* At 994 on the desktop, 70 of 100 pixels are on the second monitor, which starts at 1024 */
+    CHECK(SDL_SetWindowPosition(popup, 494, 0));
+    CHECK(SDL_GetWindowDisplayScale(popup) == 1.0f);
+    CHECK(SDL_SetWindowPosition(popup, 514, 0));
+    CheckWindowDisplay(popup, 1);
+    CHECK(SDL_SetWindowPosition(popup, 0, 0));
+    CheckWindowDisplay(popup, 0);
+
+    /* The offset can be about as large as the first monitor */
+    CHECK(SDL_SetWindowPosition(popup, 980, 0));
+    CheckWindowDisplay(popup, 1);
+
+    SDL_Quit();
+}
+
 static void TEST_MinimizeWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MINIMIZED, 0, 0);
@@ -1121,6 +1149,7 @@ static const RegressionCase cases[] = {
     { "icc_profile_of_invalid_window", icc_profile_of_invalid_window },
     { "rejected_popup_window", rejected_popup_window },
     { "popup_on_second_display", popup_on_second_display },
+    { "popup_moved_to_second_display", popup_moved_to_second_display },
     { "leave_fullscreen_to_other_display", leave_fullscreen_to_other_display },
     { "no_memory_for_window", no_memory_for_window },
     { "no_memory_for_window_options", no_memory_for_window_options },

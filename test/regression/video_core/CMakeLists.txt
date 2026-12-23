@@ -17,6 +17,7 @@ add_sdl_regression_test(video_core
         icc_profile_of_invalid_window
         rejected_popup_window
         popup_on_second_display
+        popup_moved_to_second_display
         leave_fullscreen_to_other_display
         no_memory_for_window
         no_memory_for_window_options

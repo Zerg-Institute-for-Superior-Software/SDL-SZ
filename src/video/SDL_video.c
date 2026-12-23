@@ -1862,8 +1862,7 @@ static void SDL_CheckWindowDisplayChanged(SDL_Window *window)
 
         if (SDL_GetDisplayBounds(window->displayID, &old_bounds) &&
             SDL_GetDisplayBounds(displayID, &new_bounds)) {
-            window_rect.x = window->x;
-            window_rect.y = window->y;
+            SDL_RelativeToGlobalForWindow(window, window->x, window->y, &window_rect.x, &window_rect.y);
             window_rect.w = window->w;
             window_rect.h = window->h;
 
