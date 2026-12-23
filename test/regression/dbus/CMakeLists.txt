@@ -67,6 +67,7 @@ add_sdl_regression_test(dbus/ibus
     CASES
         address_from_environment
         address_from_file
+        lose_connection_while_handling_text
         modifiers
         preedit_attribute_with_wrong_types
         release_lost_connection

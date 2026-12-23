@@ -88,12 +88,12 @@ static void address_from_environment(void)
  * the directories above it and the file. */
 static char address_paths[4][256] = { "/tmp/sdl-ibus-XXXXXX" };
 
-static void WriteAddressFile(void)
+static void WriteAddressFile(const char *address)
 {
     FILE *file = fopen(address_paths[3], "w");
 
     REQUIRE(file != NULL);
-    fprintf(file, "# a comment\nIBUS_ADDRESS=%s\nIBUS_DAEMON_PID=1\n", getenv("DBUS_SESSION_BUS_ADDRESS"));
+    fprintf(file, "# a comment\nIBUS_ADDRESS=%s\nIBUS_DAEMON_PID=1\n", address);
     fclose(file);
 }
 
@@ -111,7 +111,7 @@ static void CreateAddressFile(void)
     dbus_free(id);
     REQUIRE(mkdir(address_paths[1], 0700) == 0);
     REQUIRE(mkdir(address_paths[2], 0700) == 0);
-    WriteAddressFile();
+    WriteAddressFile(getenv("DBUS_SESSION_BUS_ADDRESS"));
 
     SDL_unsetenv_unsafe("IBUS_ADDRESS");
     SDL_setenv_unsafe("XDG_CONFIG_HOME", address_paths[0], 1);
@@ -199,7 +199,7 @@ static void release_lost_connection(void)
 
     dbus_connection_close(ibus_conn);
     CHECK(!SDL_IBus_ProcessKeyEvent('a', 38, true));
-    WriteAddressFile();
+    WriteAddressFile(getenv("DBUS_SESSION_BUS_ADDRESS"));
     CHECK(SDL_IBus_ProcessKeyEvent('a', 38, true));
     CHECK_INT(held_connections, 1);
 
@@ -472,9 +472,62 @@ static void signal_after_quit(void)
     Stop();
 }
 
+static dbus_bool_t CloseAfterRead(DBusConnection *connection, int timeout)
+{
+    dbus_connection_read_write(connection, timeout);
+    dbus_connection_close(connection);
+    return FALSE;
+}
+
+/* IBus answers a key with a text and is restarted. SDL notices this when it handles the text, but can't connect to the
+ * new address yet. */
+static void lose_connection_while_handling_text(void)
+{
+    DBusMessage *signal = dbus_message_new_signal(IC_PATH, IBUS_INPUT_INTERFACE, "UpdatePreeditText");
+    DBusMessageIter iter;
+    SDL_Window *window;
+    SDL_Event event;
+
+    REQUIRE(StartTestService(IBUS_SERVICE, HandleCall));
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateAddressFile();
+    CountConnections();
+    REQUIRE(SDL_IBus_Init());
+    window = SDL_CreateWindow("test", 64, 64, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_SetKeyboardFocus(window));
+    REQUIRE(SDL_StartTextInput(window));
+
+    dbus_message_iter_init_append(signal, &iter);
+    AppendText(&iter, "IBusText", "IBusAttrList", ATTRIBUTE_UINT32);
+    SendSignalToSDL(IBUS_SERVICE, signal);
+    CHECK(SDL_IBus_ProcessKeyEvent('a', 38, true)); /* the signal arrives before the reply */
+
+    WriteAddressFile("unix:path=/nonexistent/ibus");
+    test_dbus->connection_read_write = CloseAfterRead;
+    SDL_IBus_PumpEvents();
+    test_dbus->connection_read_write = dbus_connection_read_write;
+    CHECK(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_TEXT_EDITING, SDL_EVENT_TEXT_EDITING) == 1);
+    CHECK_INT(held_connections, 0);
+    CHECK(!SDL_IBus_ProcessKeyEvent('a', 38, true));
+
+    WriteAddressFile(getenv("DBUS_SESSION_BUS_ADDRESS"));
+    CHECK(SDL_IBus_ProcessKeyEvent('a', 38, true));
+    CHECK_INT(held_connections, 1);
+    SDL_IBus_PumpEvents();
+    CHECK_INT(held_connections, 1);
+
+    SDL_IBus_Quit();
+    CHECK_INT(held_connections, 0);
+    RemoveAddressFile();
+    SDL_Quit();
+    StopTestService();
+}
+
 static const RegressionCase cases[] = {
     { "address_from_environment", address_from_environment },
     { "address_from_file", address_from_file },
+    { "lose_connection_while_handling_text", lose_connection_while_handling_text },
     { "modifiers", modifiers },
     { "preedit_attribute_with_wrong_types", preedit_attribute_with_wrong_types },
     { "release_lost_connection", release_lost_connection },

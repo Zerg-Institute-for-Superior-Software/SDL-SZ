@@ -756,7 +756,8 @@ void SDL_IBus_PumpEvents(void)
     if (IBus_CheckConnection(dbus)) {
         dbus->connection_read_write(ibus_conn, 0);
 
-        while (dbus->connection_dispatch(ibus_conn) == DBUS_DISPATCH_DATA_REMAINS) {
+        // The connection can get lost while a message is handled
+        while (ibus_conn && dbus->connection_dispatch(ibus_conn) == DBUS_DISPATCH_DATA_REMAINS) {
             // Do nothing, actual work happens in IBus_MessageHandler
         }
     }
