@@ -191,9 +191,6 @@ typedef NSUInteger NSEventModifierFlags;
 + (NSEvent *)keyEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(NSEventModifierFlags)flags timestamp:(NSTimeInterval)time windowNumber:(NSInteger)number context:(id)context characters:(NSString *)keys charactersIgnoringModifiers:(NSString *)unmodified_keys isARepeat:(BOOL)repeat keyCode:(unsigned short)code;
 @end
 
-@interface NSNotification : NSObject
-@end
-
 @interface NSTimer : NSObject
 @end
 

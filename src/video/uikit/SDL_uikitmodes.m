@@ -320,6 +320,22 @@ bool UIKit_AddDisplay(bool send_event)
 }
 #endif
 
+// Release Objective-C objects, so higher level doesn't free() them.
+static void UIKit_ReleaseDisplayObjects(SDL_VideoDisplay *display)
+{
+    int i;
+
+    UIKit_FreeDisplayModeData(&display->desktop_mode);
+    for (i = 0; i < display->num_fullscreen_modes; i++) {
+        UIKit_FreeDisplayModeData(&display->fullscreen_modes[i]);
+    }
+
+    if (display->internal != NULL) {
+        CFRelease(display->internal);
+        display->internal = NULL;
+    }
+}
+
 #ifndef SDL_PLATFORM_VISIONOS
 
 void UIKit_DelDisplay(UIScreen *uiscreen, bool send_event)
@@ -334,8 +350,7 @@ void UIKit_DelDisplay(UIScreen *uiscreen, bool send_event)
             SDL_UIKitDisplayData *data = (__bridge SDL_UIKitDisplayData *)display->internal;
 
             if (data && data.uiscreen == uiscreen) {
-                CFRelease(display->internal);
-                display->internal = NULL;
+                UIKit_ReleaseDisplayObjects(display);
                 SDL_DelVideoDisplay(displays[i], send_event);
                 break;
             }
@@ -517,22 +532,10 @@ void UIKit_QuitModes(SDL_VideoDevice *_this)
     [SDL_DisplayWatch stop];
 #endif
 
-    // Release Objective-C objects, so higher level doesn't free() them.
-    int i, j;
+    int i;
     @autoreleasepool {
         for (i = 0; i < _this->num_displays; i++) {
-            SDL_VideoDisplay *display = _this->displays[i];
-
-            UIKit_FreeDisplayModeData(&display->desktop_mode);
-            for (j = 0; j < display->num_fullscreen_modes; j++) {
-                SDL_DisplayMode *mode = &display->fullscreen_modes[j];
-                UIKit_FreeDisplayModeData(mode);
-            }
-
-            if (display->internal != NULL) {
-                CFRelease(display->internal);
-                display->internal = NULL;
-            }
+            UIKit_ReleaseDisplayObjects(_this->displays[i]);
         }
     }
 }

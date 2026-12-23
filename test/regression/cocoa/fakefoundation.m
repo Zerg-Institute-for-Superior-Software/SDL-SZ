@@ -20,6 +20,7 @@
 extern void *FakeObjC_CreateInstance(Class cls);
 extern bool FakeObjC_IsKindOfClass(id object, Class cls);
 extern bool FakeObjC_RespondsToSelector(id object, SEL selector);
+extern void FakeObjC_SendMessage(id receiver, SEL selector, id argument);
 
 void FakeFoundation_Raise(const char *exception, const char *reason)
 {
@@ -452,6 +453,61 @@ struct ConstantString
         bundle = [[NSBundle alloc] init];
     }
     return bundle;
+}
+
+@end
+
+@implementation NSNotification
+
+@end
+
+@implementation NSNotificationCenter
+
++ (NSNotificationCenter *)defaultCenter
+{
+    static NSNotificationCenter *center;
+
+    if (!center) {
+        center = [[NSNotificationCenter alloc] init];
+        center->names = [NSMutableArray new];
+        center->observers = [NSMutableArray new];
+    }
+    return center;
+}
+
+- (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object
+{
+    if ([names count] == sizeof(selectors) / sizeof(selectors[0])) {
+        FakeFoundation_Raise("NotFaked", "too many observers");
+    }
+    selectors[[names count]] = selector;
+    [names addObject:name];
+    [observers addObject:observer];
+}
+
+- (void)removeObserver:(id)observer name:(NSString *)name object:(id)object
+{
+    NSUInteger i;
+
+    for (i = 0; i < [names count]; ++i) {
+        if ([observers objectAtIndex:i] == observer && [[names objectAtIndex:i] isEqualToString:name]) {
+            selectors[i] = NULL;
+        }
+    }
+}
+
+- (void)postNotificationName:(NSString *)name object:(id)object
+{
+    NSNotification *notification = [[NSNotification alloc] init];
+    NSUInteger i;
+
+    notification.name = name;
+    notification.object = object;
+    for (i = 0; i < [names count]; ++i) {
+        if (selectors[i] && [[names objectAtIndex:i] isEqualToString:name]) {
+            FakeObjC_SendMessage([observers objectAtIndex:i], selectors[i], notification);
+        }
+    }
 }
 
 @end

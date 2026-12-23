@@ -30,6 +30,8 @@
 #define FALSE 0
 #endif
 
+#define API_AVAILABLE(...)
+
 typedef signed char BOOL;
 typedef long NSInteger;
 typedef unsigned long NSUInteger;
@@ -68,6 +70,9 @@ static inline NSSize NSMakeSize(CGFloat w, CGFloat h)
     const NSSize size = { w, h };
     return size;
 }
+
+#define CGSizeMake NSMakeSize
+#define CGRectMake NSMakeRect
 
 static inline NSRect NSMakeRect(CGFloat x, CGFloat y, CGFloat w, CGFloat h)
 {
@@ -255,6 +260,24 @@ typedef NSUInteger NSStringEncoding;
 - (NSString *)resourcePath;
 @end
 
+@interface NSNotification : NSObject
+@property(copy) NSString *name;
+@property(strong) id object;
+@end
+
+/* This only supports observers that are classes */
+@interface NSNotificationCenter : NSObject
+{
+    NSMutableArray *names;
+    NSMutableArray *observers;
+    SEL selectors[16];
+}
++ (NSNotificationCenter *)defaultCenter;
+- (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object;
+- (void)removeObserver:(id)observer name:(NSString *)name object:(id)object;
+- (void)postNotificationName:(NSString *)name object:(id)object;
+@end
+
 @interface NSProcessInfo : NSObject
 @end
 
@@ -307,6 +330,9 @@ typedef enum
 
 #define kCFStringEncodingUTF8 0x08000100
 #define CFSTR(string) ((__bridge CFStringRef)@"" string)
+
+#define CFBridgingRetain(object)  ((__bridge_retained CFTypeRef)(object))
+#define CFBridgingRelease(object) ((__bridge_transfer id)(object))
 
 extern CFTypeRef CFRetain(CFTypeRef object);
 extern void CFRelease(CFTypeRef object);

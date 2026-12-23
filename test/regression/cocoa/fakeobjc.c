@@ -312,6 +312,13 @@ bool FakeObjC_RespondsToSelector(const void *object, const FakeSelector *selecto
     return find_method(((const FakeObject *)object)->isa, selector->name) != NULL;
 }
 
+/* Calls a method that has an object as its only parameter */
+void FakeObjC_SendMessage(void *receiver, const FakeSelector *selector, void *argument);
+void FakeObjC_SendMessage(void *receiver, const FakeSelector *selector, void *argument)
+{
+    ((void (*)(void *, const FakeSelector *, void *))objc_msg_lookup(receiver, selector))(receiver, selector, argument);
+}
+
 /* Objects */
 
 typedef struct LiveObject

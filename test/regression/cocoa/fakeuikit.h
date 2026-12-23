@@ -1,0 +1,103 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The parts of Apple's UIKit framework that SDL's code needs in the tests, see fakefoundation.h.
+ *
+ * Many properties that are read-only in UIKit can be set here. */
+#ifndef fakeuikit_h_
+#define fakeuikit_h_
+
+#include "fakefoundation.h"
+
+@class NSSet;
+
+/* Screens */
+
+@interface UIScreenMode : NSObject
+@property(nonatomic) CGSize size;
+@end
+
+extern NSString *const UIScreenDidConnectNotification;
+extern NSString *const UIScreenDidDisconnectNotification;
+
+@interface UIScreen : NSObject
+/* A screen that has one pixel per point */
+- (instancetype)initWithFakeModes:(NSArray<UIScreenMode *> *)modes;
++ (void)setFakeScreens:(NSArray<UIScreen *> *)screens;
++ (NSArray<UIScreen *> *)screens;
++ (UIScreen *)mainScreen; /* The first one */
+@property(strong) UIScreenMode *currentMode;
+@property(strong) NSArray<UIScreenMode *> *availableModes;
+@property(nonatomic) CGRect bounds;
+@property(nonatomic) CGRect nativeBounds;
+@property CGFloat scale;
+@property CGFloat nativeScale;
+@property CGFloat brightness;
+@property CGFloat currentEDRHeadroom;
+@property CGFloat potentialEDRHeadroom;
+@property NSInteger maximumFramesPerSecond;
+@end
+
+/* Scenes, there are none */
+
+extern NSString *const UIWindowSceneSessionRoleApplication;
+
+@interface UISceneSession : NSObject
+@property(copy) NSString *role;
+@end
+
+@interface UIScene : NSObject
+@property(strong) UISceneSession *session;
+@end
+
+@interface UIWindowScene : UIScene
+@property(strong) UIScreen *screen;
+@end
+
+@interface UIApplication : NSObject
++ (UIApplication *)sharedApplication;
+@property(strong) NSArray<UIScene *> *connectedScenes; /* This is a set in UIKit */
+@end
+
+typedef enum
+{
+    UIInterfaceOrientationUnknown = 0,
+    UIInterfaceOrientationPortrait = 1,
+    UIInterfaceOrientationPortraitUpsideDown = 2,
+    UIInterfaceOrientationLandscapeRight = 3,
+    UIInterfaceOrientationLandscapeLeft = 4
+} UIInterfaceOrientation;
+
+#define UIInterfaceOrientationIsLandscape(orientation) ((orientation) == UIInterfaceOrientationLandscapeLeft || (orientation) == UIInterfaceOrientationLandscapeRight)
+
+/* Views and windows */
+
+@class CADisplayLink, UIEvent, UIHoverGestureRecognizer, UIPinchGestureRecognizer, UIPointerInteraction, UIPointerRegion, UIPointerRegionRequest, UIPointerStyle, UITouch, UITraitCollection;
+
+typedef NSUInteger UIRectEdge;
+
+@protocol UIPointerInteractionDelegate
+@end
+
+@interface UIView : NSObject
+@end
+
+@interface UITextField : UIView
+@end
+
+@interface UIViewController : NSObject
+@end
+
+@interface UIWindow : UIView
+@end
+
+#endif /* fakeuikit_h_ */

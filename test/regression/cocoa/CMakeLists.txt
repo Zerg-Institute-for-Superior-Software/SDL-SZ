@@ -17,6 +17,8 @@ foreach(header
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/${header}" CONTENT "#include \"fakecocoa.h\"\n")
 endforeach()
 
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/UIKit/UIKit.h" CONTENT "#include \"fakeuikit.h\"\n")
+
 # Makes a header with some functions of a source file. The tests that include it have to list it in their sources.
 function(extract_functions HEADER SOURCE FUNCTIONS)
     add_custom_command(
@@ -29,7 +31,12 @@ endfunction()
 
 function(add_cocoa_regression_test NAME)
     cmake_parse_arguments(ACT "" "" "SOURCES;CASES" ${ARGN})
-    set(sources regress_cocoa_${NAME}.m fakecocoa.m fakefoundation.m)
+    set(sources regress_cocoa_${NAME}.m fakefoundation.m)
+    if(NAME MATCHES "^uikit")
+        list(APPEND sources fakeuikit.m)
+    else()
+        list(APPEND sources fakecocoa.m)
+    endif()
     set_source_files_properties(${sources} PROPERTIES
         LANGUAGE C
         COMPILE_OPTIONS "-xobjective-c;-std=gnu11;-Wno-nullability-completeness;-fobjc-runtime=objfw;-fobjc-arc;-fblocks"
@@ -83,3 +90,10 @@ add_cocoa_regression_test(window
         popup_position
         nearest_screen
 )
+
+if(SDL_DUMMYVIDEO)
+    add_cocoa_regression_test(uikit_video
+        CASES
+            remove_display
+    )
+endif()
