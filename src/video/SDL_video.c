@@ -2645,6 +2645,10 @@ SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props)
     window->undefined_y = undefined_y;
     window->pending_displayID = displayID;
 
+    // The position of a popup is relative to its parent, so this is needed to find the display
+    window->flags = flags & (SDL_WINDOW_TOOLTIP | SDL_WINDOW_POPUP_MENU);
+    SDL_UpdateWindowHierarchy(window, parent);
+
     SDL_VideoDisplay *display = SDL_GetVideoDisplayForWindow(window);
     if (display) {
         SDL_SetWindowHDRProperties(window, &display->HDR, false);
@@ -2684,9 +2688,6 @@ SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props)
     }
     _this->windows = window;
     SDL_SetAtomicInt(&SDL_has_windows, 1);
-
-    // Set the parent before creation.
-    SDL_UpdateWindowHierarchy(window, parent);
 
     if (_this->CreateSDLWindow && !_this->CreateSDLWindow(_this, window, props)) {
         SDL_PushError();

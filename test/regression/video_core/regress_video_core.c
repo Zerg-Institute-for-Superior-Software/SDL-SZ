@@ -812,6 +812,77 @@ static void rejected_popup_window(void)
     SDL_Quit();
 }
 
+/* The second monitor has another scale and brightness. */
+static void StartVideoWithPopups(void)
+{
+    static const SDL_HDROutputProperties HDR = { 1.0f, 4.0f };
+    SDL_VideoDisplay *display;
+
+    StartVideo();
+    SDL_GetVideoDevice()->device_caps |= VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT;
+    display = SDL_GetVideoDisplay(monitors[1].id);
+    SDL_SetDisplayContentScale(display, 2.0f);
+    SDL_SetDisplayHDRProperties(display, &HDR);
+}
+
+static void CheckWindowDisplay(SDL_Window *window, int monitor)
+{
+    const SDL_PropertiesID props = SDL_GetWindowProperties(window);
+
+    CHECK_INT(SDL_GetDisplayForWindow(window), monitors[monitor].id);
+    CHECK(SDL_GetWindowDisplayScale(window) == (monitor ? 2.0f : 1.0f));
+    CHECK(SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false) == (monitor == 1));
+    CHECK(SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 0.0f) == (monitor ? 4.0f : 1.0f));
+}
+
+/* The position of a popup is relative to its parent. This driver sends no events for a new window, and neither does
+   Cocoa, if the window is where it should be. */
+static void popup_on_second_display(void)
+{
+    SDL_PropertiesID props;
+    SDL_Window *parent;
+    SDL_Window *menu;
+    SDL_Window *submenu;
+    SDL_Window *tooltip;
+    SDL_Window *utility;
+
+    StartVideoWithPopups();
+    parent = CreateTestWindow();
+    CheckWindowDisplay(parent, 0);
+    tooltip = SDL_CreatePopupWindow(parent, 10, 10, 50, 50, SDL_WINDOW_TOOLTIP);
+    REQUIRE(tooltip != NULL);
+    CheckWindowDisplay(tooltip, 0);
+    SDL_DestroyWindow(tooltip);
+
+    REQUIRE(SDL_SetWindowPosition(parent, DESKTOP_W + 100, 100));
+    CheckWindowDisplay(parent, 1);
+    tooltip = SDL_CreatePopupWindow(parent, 10, 10, 50, 50, SDL_WINDOW_TOOLTIP);
+    REQUIRE(tooltip != NULL);
+    CheckWindowDisplay(tooltip, 1);
+    menu = SDL_CreatePopupWindow(parent, 10, 10, 50, 50, SDL_WINDOW_POPUP_MENU);
+    REQUIRE(menu != NULL);
+    CheckWindowDisplay(menu, 1);
+    submenu = SDL_CreatePopupWindow(menu, 10, 10, 50, 50, SDL_WINDOW_POPUP_MENU);
+    REQUIRE(submenu != NULL);
+    CheckWindowDisplay(submenu, 1);
+
+    /* All other windows have a position on the desktop, even if they have a parent */
+    props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_PARENT_POINTER, parent);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, 10);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, 10);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 50);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 50);
+    utility = SDL_CreateWindowWithProperties(props);
+    REQUIRE(utility != NULL);
+    CheckWindowDisplay(utility, 0);
+    CHECK(SDL_GetWindowParent(utility) == parent);
+    SDL_DestroyProperties(props);
+
+    SDL_Quit();
+}
+
 static void TEST_MinimizeWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MINIMIZED, 0, 0);
@@ -1049,6 +1120,7 @@ static const RegressionCase cases[] = {
     { "closest_display_of_far_position", closest_display_of_far_position },
     { "icc_profile_of_invalid_window", icc_profile_of_invalid_window },
     { "rejected_popup_window", rejected_popup_window },
+    { "popup_on_second_display", popup_on_second_display },
     { "leave_fullscreen_to_other_display", leave_fullscreen_to_other_display },
     { "no_memory_for_window", no_memory_for_window },
     { "no_memory_for_window_options", no_memory_for_window_options },
