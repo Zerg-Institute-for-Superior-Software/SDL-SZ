@@ -314,7 +314,7 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                     c00 = *sp;
                     sp += 1;
                     c01 = *sp;
-                    sp += (src->pitch / 4);
+                    sp = (tColorRGBA *)((Uint8 *)sp + src->pitch);
                     c11 = *sp;
                     sp -= 1;
                     c10 = *sp;

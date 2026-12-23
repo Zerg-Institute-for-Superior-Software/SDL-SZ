@@ -11926,6 +11926,45 @@ static int SDLCALL surface_testRotateLargePitch(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests rotating a surface with a pitch that isn't a multiple of the pixel size
+ */
+static int SDLCALL surface_testRotateUnalignedPitch(void *arg)
+{
+    const float angles[] = { 0.0f, 45.0f, 90.0f, 200.0f };
+    SDL_Surface *surface = CreatePatternSurface(9, 7, SDL_PIXELFORMAT_ARGB8888);
+    int i, layout, y;
+
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+    for (layout = 0; layout < SDL_arraysize(unalignedLayouts); ++layout) {
+        SDL_Surface *unaligned = CreateUnalignedSurface(surface, layout);
+        if (!unaligned) {
+            continue;
+        }
+        for (i = 0; i < SDL_arraysize(angles); ++i) {
+            SDL_Surface *expected = SDL_RotateSurface(surface, angles[i]);
+            SDL_Surface *rotated = SDL_RotateSurface(unaligned, angles[i]);
+
+            SDLTest_AssertCheck(expected != NULL && rotated != NULL, "SDL_RotateSurface()");
+            if (expected && rotated) {
+                bool equal = (rotated->w == expected->w && rotated->h == expected->h);
+                for (y = 0; equal && y < expected->h; ++y) {
+                    equal = (SDL_memcmp((Uint8 *)rotated->pixels + y * rotated->pitch, (Uint8 *)expected->pixels + y * expected->pitch, GetRowLength(expected)) == 0);
+                }
+                SDLTest_AssertCheck(equal, "Rotate by %g degrees, layout %d, the pitch should not change the result", angles[i], layout);
+            }
+            SDL_DestroySurface(expected);
+            SDL_DestroySurface(rotated);
+        }
+        DestroyUnalignedSurface(unaligned, layout);
+    }
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testScale(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -14495,6 +14534,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateLargePitch = {
     surface_testRotateLargePitch, "surface_testRotateLargePitch", "Test rotating with more than 2 GB between the rows.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateUnalignedPitch = {
+    surface_testRotateUnalignedPitch, "surface_testRotateUnalignedPitch", "Test rotating surfaces with a pitch that isn't a multiple of the pixel size.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestScale = {
     surface_testScale, "surface_testScale", "Test scaling operations.", TEST_ENABLED
 };
@@ -14752,6 +14795,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateColorspace,
     &surfaceTestRotateClipRect,
     &surfaceTestRotateLargePitch,
+    &surfaceTestRotateUnalignedPitch,
     &surfaceTestScale,
     &surfaceTestScaleWithoutPalette,
     &surfaceTestScaleColorkey,
