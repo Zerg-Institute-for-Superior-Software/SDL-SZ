@@ -455,7 +455,7 @@ static SDL_RenderCommand *AllocateRenderCommand(SDL_Renderer *renderer)
 }
 
 // Whole numbers can be slightly off after scaling, don't let that turn into another pixel
-static float RemoveScaleError(float value)
+float SDL_RemoveScaleError(float value)
 {
     // Calculating the logical scale, multiplying it with the render scale, and using the result are rounded by up to half an epsilon each
     const float tolerance = SDL_fabsf(value) * (1.5f * SDL_FLT_EPSILON);
@@ -467,8 +467,8 @@ static float RemoveScaleError(float value)
 static void GetPixelRange(float position, float offset, float size, int *pixel_position, int *pixel_size)
 {
     const double limit = (double)(1 << 28);
-    const double start = SDL_floorf(RemoveScaleError(position) + offset);
-    const double end = start + SDL_ceilf(RemoveScaleError(size));
+    const double start = SDL_floorf(SDL_RemoveScaleError(position) + offset);
+    const double end = start + SDL_ceilf(SDL_RemoveScaleError(size));
 
     *pixel_position = (int)SDL_clamp(start, -limit, limit);
     *pixel_size = (int)SDL_clamp(end, -limit, limit) - *pixel_position;
@@ -3444,10 +3444,10 @@ static int FloatToInt(float value)
 
 static void GetEnclosingRect(const SDL_FRect *frect, SDL_Rect *rect)
 {
-    rect->x = FloatToInt(SDL_floorf(RemoveScaleError(frect->x)));
-    rect->y = FloatToInt(SDL_floorf(RemoveScaleError(frect->y)));
-    rect->w = FloatToInt(SDL_ceilf(RemoveScaleError(frect->w)));
-    rect->h = FloatToInt(SDL_ceilf(RemoveScaleError(frect->h)));
+    rect->x = FloatToInt(SDL_floorf(SDL_RemoveScaleError(frect->x)));
+    rect->y = FloatToInt(SDL_floorf(SDL_RemoveScaleError(frect->y)));
+    rect->w = FloatToInt(SDL_ceilf(SDL_RemoveScaleError(frect->w)));
+    rect->h = FloatToInt(SDL_ceilf(SDL_RemoveScaleError(frect->h)));
 }
 
 bool SDL_SetRenderViewport(SDL_Renderer *renderer, const SDL_Rect *rect)

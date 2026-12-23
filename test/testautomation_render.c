@@ -7622,6 +7622,149 @@ static int SDLCALL render_testLogicalPresentationSize(void *arg)
 }
 
 /**
+ * Tests that the last pixel of an area isn't lost by rounding errors of a logical size with the software renderer
+ *
+ * \sa SDL_SetRenderLogicalPresentation
+ */
+static int SDLCALL render_testSoftwareScaledEdges(void *arg)
+{
+    const struct
+    {
+        int output_w, output_h, logical_w, logical_h;
+        SDL_RendererLogicalPresentation mode;
+        SDL_Rect area; /* What the logical size covers */
+    } sizes[] = {
+        { 640, 480, 320, 240, SDL_LOGICAL_PRESENTATION_STRETCH, { 0, 0, 640, 480 } },
+        { 1600, 900, 384, 216, SDL_LOGICAL_PRESENTATION_STRETCH, { 0, 0, 1600, 900 } },
+        { 900, 1600, 216, 384, SDL_LOGICAL_PRESENTATION_STRETCH, { 0, 0, 900, 1600 } },
+        { 1024, 768, 854, 480, SDL_LOGICAL_PRESENTATION_STRETCH, { 0, 0, 1024, 768 } },
+        { 800, 600, 384, 216, SDL_LOGICAL_PRESENTATION_LETTERBOX, { 0, 75, 800, 450 } }
+    };
+    const char *names[] = { "SDL_RenderFillRect()", "SDL_RenderTexture()", "SDL_RenderTextureRotated() with a flip", "SDL_RenderTextureRotated() with an angle of 180", "SDL_RenderGeometry()" };
+    const Uint32 red = 0xFFFF0000;
+    const int indices[] = { 0, 1, 2, 0, 2, 3 };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        SDL_Surface *surface;
+        SDL_Renderer *software = createSurfaceRenderer(sizes[i].output_w, sizes[i].output_h, &surface);
+        SDL_Texture *texture;
+
+        if (!software) {
+            return TEST_ABORTED;
+        }
+        texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 1, 1);
+        SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+        CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, &red, sizeof(red)))
+        CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, sizes[i].logical_w, sizes[i].logical_h, sizes[i].mode))
+
+        /* Draw the whole area, and the part from the center to the bottom right corner */
+        for (j = 0; j < 2; ++j) {
+            const float w = (float)sizes[i].logical_w;
+            const float h = (float)sizes[i].logical_h;
+            const SDL_FRect rect = { j * w / 2, j * h / 2, w / (1 + j), h / (1 + j) };
+            SDL_Rect area = sizes[i].area;
+
+            area.w /= 1 + j;
+            area.h /= 1 + j;
+            area.x += j * area.w;
+            area.y += j * area.h;
+            for (k = 0; k < SDL_arraysize(names); ++k) {
+                int count, count_inside;
+
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+                switch (k) {
+                case 0:
+                    CHECK_FUNC(SDL_RenderFillRect, (software, &rect))
+                    break;
+                case 1:
+                    CHECK_FUNC(SDL_RenderTexture, (software, texture, NULL, &rect))
+                    break;
+                case 2:
+                    CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &rect, 0.0, NULL, SDL_FLIP_HORIZONTAL))
+                    break;
+                case 3:
+                    CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &rect, 180.0, NULL, SDL_FLIP_NONE))
+                    break;
+                default:
+                {
+                    SDL_Vertex vertices[4];
+                    int n;
+
+                    setRectangle(vertices, rect.x, rect.y, rect.w, rect.h, 0.0f, 0.0f, 0.0f, 0.0f);
+                    for (n = 0; n < SDL_arraysize(vertices); ++n) {
+                        vertices[n].color.r = 1.0f;
+                        vertices[n].color.g = 0.0f;
+                        vertices[n].color.b = 0.0f;
+                        /* This isn't visible without blending, but the triangles can't be replaced with a rectangle */
+                        vertices[n].color.a = (n == 0) ? 0.5f : 1.0f;
+                    }
+                    CHECK_FUNC(SDL_RenderGeometry, (software, NULL, vertices, SDL_arraysize(vertices), indices, SDL_arraysize(indices)))
+                    break;
+                }
+                }
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+
+                count = countPixels(surface, 0, 0, surface->w, surface->h, 0xFF0000);
+                count_inside = countPixels(surface, area.x, area.y, area.w, area.h, 0xFF0000);
+                SDLTest_AssertCheck(count == area.w * area.h && count_inside == area.w * area.h,
+                                    "Validate the number of pixels of %s with %g,%g %gx%g of %dx%d in %dx%d, expected: %d, got: %d, at the right position: %d",
+                                    names[k], rect.x, rect.y, rect.w, rect.h, sizes[i].logical_w, sizes[i].logical_h, sizes[i].output_w, sizes[i].output_h,
+                                    area.w * area.h, count, count_inside);
+            }
+        }
+
+        /* This angle moves no pixel, but the texture is drawn like with any other one */
+        {
+            const SDL_FRect rect = { 0.0f, 0.0f, (float)sizes[i].logical_w, (float)sizes[i].logical_h };
+            const SDL_Rect *area = &sizes[i].area;
+            int column, row;
+
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_NEAREST))
+            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &rect, 0.01, NULL, SDL_FLIP_NONE))
+            CHECK_FUNC(SDL_SetTextureScaleMode, (texture, SDL_SCALEMODE_LINEAR))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            column = countPixels(surface, area->x + area->w - 1, area->y, 1, area->h, 0xFF0000);
+            row = countPixels(surface, area->x, area->y + area->h - 1, area->w, 1, 0xFF0000);
+            SDLTest_AssertCheck(column >= area->h - 2 && row >= area->w - 2,
+                                "Validate the number of pixels of a rotated texture in the last column and row with %dx%d in %dx%d, expected: about %d and %d, got: %d and %d",
+                                sizes[i].logical_w, sizes[i].logical_h, sizes[i].output_w, sizes[i].output_h, area->h, area->w, column, row);
+        }
+
+        /* A rotated texture has the same size as one that is drawn without a logical size, if the logical size doesn't change its shape */
+        if (sizes[i].logical_w * sizes[i].area.h == sizes[i].logical_h * sizes[i].area.w) {
+            const SDL_FRect logical_rect = { 0.0f, 0.0f, (float)sizes[i].logical_w, (float)sizes[i].logical_h };
+            const SDL_FRect output_rect = { 0.0f, 0.0f, (float)sizes[i].area.w, (float)sizes[i].area.h };
+            int count, expected;
+
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &logical_rect, 45.0, NULL, SDL_FLIP_NONE))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            count = countPixels(surface, 0, 0, surface->w, surface->h, 0xFF0000);
+            CHECK_FUNC(SDL_SetRenderLogicalPresentation, (software, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED))
+            CHECK_FUNC(SDL_SetRenderViewport, (software, &sizes[i].area))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &output_rect, 45.0, NULL, SDL_FLIP_NONE))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            expected = countPixels(surface, 0, 0, surface->w, surface->h, 0xFF0000);
+            /* The position of the edges can be rounded differently */
+            SDLTest_AssertCheck(SDL_abs(count - expected) <= 50, "Validate the number of pixels of a rotated texture with %dx%d in %dx%d, expected: about %d, got: %d",
+                                sizes[i].logical_w, sizes[i].logical_h, sizes[i].output_w, sizes[i].output_h, expected, count);
+        }
+
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Fill a clip rectangle or viewport of a square renderer and count the wrong pixels in the first row and column of it
  */
 static int countWrongScaledPixels(SDL_Renderer *software, SDL_Surface *surface, int logical, int position, int size, bool use_viewport)
@@ -8284,6 +8427,10 @@ static const SDLTest_TestCaseReference renderTestLogicalPresentationSize = {
     render_testLogicalPresentationSize, "render_testLogicalPresentationSize", "Tests the size of the output area with a logical size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareScaledEdges = {
+    render_testSoftwareScaledEdges, "render_testSoftwareScaledEdges", "Tests drawing up to the edge of the output with a logical size", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestDrawColorConversion = {
     render_testDrawColorConversion, "render_testDrawColorConversion", "Tests getting a draw color that doesn't fit in 8 bits", TEST_ENABLED
 };
@@ -8387,6 +8534,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestHugeClippedRects,
     &renderTestLogicalSizeRounding,
     &renderTestLogicalPresentationSize,
+    &renderTestSoftwareScaledEdges,
     &renderTestDrawColorConversion,
     &renderTestCreateWithoutMemory,
     &renderTestSoftware,

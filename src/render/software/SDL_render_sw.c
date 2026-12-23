@@ -299,12 +299,18 @@ static bool SW_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, c
     return true;
 }
 
+// Convert a scaled position or size to pixels
+static int GetPixels(float value)
+{
+    return (int)SDL_RemoveScaleError(value);
+}
+
 // Convert a range of pixels to integers, with edges that are far outside of any output but can still be added to the viewport
 static void GetFillRange(float position, float size, int *pixel_position, int *pixel_size)
 {
     const double limit = (double)(SDL_MAX_SINT32 / 2);
-    const double first = SDL_trunc(position);
-    const double last = first + SDL_trunc(size);
+    const double first = SDL_trunc(SDL_RemoveScaleError(position));
+    const double last = first + SDL_trunc(SDL_RemoveScaleError(size));
     const double start = SDL_min(first, last);
     const double end = SDL_max(first, last);
 
@@ -348,10 +354,10 @@ static bool SW_QueueCopy(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Tex
     verts->h = (int)srcrect->h;
     verts++;
 
-    verts->x = (int)dstrect->x;
-    verts->y = (int)dstrect->y;
-    verts->w = (int)dstrect->w;
-    verts->h = (int)dstrect->h;
+    verts->x = GetPixels(dstrect->x);
+    verts->y = GetPixels(dstrect->y);
+    verts->w = GetPixels(dstrect->w);
+    verts->h = GetPixels(dstrect->h);
 
     return true;
 }
@@ -407,10 +413,10 @@ static void SW_ScaleTurnedCopy(CopyExData *data, const SDL_FRect *dstrect)
     turned.h = (angle90 & 1) ? dstrect->w : dstrect->h;
 
     data->has_turned_rect = true;
-    data->turned_rect.x = (int)(turned.x * data->scale_x);
-    data->turned_rect.y = (int)(turned.y * data->scale_y);
-    data->turned_rect.w = (int)(turned.w * data->scale_x);
-    data->turned_rect.h = (int)(turned.h * data->scale_y);
+    data->turned_rect.x = GetPixels(turned.x * data->scale_x);
+    data->turned_rect.y = GetPixels(turned.y * data->scale_y);
+    data->turned_rect.w = GetPixels(turned.w * data->scale_x);
+    data->turned_rect.h = GetPixels(turned.h * data->scale_y);
 
     // The image that gets turned doesn't have to be larger than the texture or the final size
     w = (angle90 & 1) ? data->turned_rect.h : data->turned_rect.w;
@@ -464,10 +470,10 @@ static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_T
     verts->srcrect.y = (int)srcrect->y;
     verts->srcrect.w = (int)srcrect->w;
     verts->srcrect.h = (int)srcrect->h;
-    verts->dstrect.x = (int)dstrect->x;
-    verts->dstrect.y = (int)dstrect->y;
-    verts->dstrect.w = (int)dstrect->w;
-    verts->dstrect.h = (int)dstrect->h;
+    verts->dstrect.x = GetPixels(dstrect->x);
+    verts->dstrect.y = GetPixels(dstrect->y);
+    verts->dstrect.w = GetPixels(dstrect->w);
+    verts->dstrect.h = GetPixels(dstrect->h);
     verts->fraction.x = (scale_x != 1.0f) ? (dstrect->x - verts->dstrect.x) : 0.0f;
     verts->fraction.y = (scale_y != 1.0f) ? (dstrect->y - verts->dstrect.y) : 0.0f;
     verts->angle = angle;
@@ -497,10 +503,10 @@ static bool Blit_to_Screen(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *sur
         r.h = turned_rect->h;
         result = SDL_BlitSurfaceScaled(src, srcrect, surface, &r, scaleMode);
     } else if (scale_x != 1.0f || scale_y != 1.0f) {
-        r.x = (int)(((float)dstrect->x + fraction->x) * scale_x) + offset->x;
-        r.y = (int)(((float)dstrect->y + fraction->y) * scale_y) + offset->y;
-        r.w = (int)((float)dstrect->w * scale_x);
-        r.h = (int)((float)dstrect->h * scale_y);
+        r.x = GetPixels(((float)dstrect->x + fraction->x) * scale_x) + offset->x;
+        r.y = GetPixels(((float)dstrect->y + fraction->y) * scale_y) + offset->y;
+        r.w = GetPixels((float)dstrect->w * scale_x);
+        r.h = GetPixels((float)dstrect->h * scale_y);
         result = SDL_BlitSurfaceScaled(src, srcrect, surface, &r, scaleMode);
     } else {
         r.x += offset->x;
@@ -760,7 +766,7 @@ static int GetGeometryPosition(float pos)
     if (pos >= (float)SDL_MAX_SINT32) {
         return SDL_MAX_SINT32;
     } else if (pos > (float)SDL_MIN_SINT32) {
-        return (int)pos;
+        return GetPixels(pos);
     }
     return SDL_MIN_SINT32;
 }
