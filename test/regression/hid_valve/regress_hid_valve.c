@@ -391,6 +391,95 @@ static void triton_sensor_timestamps(void)
     SDL_CloseGamepad(gamepad);
 }
 
+static void PlugTritonDongle(void)
+{
+    FakeHid_Plug(USB_VENDOR_VALVE, USB_PRODUCT_VALVE_STEAM_PROTEUS_DONGLE, 0, 0, 0);
+    FakeHid_GetInfo()->interface_number = 2;
+    FakeHid_SetFeatureWriter(AcceptFeatureReport);
+}
+
+static void SendTritonWirelessStatus(Uint8 state)
+{
+    const Uint8 report[2] = { ID_TRITON_WIRELESS_STATUS, state };
+
+    SendReport(report, sizeof(report));
+}
+
+/* Updates the joysticks once and counts the reports that have turned the motors on and off */
+static void CountTritonRumble(int *num_on, int *num_off)
+{
+    FakeHidWrite write;
+
+    SDL_UpdateJoysticks();
+    SDL_Delay(1);
+    while (FakeHid_NextWrite(&write)) {
+        const OutputReportMsg *msg = (const OutputReportMsg *)write.data;
+
+        if (msg->report_id == ID_OUT_REPORT_HAPTIC_RUMBLE) {
+            if (msg->payload.hapticRumble.left.speed || msg->payload.hapticRumble.right.speed) {
+                ++*num_on;
+            } else {
+                ++*num_off;
+            }
+        }
+    }
+}
+
+/* The driver repeats a rumble every 40 ms, because otherwise the controller stops */
+static void CheckTritonRumble(bool expected)
+{
+    const Uint64 start = SDL_GetTicks();
+    int num_on = 0, num_off = 0;
+
+    if (expected) {
+        while (num_on < 2 && SDL_GetTicks() < start + 5000) {
+            CountTritonRumble(&num_on, &num_off);
+        }
+        CHECK(num_on >= 2);
+    } else {
+        while (SDL_GetTicks() < start + 200) {
+            CountTritonRumble(&num_on, &num_off);
+        }
+        CHECK_INT(num_on, 0);
+    }
+}
+
+static void triton_rumble_after_reconnect(void)
+{
+    SDL_Joystick *joystick;
+    int i, num_on = 0, num_off = 0;
+
+    PlugTritonDongle();
+    InitJoysticks();
+    SendTritonWirelessStatus(k_ETritonWirelessStateConnect);
+    joystick = OpenJoystick();
+    CHECK(SDL_RumbleJoystick(joystick, 0xffff, 0x8000, 60000));
+    CheckTritonRumble(true);
+
+    SendTritonWirelessStatus(k_ETritonWirelessStateDisconnect);
+    CHECK(!SDL_JoystickConnected(joystick));
+    SDL_CloseJoystick(joystick);
+    SendTritonWirelessStatus(k_ETritonWirelessStateConnect);
+    for (i = 0; i < 100; ++i) {
+        CountTritonRumble(&num_on, &num_off);
+    }
+
+    /* Nobody has asked this one to rumble */
+    joystick = OpenJoystick();
+    CheckTritonRumble(false);
+
+    CHECK(SDL_RumbleJoystick(joystick, 0, 0x8000, 60000));
+    CheckTritonRumble(true);
+    num_off = 0;
+    CHECK(SDL_RumbleJoystick(joystick, 0, 0, 0));
+    for (i = 0; i < 5000 && num_off == 0; ++i) {
+        CountTritonRumble(&num_on, &num_off);
+    }
+    CHECK(num_off > 0);
+    CheckTritonRumble(false);
+    SDL_CloseJoystick(joystick);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -398,6 +487,7 @@ static const RegressionCase cases[] = {
     { "triton_stick_range", triton_stick_range },
     { "deck_stick_range", deck_stick_range },
     { "triton_sensor_timestamps", triton_sensor_timestamps },
+    { "triton_rumble_after_reconnect", triton_rumble_after_reconnect },
     { NULL, NULL }
 };
 
