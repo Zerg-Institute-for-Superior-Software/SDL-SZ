@@ -1131,6 +1131,15 @@ typedef struct SDL_UserEvent
  * The SDL_Event structure is the core of all event handling in SDL. SDL_Event
  * is a union of all event structures used in SDL.
  *
+ * Some events contain pointers to strings or string arrays managed by SDL
+ * (for example, drop, text input, text editing, clipboard, and notification
+ * events). After such an event is retrieved from the queue, those strings
+ * remain valid until the next time events are pumped (such as by
+ * SDL_PumpEvents(), SDL_PollEvent(), or SDL_WaitEvent()), or until the
+ * thread exits, and should be copied if needed longer. An event containing
+ * SDL-managed strings must not be added to the queue a second time, as both
+ * copies would share the same memory.
+ *
  * \since This struct is available since SDL 3.2.0.
  */
 typedef union SDL_Event
@@ -1255,6 +1264,12 @@ typedef enum SDL_EventAction
  * You may have to call SDL_PumpEvents() before calling this function.
  * Otherwise, the events may not be ready to be filtered when you call
  * SDL_PeepEvents().
+ *
+ * When using `SDL_ADDEVENT`, do not add an event containing SDL-managed
+ * strings (such as drop, text input, text editing, clipboard, or
+ * notification events) to the queue a second time; the copies would share
+ * the same underlying memory, which is freed after the first copy is
+ * dequeued and events are pumped.
  *
  * \param events destination buffer for the retrieved events, may be NULL to
  *               leave the events in the queue and return the number of events
@@ -1494,6 +1509,12 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WaitEventTimeout(SDL_Event *event, Sint32 t
  *
  * Note: Events pushed onto the queue with SDL_PushEvent() get passed through
  * the event filter but events added with SDL_PeepEvents() do not.
+ *
+ * Note: Only the SDL_Event structure itself is copied, not any strings or
+ * other memory it points to. Do not push an event containing SDL-managed
+ * strings (such as drop, text input, text editing, clipboard, or
+ * notification events) onto the queue a second time, as both copies would
+ * share the same underlying memory.
  *
  * For pushing application-specific events, please use SDL_RegisterEvents() to
  * get an event type that does not conflict with other code that also wants
