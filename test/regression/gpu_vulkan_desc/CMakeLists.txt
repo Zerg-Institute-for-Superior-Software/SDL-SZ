@@ -13,6 +13,7 @@ add_sdl_regression_test(gpu_vulkan_desc
         failed_descriptor_set_layout
         failed_3d_color_target
         failed_device_creation
+        missing_global_function
         vulkan_library_unloaded
         failed_uniform_buffers_of_device
         no_uniform_buffer_for_data

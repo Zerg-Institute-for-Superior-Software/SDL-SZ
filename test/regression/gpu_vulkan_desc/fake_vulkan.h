@@ -64,6 +64,7 @@ static struct
     /* Set these to change the behavior of the driver */
     const char *failing_function; /* this function returns an error, */
     int failing_after;            /* after this many calls that work */
+    const char *missing_function; /* the library doesn't have this function */
     bool busy; /* nothing that was submitted finishes until SDL waits for it */
     Uint32 num_devices;
     VkPhysicalDeviceType device_types[2];
@@ -830,6 +831,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_vkGetDeviceProcAddr(VkDevic
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_vkGetInstanceProcAddr(VkInstance instance, const char *name)
 {
+    if (fake.missing_function && SDL_strcmp(name, fake.missing_function) == 0) {
+        return NULL;
+    }
     if (SDL_strcmp(name, "vkGetDeviceProcAddr") == 0) {
         return (PFN_vkVoidFunction)fake_vkGetDeviceProcAddr;
     }

@@ -14270,7 +14270,7 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
     return 1;
 }
 
-static void VULKAN_INTERNAL_LoadEntryPoints(void)
+static bool VULKAN_INTERNAL_LoadEntryPoints(void)
 {
     // Required for MoltenVK support
     SDL_setenv_unsafe("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 1);
@@ -14289,16 +14289,17 @@ static void VULKAN_INTERNAL_LoadEntryPoints(void)
             SDL_LOG_CATEGORY_GPU,
             "SDL_Vulkan_GetVkGetInstanceProcAddr(): %s",
             SDL_GetError());
-        return;
+        return false;
     }
 
 #define VULKAN_GLOBAL_FUNCTION(name)                                                                      \
     name = (PFN_##name)vkGetInstanceProcAddr(VK_NULL_HANDLE, #name);                                      \
     if (name == NULL) {                                                                                   \
         SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "vkGetInstanceProcAddr(VK_NULL_HANDLE, \"" #name "\") failed"); \
-        return;                                                                                           \
+        return false;                                                                                     \
     }
 #include "SDL_gpu_vulkan_vkfuncs.h"
+    return true;
 }
 
 static bool VULKAN_INTERNAL_PrepareVulkan(
@@ -14306,7 +14307,9 @@ static bool VULKAN_INTERNAL_PrepareVulkan(
     VulkanFeatures *features,
     SDL_PropertiesID props)
 {
-    VULKAN_INTERNAL_LoadEntryPoints();
+    if (!VULKAN_INTERNAL_LoadEntryPoints()) {
+        return false;
+    }
 
     SDL_zerop(features);
 

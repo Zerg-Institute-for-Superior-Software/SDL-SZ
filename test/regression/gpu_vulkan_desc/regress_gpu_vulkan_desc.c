@@ -796,6 +796,36 @@ static SDL_GPUDevice *CreateHardwareDevice(void)
     return device;
 }
 
+static void missing_global_function(void)
+{
+    static const char * const functions[] = {
+        "vkCreateInstance",
+        "vkEnumerateInstanceExtensionProperties",
+        "vkEnumerateInstanceLayerProperties"
+    };
+    SDL_GPUDevice *device;
+    int i, j;
+
+    FakeVulkan_Init();
+    for (i = 0; i < 2; ++i) {
+        /* The functions that were loaded for another device can't be used either */
+        for (j = 0; j < SDL_arraysize(functions); ++j) {
+            fake.missing_function = functions[j];
+            CHECK(!SDL_GPUSupportsShaderFormats(SDL_GPU_SHADERFORMAT_SPIRV, "vulkan"));
+            CHECK(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan") == NULL);
+            CHECK_INT(fake.libraries_loaded, 0);
+        }
+        fake.missing_function = NULL;
+        device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+        CHECK(device != NULL);
+        SDL_DestroyGPUDevice(device);
+        CHECK_INT(fake.libraries_loaded, 0);
+    }
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static void failed_device_creation(void)
 {
     SDL_GPUDevice *device;
@@ -2177,6 +2207,7 @@ static const RegressionCase cases[] = {
     { "failed_descriptor_set_layout", failed_descriptor_set_layout },
     { "failed_3d_color_target", failed_3d_color_target },
     { "failed_device_creation", failed_device_creation },
+    { "missing_global_function", missing_global_function },
     { "vulkan_library_unloaded", vulkan_library_unloaded },
     { "failed_uniform_buffers_of_device", failed_uniform_buffers_of_device },
     { "no_uniform_buffer_for_data", no_uniform_buffer_for_data },
