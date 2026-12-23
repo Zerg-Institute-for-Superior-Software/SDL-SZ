@@ -5008,6 +5008,89 @@ static int SDLCALL audio_closeDeviceInCallback(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    audio_DeviceCallbackTest first; /* its callback opens the second device */
+    audio_DeviceCallbackTest second;
+    SDL_AudioDeviceID devid;
+    SDL_AudioDeviceID device;
+    SDL_AudioStream *stream;
+} audio_OpenInCallbackTest;
+
+static void SDLCALL audio_openDeviceOnCall(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_F32, 2, 96000 };
+    audio_OpenInCallbackTest *test = (audio_OpenInCallbackTest *)userdata;
+
+    if (SDL_AddAtomicInt(&test->first.num_calls, 1) == 0) {
+        test->device = SDL_OpenAudioDevice(test->devid, &spec);
+        SDL_BindAudioStream(test->device, test->stream);
+    }
+    SDL_SignalSemaphore(test->first.called);
+}
+
+/**
+ * Open a device with a better format in a callback of the same device
+ *
+ * \sa SDL_OpenAudioDevice
+ * \sa SDL_SetAudioStreamGetCallback
+ * \sa SDL_SetAudioStreamPutCallback
+ */
+static int SDLCALL audio_openDeviceInCallback(void *arg)
+{
+    static const SDL_AudioDeviceID devices[] = { SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_DEVICE_DEFAULT_RECORDING };
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, 22050 };
+    int i, j;
+
+    if (!audio_haveDummyDevices()) {
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(devices); ++i) {
+        audio_OpenInCallbackTest test;
+        SDL_AudioDeviceID device;
+        SDL_AudioStream *stream;
+        bool result = true;
+
+        SDLTest_Log("%s", (devices[i] == SDL_AUDIO_DEVICE_DEFAULT_RECORDING) ? "Recording" : "Playback");
+        SDL_zero(test);
+        test.devid = devices[i];
+        test.first.called = SDL_CreateSemaphore(0);
+        test.second.called = SDL_CreateSemaphore(0);
+        test.stream = SDL_CreateAudioStream(&spec, &spec);
+        stream = SDL_CreateAudioStream(&spec, &spec);
+        if (devices[i] == SDL_AUDIO_DEVICE_DEFAULT_RECORDING) {
+            SDL_SetAudioStreamPutCallback(test.stream, audio_closeDeviceOnCall, &test.second);
+            SDL_SetAudioStreamPutCallback(stream, audio_openDeviceOnCall, &test);
+        } else {
+            SDL_SetAudioStreamGetCallback(test.stream, audio_closeDeviceOnCall, &test.second);
+            SDL_SetAudioStreamGetCallback(stream, audio_openDeviceOnCall, &test);
+        }
+        device = SDL_OpenAudioDevice(devices[i], &spec);
+        SDLTest_AssertCheck(device != 0, "Open a device: %s", device ? "ok" : SDL_GetError());
+        SDL_BindAudioStream(device, stream);
+
+        for (j = 0; j < 4 && result; ++j) {
+            result = SDL_WaitSemaphoreTimeout(test.first.called, 5000);
+        }
+        SDLTest_AssertCheck(result == true, "The stream of the first device should be used");
+        SDLTest_AssertCheck(test.device != 0, "The callback should open the device again");
+        for (j = 0; j < 2 && result; ++j) {
+            result = SDL_WaitSemaphoreTimeout(test.second.called, 5000);
+        }
+        SDLTest_AssertCheck(result == true, "The stream of the second device should be used");
+
+        SDL_CloseAudioDevice(device);
+        SDL_CloseAudioDevice(test.device);
+        SDL_DestroyAudioStream(stream);
+        SDL_DestroyAudioStream(test.stream);
+        SDL_DestroySemaphore(test.first.called);
+        SDL_DestroySemaphore(test.second.called);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Check which gains a device accepts
  *
@@ -5312,6 +5395,10 @@ static const SDLTest_TestCaseReference audioTestCloseDeviceInCallback = {
     audio_closeDeviceInCallback, "audio_closeDeviceInCallback", "Close a device in the callback of its stream.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference audioTestOpenDeviceInCallback = {
+    audio_openDeviceInCallback, "audio_openDeviceInCallback", "Open a device with a better format in a callback.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference audioTestInvalidDeviceGain = {
     audio_invalidDeviceGain, "audio_invalidDeviceGain", "Set gains of a device that are out of range.", TEST_ENABLED
 };
@@ -5360,6 +5447,7 @@ static const SDLTest_TestCaseReference *audioTests[] = {
     &audioTestLoadWaveManyChannels,
     &audioTestUnbindDeviceStream,
     &audioTestCloseDeviceInCallback,
+    &audioTestOpenDeviceInCallback,
     &audioTestInvalidDeviceGain,
     NULL
 };

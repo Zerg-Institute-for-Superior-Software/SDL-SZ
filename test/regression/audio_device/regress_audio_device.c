@@ -2321,6 +2321,93 @@ static void close_last_device_during_quit(void)
     }
 }
 
+static const SDL_AudioSpec better_spec = { SDL_AUDIO_F32, 2, 48000 };
+static SDL_AudioDevice *opened_device;
+static SDL_AudioDeviceID better_id;
+static int num_better_postmix;
+
+static void OpenBetterDevice(void)
+{
+    if (!better_id) {
+        better_id = SDL_OpenAudioDevice(opened_device->instance_id, &better_spec);
+        CHECK(better_id != 0);
+        CHECK(SDL_SetAudioPostmixCallback(better_id, CountPostmix, &num_better_postmix));
+        CHECK(SDL_BindAudioStream(better_id, effect));
+        CHECK_INT(hardware.num_started, 1);
+    }
+}
+
+static void SDLCALL OpenBetterDeviceInStreamCallback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    OpenBetterDevice();
+}
+
+static void SDLCALL OpenBetterDeviceInPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    OpenBetterDevice();
+}
+
+/* The hardware is opened again if somebody wants a better format, but not while the audio thread uses it. */
+static void open_better_format_in_callback(void)
+{
+    static const SDL_AudioSpec low_spec = { SDL_AUDIO_S16, 1, 22050 };
+    int expected = 0;
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        const bool recording = (i % 2) != 0;
+        SDL_AudioDeviceID low_id, id;
+        SDL_AudioStream *stream;
+
+        hardware.num_started = 0;
+        num_better_postmix = 0;
+        better_id = 0;
+        StartAudio();
+        opened_device = recording ? microphone : speakers;
+        effect = CreateStream();
+        stream = CreateStream();
+        low_id = SDL_OpenAudioDevice(opened_device->instance_id, &low_spec);
+        REQUIRE(low_id != 0);
+        CHECK(SDL_AudioSpecsEqual(&opened_device->spec, &low_spec, NULL, NULL));
+        if (i >= 2) {
+            CHECK(SDL_SetAudioPostmixCallback(low_id, OpenBetterDeviceInPostmix, NULL));
+        } else if (recording) {
+            CHECK(SDL_SetAudioStreamPutCallback(stream, OpenBetterDeviceInStreamCallback, NULL));
+        } else {
+            CHECK(SDL_SetAudioStreamGetCallback(stream, OpenBetterDeviceInStreamCallback, NULL));
+        }
+        CHECK(SDL_BindAudioStream(low_id, stream));
+
+        CHECK(Iterate(opened_device));
+        CHECK(better_id != 0);
+        num_better_postmix = 0;
+        CHECK(Iterate(opened_device));
+        CHECK_INT(num_better_postmix, 1);
+        CHECK_INT(SDL_GetAudioStreamDevice(effect), better_id);
+        CHECK_INT(hardware.num_started, 1);
+        CHECK(SDL_AudioSpecsEqual(&opened_device->spec, &low_spec, NULL, NULL));
+
+        /* it works everywhere else */
+        id = SDL_OpenAudioDevice(opened_device->instance_id, &better_spec);
+        CHECK(id != 0);
+        CHECK_INT(hardware.num_started, 2);
+        CHECK(SDL_AudioSpecsEqual(&opened_device->spec, &better_spec, NULL, NULL));
+        CHECK(Iterate(opened_device));
+        CHECK_INT(num_better_postmix, 2);
+
+        SDL_CloseAudioDevice(id);
+        SDL_CloseAudioDevice(low_id);
+        CHECK_INT(hardware.num_open, 1);
+        SDL_CloseAudioDevice(better_id);
+        CHECK_INT(hardware.num_open, 0);
+        SDL_Quit();
+        if (i == 0) {
+            expected = SDL_GetAtomicInt(&num_allocations);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -2351,6 +2438,7 @@ static const RegressionCase cases[] = {
     { "close_device_in_callback", close_device_in_callback },
     { "close_last_device_in_callback", close_last_device_in_callback },
     { "close_last_device_during_quit", close_last_device_during_quit },
+    { "open_better_format_in_callback", open_better_format_in_callback },
     { NULL, NULL }
 };
 

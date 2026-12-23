@@ -2196,6 +2196,10 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
     PrepareAudioFormat(&spec, &device->default_spec);
 
     if (device->currently_opened) {
+        if (device->processing) {
+            return true;  // this is an audio callback, so the audio thread is using the hardware right now. Keep its format, the streams convert to it.
+        }
+
         SDL_AudioSpec current;
         SDL_copyp(&current, &device->spec);
 
