@@ -783,6 +783,35 @@ static void icc_profile_of_invalid_window(void)
     SDL_Quit();
 }
 
+/* A popup window needs a flag that tells its type. */
+static void rejected_popup_window(void)
+{
+    SDL_PropertiesID first, second;
+    SDL_Window *parent;
+    SDL_Window *popup;
+
+    StartVideo();
+    SDL_GetVideoDevice()->device_caps |= VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT;
+    parent = CreateTestWindow();
+
+    /* New properties get the next ID, so this shows whether the function has created some and kept them */
+    first = SDL_CreateProperties();
+    CHECK(SDL_CreatePopupWindow(parent, 0, 0, 10, 10, 0) == NULL);
+    CHECK(SDL_strstr(SDL_GetError(), "SDL_WINDOW_TOOLTIP") != NULL);
+    CHECK(SDL_CreatePopupWindow(parent, 0, 0, 10, 10, SDL_WINDOW_RESIZABLE) == NULL);
+    second = SDL_CreateProperties();
+    CHECK_INT(second, first + 1);
+    SDL_DestroyProperties(first);
+    SDL_DestroyProperties(second);
+
+    popup = SDL_CreatePopupWindow(parent, 5, 6, 10, 20, SDL_WINDOW_TOOLTIP);
+    REQUIRE(popup != NULL);
+    CHECK(SDL_GetWindowParent(popup) == parent);
+    CHECK((SDL_GetWindowFlags(popup) & SDL_WINDOW_TOOLTIP) != 0);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -798,6 +827,7 @@ static const RegressionCase cases[] = {
     { "desktop_change_with_emulated_mode", desktop_change_with_emulated_mode },
     { "closest_display_of_far_position", closest_display_of_far_position },
     { "icc_profile_of_invalid_window", icc_profile_of_invalid_window },
+    { "rejected_popup_window", rejected_popup_window },
     { NULL, NULL }
 };
 
