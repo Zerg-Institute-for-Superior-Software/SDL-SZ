@@ -33,6 +33,7 @@ add_cocoa_regression_test(filesystem
 add_cocoa_regression_test(tray
     CASES
         entry_enabled
+        entry_checked
         null_label
         separator_label
         menu_objects

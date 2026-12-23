@@ -75,6 +75,40 @@ static void test_entry_enabled(void)
     SDL_DestroyTray(tray);
 }
 
+/* Only checkboxes have a check mark. */
+static void test_entry_checked(void)
+{
+    SDL_Tray *tray = SDL_CreateTray(NULL, "Test");
+    SDL_TrayMenu *menu;
+    SDL_TrayEntry *checkbox, *button;
+
+    REQUIRE(tray != NULL);
+    menu = SDL_CreateTrayMenu(tray);
+    REQUIRE(menu != NULL);
+    checkbox = SDL_InsertTrayEntryAt(menu, -1, "Checkbox", SDL_TRAYENTRY_CHECKBOX);
+    button = SDL_InsertTrayEntryAt(menu, -1, "Button", SDL_TRAYENTRY_BUTTON);
+    REQUIRE(checkbox != NULL);
+    REQUIRE(button != NULL);
+
+    SDL_SetTrayEntryChecked(checkbox, true);
+    CHECK_INT(SDL_GetTrayEntryChecked(checkbox), true);
+    CHECK_INT(checkbox->nsitem.state, NSControlStateValueOn);
+    SDL_ClickTrayEntry(checkbox);
+    CHECK_INT(SDL_GetTrayEntryChecked(checkbox), false);
+    CHECK_INT(checkbox->nsitem.state, NSControlStateValueOff);
+
+    SDL_SetTrayEntryChecked(button, true);
+    CHECK_INT(SDL_GetTrayEntryChecked(button), false);
+    CHECK_INT(button->nsitem.state, NSControlStateValueOff);
+
+    /* This flag is only valid for checkboxes */
+    button = SDL_InsertTrayEntryAt(menu, -1, "Button", SDL_TRAYENTRY_BUTTON | SDL_TRAYENTRY_CHECKED);
+    REQUIRE(button != NULL);
+    CHECK_INT(SDL_GetTrayEntryChecked(button), false);
+
+    SDL_DestroyTray(tray);
+}
+
 /* An entry can't lose its label, that would make it a separator. */
 static void test_null_label(void)
 {
@@ -171,6 +205,7 @@ static void test_menu_objects(void)
 
 static const RegressionCase cases[] = {
     { "entry_enabled", test_entry_enabled },
+    { "entry_checked", test_entry_checked },
     { "null_label", test_null_label },
     { "separator_label", test_separator_label },
     { "menu_objects", test_menu_objects },
