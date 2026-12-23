@@ -974,9 +974,7 @@ void SDL_EVDEV_kbd_keycode(SDL_EVDEV_keyboard_state *state, unsigned int keycode
     type = KTYP(keysym);
 
     if (type < 0xf0) {
-        if (down) {
-            put_utf8(state, keysym);
-        }
+        k_unicode(state, keysym, !down);
     } else {
         type -= 0xf0;
 

@@ -7,6 +7,7 @@ add_sdl_regression_test(evdev
     SOURCES regress_evdev.c
     CASES
         accented_letters
+        accented_unicode_letters
         dead_keys
         lift_during_overflow
         long_device_name

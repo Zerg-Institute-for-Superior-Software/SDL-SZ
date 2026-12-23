@@ -159,6 +159,7 @@ static struct
 {
     bool available;
     int fd;
+    int mode;
     unsigned short keymap[KEY_CNT];
 
     /* The table that loadkeys gets from the keymap */
@@ -283,9 +284,18 @@ static int ConsoleIoctl(unsigned long request, void *arg)
     if (request == KDGKBTYPE) {
         *(char *)arg = KB_101;
         return 0;
+    } else if (request == KDGKBMODE) {
+        *(int *)arg = console.mode;
+        return 0;
+    } else if (request == KDSKBMODE) {
+        console.mode = (int)(uintptr_t)arg;
+        return 0;
     } else if (request == KDGKBENT) {
         struct kbentry *entry = (struct kbentry *)arg;
         entry->kb_value = console.keymap[entry->kb_index];
+        if (KTYP(entry->kb_value ^ 0xF000) < 0xF0 && console.mode != K_UNICODE) {
+            entry->kb_value = K_HOLE;
+        }
         return 0;
     } else if (request == KDGKBDIACR && console.num_accents > 0) {
         struct kbdiacrs *table = (struct kbdiacrs *)arg;
@@ -856,6 +866,30 @@ static void accented_letters(void)
 #endif
 }
 
+/* The symbol of a key that types this character, if it is above U+00FF. The kernel returns the symbols like this. */
+#define UNICODE_KEY(ch) ((ch) ^ 0xF000)
+
+static void accented_unicode_letters(void)
+{
+#ifdef KDGKBDIACRUC
+    /* The kernel hides these symbols if the keyboard is muted */
+    SDL_SetHint(SDL_HINT_MUTE_CONSOLE_KEYBOARD, "0");
+    StartConsole();
+    SetAccent(0, '\'', 0x3B1, 0x3AC);
+    SetAccent(1, '\'', 'e', 0xE9);
+    console.num_accents = 2;
+
+    CheckText(UNICODE_KEY(0x3B1), UNICODE_KEY(0x436), "\xCE\xB1\xD0\xB6");
+    CheckText(K_DACUTE, UNICODE_KEY(0x3B1), "\xCE\xAC");
+    CheckText(K_DACUTE, UNICODE_KEY(0x436), "'\xD0\xB6"); /* they can't be combined */
+    CheckText(K(KT_LATIN, 'e'), K(KT_LATIN, 'e'), "ee");
+    CheckText(K_DACUTE, K(KT_LATIN, 'e'), "\xC3\xA9");
+    SDL_Quit();
+#else
+    SKIP("the headers of the kernel don't have this table");
+#endif
+}
+
 static void dead_keys(void)
 {
     /* The characters that the console uses for them */
@@ -920,6 +954,11 @@ static void accented_letters(void)
     SKIP("the headers of the kernel don't have these keys");
 }
 
+static void accented_unicode_letters(void)
+{
+    SKIP("the headers of the kernel don't have these keys");
+}
+
 static void dead_keys(void)
 {
     SKIP("the headers of the kernel don't have these keys");
@@ -928,6 +967,7 @@ static void dead_keys(void)
 
 static const RegressionCase cases[] = {
     { "accented_letters", accented_letters },
+    { "accented_unicode_letters", accented_unicode_letters },
     { "dead_keys", dead_keys },
     { "lift_during_overflow", lift_during_overflow },
     { "long_device_name", long_device_name },
