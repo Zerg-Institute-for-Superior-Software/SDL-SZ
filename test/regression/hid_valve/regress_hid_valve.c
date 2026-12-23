@@ -131,8 +131,76 @@ static void steam_ble_endless_answer(void)
     CheckBLESegments(empty, sizeof(empty), false);
 }
 
+static Uint8 attributes_length;
+
+static int ReadAttributes(Uint8 *data, int size)
+{
+    /* The last attribute says that there is a report every 8 ms */
+    const Uint8 interval[5] = { ATTRIB_CONNECTION_INTERVAL_IN_US, (Uint8)(8000 & 0xff), (Uint8)(8000 >> 8), 0, 0 };
+    const int offset = 3 + (attributes_length / 5 - 1) * 5;
+    Uint8 report[80] = { 0, ID_GET_ATTRIBUTES_VALUES, attributes_length };
+
+    if (offset + (int)sizeof(interval) <= (int)sizeof(report)) {
+        SDL_memcpy(&report[offset], interval, sizeof(interval));
+    }
+    if (data[0] == 0x03) {
+        /* Bluetooth, a single segment without the report number */
+        REQUIRE(size >= 20);
+        data[1] = 0xc0;
+        SDL_memcpy(&data[2], &report[1], 18);
+        return 20;
+    }
+    REQUIRE(size == 65);
+    SDL_memcpy(data, report, size);
+    return size;
+}
+
+static void CheckAttributesLength(int length, bool good)
+{
+    SDL_Gamepad *gamepad;
+
+    attributes_length = (Uint8)length;
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(FindJoystick());
+    CHECK_INT(gamepad != NULL, good);
+    if (good) {
+        CHECK_INT(SDL_GetGamepadSensorDataRate(gamepad, SDL_SENSOR_GYRO), 125);
+    }
+    SDL_CloseGamepad(gamepad);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+}
+
+static void steam_attributes_length(void)
+{
+    FakeHid_SetFeatureWriter(AcceptFeatureReport);
+    FakeHid_SetFeatureReader(ReadAttributes);
+
+    /* The type and the length are followed by 62 more bytes with USB */
+    FakeHid_Plug(USB_VENDOR_VALVE, 0x1102, 0, 0, 0);
+    FakeHid_GetInfo()->interface_number = 2;
+    CheckAttributesLength(5, true);
+    CheckAttributesLength(60, true);
+    CheckAttributesLength(62, true);
+    CheckAttributesLength(63, false);
+    CheckAttributesLength(64, false);
+    CheckAttributesLength(65, false);
+    CheckAttributesLength(66, false);
+    CheckAttributesLength(255, false);
+
+    /* And by 16 in a segment with Bluetooth */
+    FakeHid_Plug(USB_VENDOR_VALVE, 0x1106, 0, 0, 0);
+    FakeHid_GetInfo()->bus_type = SDL_HID_API_BUS_BLUETOOTH;
+    CheckAttributesLength(5, true);
+    CheckAttributesLength(15, true);
+    CheckAttributesLength(16, true);
+    CheckAttributesLength(17, false);
+    CheckAttributesLength(18, false);
+    CheckAttributesLength(65, false);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
+    { "steam_attributes_length", steam_attributes_length },
     { NULL, NULL }
 };
 

@@ -475,8 +475,9 @@ static bool ResetSteamController(SDL_HIDAPI_Device *dev, bool bSuppressErrorSpew
         return false;
     }
 
+    // The attributes come after the report number, which res doesn't include for BLE, and the header
     nAttributesLength = buf[2];
-    if (nAttributesLength > res) {
+    if (nAttributesLength > (int)sizeof(buf) - 3 || nAttributesLength > res - 2) {
         if (!bSuppressErrorSpew) {
             SDL_Log("Bad GET_ATTRIBUTES_VALUES response for controller %p", dev);
         }

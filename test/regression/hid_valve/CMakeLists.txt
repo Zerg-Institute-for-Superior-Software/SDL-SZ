@@ -8,4 +8,5 @@ add_sdl_regression_test(hid_valve
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../hid_xbox"
     CASES
         steam_ble_endless_answer
+        steam_attributes_length
 )
