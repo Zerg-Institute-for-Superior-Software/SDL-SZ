@@ -42,5 +42,6 @@ if(SDL_DUMMYVIDEO)
             altgr_keys
             high_keys
             leaks
+            out_of_memory
     )
 endif()

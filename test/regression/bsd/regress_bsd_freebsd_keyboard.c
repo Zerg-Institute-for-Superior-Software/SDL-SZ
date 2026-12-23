@@ -23,6 +23,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "../../testautomation_memory.h"
 #include "../regression.h"
 #include "allocations.h"
 
@@ -34,8 +35,10 @@
 static struct
 {
     int num_open;
+    int keyboard_index;
     int lock_state;
     int mode;
+    bool is_terminal;     /* A terminal without a keyboard, like the ones of ssh */
     keymap_t *key_map;    /* NULL if there is none */
     accentmap_t *accents; /* The same */
 } console;
@@ -72,11 +75,22 @@ static int FakeIoctl(int fd, unsigned long request, uintptr_t arg, size_t object
                (int)_IOC_TYPE(request), (int)_IOC_NR(request), (int)_IOC_SIZE(request), (int)object_size);
         CHECK(!"the kernel writes behind the end");
     }
+    if (_IOC_DIR(request) != _IOC_NONE && !arg) {
+        errno = EFAULT;
+        return -1;
+    }
     switch (request) {
     case KDGKBINFO:
         SDL_zerop((keyboard_info_t *)arg);
+        ((keyboard_info_t *)arg)->kb_index = console.keyboard_index;
+        return 0;
+    case CONS_SETKBD:
+        CHECK_INT(arg, console.keyboard_index);
         return 0;
     case KDGKBMODE:
+        if (console.is_terminal) {
+            break;
+        }
         *(int *)arg = console.mode;
         return 0;
     case KDSKBMODE:
@@ -290,11 +304,48 @@ static void leaks(void)
     SDL_Quit();
 }
 
+/* If the setup fails, there is no text, but SDL still works */
+static void out_of_memory(void)
+{
+    int i;
+
+    CountAllocations();
+    REQUIRE(SDL_Init(0));
+    for (i = 0; i < 2; ++i) {
+        bool failed = true;
+        int num_failed;
+
+        console.is_terminal = (i == 1);
+        for (num_failed = 0; failed; ++num_failed) {
+            const int allocations = SDL_GetAtomicInt(&num_allocations);
+            SDL_EVDEV_keyboard_state *keyboard;
+
+            printf("%s, allocation %d fails\n", console.is_terminal ? "terminal" : "console", num_failed);
+            fflush(stdout);
+            FailAllocation(num_failed);
+            keyboard = SDL_EVDEV_kbd_init();
+            failed = RestoreAllocations();
+            SDL_ClearError();
+            CHECK(failed || keyboard);
+
+            SDL_EVDEV_kbd_keycode(keyboard, KEY_A, 1);
+            SDL_EVDEV_kbd_keycode(keyboard, KEY_A, 0);
+            kbd_cleanup(); /* This is called if the program crashes */
+            SDL_EVDEV_kbd_quit(keyboard);
+            CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+            CHECK_INT(console.num_open, 0);
+        }
+        CHECK(num_failed > 1);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "lock_state", lock_state },
     { "altgr_keys", altgr_keys },
     { "high_keys", high_keys },
     { "leaks", leaks },
+    { "out_of_memory", out_of_memory },
     { NULL, NULL }
 };
 

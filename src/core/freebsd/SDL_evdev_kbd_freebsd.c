@@ -347,14 +347,21 @@ SDL_EVDEV_keyboard_state *SDL_EVDEV_kbd_init(void)
 
     kbd->npadch = -1;
 
+    kbd->accents = SDL_calloc(1, sizeof(accentmap_t));
+    kbd->key_map = SDL_calloc(1, sizeof(keymap_t));
+    kbd->kbInfo = SDL_calloc(1, sizeof(keyboard_info_t));
+    if (!kbd->accents || !kbd->key_map || !kbd->kbInfo) {
+        SDL_free(kbd->accents);
+        SDL_free(kbd->key_map);
+        SDL_free(kbd->kbInfo);
+        SDL_free(kbd);
+        return NULL;
+    }
+
     // This might fail if we're not connected to a tty (e.g. on the Steam Link)
     kbd->keyboard_fd = kbd->console_fd = open("/dev/tty", O_RDONLY | O_CLOEXEC);
 
     kbd->shift_state = 0;
-
-    kbd->accents = SDL_calloc(1, sizeof(accentmap_t));
-    kbd->key_map = SDL_calloc(1, sizeof(keymap_t));
-    kbd->kbInfo = SDL_calloc(1, sizeof(keyboard_info_t));
 
     ioctl(kbd->console_fd, KDGKBINFO, kbd->kbInfo);
 
