@@ -1793,6 +1793,57 @@ static int SDLCALL joystick_testMappingForNameGUID(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that a disconnected joystick doesn't take a player index.
+ *
+ * \sa SDL_SetJoystickPlayerIndex
+ */
+static int SDLCALL joystick_testPlayerIndexAfterRemoval(void *arg)
+{
+    SDL_JoystickID device_ids[2];
+    SDL_Joystick *joystick;
+    int player_index, index;
+    bool result;
+
+    device_ids[0] = AttachVirtualDevice(SDL_JOYSTICK_TYPE_GAMEPAD);
+    SDLTest_AssertCheck(device_ids[0] != 0, "SDL_AttachVirtualJoystick()");
+    player_index = SDL_GetJoystickPlayerIndexForID(device_ids[0]);
+    SDLTest_AssertCheck(player_index >= 0, "The gamepad has the player index %d (expected >= 0)", player_index);
+    joystick = SDL_OpenJoystick(device_ids[0]);
+    SDLTest_AssertCheck(joystick != NULL, "SDL_OpenJoystick()");
+    if (!joystick) {
+        SDL_DetachVirtualJoystick(device_ids[0]);
+        return TEST_ABORTED;
+    }
+
+    /* The player index can be changed while the joystick is connected */
+    result = SDL_SetJoystickPlayerIndex(joystick, player_index + 1);
+    index = SDL_GetJoystickPlayerIndex(joystick);
+    SDLTest_AssertCheck(result && index == player_index + 1, "SDL_SetJoystickPlayerIndex(%d) -> %d, player index is %d", player_index + 1, result, index);
+
+    SDL_DetachVirtualJoystick(device_ids[0]);
+    index = SDL_GetJoystickPlayerIndex(joystick);
+    SDLTest_AssertCheck(index == -1, "Player index of the disconnected joystick: %d (expected -1)", index);
+    result = SDL_SetJoystickPlayerIndex(joystick, player_index);
+    SDLTest_AssertCheck(!result, "SDL_SetJoystickPlayerIndex(%d) of the disconnected joystick -> %d (expected 0)", player_index, result);
+    result = SDL_SetJoystickPlayerIndex(joystick, -1);
+    SDLTest_AssertCheck(result, "SDL_SetJoystickPlayerIndex(-1) of the disconnected joystick -> %d (expected 1)", result);
+    index = SDL_GetJoystickPlayerIndex(joystick);
+    SDLTest_AssertCheck(index == -1, "Player index of the disconnected joystick: %d (expected -1)", index);
+    SDL_CloseJoystick(joystick);
+
+    /* The next gamepad gets the first index that is free */
+    device_ids[1] = AttachVirtualDevice(SDL_JOYSTICK_TYPE_GAMEPAD);
+    SDLTest_AssertCheck(device_ids[1] != 0, "SDL_AttachVirtualJoystick()");
+    index = SDL_GetJoystickPlayerIndexForID(device_ids[1]);
+    SDLTest_AssertCheck(index == player_index, "The next gamepad has the player index %d (expected %d)", index, player_index);
+    index = SDL_GetJoystickPlayerIndexForID(device_ids[0]);
+    SDLTest_AssertCheck(index == -1, "The gamepad that was removed has the player index %d (expected -1)", index);
+    SDL_DetachVirtualJoystick(device_ids[1]);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -1878,6 +1929,9 @@ static const SDLTest_TestCaseReference joystickTestVirtualBalls = {
 static const SDLTest_TestCaseReference joystickTestMappingForNameGUID = {
     joystick_testMappingForNameGUID, "joystick_testMappingForNameGUID", "Test that the name in a GUID does not select a driver", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestPlayerIndexAfterRemoval = {
+    joystick_testPlayerIndexAfterRemoval, "joystick_testPlayerIndexAfterRemoval", "Test setting the player index of a disconnected joystick", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
@@ -1908,6 +1962,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestRestoreMappingOfOpenGamepad,
     &joystickTestVirtualBalls,
     &joystickTestMappingForNameGUID,
+    &joystickTestPlayerIndexAfterRemoval,
     NULL
 };
 

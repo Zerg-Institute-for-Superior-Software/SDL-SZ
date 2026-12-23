@@ -3201,7 +3201,12 @@ bool SDL_SetJoystickPlayerIndex(SDL_Joystick *joystick, int player_index)
     {
         CHECK_JOYSTICK_MAGIC(joystick, false);
 
-        result = SDL_SetJoystickIDForPlayerIndex(player_index, joystick->instance_id);
+        if (player_index >= 0 && !joystick->attached) {
+            // Nothing would free the player index again
+            result = SDL_SetError("Joystick has been disconnected");
+        } else {
+            result = SDL_SetJoystickIDForPlayerIndex(player_index, joystick->instance_id);
+        }
     }
     SDL_UnlockJoysticks();
 
