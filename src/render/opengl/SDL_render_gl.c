@@ -144,6 +144,7 @@ typedef struct
     // YUV texture support
     bool yuv;
     bool nv12;
+    float yuv_params[NUM_YUV_SHADER_PARAMS];
     GLuint utexture;
     bool utexture_external;
     GLuint vtexture;
@@ -787,10 +788,17 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
                 data->shader = SHADER_NV21_RA;
             }
         }
-        data->shader_params = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
-        if (!data->shader_params) {
+        const float *YCbCr_matrix = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
+        if (!YCbCr_matrix) {
             return SDL_SetError("Unsupported YUV colorspace");
         }
+        SDL_memcpy(data->yuv_params, YCbCr_matrix, 16 * sizeof(float));
+        if (texture->format != SDL_PIXELFORMAT_I444 && renderdata->GL_ARB_texture_non_power_of_two_supported) {
+            // The size of the U and V planes is rounded up, so they extend past the edge of the Y plane
+            data->yuv_params[16] = (texture->w & 1) ? 1.0f / (texture->w + 1) : 0.0f;
+            data->yuv_params[17] = (texture->h & 1) ? 1.0f / (texture->h + 1) : 0.0f;
+        }
+        data->shader_params = data->yuv_params;
     }
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET) {

@@ -77,6 +77,7 @@ typedef struct
     GLuint texture_v_external;
     GLuint texture_u;
     GLuint texture_u_external;
+    GLfloat uv_padding[2];
     GLfloat texel_size[4];
     SDL_ScaleMode texture_scale_mode;
     SDL_TextureAddressMode texture_address_mode_u;
@@ -100,6 +101,7 @@ typedef enum
     GLES2_UNIFORM_TEXEL_SIZE,
     GLES2_UNIFORM_OFFSET,
     GLES2_UNIFORM_MATRIX,
+    GLES2_UNIFORM_UV_PADDING,
     NUM_GLES2_UNIFORMS
 } GLES2_Uniform;
 
@@ -111,7 +113,8 @@ static const char *GLES2_UniformNames[] = {
     "u_palette",
     "u_texel_size",
     "u_offset",
-    "u_matrix"
+    "u_matrix",
+    "u_uv_padding"
 };
 SDL_COMPILE_TIME_ASSERT(GLES2_UniformNames, SDL_arraysize(GLES2_UniformNames) == NUM_GLES2_UNIFORMS);
 
@@ -601,6 +604,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
     const float *shader_params = NULL;
     int shader_params_len = 0;
     float swapped_params[16];
+    float odd_params[18];
 
     // Select an appropriate shader pair for the specified modes
     vtype = GLES2_SHADER_VERTEX_DEFAULT;
@@ -732,6 +736,15 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         shader_params = swapped_params;
     }
 
+    if (tdata && (tdata->uv_padding[0] != 0.0f || tdata->uv_padding[1] != 0.0f)) {
+        ftype = (GLES2_ShaderType)(ftype + (GLES2_SHADER_FRAGMENT_TEXTURE_YUV_ODD - GLES2_SHADER_FRAGMENT_TEXTURE_YUV));
+        SDL_memcpy(odd_params, shader_params, shader_params_len);
+        odd_params[16] = tdata->uv_padding[0];
+        odd_params[17] = tdata->uv_padding[1];
+        shader_params = odd_params;
+        shader_params_len = sizeof(odd_params);
+    }
+
     // Load the requested shaders
     vertex = data->shader_id_cache[(Uint32)vtype];
     if (!vertex) {
@@ -743,10 +756,10 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
 
     fragment = data->shader_id_cache[(Uint32)ftype];
     if (!fragment) {
-        fragment = GLES2_CacheShader(data, ftype, GL_FRAGMENT_SHADER);
-        if (!fragment) {
+        if (!GLES2_CacheShader(data, ftype, GL_FRAGMENT_SHADER)) {
             goto fault;
         }
+        fragment = data->shader_id_cache[(Uint32)ftype];
     }
 
     // Check if we need to change programs at all
@@ -774,7 +787,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         (!program->shader_params ||
          SDL_memcmp(shader_params, program->shader_params, shader_params_len) != 0)) {
         if (ftype >= GLES2_SHADER_FRAGMENT_TEXTURE_YUV) {
-            // YUV shader params are Yoffset, 0, Rcoeff, 0, Gcoeff, 0, Bcoeff, 0
+            // YUV shader params are Yoffset, 0, Rcoeff, 0, Gcoeff, 0, Bcoeff, 0, and the UV padding for an odd size
             if (program->uniform_locations[GLES2_UNIFORM_OFFSET] != -1) {
                 data->glUniform3f(program->uniform_locations[GLES2_UNIFORM_OFFSET], shader_params[0], shader_params[1], shader_params[2]);
             }
@@ -791,6 +804,9 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
                 matrix[2 * 3 + 1] = shader_params[13];
                 matrix[2 * 3 + 2] = shader_params[14];
                 data->glUniformMatrix3fv(program->uniform_locations[GLES2_UNIFORM_MATRIX], 1, GL_FALSE, matrix);
+            }
+            if (program->uniform_locations[GLES2_UNIFORM_UV_PADDING] != -1) {
+                data->glUniform2f(program->uniform_locations[GLES2_UNIFORM_UV_PADDING], shader_params[16], shader_params[17]);
             }
         }
         else
@@ -1833,6 +1849,12 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     data->texel_size[1] = 1.0f / texture->h;
     data->texel_size[2] = texture->w;
     data->texel_size[3] = texture->h;
+
+    if ((data->yuv && texture->format != SDL_PIXELFORMAT_I444) || data->nv12) {
+        // The size of the U and V planes is rounded up, so they extend past the edge of the Y plane
+        data->uv_padding[0] = (texture->w & 1) ? 1.0f / (texture->w + 1) : 0.0f;
+        data->uv_padding[1] = (texture->h & 1) ? 1.0f / (texture->h + 1) : 0.0f;
+    }
 
     if (data->yuv) {
         int yuv_texture_w, yuv_texture_h;
