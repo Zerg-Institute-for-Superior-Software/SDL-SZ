@@ -50,6 +50,17 @@ static inline NSRange NSMakeRange(NSUInteger location, NSUInteger length)
     return range;
 }
 
+typedef double NSTimeInterval;
+
+typedef enum
+{
+    NSOrderedAscending = -1,
+    NSOrderedSame,
+    NSOrderedDescending
+} NSComparisonResult;
+
+#define NSNotFound LONG_MAX
+
 extern const char *sel_getName(SEL selector);
 
 typedef struct
@@ -83,6 +94,7 @@ __attribute__((objc_root_class))
 
 enum
 {
+    NSASCIIStringEncoding = 1,
     NSUTF8StringEncoding = 4
 };
 typedef NSUInteger NSStringEncoding;
@@ -94,8 +106,11 @@ typedef NSUInteger NSStringEncoding;
 - (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length encoding:(NSStringEncoding)encoding;
 - (const char *)UTF8String NS_RETURNS_INNER_POINTER;
 - (const char *)cStringUsingEncoding:(NSStringEncoding)encoding NS_RETURNS_INNER_POINTER;
+- (BOOL)getCString:(char *)buffer maxLength:(NSUInteger)size encoding:(NSStringEncoding)encoding;
 - (BOOL)isEqualToString:(NSString *)string;
 - (BOOL)hasPrefix:(NSString *)string;
+- (BOOL)containsString:(NSString *)string;
+- (NSComparisonResult)caseInsensitiveCompare:(NSString *)string;
 @end
 
 /* What @"" is */
@@ -104,6 +119,7 @@ typedef NSUInteger NSStringEncoding;
 
 @interface NSError : NSObject
 @property(readonly) NSString *description;
+@property(readonly) NSString *localizedDescription;
 @end
 
 @interface NSNumber : NSObject
@@ -121,12 +137,26 @@ typedef NSUInteger NSStringEncoding;
 @property(nonatomic, readonly) NSString *UUIDString;
 @end
 
+@class NSDictionary<KeyType, ObjectType>;
+
+@interface NSPredicate : NSObject
++ (NSPredicate *)predicateWithBlock:(BOOL (^)(id object, NSDictionary *bindings))block;
+@end
+
 @interface NSArray<__covariant ObjectType> : NSObject <NSFastEnumeration>
 + (instancetype)array;
++ (instancetype)arrayWithObject:(ObjectType)object;
++ (instancetype)arrayWithObjects:(ObjectType)first, ... __attribute__((sentinel));
 + (instancetype)arrayWithObjects:(const ObjectType[])list count:(NSUInteger)n; /* what @[] calls */
++ (instancetype)arrayWithArray:(NSArray<ObjectType> *)array;
+- (instancetype)copy;
 - (NSUInteger)count;
 - (ObjectType)objectAtIndex:(NSUInteger)i;
 - (ObjectType)objectAtIndexedSubscript:(NSUInteger)i;
+- (NSUInteger)indexOfObject:(ObjectType)object;
+- (BOOL)containsObject:(ObjectType)object;
+- (NSArray<ObjectType> *)sortedArrayUsingSelector:(SEL)selector; /* always caseInsensitiveCompare: */
+- (NSArray<ObjectType> *)filteredArrayUsingPredicate:(NSPredicate *)predicate;
 @end
 
 @interface NSMutableArray<ObjectType> : NSArray <ObjectType>
@@ -136,7 +166,9 @@ typedef NSUInteger NSStringEncoding;
 
 @interface NSDictionary<KeyType, __covariant ObjectType> : NSObject <NSFastEnumeration>
 - (NSUInteger)count;
+- (NSArray<KeyType> *)allKeys;
 - (ObjectType)objectForKey:(KeyType)key;
+- (ObjectType)objectForKeyedSubscript:(KeyType)key;
 @end
 
 @interface NSMutableDictionary<KeyType, ObjectType> : NSDictionary <KeyType, ObjectType>
@@ -161,12 +193,16 @@ typedef enum
 @end
 
 @interface NSNotification : NSObject
+@property(nonatomic, readonly) id object;
 @end
 
-/* Doesn't call the observers */
+/* Calls the blocks of the observers at once, and ignores the ones with a selector */
 @interface NSNotificationCenter : NSObject
 + (NSNotificationCenter *)defaultCenter;
 - (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object;
+- (id)addObserverForName:(NSString *)name object:(id)object queue:(id)queue usingBlock:(void (^)(NSNotification *notification))block;
+- (void)removeObserver:(id)observer name:(NSString *)name object:(id)object;
+- (void)postNotificationName:(NSString *)name object:(id)object;
 @end
 
 /* Prints only the format */
@@ -183,6 +219,11 @@ static inline CFTypeRef CFBridgingRetain(id object)
 static inline id CFBridgingRelease(CFTypeRef NS_RELEASES_ARGUMENT object)
 {
     return (__bridge_transfer id)object;
+}
+
+static inline void CFRelease(CFTypeRef NS_RELEASES_ARGUMENT object)
+{
+    (void)(__bridge_transfer id)object;
 }
 
 /* libdispatch, but nothing runs later or on another thread */

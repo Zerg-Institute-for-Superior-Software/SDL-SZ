@@ -15,9 +15,11 @@
 
 #include "objc_runtime.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 @implementation NSObject
 
@@ -124,6 +126,28 @@
     return strncmp([self UTF8String], [string UTF8String], strlen([string UTF8String])) == 0;
 }
 
+- (BOOL)containsString:(NSString *)string
+{
+    return strstr([self UTF8String], [string UTF8String]) != NULL;
+}
+
+- (NSComparisonResult)caseInsensitiveCompare:(NSString *)string
+{
+    const int result = strcasecmp([self UTF8String], [string UTF8String]);
+    return (result < 0) ? NSOrderedAscending : (result > 0) ? NSOrderedDescending : NSOrderedSame;
+}
+
+- (BOOL)getCString:(char *)buffer maxLength:(NSUInteger)size encoding:(NSStringEncoding)encoding
+{
+    const size_t length = strlen([self UTF8String]) + 1;
+
+    if (length > size) {
+        return NO;
+    }
+    memcpy(buffer, [self UTF8String], length);
+    return YES;
+}
+
 @end
 
 @implementation NSConstantString
@@ -146,6 +170,11 @@
 @implementation NSError
 
 - (NSString *)description
+{
+    return @"fake error";
+}
+
+- (NSString *)localizedDescription
 {
     return @"fake error";
 }
@@ -208,6 +237,20 @@
 
 @end
 
+@implementation NSPredicate {
+    @public
+    BOOL (^function)(id object, NSDictionary *bindings);
+}
+
++ (NSPredicate *)predicateWithBlock:(BOOL (^)(id object, NSDictionary *bindings))block
+{
+    NSPredicate *predicate = [self new];
+    predicate->function = block;
+    return predicate;
+}
+
+@end
+
 @implementation NSArray {
     @protected
     __strong id *objects;
@@ -226,6 +269,41 @@
 
     for (i = 0; i < n; ++i) {
         [array addObject:list[i]];
+    }
+    return (id)array;
+}
+
++ (instancetype)arrayWithObject:(id)object
+{
+    return [self arrayWithObjects:&object count:1];
+}
+
++ (instancetype)arrayWithObjects:(id)first, ...
+{
+    NSMutableArray *array = [NSMutableArray new];
+    id object = first;
+    va_list args;
+
+    va_start(args, first);
+    while (object) {
+        [array addObject:object];
+        object = va_arg(args, id);
+    }
+    va_end(args);
+    return (id)array;
+}
+
++ (instancetype)arrayWithArray:(NSArray *)array
+{
+    return [array copy] ?: (id)[NSMutableArray new];
+}
+
+- (instancetype)copy
+{
+    NSMutableArray *array = [NSMutableArray new];
+
+    for (id object in self) {
+        [array addObject:object];
     }
     return (id)array;
 }
@@ -256,6 +334,53 @@
 - (id)objectAtIndexedSubscript:(NSUInteger)i
 {
     return [self objectAtIndex:i];
+}
+
+- (NSUInteger)indexOfObject:(id)object
+{
+    NSUInteger i;
+
+    for (i = 0; i < count; ++i) {
+        if ([objects[i] isEqual:object]) {
+            return i;
+        }
+    }
+    return NSNotFound;
+}
+
+- (BOOL)containsObject:(id)object
+{
+    return [self indexOfObject:object] != NSNotFound;
+}
+
+- (NSArray *)sortedArrayUsingSelector:(SEL)selector
+{
+    NSArray *array = [self copy];
+    NSUInteger i, j;
+
+    if (strcmp(sel_getName(selector), "caseInsensitiveCompare:") != 0) {
+        abort();
+    }
+    for (i = 1; i < count; ++i) {
+        for (j = i; j > 0 && [array->objects[j] caseInsensitiveCompare:array->objects[j - 1]] == NSOrderedAscending; --j) {
+            id object = array->objects[j];
+            array->objects[j] = array->objects[j - 1];
+            array->objects[j - 1] = object;
+        }
+    }
+    return array;
+}
+
+- (NSArray *)filteredArrayUsingPredicate:(NSPredicate *)predicate
+{
+    NSMutableArray *array = [NSMutableArray new];
+
+    for (id object in self) {
+        if (predicate->function(object, nil)) {
+            [array addObject:object];
+        }
+    }
+    return array;
 }
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id __unsafe_unretained[])buffer count:(NSUInteger)length
@@ -313,6 +438,16 @@
 - (NSUInteger)count
 {
     return [keys count];
+}
+
+- (NSArray *)allKeys
+{
+    return [keys copy];
+}
+
+- (id)objectForKeyedSubscript:(id)key
+{
+    return [self objectForKey:key];
 }
 
 - (id)objectForKey:(id)key
@@ -396,9 +531,32 @@
 @end
 
 @implementation NSNotification
+
+- (instancetype)initWithObject:(id)object
+{
+    _object = object;
+    return self;
+}
+
 @end
 
-@implementation NSNotificationCenter
+@interface FakeObserver : NSObject
+@property(nonatomic, strong) NSString *name;
+@property(nonatomic, copy) void (^block)(NSNotification *notification);
+@end
+
+@implementation FakeObserver
+@end
+
+@implementation NSNotificationCenter {
+    NSMutableArray<FakeObserver *> *observers;
+}
+
+- (instancetype)init
+{
+    observers = [NSMutableArray new];
+    return self;
+}
 
 + (NSNotificationCenter *)defaultCenter
 {
@@ -412,6 +570,31 @@
 
 - (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object
 {
+}
+
+- (id)addObserverForName:(NSString *)name object:(id)object queue:(id)queue usingBlock:(void (^)(NSNotification *notification))block
+{
+    FakeObserver *observer = [FakeObserver new];
+    observer.name = name;
+    observer.block = block;
+    [observers addObject:observer];
+    return observer;
+}
+
+- (void)removeObserver:(id)observer name:(NSString *)name object:(id)object
+{
+    [observers removeObject:observer];
+}
+
+- (void)postNotificationName:(NSString *)name object:(id)object
+{
+    NSNotification *notification = [[NSNotification alloc] initWithObject:object];
+
+    for (FakeObserver *observer in [observers copy]) {
+        if ([observer.name isEqualToString:name]) {
+            observer.block(notification);
+        }
+    }
 }
 
 @end

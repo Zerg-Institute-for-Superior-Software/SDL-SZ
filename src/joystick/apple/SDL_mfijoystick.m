@@ -1753,6 +1753,17 @@ bool GCController_SupportedHIDDevice(IOHIDDeviceRef device)
 #endif
 
 #ifdef SDL_JOYSTICK_MFI
+static GCController *GetControllerForGamepad(SDL_Gamepad *gamepad)
+{
+    SDL_Joystick *joystick = gamepad ? SDL_GetGamepadJoystick(gamepad) : NULL;
+
+    // There is no hwdata after the controller was disconnected
+    if (joystick && joystick->driver == &SDL_IOS_JoystickDriver && joystick->hwdata) {
+        return joystick->hwdata->controller;
+    }
+    return nil;
+}
+
 /* NOLINTNEXTLINE(readability-non-const-parameter): getCString takes a non-const char* */
 static void GetAppleSFSymbolsNameForElement(GCControllerElement *element, char *name)
 {
@@ -1787,9 +1798,9 @@ const char *IOS_GetAppleSFSymbolsNameForButton(SDL_Gamepad *gamepad, SDL_Gamepad
     elementName[0] = '\0';
 
 #ifdef SDL_JOYSTICK_MFI
-    if (gamepad && SDL_GetGamepadJoystick(gamepad)->driver == &SDL_IOS_JoystickDriver) {
+    GCController *controller = GetControllerForGamepad(gamepad);
+    if (controller) {
         if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *)) {
-            GCController *controller = SDL_GetGamepadJoystick(gamepad)->hwdata->controller;
             NSDictionary<NSString *, GCControllerElement *> *elements = controller.physicalInputProfile.elements;
             switch (button) {
             case SDL_GAMEPAD_BUTTON_SOUTH:
@@ -1903,9 +1914,9 @@ const char *IOS_GetAppleSFSymbolsNameForAxis(SDL_Gamepad *gamepad, SDL_GamepadAx
     elementName[0] = '\0';
 
 #ifdef SDL_JOYSTICK_MFI
-    if (gamepad && SDL_GetGamepadJoystick(gamepad)->driver == &SDL_IOS_JoystickDriver) {
+    GCController *controller = GetControllerForGamepad(gamepad);
+    if (controller) {
         if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *)) {
-            GCController *controller = SDL_GetGamepadJoystick(gamepad)->hwdata->controller;
             NSDictionary<NSString *, GCControllerElement *> *elements = controller.physicalInputProfile.elements;
             switch (axis) {
             case SDL_GAMEPAD_AXIS_LEFTX:

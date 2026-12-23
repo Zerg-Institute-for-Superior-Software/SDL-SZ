@@ -359,6 +359,7 @@ extern void *objc_retainAutoreleasedReturnValue(void *object);
 extern void *objc_unsafeClaimAutoreleasedReturnValue(void *object);
 extern void *objc_claimAutoreleasedReturnValue(void *object);
 extern void objc_storeStrong(void **variable, void *object);
+extern void objc_setProperty_nonatomic_copy(void *object, Selector *selector, void *value, ptrdiff_t offset);
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *pool);
 extern void *objc_storeWeak(void **variable, void *object);
@@ -415,6 +416,18 @@ void objc_storeStrong(void **variable, void *object)
 
     objc_retain(object);
     *variable = object;
+    objc_release(old);
+}
+
+void objc_setProperty_nonatomic_copy(void *object, Selector *selector, void *value, ptrdiff_t offset)
+{
+    void **variable = (void **)((char *)object + offset);
+    void *old = *variable;
+
+    if (value && !IsBlock(value)) {
+        Fail("only blocks can be copied:", selector->name);
+    }
+    *variable = _Block_copy(value);
     objc_release(old);
 }
 

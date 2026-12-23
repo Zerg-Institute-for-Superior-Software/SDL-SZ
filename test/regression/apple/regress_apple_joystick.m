@@ -1,0 +1,129 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The joystick driver for iOS, tvOS and macOS, on a fake GameController framework */
+#include "SDL_internal.h"
+
+#include "events/SDL_events_c.h"
+#include "joystick/SDL_gamepad_c.h"
+#include "joystick/SDL_joystick_c.h"
+#include "joystick/SDL_sysjoystick.h"
+#include "joystick/hidapi/SDL_hidapijoystick_c.h"
+#include "joystick/usb_ids.h"
+
+/* The driver is built for tvOS, but SDL's own headers have to match the library */
+#define SDL_JOYSTICK_MFI  1
+#define SDL_PLATFORM_IOS  1
+#define SDL_PLATFORM_TVOS 1
+#include "joystick/apple/SDL_mfijoystick.m"
+#undef SDL_PLATFORM_TVOS
+#undef SDL_PLATFORM_IOS
+
+#include "regression.h"
+
+#include "fake_gamecontroller.h"
+
+static bool (*prepare_device)(SDL_JoystickDevice *device);
+
+static void InitJoysticks(void)
+{
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ASYNC, "0");
+    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
+    REQUIRE(SDL_IOS_JoystickDriver.Init());
+    if (SDL_IOS_JoystickDriver.PrepareDevice) {
+        /* Devices that are added by hand have to be prepared by hand */
+        prepare_device = SDL_IOS_JoystickDriver.PrepareDevice;
+        SDL_IOS_JoystickDriver.PrepareDevice = NULL;
+    }
+}
+
+static void QuitJoysticks(void)
+{
+    SDL_IOS_JoystickDriver.Quit();
+    SDL_Quit();
+}
+
+/* The library doesn't know this driver, so the controllers that it finds are added by hand */
+static SDL_JoystickID AddController(void)
+{
+    SDL_JoystickDevice *device;
+    SDL_JoystickID id;
+
+    SDL_LockJoysticks();
+    device = SDL_IOS_JoystickDriver.QueryDevices();
+    REQUIRE(device != NULL && !device->next);
+    REQUIRE(prepare_device(device));
+    id = SDL_AddJoystickDevice(device);
+    SDL_UnlockJoysticks();
+    REQUIRE(id != 0);
+    return id;
+}
+
+static void RemoveController(GCController *controller, SDL_JoystickID id)
+{
+    FakeGC_Disconnect(controller);
+    SDL_LockJoysticks();
+    REQUIRE(SDL_IOS_JoystickDriver.QueryDevices() == NULL);
+    SDL_RemoveJoystickDevice(id);
+    SDL_UnlockJoysticks();
+}
+
+static void CheckSymbol(const char *symbol, const char *expected)
+{
+    if (SDL_strcmp(symbol ? symbol : "(none)", expected) != 0) {
+        printf("the symbol is %s, expected %s\n", symbol ? symbol : "(none)", expected);
+        CHECK(!"wrong symbol");
+    }
+}
+
+/* An app may still draw the buttons of a gamepad that is gone, before it handles the event */
+static void symbols_after_disconnect(void)
+{
+    GCController *controller;
+    SDL_Gamepad *gamepad;
+    SDL_JoystickID id;
+    int i;
+
+    InitJoysticks();
+    controller = FakeGC_ConnectGamepad(NO);
+    id = AddController();
+    gamepad = SDL_OpenGamepad(id);
+    REQUIRE(gamepad != NULL);
+    CheckSymbol(IOS_GetAppleSFSymbolsNameForButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH), "a.circle");
+    CheckSymbol(IOS_GetAppleSFSymbolsNameForButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP), "dpad.up.fill");
+    CheckSymbol(IOS_GetAppleSFSymbolsNameForButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1), "(none)");
+    CheckSymbol(IOS_GetAppleSFSymbolsNameForAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX), "l.joystick");
+    CheckSymbol(IOS_GetAppleSFSymbolsNameForAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), "rt.rectangle.roundedtop");
+
+    RemoveController(controller, id);
+    CHECK(!SDL_GamepadConnected(gamepad));
+    for (i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i) {
+        CheckSymbol(IOS_GetAppleSFSymbolsNameForAxis(gamepad, (SDL_GamepadAxis)i), "(none)");
+    }
+    for (i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i) {
+        CheckSymbol(IOS_GetAppleSFSymbolsNameForButton(gamepad, (SDL_GamepadButton)i), "(none)");
+    }
+    SDL_CloseGamepad(gamepad);
+    QuitJoysticks();
+}
+
+static const RegressionCase cases[] = {
+    { "symbols_after_disconnect", symbols_after_disconnect },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

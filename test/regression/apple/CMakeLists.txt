@@ -63,6 +63,14 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
                 feature_report_length
         )
     endif()
+
+    if(SDL_JOYSTICK)
+        add_apple_objc_regression_test(joystick
+            SOURCES regress_apple_joystick.m fake_gamecontroller.m
+            CASES
+                symbols_after_disconnect
+        )
+    endif()
 else()
     message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")
 endif()
