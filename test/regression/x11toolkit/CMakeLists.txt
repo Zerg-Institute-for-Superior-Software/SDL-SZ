@@ -39,3 +39,7 @@ add_sdl_regression_test(x11toolkit_no_libthai
     CASES
         thai_text_is_visible
 )
+
+# The boxes of two cases can cover each other, so they can't run at the same time
+get_property(x11toolkit_tests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${x11toolkit_tests} PROPERTIES RESOURCE_LOCK x11_server)
