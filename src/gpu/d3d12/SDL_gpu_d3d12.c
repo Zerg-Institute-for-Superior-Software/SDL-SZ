@@ -1289,6 +1289,8 @@ struct D3D12Buffer
 
 struct D3D12BufferContainer
 {
+    BufferCommonHeader header;
+
     SDL_GPUBufferUsageFlags usage;
     Uint32 size;
     D3D12BufferType type;

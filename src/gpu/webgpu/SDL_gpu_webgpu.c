@@ -932,6 +932,8 @@ typedef enum WebGPUBufferMapState
 
 struct WebGPUBufferContainer
 {
+    BufferCommonHeader header;
+
     WebGPUBuffer *activeBuffer;
 
     WebGPUBuffer **buffers;

@@ -541,6 +541,8 @@ struct VulkanBuffer
 
 struct VulkanBufferContainer
 {
+    BufferCommonHeader header;
+
     VulkanBuffer *activeBuffer;
 
     VulkanBuffer **buffers;

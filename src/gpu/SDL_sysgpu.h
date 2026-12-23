@@ -107,6 +107,12 @@ typedef struct TextureCommonHeader
     SDL_GPUTextureCreateInfo info;
 } TextureCommonHeader;
 
+typedef struct BufferCommonHeader
+{
+    Uint32 usage; // SDL_GPUBufferUsageFlags for SDL_GPUBuffer, SDL_GPUTransferBufferUsage for SDL_GPUTransferBuffer
+    Uint32 size;
+} BufferCommonHeader;
+
 typedef struct ShaderCommonHeader
 {
     Uint32 num_samplers;

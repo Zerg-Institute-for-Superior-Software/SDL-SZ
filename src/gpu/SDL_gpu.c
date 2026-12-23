@@ -558,11 +558,17 @@ void SDL_GPU_BlitCommon(
 
 static bool SDL_GPU_CheckStorageTextures(
     SDL_GPUTexture *const *storage_textures,
-    Uint32 num_bindings)
+    Uint32 num_bindings,
+    SDL_GPUTextureUsageFlags required_usage)
 {
     for (Uint32 i = 0; i < num_bindings; i += 1) {
-        if (storage_textures[i] == NULL) {
+        TextureCommonHeader *texture_header = (TextureCommonHeader *)storage_textures[i];
+        if (texture_header == NULL) {
             SDL_assert_release(!"Storage texture cannot be NULL!");
+            return false;
+        }
+        if ((texture_header->info.usage & required_usage) == 0) {
+            SDL_assert_release(!"Storage texture was not created with the required storage read usage flag!");
             return false;
         }
     }
@@ -571,11 +577,17 @@ static bool SDL_GPU_CheckStorageTextures(
 
 static bool SDL_GPU_CheckStorageBuffers(
     SDL_GPUBuffer *const *storage_buffers,
-    Uint32 num_bindings)
+    Uint32 num_bindings,
+    SDL_GPUBufferUsageFlags required_usage)
 {
     for (Uint32 i = 0; i < num_bindings; i += 1) {
-        if (storage_buffers[i] == NULL) {
+        BufferCommonHeader *buffer_header = (BufferCommonHeader *)storage_buffers[i];
+        if (buffer_header == NULL) {
             SDL_assert_release(!"Storage buffer cannot be NULL!");
+            return false;
+        }
+        if ((buffer_header->usage & required_usage) == 0) {
+            SDL_assert_release(!"Storage buffer was not created with the required storage read usage flag!");
             return false;
         }
     }
@@ -592,8 +604,74 @@ static bool SDL_GPU_CheckSamplerBindings(
             SDL_assert_release(!"Sampler binding texture cannot be NULL!");
             return false;
         }
+        if (!(texture_header->info.usage & SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
+            SDL_assert_release(!"Sampler texture must be created with the SAMPLER usage flag!");
+            return false;
+        }
         if (texture_header->info.sample_count > SDL_GPU_SAMPLECOUNT_1) {
             SDL_assert_release(!"Multisample textures cannot be bound as samplers!");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool SDL_GPU_CheckReadWriteStorageTextures(
+    const SDL_GPUStorageTextureReadWriteBinding *bindings,
+    Uint32 num_bindings,
+    SDL_GPUTextureUsageFlags required_usage)
+{
+    for (Uint32 i = 0; i < num_bindings; i += 1) {
+        TextureCommonHeader *header = (TextureCommonHeader *)bindings[i].texture;
+        if (header == NULL) {
+            SDL_assert_release(!"Storage texture binding texture cannot be NULL!");
+            return false;
+        }
+        if ((header->info.usage & required_usage) == 0) {
+            SDL_assert_release(!"Read-write storage texture was not created with the required storage write usage flag!");
+            return false;
+        }
+
+        // 3D textures are bound with all of their depth planes, as a single layer
+        Uint32 layer_count = (header->info.type == SDL_GPU_TEXTURETYPE_3D) ? 1 : header->info.layer_count_or_depth;
+        if (bindings[i].layer >= layer_count) {
+            SDL_assert_release(!"Storage texture layer index must be less than the texture's layer count!");
+            return false;
+        }
+
+        if (bindings[i].mip_level >= header->info.num_levels) {
+            SDL_assert_release(!"Storage texture mip level must be less than the texture's level count!");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool SDL_GPU_CheckReadWriteStorageBuffers(
+    const SDL_GPUStorageBufferReadWriteBinding *bindings,
+    Uint32 num_bindings,
+    SDL_GPUBufferUsageFlags required_usage)
+{
+    for (Uint32 i = 0; i < num_bindings; i += 1) {
+        BufferCommonHeader *header = (BufferCommonHeader *)bindings[i].buffer;
+        if (header == NULL) {
+            SDL_assert_release(!"Storage buffer binding buffer cannot be NULL!");
+            return false;
+        }
+        if ((header->usage & required_usage) == 0) {
+            SDL_assert_release(!"Read-write storage buffer was not created with the required storage write usage flag!");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool SDL_GPU_CheckQueryBuffer(SDL_GPUBuffer *buffer)
+{
+    if (buffer != NULL) {
+        BufferCommonHeader *header = (BufferCommonHeader *)buffer;
+        if (!(header->usage & SDL_GPU_BUFFERUSAGE_QUERY)) {
+            SDL_assert_release(!"Query buffer must be created with the QUERY usage flag!");
             return false;
         }
     }
@@ -1467,6 +1545,10 @@ SDL_GPUTexture *SDL_CreateGPUTexture(
         // Common checks for all texture types
         CHECK_TEXTUREFORMAT_ENUM_INVALID(createinfo->format, NULL);
 
+        if (createinfo->usage == 0) {
+            SDL_assert_release(!"For any texture: usage must contain at least one flag");
+            failed = true;
+        }
         if (createinfo->width <= 0 || createinfo->height <= 0 || createinfo->layer_count_or_depth <= 0) {
             SDL_assert_release(!"For any texture: width, height, and layer_count_or_depth must be >= 1");
             failed = true;
@@ -1602,6 +1684,13 @@ SDL_GPUBuffer *SDL_CreateGPUBuffer(
         return NULL;
     }
 
+    if (device->debug_mode) {
+        if (createinfo->usage == 0) {
+            SDL_assert_release(!"Buffer must have at least one usage flag!");
+            return NULL;
+        }
+    }
+
     Uint32 size = createinfo->size;
     if (size < 4) {
         SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Cannot create a GPU buffer with size less than 4 bytes, resizing to 4 bytes");
@@ -1610,11 +1699,17 @@ SDL_GPUBuffer *SDL_CreateGPUBuffer(
 
     const char *debugName = SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING, NULL);
 
-    return device->CreateBuffer(
+    SDL_GPUBuffer *buffer = device->CreateBuffer(
         device->driverData,
         createinfo->usage,
         size,
         debugName);
+    if (buffer != NULL) {
+        BufferCommonHeader *header = (BufferCommonHeader *)buffer;
+        header->usage = createinfo->usage;
+        header->size = size;
+    }
+    return buffer;
 }
 
 SDL_GPUTransferBuffer *SDL_CreateGPUTransferBuffer(
@@ -1638,11 +1733,17 @@ SDL_GPUTransferBuffer *SDL_CreateGPUTransferBuffer(
 
     const char *debugName = SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_TRANSFERBUFFER_CREATE_NAME_STRING, NULL);
 
-    return device->CreateTransferBuffer(
+    SDL_GPUTransferBuffer *transfer_buffer = device->CreateTransferBuffer(
         device->driverData,
         createinfo->usage,
         createinfo->size,
         debugName);
+    if (transfer_buffer != NULL) {
+        BufferCommonHeader *header = (BufferCommonHeader *)transfer_buffer;
+        header->usage = (Uint32)createinfo->usage;
+        header->size = createinfo->size;
+    }
+    return transfer_buffer;
 }
 
 // Debug Naming
@@ -2093,6 +2194,11 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
                 return NULL;
             }
 
+            if (!(textureHeader->info.usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+                SDL_assert_release(!"Color target texture must be created with the COLOR_TARGET usage flag!");
+                return NULL;
+            }
+
             if (render_pass_info->color_target_infos[i].cycle && render_pass_info->color_target_infos[i].load_op == SDL_GPU_LOADOP_LOAD) {
                 SDL_assert_release(!"Cannot cycle color target when load op is LOAD!");
                 return NULL;
@@ -2169,9 +2275,39 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
                 return NULL;
             }
         }
-    }
 
-    // TODO: validate that storage bindings contain write flags
+        if (!SDL_GPU_CheckReadWriteStorageTextures(
+                render_pass_info->readwrite_vertex_storage_texture_bindings,
+                render_pass_info->num_readwrite_vertex_storage_texture_bindings,
+                SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE)) {
+            return NULL;
+        }
+        if (!SDL_GPU_CheckReadWriteStorageBuffers(
+                render_pass_info->readwrite_vertex_storage_buffer_bindings,
+                render_pass_info->num_readwrite_vertex_storage_buffer_bindings,
+                SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE)) {
+            return NULL;
+        }
+        if (!SDL_GPU_CheckReadWriteStorageTextures(
+                render_pass_info->readwrite_fragment_storage_texture_bindings,
+                render_pass_info->num_readwrite_fragment_storage_texture_bindings,
+                SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE)) {
+            return NULL;
+        }
+        if (!SDL_GPU_CheckReadWriteStorageBuffers(
+                render_pass_info->readwrite_fragment_storage_buffer_bindings,
+                render_pass_info->num_readwrite_fragment_storage_buffer_bindings,
+                SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE)) {
+            return NULL;
+        }
+        if (!SDL_GPU_CheckQueryBuffer(render_pass_info->occlusion_buffer)) {
+            return NULL;
+        }
+        if (render_pass_info->timestamp_info != NULL &&
+            !SDL_GPU_CheckQueryBuffer(render_pass_info->timestamp_info->timestamp_buffer)) {
+            return NULL;
+        }
+    }
 
     COMMAND_BUFFER_DEVICE->BeginRenderPass(
         command_buffer,
@@ -2357,8 +2493,13 @@ void SDL_BindGPUVertexBuffers(
         CHECK_RENDERPASS
 
         for (Uint32 i = 0; i < num_bindings; i += 1) {
-            if (bindings[i].buffer == NULL) {
+            BufferCommonHeader *header = (BufferCommonHeader *)bindings[i].buffer;
+            if (header == NULL) {
                 SDL_assert_release(!"Vertex buffer cannot be NULL!");
+                return;
+            }
+            if (!(header->usage & SDL_GPU_BUFFERUSAGE_VERTEX)) {
+                SDL_assert_release(!"Vertex buffer must be created with the VERTEX usage flag!");
                 return;
             }
         }
@@ -2388,8 +2529,13 @@ void SDL_BindGPUIndexBuffer(
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
 
-        if (binding->buffer == NULL) {
+        BufferCommonHeader *header = (BufferCommonHeader *)binding->buffer;
+        if (header == NULL) {
             SDL_assert_release(!"Index buffer cannot be NULL!");
+            return;
+        }
+        if (!(header->usage & SDL_GPU_BUFFERUSAGE_INDEX)) {
+            SDL_assert_release(!"Index buffer must be created with the INDEX usage flag!");
             return;
         }
     }
@@ -2469,7 +2615,7 @@ void SDL_BindGPUVertexStorageTextures(
         CHECK_RENDERPASS
         CHECK_STORAGE_TEXTURES
 
-        if (!SDL_GPU_CheckStorageTextures(storage_textures, num_bindings)) {
+        if (!SDL_GPU_CheckStorageTextures(storage_textures, num_bindings, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ)) {
             return;
         }
 
@@ -2507,7 +2653,7 @@ void SDL_BindGPUVertexStorageBuffers(
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
 
-        if (!SDL_GPU_CheckStorageBuffers(storage_buffers, num_bindings)) {
+        if (!SDL_GPU_CheckStorageBuffers(storage_buffers, num_bindings, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ)) {
             return;
         }
 
@@ -2592,7 +2738,7 @@ void SDL_BindGPUFragmentStorageTextures(
         CHECK_RENDERPASS
         CHECK_STORAGE_TEXTURES
 
-        if (!SDL_GPU_CheckStorageTextures(storage_textures, num_bindings)) {
+        if (!SDL_GPU_CheckStorageTextures(storage_textures, num_bindings, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ)) {
             return;
         }
 
@@ -2630,7 +2776,7 @@ void SDL_BindGPUFragmentStorageBuffers(
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
 
-        if (!SDL_GPU_CheckStorageBuffers(storage_buffers, num_bindings)) {
+        if (!SDL_GPU_CheckStorageBuffers(storage_buffers, num_bindings, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ)) {
             return;
         }
 
@@ -2722,6 +2868,10 @@ void SDL_DrawGPUPrimitivesIndirect(
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
         CHECK_GRAPHICS_PIPELINE_BOUND
+        if (!(((BufferCommonHeader *)buffer)->usage & SDL_GPU_BUFFERUSAGE_INDIRECT)) {
+            SDL_assert_release(!"Indirect draw buffer must be created with the INDIRECT usage flag!");
+            return;
+        }
         if (!SDL_GPU_CheckGraphicsBindings(render_pass)) {
             return;
         }
@@ -2752,6 +2902,10 @@ void SDL_DrawGPUIndexedPrimitivesIndirect(
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
         CHECK_GRAPHICS_PIPELINE_BOUND
+        if (!(((BufferCommonHeader *)buffer)->usage & SDL_GPU_BUFFERUSAGE_INDIRECT)) {
+            SDL_assert_release(!"Indirect draw buffer must be created with the INDIRECT usage flag!");
+            return;
+        }
         if (!SDL_GPU_CheckGraphicsBindings(render_pass)) {
             return;
         }
@@ -2898,39 +3052,24 @@ SDL_GPUComputePass *SDL_BeginGPUComputePass2(
         CHECK_COMMAND_BUFFER_RETURN_NULL
         CHECK_ANY_PASS_IN_PROGRESS("Cannot begin compute pass during another pass!", NULL);
 
-        for (Uint32 i = 0; i < compute_pass_info->num_readwrite_storage_texture_bindings; i += 1) {
-            TextureCommonHeader *header = (TextureCommonHeader *)compute_pass_info->readwrite_storage_texture_bindings[i].texture;
-
-            if (header == NULL) {
-                SDL_assert_release(!"Storage texture binding texture cannot be NULL!");
-                return NULL;
-            }
-            if (!(header->info.usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) && !(header->info.usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE)) {
-                SDL_assert_release(!"Texture must be created with COMPUTE_STORAGE_WRITE or COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE flag");
-                return NULL;
-            }
-
-            // 3D textures are bound with all of their depth planes, as a single layer
-            Uint32 layer_count = (header->info.type == SDL_GPU_TEXTURETYPE_3D) ? 1 : header->info.layer_count_or_depth;
-            if (compute_pass_info->readwrite_storage_texture_bindings[i].layer >= layer_count) {
-                SDL_assert_release(!"Storage texture layer index must be less than the texture's layer count!");
-                return NULL;
-            }
-
-            if (compute_pass_info->readwrite_storage_texture_bindings[i].mip_level >= header->info.num_levels) {
-                SDL_assert_release(!"Storage texture mip level must be less than the texture's level count!");
-                return NULL;
-            }
+        if (!SDL_GPU_CheckReadWriteStorageTextures(
+                compute_pass_info->readwrite_storage_texture_bindings,
+                compute_pass_info->num_readwrite_storage_texture_bindings,
+                SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE)) {
+            return NULL;
         }
 
-        for (Uint32 i = 0; i < compute_pass_info->num_readwrite_storage_buffer_bindings; i += 1) {
-            if (compute_pass_info->readwrite_storage_buffer_bindings[i].buffer == NULL) {
-                SDL_assert_release(!"Storage buffer binding buffer cannot be NULL!");
-                return NULL;
-            }
+        if (!SDL_GPU_CheckReadWriteStorageBuffers(
+                compute_pass_info->readwrite_storage_buffer_bindings,
+                compute_pass_info->num_readwrite_storage_buffer_bindings,
+                SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE)) {
+            return NULL;
         }
 
-        // TODO: validate buffer usage?
+        if (compute_pass_info->timestamp_info != NULL &&
+            !SDL_GPU_CheckQueryBuffer(compute_pass_info->timestamp_info->timestamp_buffer)) {
+            return NULL;
+        }
     }
 
     COMMAND_BUFFER_DEVICE->BeginComputePass(
@@ -3040,7 +3179,7 @@ void SDL_BindGPUComputeStorageTextures(
     if (COMPUTEPASS_DEVICE->debug_mode) {
         CHECK_COMPUTEPASS
 
-        if (!SDL_GPU_CheckStorageTextures(storage_textures, num_bindings)) {
+        if (!SDL_GPU_CheckStorageTextures(storage_textures, num_bindings, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) {
             return;
         }
 
@@ -3078,7 +3217,7 @@ void SDL_BindGPUComputeStorageBuffers(
     if (COMPUTEPASS_DEVICE->debug_mode) {
         CHECK_COMPUTEPASS
 
-        if (!SDL_GPU_CheckStorageBuffers(storage_buffers, num_bindings)) {
+        if (!SDL_GPU_CheckStorageBuffers(storage_buffers, num_bindings, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ)) {
             return;
         }
 
@@ -3129,10 +3268,18 @@ void SDL_DispatchGPUComputeIndirect(
         SDL_InvalidParamError("compute_pass");
         return;
     }
+    CHECK_PARAM(buffer == NULL) {
+        SDL_InvalidParamError("buffer");
+        return;
+    }
 
     if (COMPUTEPASS_DEVICE->debug_mode) {
         CHECK_COMPUTEPASS
         CHECK_COMPUTE_PIPELINE_BOUND
+        if (!(((BufferCommonHeader *)buffer)->usage & SDL_GPU_BUFFERUSAGE_INDIRECT)) {
+            SDL_assert_release(!"Indirect dispatch buffer must be created with the INDIRECT usage flag!");
+            return;
+        }
         if (!SDL_GPU_CheckComputeBindings(compute_pass)) {
             return;
         }
@@ -3237,6 +3384,10 @@ SDL_GPUCopyPass *SDL_BeginGPUCopyPass2(
     if (COMMAND_BUFFER_DEVICE->debug_mode) {
         CHECK_COMMAND_BUFFER_RETURN_NULL
         CHECK_ANY_PASS_IN_PROGRESS("Cannot begin copy pass during another pass!", NULL);
+        if (copy_pass_info->timestamp_info != NULL &&
+            !SDL_GPU_CheckQueryBuffer(copy_pass_info->timestamp_info->timestamp_buffer)) {
+            return NULL;
+        }
     }
 
     COMMAND_BUFFER_DEVICE->BeginCopyPass(
@@ -3277,6 +3428,10 @@ void SDL_UploadToGPUTexture(
             SDL_assert_release(!"Source transfer buffer cannot be NULL!");
             return;
         }
+        if (((BufferCommonHeader *)source->transfer_buffer)->usage != SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD) {
+            SDL_assert_release(!"Upload transfer buffer must be created with TRANSFERBUFFERUSAGE_UPLOAD!");
+            return;
+        }
         if (destination->texture == NULL) {
             SDL_assert_release(!"Destination texture cannot be NULL!");
             return;
@@ -3313,6 +3468,10 @@ void SDL_UploadToGPUBuffer(
         CHECK_COPYPASS
         if (source->transfer_buffer == NULL) {
             SDL_assert_release(!"Source transfer buffer cannot be NULL!");
+            return;
+        }
+        if (((BufferCommonHeader *)source->transfer_buffer)->usage != SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD) {
+            SDL_assert_release(!"Upload transfer buffer must be created with TRANSFERBUFFERUSAGE_UPLOAD!");
             return;
         }
         if (destination->buffer == NULL) {
@@ -3523,6 +3682,10 @@ void SDL_DownloadFromGPUTexture(
             SDL_assert_release(!"Destination transfer buffer cannot be NULL!");
             return;
         }
+        if (((BufferCommonHeader *)destination->transfer_buffer)->usage != SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD) {
+            SDL_assert_release(!"Download transfer buffer must be created with TRANSFERBUFFERUSAGE_DOWNLOAD!");
+            return;
+        }
     }
 
     COPYPASS_DEVICE->DownloadFromTexture(
@@ -3557,6 +3720,10 @@ void SDL_DownloadFromGPUBuffer(
         }
         if (destination->transfer_buffer == NULL) {
             SDL_assert_release(!"Destination transfer buffer cannot be NULL!");
+            return;
+        }
+        if (((BufferCommonHeader *)destination->transfer_buffer)->usage != SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD) {
+            SDL_assert_release(!"Download transfer buffer must be created with TRANSFERBUFFERUSAGE_DOWNLOAD!");
             return;
         }
     }

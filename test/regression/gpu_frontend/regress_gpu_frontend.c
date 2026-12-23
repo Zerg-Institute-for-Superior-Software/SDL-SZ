@@ -26,6 +26,16 @@ typedef struct FakePipeline
     SDL_GPUShader *fragment_shader;
 } FakePipeline;
 
+typedef struct FakeComputePipeline
+{
+    ComputePipelineCommonHeader header;
+} FakeComputePipeline;
+
+typedef struct FakeBuffer
+{
+    BufferCommonHeader header;
+} FakeBuffer;
+
 typedef struct FakeCommandBuffer
 {
     CommandBufferCommonHeader common;
@@ -38,6 +48,7 @@ typedef struct FakeCommandBuffer
     BlitFragmentUniforms uniforms;
 
     int num_draws;
+    int num_backend_calls;
     FakePipeline *drawn_pipeline; /* used by the last draw */
 } FakeCommandBuffer;
 
@@ -97,6 +108,52 @@ static void Fake_ReleaseTexture(SDL_GPURenderer *renderer, SDL_GPUTexture *textu
     SDL_free(texture);
 }
 
+static SDL_GPUBuffer *Fake_CreateBuffer(SDL_GPURenderer *renderer, SDL_GPUBufferUsageFlags usage, Uint32 size, const char *debug_name)
+{
+    FakeBuffer *buffer = (FakeBuffer *)SDL_calloc(1, sizeof(*buffer));
+    REQUIRE(buffer != NULL);
+    return (SDL_GPUBuffer *)buffer;
+}
+
+static void Fake_ReleaseBuffer(SDL_GPURenderer *renderer, SDL_GPUBuffer *buffer)
+{
+    SDL_free(buffer);
+}
+
+static SDL_GPUTransferBuffer *Fake_CreateTransferBuffer(SDL_GPURenderer *renderer, SDL_GPUTransferBufferUsage usage, Uint32 size, const char *debug_name)
+{
+    FakeBuffer *buffer = (FakeBuffer *)SDL_calloc(1, sizeof(*buffer));
+    REQUIRE(buffer != NULL);
+    return (SDL_GPUTransferBuffer *)buffer;
+}
+
+static void Fake_ReleaseTransferBuffer(SDL_GPURenderer *renderer, SDL_GPUTransferBuffer *buffer)
+{
+    SDL_free(buffer);
+}
+
+static SDL_GPUComputePipeline *Fake_CreateComputePipeline(SDL_GPURenderer *renderer, const SDL_GPUComputePipelineCreateInfo *info)
+{
+    FakeComputePipeline *pipeline = (FakeComputePipeline *)SDL_calloc(1, sizeof(*pipeline));
+    REQUIRE(pipeline != NULL);
+    pipeline->header.numSamplers = info->num_samplers;
+    pipeline->header.numReadonlyStorageTextures = info->num_readonly_storage_textures;
+    pipeline->header.numReadonlyStorageBuffers = info->num_readonly_storage_buffers;
+    pipeline->header.numReadWriteStorageTextures = info->num_readwrite_storage_textures;
+    pipeline->header.numReadWriteStorageBuffers = info->num_readwrite_storage_buffers;
+    pipeline->header.numUniformBuffers = info->num_uniform_buffers;
+    return (SDL_GPUComputePipeline *)pipeline;
+}
+
+static void Fake_ReleaseComputePipeline(SDL_GPURenderer *renderer, SDL_GPUComputePipeline *pipeline)
+{
+    SDL_free(pipeline);
+}
+
+static void Fake_ReleaseGraphicsPipeline(SDL_GPURenderer *renderer, SDL_GPUGraphicsPipeline *pipeline)
+{
+}
+
 static SDL_GPUCommandBuffer *Fake_AcquireCommandBuffer(SDL_GPURenderer *renderer)
 {
     return (SDL_GPUCommandBuffer *)SDL_calloc(1, sizeof(FakeCommandBuffer));
@@ -111,6 +168,7 @@ static bool Fake_Submit(SDL_GPUCommandBuffer *command_buffer)
 static void Fake_BeginRenderPass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPURenderPassInfo *info)
 {
     ((FakeCommandBuffer *)command_buffer)->pipeline = NULL;
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
 }
 
 static void Fake_EndRenderPass(SDL_GPUCommandBuffer *command_buffer)
@@ -119,9 +177,19 @@ static void Fake_EndRenderPass(SDL_GPUCommandBuffer *command_buffer)
 
 static void Fake_BeginComputePass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUComputePassInfo *info)
 {
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
 }
 
 static void Fake_EndComputePass(SDL_GPUCommandBuffer *command_buffer)
+{
+}
+
+static void Fake_BeginCopyPass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUCopyPassInfo *info)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_EndCopyPass(SDL_GPUCommandBuffer *command_buffer)
 {
 }
 
@@ -140,10 +208,100 @@ static void Fake_BindGraphicsPipeline(SDL_GPUCommandBuffer *command_buffer, SDL_
     ((FakeCommandBuffer *)command_buffer)->pipeline = (FakePipeline *)pipeline;
 }
 
+static void Fake_BindComputePipeline(SDL_GPUCommandBuffer *command_buffer, SDL_GPUComputePipeline *pipeline)
+{
+}
+
+static void Fake_BindVertexBuffers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, const SDL_GPUBufferBinding *bindings, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindIndexBuffer(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUBufferBinding *binding, SDL_GPUIndexElementSize index_element_size)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindVertexSamplers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, const SDL_GPUTextureSamplerBinding *bindings, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindVertexStorageTextures(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, SDL_GPUTexture *const *textures, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindVertexStorageBuffers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, SDL_GPUBuffer *const *buffers, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
 static void Fake_BindFragmentSamplers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, const SDL_GPUTextureSamplerBinding *bindings, Uint32 num_bindings)
 {
     REQUIRE(first_slot == 0 && num_bindings == 1);
     ((FakeCommandBuffer *)command_buffer)->source = bindings[0];
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindFragmentStorageTextures(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, SDL_GPUTexture *const *textures, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindFragmentStorageBuffers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, SDL_GPUBuffer *const *buffers, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindComputeSamplers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, const SDL_GPUTextureSamplerBinding *bindings, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindComputeStorageTextures(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, SDL_GPUTexture *const *textures, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_BindComputeStorageBuffers(SDL_GPUCommandBuffer *command_buffer, Uint32 first_slot, SDL_GPUBuffer *const *buffers, Uint32 num_bindings)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_DrawPrimitivesIndirect(SDL_GPUCommandBuffer *command_buffer, SDL_GPUBuffer *buffer, Uint32 offset, Uint32 draw_count)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_DrawIndexedPrimitivesIndirect(SDL_GPUCommandBuffer *command_buffer, SDL_GPUBuffer *buffer, Uint32 offset, Uint32 draw_count)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_DispatchComputeIndirect(SDL_GPUCommandBuffer *command_buffer, SDL_GPUBuffer *buffer, Uint32 offset)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_UploadToTexture(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUTextureTransferInfo *source, const SDL_GPUTextureRegion *destination, bool cycle)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_UploadToBuffer(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUTransferBufferLocation *source, const SDL_GPUBufferRegion *destination, bool cycle)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_DownloadFromTexture(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUTextureRegion *source, const SDL_GPUTextureTransferInfo *destination)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
+}
+
+static void Fake_DownloadFromBuffer(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUBufferRegion *source, const SDL_GPUTransferBufferLocation *destination)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_backend_calls;
 }
 
 static void Fake_PushFragmentUniformData(SDL_GPUCommandBuffer *command_buffer, Uint32 slot, const void *data, Uint32 length)
@@ -202,23 +360,50 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
 
     ASSIGN_DRIVER_FUNC(AcquireCommandBuffer, Fake)
     ASSIGN_DRIVER_FUNC(BeginComputePass, Fake)
+    ASSIGN_DRIVER_FUNC(BeginCopyPass, Fake)
     ASSIGN_DRIVER_FUNC(BeginRenderPass, Fake)
+    ASSIGN_DRIVER_FUNC(BindComputePipeline, Fake)
+    ASSIGN_DRIVER_FUNC(BindComputeSamplers, Fake)
+    ASSIGN_DRIVER_FUNC(BindComputeStorageBuffers, Fake)
+    ASSIGN_DRIVER_FUNC(BindComputeStorageTextures, Fake)
     ASSIGN_DRIVER_FUNC(BindFragmentSamplers, Fake)
+    ASSIGN_DRIVER_FUNC(BindFragmentStorageBuffers, Fake)
+    ASSIGN_DRIVER_FUNC(BindFragmentStorageTextures, Fake)
     ASSIGN_DRIVER_FUNC(BindGraphicsPipeline, Fake)
+    ASSIGN_DRIVER_FUNC(BindIndexBuffer, Fake)
+    ASSIGN_DRIVER_FUNC(BindVertexBuffers, Fake)
+    ASSIGN_DRIVER_FUNC(BindVertexSamplers, Fake)
+    ASSIGN_DRIVER_FUNC(BindVertexStorageBuffers, Fake)
+    ASSIGN_DRIVER_FUNC(BindVertexStorageTextures, Fake)
     ASSIGN_DRIVER_FUNC(Blit, Fake)
+    ASSIGN_DRIVER_FUNC(CreateBuffer, Fake)
+    ASSIGN_DRIVER_FUNC(CreateComputePipeline, Fake)
     ASSIGN_DRIVER_FUNC(CreateGraphicsPipeline, Fake)
     ASSIGN_DRIVER_FUNC(CreateShader, Fake)
     ASSIGN_DRIVER_FUNC(CreateTexture, Fake)
+    ASSIGN_DRIVER_FUNC(CreateTransferBuffer, Fake)
     ASSIGN_DRIVER_FUNC(DestroyDevice, Fake)
+    ASSIGN_DRIVER_FUNC(DispatchComputeIndirect, Fake)
+    ASSIGN_DRIVER_FUNC(DownloadFromBuffer, Fake)
+    ASSIGN_DRIVER_FUNC(DownloadFromTexture, Fake)
+    ASSIGN_DRIVER_FUNC(DrawIndexedPrimitivesIndirect, Fake)
     ASSIGN_DRIVER_FUNC(DrawPrimitives, Fake)
+    ASSIGN_DRIVER_FUNC(DrawPrimitivesIndirect, Fake)
     ASSIGN_DRIVER_FUNC(EndComputePass, Fake)
+    ASSIGN_DRIVER_FUNC(EndCopyPass, Fake)
     ASSIGN_DRIVER_FUNC(EndRenderPass, Fake)
     ASSIGN_DRIVER_FUNC(PushFragmentUniformData, Fake)
+    ASSIGN_DRIVER_FUNC(ReleaseBuffer, Fake)
+    ASSIGN_DRIVER_FUNC(ReleaseComputePipeline, Fake)
+    ASSIGN_DRIVER_FUNC(ReleaseGraphicsPipeline, Fake)
     ASSIGN_DRIVER_FUNC(ReleaseTexture, Fake)
+    ASSIGN_DRIVER_FUNC(ReleaseTransferBuffer, Fake)
     ASSIGN_DRIVER_FUNC(SetScissor, Fake)
     ASSIGN_DRIVER_FUNC(SetViewport, Fake)
     ASSIGN_DRIVER_FUNC(Submit, Fake)
     ASSIGN_DRIVER_FUNC(SupportsTextureFormat, Fake)
+    ASSIGN_DRIVER_FUNC(UploadToBuffer, Fake)
+    ASSIGN_DRIVER_FUNC(UploadToTexture, Fake)
     result->shader_formats = SDL_GPU_SHADERFORMAT_PRIVATE;
     return result;
 }
@@ -261,8 +446,11 @@ static SDL_GPUTexture *CreateTexture(SDL_GPUDevice *device, SDL_GPUTextureType t
 }
 
 /* For tests that make mistakes which are reported in debug mode */
+static int assertion_count;
+
 static SDL_AssertState SDLCALL IgnoreAssertion(const SDL_AssertData *data, void *userdata)
 {
+    ++assertion_count;
     return SDL_ASSERTION_IGNORE;
 }
 
@@ -958,6 +1146,401 @@ static void negative_scissor(void)
     SDL_Quit();
 }
 
+static SDL_GPUTexture *CreateTextureWithUsage(SDL_GPUDevice *device, SDL_GPUTextureUsageFlags usage)
+{
+    SDL_GPUTextureCreateInfo info;
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = usage;
+    info.width = 16;
+    info.height = 16;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    return SDL_CreateGPUTexture(device, &info);
+}
+
+static SDL_GPUBuffer *CreateBufferWithUsage(SDL_GPUDevice *device, SDL_GPUBufferUsageFlags usage)
+{
+    SDL_GPUBufferCreateInfo info;
+    SDL_zero(info);
+    info.usage = usage;
+    info.size = 64;
+    return SDL_CreateGPUBuffer(device, &info);
+}
+
+static SDL_GPUTransferBuffer *CreateTransferBufferWithUsage(SDL_GPUDevice *device, SDL_GPUTransferBufferUsage usage)
+{
+    SDL_GPUTransferBufferCreateInfo info;
+    SDL_zero(info);
+    info.usage = usage;
+    info.size = 64;
+    return SDL_CreateGPUTransferBuffer(device, &info);
+}
+
+/* Debug mode must reject resources used in ways not declared by their creation usage flags,
+ * and accept resources that carry the required usage flags. */
+static void resource_usage_validation(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    FakeCommandBuffer *fake_cmd = (FakeCommandBuffer *)cmd;
+    SDL_GPUTexture *tex_color, *tex_sampler, *tex_gfx_ro, *tex_gfx_rw, *tex_cmp_ro, *tex_cmp_rw;
+    SDL_GPUBuffer *buf_vertex, *buf_index, *buf_indirect, *buf_gfx_ro, *buf_gfx_rw, *buf_cmp_ro, *buf_cmp_rw, *buf_query;
+    SDL_GPUTransferBuffer *tbuf_upload, *tbuf_download;
+    SDL_GPUGraphicsPipeline *gfx_pipe;
+    SDL_GPUComputePipeline *cmp_pipe;
+    SDL_GPUColorTargetInfo color_target;
+    SDL_GPUStorageTextureReadWriteBinding rw_tex_binding;
+    SDL_GPUStorageBufferReadWriteBinding rw_buf_binding;
+    SDL_GPUTimestampInfo ts_info;
+    SDL_GPURenderPassInfo rp_info;
+    SDL_GPUComputePassInfo cp_info;
+    SDL_GPUCopyPassInfo copy_info;
+    SDL_GPURenderPass *rp;
+    SDL_GPUComputePass *cp;
+    SDL_GPUCopyPass *copy_pass;
+    SDL_GPUTextureSamplerBinding sampler_bind;
+    SDL_GPUBufferBinding buf_bind;
+    SDL_GPUTextureTransferInfo tex_xfer;
+    SDL_GPUTextureRegion tex_region;
+    SDL_GPUTransferBufferLocation buf_xfer;
+    SDL_GPUBufferRegion buf_region;
+    int calls;
+
+    REQUIRE(cmd != NULL);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    /* Zero usage flags on texture/buffer creation must assert and return NULL */
+    assertion_count = 0;
+    CHECK(CreateTextureWithUsage(device, 0) == NULL);
+    CHECK_INT(assertion_count, 1);
+    assertion_count = 0;
+    CHECK(CreateBufferWithUsage(device, 0) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    /* Create one resource per distinct usage flag */
+    tex_color = CreateTextureWithUsage(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    tex_sampler = CreateTextureWithUsage(device, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    tex_gfx_ro = CreateTextureWithUsage(device, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ);
+    tex_gfx_rw = CreateTextureWithUsage(device, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE);
+    tex_cmp_ro = CreateTextureWithUsage(device, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ);
+    tex_cmp_rw = CreateTextureWithUsage(device, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE);
+    REQUIRE(tex_color && tex_sampler && tex_gfx_ro && tex_gfx_rw && tex_cmp_ro && tex_cmp_rw);
+
+    buf_vertex = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_VERTEX);
+    buf_index = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_INDEX);
+    buf_indirect = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_INDIRECT);
+    buf_gfx_ro = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+    buf_gfx_rw = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE);
+    buf_cmp_ro = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ);
+    buf_cmp_rw = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE);
+    buf_query = CreateBufferWithUsage(device, SDL_GPU_BUFFERUSAGE_QUERY);
+    REQUIRE(buf_vertex && buf_index && buf_indirect && buf_gfx_ro && buf_gfx_rw && buf_cmp_ro && buf_cmp_rw && buf_query);
+
+    tbuf_upload = CreateTransferBufferWithUsage(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD);
+    tbuf_download = CreateTransferBufferWithUsage(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD);
+    REQUIRE(tbuf_upload && tbuf_download);
+
+    /* Create minimal pipelines for indirect draw/dispatch checks */
+    {
+        SDL_GPUColorTargetDescription desc;
+        SDL_GPUGraphicsPipelineCreateInfo gpci;
+        SDL_GPUComputePipelineCreateInfo cpci;
+        SDL_zero(desc);
+        desc.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        SDL_zero(gpci);
+        gpci.vertex_shader = (SDL_GPUShader *)&driver.vertex_shader;
+        gpci.fragment_shader = BLIT_SHADER(SDL_GPU_TEXTURETYPE_2D);
+        gpci.target_info.color_target_descriptions = &desc;
+        gpci.target_info.num_color_targets = 1;
+        gfx_pipe = SDL_CreateGPUGraphicsPipeline(device, &gpci);
+        REQUIRE(gfx_pipe != NULL);
+        ((FakePipeline *)gfx_pipe)->header.num_fragment_samplers = 0;
+
+        SDL_zero(cpci);
+        cpci.format = SDL_GPU_SHADERFORMAT_PRIVATE;
+        cpci.threadcount_x = 1;
+        cpci.threadcount_y = 1;
+        cpci.threadcount_z = 1;
+        cmp_pipe = SDL_CreateGPUComputePipeline(device, &cpci);
+        REQUIRE(cmp_pipe != NULL);
+    }
+
+    /* Render pass: non-COLOR_TARGET texture rejected */
+    SDL_zero(color_target);
+    color_target.texture = tex_sampler;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPURenderPass(cmd, &color_target, 1, NULL) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    /* Render pass: non-GRAPHICS_STORAGE_WRITE texture/buffer and non-QUERY buffers rejected */
+    color_target.texture = tex_color;
+    SDL_zero(rp_info);
+    rp_info.color_target_infos = &color_target;
+    rp_info.num_color_targets = 1;
+
+    SDL_zero(rw_tex_binding);
+    rw_tex_binding.texture = tex_cmp_rw;
+    rp_info.readwrite_fragment_storage_texture_bindings = &rw_tex_binding;
+    rp_info.num_readwrite_fragment_storage_texture_bindings = 1;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPURenderPass2(cmd, &rp_info) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    rw_tex_binding.texture = tex_gfx_rw;
+    SDL_zero(rw_buf_binding);
+    rw_buf_binding.buffer = buf_cmp_rw;
+    rp_info.readwrite_vertex_storage_buffer_bindings = &rw_buf_binding;
+    rp_info.num_readwrite_vertex_storage_buffer_bindings = 1;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPURenderPass2(cmd, &rp_info) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    rw_buf_binding.buffer = buf_gfx_rw;
+    rp_info.occlusion_buffer = buf_vertex;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPURenderPass2(cmd, &rp_info) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    rp_info.occlusion_buffer = buf_query;
+    SDL_zero(ts_info);
+    ts_info.timestamp_buffer = buf_vertex;
+    rp_info.timestamp_info = &ts_info;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPURenderPass2(cmd, &rp_info) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    /* Valid render pass succeeds with 0 assertions */
+    ts_info.timestamp_buffer = buf_query;
+    assertion_count = 0;
+    rp = SDL_BeginGPURenderPass2(cmd, &rp_info);
+    REQUIRE(rp != NULL);
+    CHECK_INT(assertion_count, 0);
+    SDL_BindGPUGraphicsPipeline(rp, gfx_pipe);
+
+    /* Vertex / index / sampler / storage / indirect bindings inside render pass */
+    SDL_zero(buf_bind);
+    buf_bind.buffer = buf_index;
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_BindGPUVertexBuffers(rp, 0, &buf_bind, 1);
+    CHECK_INT(assertion_count, 1);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    buf_bind.buffer = buf_vertex;
+    assertion_count = 0;
+    SDL_BindGPUVertexBuffers(rp, 0, &buf_bind, 1);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 1);
+
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_BindGPUIndexBuffer(rp, &buf_bind, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    CHECK_INT(assertion_count, 1);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    buf_bind.buffer = buf_index;
+    assertion_count = 0;
+    SDL_BindGPUIndexBuffer(rp, &buf_bind, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 1);
+
+    SDL_zero(sampler_bind);
+    sampler_bind.sampler = (SDL_GPUSampler *)&driver.nearest_sampler;
+    sampler_bind.texture = tex_color;
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_BindGPUVertexSamplers(rp, 0, &sampler_bind, 1);
+    CHECK_INT(assertion_count, 1);
+    SDL_BindGPUFragmentSamplers(rp, 0, &sampler_bind, 1);
+    CHECK_INT(assertion_count, 2);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    sampler_bind.texture = tex_sampler;
+    assertion_count = 0;
+    SDL_BindGPUVertexSamplers(rp, 0, &sampler_bind, 1);
+    SDL_BindGPUFragmentSamplers(rp, 0, &sampler_bind, 1);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 2);
+
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_BindGPUVertexStorageTextures(rp, 0, &tex_cmp_ro, 1);
+    SDL_BindGPUFragmentStorageTextures(rp, 0, &tex_sampler, 1);
+    CHECK_INT(assertion_count, 2);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    assertion_count = 0;
+    SDL_BindGPUVertexStorageTextures(rp, 0, &tex_gfx_ro, 1);
+    SDL_BindGPUFragmentStorageTextures(rp, 0, &tex_gfx_ro, 1);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 2);
+
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_BindGPUVertexStorageBuffers(rp, 0, &buf_cmp_ro, 1);
+    SDL_BindGPUFragmentStorageBuffers(rp, 0, &buf_vertex, 1);
+    CHECK_INT(assertion_count, 2);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    assertion_count = 0;
+    SDL_BindGPUVertexStorageBuffers(rp, 0, &buf_gfx_ro, 1);
+    SDL_BindGPUFragmentStorageBuffers(rp, 0, &buf_gfx_ro, 1);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 2);
+
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_DrawGPUPrimitivesIndirect(rp, buf_vertex, 0, 1);
+    SDL_DrawGPUIndexedPrimitivesIndirect(rp, buf_index, 0, 1);
+    CHECK_INT(assertion_count, 2);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    assertion_count = 0;
+    SDL_DrawGPUPrimitivesIndirect(rp, buf_indirect, 0, 1);
+    SDL_DrawGPUIndexedPrimitivesIndirect(rp, buf_indirect, 0, 1);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 2);
+
+    SDL_EndGPURenderPass(rp);
+
+    /* Compute pass: storage buffer write, timestamp, sampler, storage read, indirect */
+    SDL_zero(cp_info);
+    rw_buf_binding.buffer = buf_gfx_rw;
+    cp_info.readwrite_storage_buffer_bindings = &rw_buf_binding;
+    cp_info.num_readwrite_storage_buffer_bindings = 1;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPUComputePass2(cmd, &cp_info) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    rw_buf_binding.buffer = buf_cmp_rw;
+    ts_info.timestamp_buffer = buf_indirect;
+    cp_info.timestamp_info = &ts_info;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPUComputePass2(cmd, &cp_info) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    ts_info.timestamp_buffer = buf_query;
+    assertion_count = 0;
+    cp = SDL_BeginGPUComputePass2(cmd, &cp_info);
+    REQUIRE(cp != NULL);
+    CHECK_INT(assertion_count, 0);
+    SDL_BindGPUComputePipeline(cp, cmp_pipe);
+
+    calls = fake_cmd->num_backend_calls;
+    sampler_bind.texture = tex_cmp_ro;
+    assertion_count = 0;
+    SDL_BindGPUComputeSamplers(cp, 0, &sampler_bind, 1);
+    CHECK_INT(assertion_count, 1);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    sampler_bind.texture = tex_sampler;
+    assertion_count = 0;
+    SDL_BindGPUComputeSamplers(cp, 0, &sampler_bind, 1);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 1);
+
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_BindGPUComputeStorageTextures(cp, 0, &tex_gfx_ro, 1);
+    SDL_BindGPUComputeStorageBuffers(cp, 0, &buf_gfx_ro, 1);
+    CHECK_INT(assertion_count, 2);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    assertion_count = 0;
+    SDL_BindGPUComputeStorageTextures(cp, 0, &tex_cmp_ro, 1);
+    SDL_BindGPUComputeStorageBuffers(cp, 0, &buf_cmp_ro, 1);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 2);
+
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_DispatchGPUComputeIndirect(cp, buf_cmp_rw, 0);
+    CHECK_INT(assertion_count, 1);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    assertion_count = 0;
+    SDL_DispatchGPUComputeIndirect(cp, buf_indirect, 0);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 1);
+
+    SDL_EndGPUComputePass(cp);
+
+    /* Copy pass: query timestamp buffer + upload/download transfer buffer direction checks */
+    SDL_zero(copy_info);
+    ts_info.timestamp_buffer = buf_vertex;
+    copy_info.timestamp_info = &ts_info;
+    assertion_count = 0;
+    CHECK(SDL_BeginGPUCopyPass2(cmd, &copy_info) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    ts_info.timestamp_buffer = buf_query;
+    assertion_count = 0;
+    copy_pass = SDL_BeginGPUCopyPass2(cmd, &copy_info);
+    REQUIRE(copy_pass != NULL);
+    CHECK_INT(assertion_count, 0);
+
+    SDL_zero(tex_xfer);
+    SDL_zero(tex_region);
+    tex_region.texture = tex_sampler;
+    tex_region.w = 4;
+    tex_region.h = 4;
+    tex_region.d = 1;
+
+    SDL_zero(buf_xfer);
+    SDL_zero(buf_region);
+    buf_region.buffer = buf_vertex;
+    buf_region.size = 16;
+
+    calls = fake_cmd->num_backend_calls;
+    tex_xfer.transfer_buffer = tbuf_download;
+    buf_xfer.transfer_buffer = tbuf_download;
+    assertion_count = 0;
+    SDL_UploadToGPUTexture(copy_pass, &tex_xfer, &tex_region, false);
+    SDL_UploadToGPUBuffer(copy_pass, &buf_xfer, &buf_region, false);
+    CHECK_INT(assertion_count, 2);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+
+    tex_xfer.transfer_buffer = tbuf_upload;
+    buf_xfer.transfer_buffer = tbuf_upload;
+    assertion_count = 0;
+    SDL_UploadToGPUTexture(copy_pass, &tex_xfer, &tex_region, false);
+    SDL_UploadToGPUBuffer(copy_pass, &buf_xfer, &buf_region, false);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 2);
+
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_DownloadFromGPUTexture(copy_pass, &tex_region, &tex_xfer);
+    SDL_DownloadFromGPUBuffer(copy_pass, &buf_region, &buf_xfer);
+    CHECK_INT(assertion_count, 2);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+
+    tex_xfer.transfer_buffer = tbuf_download;
+    buf_xfer.transfer_buffer = tbuf_download;
+    assertion_count = 0;
+    SDL_DownloadFromGPUTexture(copy_pass, &tex_region, &tex_xfer);
+    SDL_DownloadFromGPUBuffer(copy_pass, &buf_region, &buf_xfer);
+    CHECK_INT(assertion_count, 0);
+    CHECK_INT(fake_cmd->num_backend_calls, calls + 2);
+
+    SDL_EndGPUCopyPass(copy_pass);
+
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    SDL_ReleaseGPUGraphicsPipeline(device, gfx_pipe);
+    SDL_ReleaseGPUComputePipeline(device, cmp_pipe);
+    SDL_ReleaseGPUTransferBuffer(device, tbuf_upload);
+    SDL_ReleaseGPUTransferBuffer(device, tbuf_download);
+    SDL_ReleaseGPUBuffer(device, buf_vertex);
+    SDL_ReleaseGPUBuffer(device, buf_index);
+    SDL_ReleaseGPUBuffer(device, buf_indirect);
+    SDL_ReleaseGPUBuffer(device, buf_gfx_ro);
+    SDL_ReleaseGPUBuffer(device, buf_gfx_rw);
+    SDL_ReleaseGPUBuffer(device, buf_cmp_ro);
+    SDL_ReleaseGPUBuffer(device, buf_cmp_rw);
+    SDL_ReleaseGPUBuffer(device, buf_query);
+    SDL_ReleaseGPUTexture(device, tex_color);
+    SDL_ReleaseGPUTexture(device, tex_sampler);
+    SDL_ReleaseGPUTexture(device, tex_gfx_ro);
+    SDL_ReleaseGPUTexture(device, tex_gfx_rw);
+    SDL_ReleaseGPUTexture(device, tex_cmp_ro);
+    SDL_ReleaseGPUTexture(device, tex_cmp_rw);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -968,6 +1551,7 @@ static const RegressionCase cases[] = {
     { "compute_pass_with_3d_texture", compute_pass_with_3d_texture },
     { "viewport_of_mip_level", viewport_of_mip_level },
     { "negative_scissor", negative_scissor },
+    { "resource_usage_validation", resource_usage_validation },
     { NULL, NULL }
 };
 

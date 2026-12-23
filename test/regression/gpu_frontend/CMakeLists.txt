@@ -14,4 +14,5 @@ add_sdl_regression_test(gpu_frontend
         compute_pass_with_3d_texture
         viewport_of_mip_level
         negative_scissor
+        resource_usage_validation
 )

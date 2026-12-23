@@ -545,6 +545,8 @@ typedef struct MetalBuffer
 
 typedef struct MetalBufferContainer
 {
+    BufferCommonHeader header;
+
     MetalBuffer *activeBuffer;
     Uint32 size;
 

@@ -592,7 +592,7 @@ static void all_fragment_bindings(void)
     sampler = SDL_CreateGPUSampler(device, &sampler_info);
     REQUIRE(sampler != NULL);
     for (i = 0; i < SDL_arraysize(textures); ++i) {
-        SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
+        SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE;
         if (i < MAX_TEXTURE_SAMPLERS_PER_STAGE) {
             usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
         } else if (i < MAX_TEXTURE_SAMPLERS_PER_STAGE + MAX_STORAGE_TEXTURES_PER_STAGE) {
@@ -601,7 +601,7 @@ static void all_fragment_bindings(void)
         textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, usage, 4, 4);
     }
     for (i = 0; i < SDL_arraysize(buffers); ++i) {
-        buffers[i] = CreateBuffer(device, i < MAX_STORAGE_BUFFERS_PER_STAGE ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ : SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+        buffers[i] = CreateBuffer(device, i < MAX_STORAGE_BUFFERS_PER_STAGE ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ : SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, 16);
     }
     for (i = 0; i < SDL_arraysize(samplers); ++i) {
         samplers[i].texture = textures[i];
@@ -676,9 +676,9 @@ static void switched_pipelines(void)
     SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
     SDL_GPUTexture *sampled = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 4, 4);
     SDL_GPUTexture *readonly_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ, 4, 4);
-    SDL_GPUTexture *readwrite_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_GPUTexture *readwrite_texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE, 4, 4);
     SDL_GPUBuffer *readonly_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 16);
-    SDL_GPUBuffer *readwrite_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    SDL_GPUBuffer *readwrite_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, 16);
     SDL_GPUGraphicsPipeline *pipelines[2];
     SDL_GPUShaderCreateInfo2 vertex_bindings, fragment_bindings;
     SDL_GPUSamplerCreateInfo sampler_info;
@@ -774,7 +774,7 @@ static void stale_bindings(void)
 
     readonly[0] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 16);
     readonly[1] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 16);
-    readwrite = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    readwrite = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, 16);
     for (i = 0; i < SDL_arraysize(pipelines); ++i) {
         SDL_zero(bindings);
         bindings.num_readonly_storage_buffers = (i < 3) ? 2 - i : 1;
@@ -882,7 +882,7 @@ static void vertex_storage_write(void)
 {
     SDL_GPUDevice *device = CreateDevice();
     SDL_GPUTexture *target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
-    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE, 4, 4);
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE, 4, 4);
     SDL_GPUBuffer *buffers[2];
     SDL_GPUStorageTextureReadWriteBinding texture_binding;
     SDL_GPUStorageBufferReadWriteBinding buffer_bindings[2];
@@ -893,8 +893,8 @@ static void vertex_storage_write(void)
     SDL_GPUCommandBuffer *cmd;
     SDL_GPURenderPass *pass;
 
-    buffers[0] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
-    buffers[1] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+    buffers[0] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, 16);
+    buffers[1] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE, 16);
     SDL_zero(bindings);
     bindings.num_readwrite_storage_buffers = 1;
     pipeline = CreatePipelineWithBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings);
