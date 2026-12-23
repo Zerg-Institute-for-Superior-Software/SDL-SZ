@@ -1644,6 +1644,40 @@ static void removed_device_submission(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* The memory of everything that was still used can be freed, although there is no fence to wait for. */
+static void removed_device_wait_for_idle(void)
+{
+    static const Uint8 data[64];
+    int expected_blocks = 0;
+    int removed;
+
+    CheckFreedMemory();
+    for (removed = 0; removed < 2; ++removed) {
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, sizeof(data));
+        ID3D12Fence *gate = CloseGate();
+
+        UploadToBuffer(device, buffer, data, sizeof(data));
+        SDL_ReleaseGPUBuffer(device, buffer);
+        CHECK_INT(test_renderer->submittedCommandBufferCount, 1);
+        REQUIRE(test_renderer->availableFenceCount == 0);
+        if (removed) {
+            RemoveDevice();
+        } else {
+            OpenGate(gate);
+        }
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(test_renderer->submittedCommandBufferCount, 0);
+        ID3D12Fence_Release(gate);
+        DestroyDevice(device);
+        if (!removed) {
+            expected_blocks = used_blocks;
+        }
+    }
+    CHECK_INT(used_blocks, expected_blocks);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1670,6 +1704,7 @@ static const RegressionCase cases[] = {
     { "removed_device_fence", removed_device_fence },
     { "removed_device_descriptors", removed_device_descriptors },
     { "removed_device_submission", removed_device_submission },
+    { "removed_device_wait_for_idle", removed_device_wait_for_idle },
     { NULL, NULL }
 };
 

@@ -9558,14 +9558,15 @@ static bool D3D12_Wait(
 {
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     D3D12Fence *fence = D3D12_INTERNAL_AcquireFence(renderer);
-    if (!fence) {
+    if (!fence && SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device))) {
         return false;
     }
     HRESULT res;
 
     SDL_LockMutex(renderer->submitLock);
 
-    if (renderer->commandQueue) {
+    // There is nothing to wait for without a fence, because the device was removed
+    if (fence && renderer->commandQueue) {
         // Insert a signal into the end of the command queue...
         ID3D12CommandQueue_Signal(
             renderer->commandQueue,
@@ -9592,9 +9593,11 @@ static bool D3D12_Wait(
         }
     }
 
-    D3D12_ReleaseFence(
-        (SDL_GPURenderer *)renderer,
-        (SDL_GPUFence *)fence);
+    if (fence) {
+        D3D12_ReleaseFence(
+            (SDL_GPURenderer *)renderer,
+            (SDL_GPUFence *)fence);
+    }
 
     bool result = true;
 
