@@ -11,3 +11,13 @@ if(HAVE_LIBUDEV_H)
             usb_feature_report
     )
 endif()
+
+if(HAVE_LIBUSB)
+    add_sdl_regression_test(hidapi/libusb
+        SOURCES regress_hidapi_libusb.c
+        CASES
+            unplug_while_reading
+            unplug_between_transfers
+            read_data
+    )
+endif()

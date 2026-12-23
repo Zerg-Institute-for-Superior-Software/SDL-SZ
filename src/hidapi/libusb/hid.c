@@ -1267,6 +1267,17 @@ hid_device * hid_open(unsigned short vendor_id, unsigned short product_id, const
 	return handle;
 }
 
+/* Wakes any threads which are waiting on data in hid_read_timeout(). hid_close() may free
+   the device as soon as the mutex is unlocked, so it can't be used after this. */
+static void finish_transfer_loop(hid_device *dev)
+{
+	hidapi_thread_mutex_lock(&dev->thread_state);
+	dev->shutdown_thread = 1;
+	dev->transfer_loop_finished = 1;
+	hidapi_thread_cond_broadcast(&dev->thread_state);
+	hidapi_thread_mutex_unlock(&dev->thread_state);
+}
+
 static void LIBUSB_CALL read_callback(struct libusb_transfer *transfer)
 {
 	hid_device *dev = transfer->user_data;
@@ -1321,7 +1332,7 @@ static void LIBUSB_CALL read_callback(struct libusb_transfer *transfer)
 	}
 
 	if (dev->shutdown_thread) {
-		dev->transfer_loop_finished = 1;
+		finish_transfer_loop(dev);
 		return;
 	}
 
@@ -1329,8 +1340,7 @@ static void LIBUSB_CALL read_callback(struct libusb_transfer *transfer)
 	res = libusb_submit_transfer(transfer);
 	if (res != 0) {
 		LOG("Unable to submit URB: (%d) %s\n", res, libusb_error_name(res));
-		dev->shutdown_thread = 1;
-		dev->transfer_loop_finished = 1;
+		finish_transfer_loop(dev);
 	}
 }
 
