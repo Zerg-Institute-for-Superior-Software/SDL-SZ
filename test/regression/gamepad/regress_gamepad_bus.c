@@ -20,7 +20,7 @@
 #define SDL_JOYSTICK_ANDROID 1
 #include "../../../src/joystick/SDL_gamepad.c"
 #else
-#include "joystick/SDL_joystick_c.h"
+#include "joystick/SDL_sysjoystick.h"
 #endif
 
 #include "../regression.h"
