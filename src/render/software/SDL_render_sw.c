@@ -376,6 +376,12 @@ typedef struct CopyExData
     SDL_Rect turned_rect; // Where a flip or a right angle ends up on a scaled renderer, this is already scaled
 } CopyExData;
 
+typedef struct CopyExDataAlign
+{
+    char c;
+    CopyExData d;
+} CopyExDataAlign;
+
 /* Flips and right angles on a scaled renderer don't need the detour over an image with the size of the unscaled
  * destination, which loses texels and fractions of the size: the turned image is a rectangle that can be scaled as
  * it is, like SW_QueueCopy() does it. */
@@ -442,7 +448,7 @@ static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_T
                           const SDL_FRect *srcrect, const SDL_FRect *dstrect,
                           const double angle, const SDL_FPoint *center, const SDL_FlipMode flip, float scale_x, float scale_y)
 {
-    CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), 0, &cmd->data.draw.first);
+    CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), offsetof(CopyExDataAlign, d), &cmd->data.draw.first);
     const bool right_angle = (SDL_fmod(angle, 90.0) == 0.0);
     SDL_FRect scaled_dstrect;
     SDL_FPoint scaled_center;

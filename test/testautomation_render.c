@@ -6999,6 +6999,78 @@ static int SDLCALL render_testSoftwareLargePitch(void *arg)
 }
 
 /**
+ * Tests that CopyEx vertex data stays properly aligned after geometry commands and buffer growth
+ *
+ * \sa SDL_RenderGeometry
+ * \sa SDL_RenderTextureRotated
+ */
+static int SDLCALL render_testSoftwareCopyExAlignment(void *arg)
+{
+    SDL_Surface *surface = SDL_CreateSurface(32, 32, SDL_PIXELFORMAT_XRGB8888);
+    SDL_Renderer *software;
+    SDL_Texture *texture;
+    Uint32 green_pixels[16];
+    const SDL_Vertex tri[3] = {
+        { { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f } },
+        { { 12.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f } },
+        { { 0.0f, 12.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f } }
+    };
+    const SDL_FRect dst = { 12.0f, 12.0f, 8.0f, 8.0f };
+    Uint8 r = 0, g = 0, b = 0, a = 0;
+    int i;
+
+    SDLTest_AssertCheck(surface != NULL, "Verify SDL_CreateSurface() result");
+    if (!surface) {
+        return TEST_ABORTED;
+    }
+
+    software = SDL_CreateSoftwareRenderer(surface);
+    SDLTest_AssertCheck(software != NULL, "Verify SDL_CreateSoftwareRenderer() result");
+    if (!software) {
+        SDL_DestroySurface(surface);
+        return TEST_ABORTED;
+    }
+
+    texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC, 4, 4);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture() result");
+    if (!texture) {
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < 16; ++i) {
+        green_pixels[i] = 0x0000FF00u;
+    }
+    CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, green_pixels, 4 * sizeof(Uint32)))
+
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 255, 255))
+    CHECK_FUNC(SDL_RenderClear, (software))
+
+    /* Queue enough geometry + rotated copies in one batch to hit 4-byte offsets and grow the vertex buffer */
+    for (i = 0; i < 64; ++i) {
+        CHECK_FUNC(SDL_RenderGeometry, (software, (i & 1) ? texture : NULL, tri, 3, NULL, 0))
+        CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &dst, 30.0, NULL, SDL_FLIP_NONE))
+    }
+    CHECK_FUNC(SDL_RenderGeometry, (software, NULL, tri, 3, NULL, 0))
+    CHECK_FUNC(SDL_FlushRenderer, (software))
+
+    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 2, 2, &r, &g, &b, &a))
+    SDLTest_AssertCheck(r == 255 && g == 0 && b == 0, "Triangle pixel, expected: 255,0,0, got: %d,%d,%d", r, g, b);
+
+    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 16, 16, &r, &g, &b, &a))
+    SDLTest_AssertCheck(r == 0 && g == 255 && b == 0, "Rotated texture pixel, expected: 0,255,0, got: %d,%d,%d", r, g, b);
+
+    CHECK_FUNC(SDL_ReadSurfacePixel, (surface, 30, 30, &r, &g, &b, &a))
+    SDLTest_AssertCheck(r == 0 && g == 0 && b == 255, "Background pixel, expected: 0,0,255, got: %d,%d,%d", r, g, b);
+
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that 10-bit and floating-point textures with alpha keep their alpha channel on software renderers without alpha
  *
  * \sa SDL_CreateSoftwareRenderer
@@ -9377,6 +9449,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareWideAlphaTextures = {
     render_testSoftwareWideAlphaTextures, "render_testSoftwareWideAlphaTextures", "Tests that 10-bit and float textures keep alpha on software renderers without alpha", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareCopyExAlignment = {
+    render_testSoftwareCopyExAlignment, "render_testSoftwareCopyExAlignment", "Tests that CopyEx vertex data is properly aligned in the software renderer", TEST_ENABLED
+};
+
 /* Sequence of Render test cases */
 static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestGetNumRenderDrivers,
@@ -9472,6 +9548,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftware10BitColors,
     &renderTestSoftware10BitTargets,
     &renderTestSoftwareWideAlphaTextures,
+    &renderTestSoftwareCopyExAlignment,
     &renderTestSoftwareUnalignedPitch,
     &renderTestSoftwareLargePitch,
     NULL
