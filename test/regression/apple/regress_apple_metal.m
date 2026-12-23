@@ -901,6 +901,199 @@ static void no_uniform_buffer_for_data(void)
     DestroyDevice(device);
 }
 
+static SDL_realloc_func original_realloc;
+
+static void *SDLCALL FailingRealloc(void *mem, size_t size)
+{
+    return NULL;
+}
+
+/* While this is on, no list of the driver can get longer */
+static void FailReallocations(bool fail)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &free_func);
+    if (fail) {
+        original_realloc = realloc_func;
+    }
+    SDL_SetMemoryFunctions(malloc_func, calloc_func, fail ? FailingRealloc : original_realloc, free_func);
+}
+
+/* A command buffer has lists of what it uses. This is more than a new one has room for. */
+#define NUM_USED 6
+
+/* Lets the command buffer use all of them, without memory to remember that */
+static void UseResources(SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer *const *buffers, SDL_GPUTexture *const *textures)
+{
+    int i;
+
+    FailReallocations(true);
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_GPUBufferBinding binding;
+        SDL_GPUColorTargetInfo target;
+        SDL_GPURenderPass *pass;
+
+        SDL_zero(target);
+        target.texture = textures[i];
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        pass = SDL_BeginGPURenderPass(cmd, &target, 1, NULL);
+        SDL_zero(binding);
+        binding.buffer = buffers[i];
+        SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+        SDL_EndGPURenderPass(pass);
+    }
+    FailReallocations(false);
+}
+
+static void SubmitEmptyCommandBuffer(SDL_GPUDevice *device)
+{
+    CHECK(SDL_SubmitGPUCommandBuffer(SDL_AcquireGPUCommandBuffer(device)));
+    CHECK(SDL_WaitForGPUIdle(device));
+}
+
+/* What was released must exist until the command buffer that uses it is done */
+static void released_resources_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const MetalRenderer *renderer = (const MetalRenderer *)device->driverData;
+    int i, cancel;
+
+    for (cancel = 0; cancel < 2; ++cancel) {
+        SDL_GPUBuffer *buffers[NUM_USED];
+        SDL_GPUTexture *textures[NUM_USED];
+        SDL_GPUCommandBuffer *cmd;
+
+        for (i = 0; i < NUM_USED; ++i) {
+            buffers[i] = CreateBuffer(device, 16);
+            REQUIRE(buffers[i] != NULL);
+            textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 16, 16);
+        }
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        UseResources(cmd, buffers, textures);
+        for (i = 0; i < NUM_USED; ++i) {
+            SDL_ReleaseGPUBuffer(device, buffers[i]);
+            SDL_ReleaseGPUTexture(device, textures[i]);
+        }
+
+        SubmitEmptyCommandBuffer(device);
+        CHECK_INT(renderer->bufferContainersToDestroyCount, NUM_USED);
+        CHECK_INT(renderer->textureContainersToDestroyCount, NUM_USED);
+
+        if (cancel) {
+            CHECK(SDL_CancelGPUCommandBuffer(cmd));
+        } else {
+            CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        }
+        SubmitEmptyCommandBuffer(device);
+        CHECK_INT(renderer->bufferContainersToDestroyCount, 0);
+        CHECK_INT(renderer->textureContainersToDestroyCount, 0);
+    }
+    DestroyDevice(device);
+}
+
+/* Cycling must not hand out what a command buffer still uses */
+static void cycled_resources_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *buffers[NUM_USED];
+    SDL_GPUTexture *textures[NUM_USED];
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 16);
+    SDL_GPUCommandBuffer *cmd;
+    const MetalBufferContainer *buffer;
+    const MetalTextureContainer *texture;
+    const MetalBuffer *active_buffer;
+    const MetalTexture *active_texture;
+    int i;
+
+    REQUIRE(transfer_buffer != NULL);
+    for (i = 0; i < NUM_USED; ++i) {
+        buffers[i] = CreateBuffer(device, 16);
+        REQUIRE(buffers[i] != NULL);
+        textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 16, 16);
+    }
+    buffer = (const MetalBufferContainer *)buffers[NUM_USED - 1];
+    texture = (const MetalTextureContainer *)textures[NUM_USED - 1];
+    active_buffer = buffer->activeBuffer;
+    active_texture = texture->activeTexture;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    UseResources(cmd, buffers, textures);
+
+    UploadBuffer(device, transfer_buffer, buffers[NUM_USED - 1], 16, true);
+    ClearTexture(device, textures[NUM_USED - 1], true);
+    CHECK(buffer->activeBuffer != active_buffer);
+    CHECK(texture->activeTexture != active_texture);
+    CHECK_INT(buffer->bufferCount, 2);
+    CHECK_INT(texture->textureCount, 2);
+
+    /* They can all be used again when the command buffers are done */
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    for (i = 0; i < 2; ++i) {
+        UploadBuffer(device, transfer_buffer, buffers[NUM_USED - 1], 16, true);
+        ClearTexture(device, textures[NUM_USED - 1], true);
+    }
+    CHECK_INT(buffer->bufferCount, 2);
+    CHECK_INT(texture->textureCount, 2);
+
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_ReleaseGPUBuffer(device, buffers[i]);
+        SDL_ReleaseGPUTexture(device, textures[i]);
+    }
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    DestroyDevice(device);
+}
+
+/* The command buffer has to give its uniform buffers back, so it can't take one that it can't remember */
+static void uniform_buffer_without_memory(void)
+{
+    static const Uint32 data = 0x11111111;
+    SDL_GPUDevice *device = CreateDevice();
+    const MetalRenderer *renderer = (const MetalRenderer *)device->driverData;
+    const Uint32 num_available = renderer->uniformBufferPoolCount;
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device, 1);
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUComputePass *pass;
+
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_INDIRECT;
+    info.size = 64;
+    buffer = SDL_CreateGPUBuffer(device, &info);
+    REQUIRE(buffer != NULL);
+    pass = SDL_BeginGPUComputePass(cmd, NULL, 0, NULL, 0);
+
+    FailReallocations(true);
+    SDL_ClearError();
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(CountDispatches(pass, buffer), 0);
+    SDL_ClearError();
+    SDL_PushGPUComputeUniformData(cmd, 0, &data, sizeof(data));
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(CountDispatches(pass, buffer), 0);
+    FailReallocations(false);
+    CHECK_INT(renderer->uniformBufferPoolCount, num_available);
+
+    SDL_PushGPUComputeUniformData(cmd, 0, &data, sizeof(data));
+    CHECK_INT(CountDispatches(pass, buffer), 2);
+    CHECK(SDL_memcmp(fake_metal.compute_buffers[0], &data, sizeof(data)) == 0);
+    CHECK_INT(renderer->uniformBufferPoolCount, num_available - 1);
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(renderer->uniformBufferPoolCount, num_available);
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -916,6 +1109,9 @@ static const RegressionCase cases[] = {
     { "released_device", released_device },
     { "missing_uniform_buffers", missing_uniform_buffers },
     { "no_uniform_buffer_for_data", no_uniform_buffer_for_data },
+    { "released_resources_without_memory", released_resources_without_memory },
+    { "cycled_resources_without_memory", cycled_resources_without_memory },
+    { "uniform_buffer_without_memory", uniform_buffer_without_memory },
     { NULL, NULL }
 };
 

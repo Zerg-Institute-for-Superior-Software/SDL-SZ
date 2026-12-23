@@ -65,6 +65,9 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             released_device
             missing_uniform_buffers
             no_uniform_buffer_for_data
+            released_resources_without_memory
+            cycled_resources_without_memory
+            uniform_buffer_without_memory
     )
 
     # This only needs the syntax of Objective-C
