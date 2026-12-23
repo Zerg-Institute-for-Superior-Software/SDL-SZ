@@ -21,6 +21,7 @@ static bool has_new_system;
 
 #include "../../../src/audio/coreaudio/SDL_coreaudio.m"
 
+#include "../../testautomation_memory.h"
 #include "../regression.h"
 
 #define FREQUENCY       48000
@@ -33,6 +34,7 @@ static int device_channels;
 /* Strings */
 
 static const struct __CFString device_name = { "device" };
+static SDL_AtomicInt num_strings; /* that SDL has to release */
 
 CFIndex CFStringGetLength(CFStringRef string)
 {
@@ -51,6 +53,8 @@ Boolean CFStringGetCString(CFStringRef string, char *buffer, CFIndex size, CFStr
 
 void CFRelease(CFTypeRef object)
 {
+    CHECK(object == &device_name);
+    SDL_AddAtomicInt(&num_strings, -1);
 }
 
 /* The properties of the devices */
@@ -89,6 +93,9 @@ static UInt32 GetProperty(AudioObjectID object, const AudioObjectPropertyAddress
         RETURN_PROPERTY(pid);
     case kAudioObjectPropertyName:
     case kAudioDevicePropertyDeviceUID:
+        if (data) {
+            SDL_AddAtomicInt(&num_strings, 1);
+        }
         RETURN_PROPERTY(name);
     default:
         return 0;
@@ -391,6 +398,7 @@ static void RunChannelOrder(bool recording)
             FreeAudioQueue();
             SDL_DestroySemaphore(played);
             played = NULL;
+            CHECK_INT(SDL_GetAtomicInt(&num_strings), 0);
         }
     }
 }
@@ -405,9 +413,33 @@ static void channel_order_recording(void)
     RunChannelOrder(true);
 }
 
+/* The strings of CoreAudio are released, even if there is no memory for a copy. */
+static void device_name_without_memory(void)
+{
+    const AudioObjectPropertyAddress address = {
+        kAudioObjectPropertyName,
+        kAudioDevicePropertyScopeOutput,
+        kAudioObjectPropertyElementMain
+    };
+    char *name;
+
+    name = GetAudioDeviceStringProperty(PLAYBACK_DEVICE, &address);
+    REQUIRE(name != NULL);
+    CHECK(SDL_strcmp(name, device_name.text) == 0);
+    SDL_free(name);
+    CHECK_INT(SDL_GetAtomicInt(&num_strings), 0);
+
+    FailAllocation(0);
+    name = GetAudioDeviceStringProperty(PLAYBACK_DEVICE, &address);
+    CHECK(RestoreAllocations());
+    CHECK(name == NULL);
+    CHECK_INT(SDL_GetAtomicInt(&num_strings), 0);
+}
+
 static const RegressionCase cases[] = {
     { "channel_order_playback", channel_order_playback },
     { "channel_order_recording", channel_order_recording },
+    { "device_name_without_memory", device_name_without_memory },
     { NULL, NULL }
 };
 

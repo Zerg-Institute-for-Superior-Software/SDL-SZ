@@ -133,6 +133,7 @@ static char *GetAudioDeviceStringProperty(AudioDeviceID dev, const AudioObjectPr
     CFIndex len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(cfstr), kCFStringEncodingUTF8);
     char *retval = (char *)SDL_malloc(len + 1);
     if (!retval) {
+        CFRelease(cfstr);
         return NULL;
     }
 

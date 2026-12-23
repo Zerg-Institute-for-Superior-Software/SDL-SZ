@@ -79,6 +79,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             CASES
                 channel_order_playback
                 channel_order_recording
+                device_name_without_memory
         )
     endif()
 
