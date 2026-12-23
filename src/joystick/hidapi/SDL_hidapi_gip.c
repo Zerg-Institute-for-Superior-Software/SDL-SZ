@@ -859,6 +859,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
             return false;
         }
         device->audio_formats = SDL_malloc(device->num_audio_formats);
+        if (!device->audio_formats) {
+            return false;
+        }
         SDL_memcpy(device->audio_formats, &bytes[buffer_offset + 1], device->num_audio_formats);
     }
 
@@ -914,6 +917,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
     if (buffer_offset > 0) {
         device->num_preferred_types = bytes[buffer_offset];
         device->preferred_types = SDL_calloc(device->num_preferred_types, sizeof(char *));
+        if (!device->preferred_types) {
+            return false;
+        }
         buffer_offset++;
         for (i = 0; i < device->num_preferred_types; i++) {
             if (buffer_offset + 2 >= length) {
@@ -928,6 +934,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
             }
 
             device->preferred_types[i] = SDL_calloc(count + 1, sizeof(char));
+            if (!device->preferred_types[i]) {
+                return false;
+            }
             SDL_memcpy(device->preferred_types[i], &bytes[buffer_offset], count);
             buffer_offset += count;
         }
@@ -944,6 +953,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
             return false;
         }
         device->supported_interfaces = SDL_calloc(device->num_supported_interfaces, sizeof(GUID));
+        if (!device->supported_interfaces) {
+            return false;
+        }
         SDL_memcpy(device->supported_interfaces,
             &bytes[buffer_offset + 1],
             sizeof(GUID) * device->num_supported_interfaces);
@@ -962,6 +974,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
                 return false;
             }
             device->hid_descriptor = SDL_malloc(device->hid_descriptor_size);
+            if (!device->hid_descriptor) {
+                return false;
+            }
             SDL_memcpy(device->hid_descriptor, &bytes[buffer_offset + 1], device->hid_descriptor_size);
 #ifdef DEBUG_XBOX_PROTOCOL
             HIDAPI_DumpPacket("GIP received HID descriptor: size = %d", device->hid_descriptor, device->hid_descriptor_size);
@@ -1069,6 +1084,9 @@ static bool GIP_ParseMetadata(GIP_Metadata *metadata, const Uint8 *bytes, int nu
     offset++;
     if (metadata->num_messages > 0) {
         metadata->message_metadata = SDL_calloc(metadata->num_messages, sizeof(*metadata->message_metadata));
+        if (!metadata->message_metadata) {
+            goto err;
+        }
         for (i = 0; i < metadata->num_messages; i++) {
             if (!GIP_ParseMessageMetadata(&metadata->message_metadata[i], bytes, num_bytes, &offset)) {
                 goto err;
@@ -2537,6 +2555,9 @@ static GIP_Attachment *GIP_EnsureAttachment(GIP_Device *device, Uint8 attachment
     GIP_Attachment *attachment = device->attachments[attachment_index];
     if (!attachment) {
         attachment = SDL_calloc(1, sizeof(*attachment));
+        if (!attachment) {
+            return NULL;
+        }
         attachment->attachment_index = attachment_index;
         if (attachment_index > 0) {
             attachment->attachment_type = GIP_TYPE_UNKNOWN;
@@ -2603,6 +2624,9 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
     is_fragment = header.flags & GIP_FLAG_FRAGMENT;
     attachment_index = header.flags & GIP_FLAG_ATTACHMENT_MASK;
     attachment = GIP_EnsureAttachment(device, attachment_index);
+    if (!attachment) {
+        return;
+    }
 
 #ifdef DEBUG_XBOX_PROTOCOL
     HIDAPI_DumpPacket("GIP received message: size = %d", bytes, num_bytes);
@@ -2847,6 +2871,10 @@ static bool HIDAPI_DriverGIP_InitDevice(SDL_HIDAPI_Device *device)
     ctx->reset_for_metadata = SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI_GIP_RESET_FOR_METADATA, true);
 
     attachment = GIP_EnsureAttachment(ctx, 0);
+    if (!attachment) {
+        SDL_free(ctx);
+        return false;
+    }
     GIP_HandleQuirks(attachment);
 
     GIP_WaitForHello(attachment);
@@ -3097,6 +3125,10 @@ static void HIDAPI_DriverGIP_FreeDevice(SDL_HIDAPI_Device *device)
 {
     GIP_Device *context = (GIP_Device *)device->context;
     int i;
+
+    if (!context) {
+        return;
+    }
 
     for (i = 0; i < MAX_ATTACHMENTS; i++) {
         GIP_Attachment *attachment = context->attachments[i];

@@ -21,9 +21,35 @@ static Uint64 GetFakeTicks(void)
     return fake_ticks;
 }
 
+/* The allocation of the GIP driver that fails, 1 is the next one and 0 is none */
+static int failing_allocation;
+
+static bool AllocationFails(void)
+{
+    return failing_allocation > 0 && --failing_allocation == 0;
+}
+
+static void *DriverMalloc(size_t size)
+{
+    return AllocationFails() ? NULL : SDL_malloc(size);
+}
+
+static void *DriverCalloc(size_t count, size_t size)
+{
+    return AllocationFails() ? NULL : SDL_calloc(count, size);
+}
+
 #undef SDL_GetTicks
 #define SDL_GetTicks GetFakeTicks
+#pragma push_macro("SDL_malloc")
+#pragma push_macro("SDL_calloc")
+#undef SDL_malloc
+#undef SDL_calloc
+#define SDL_malloc DriverMalloc
+#define SDL_calloc DriverCalloc
 #include "joystick/hidapi/SDL_hidapi_gip.c"
+#pragma pop_macro("SDL_malloc")
+#pragma pop_macro("SDL_calloc")
 
 #include "fakehid.h"
 #include "regression.h"
@@ -1373,6 +1399,97 @@ static void xbox360_without_interfaces(void)
 #endif
 }
 
+/* Each allocation of the driver fails once */
+static void gip_no_memory(void)
+{
+    /* This has one of everything that needs memory */
+    static const Uint8 metadata[] = {
+        /* The header with the version 1.1 and the size */
+        16, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 73, 0,
+        /* The size of the device data and the positions in it */
+        41, 0, 0, 0, 16, 0, 0, 0, 0, 0, 18, 0, 22, 0, 39, 0,
+        /* Audio format, type, interface, HID descriptor */
+        1, 2,
+        1, 1, 0, 'A',
+        1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+        1, 5,
+        /* Vendor message */
+        1, 15, 0, GIP_CMD_DIRECT_MOTOR, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    static const Uint8 status[4] = { 0x80 };
+    Uint8 packet[64];
+    int i;
+    bool failed;
+
+    SDL_COMPILE_TIME_ASSERT(metadata_size, sizeof(metadata) == 73);
+
+    FakeHid_Plug(xbox_one_s.vendor_id, xbox_one_s.product_id, 0xff, 71, 208);
+    for (i = 1; ; ++i) {
+        failing_allocation = i;
+        InitJoysticks();
+        SendGIPHello(&xbox_one_s);
+        SendGIP(GIP_CMD_METADATA, SYSTEM, metadata, sizeof(metadata));
+        SendGIP(GIP_CMD_STATUS_DEVICE, SYSTEM | 1, status, sizeof(status));
+        SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
+
+        /* Without a driver nobody has read the packets */
+        while (SDL_hid_read(NULL, packet, sizeof(packet)) > 0) {
+        }
+
+        failed = (failing_allocation == 0);
+        failing_allocation = 0;
+        if (!failed) {
+            break;
+        }
+    }
+
+    /* The controller, two attachments, a message in fragments, and six for the metadata */
+    CHECK(i > 10);
+
+    /* The controller works when there is memory again */
+    CountGIPWrites(GIP_CMD_METADATA, -1);
+    CheckGIPSerial(OpenGIPController(&xbox_one_s), "0123456789ABCD");
+}
+
+/* The SDL_calloc() that fails, 1 is the next one and 0 is none */
+static int failing_calloc;
+
+static void *SDLCALL FailingCalloc(size_t count, size_t size)
+{
+    return (failing_calloc > 0 && --failing_calloc == 0) ? NULL : calloc(count, size);
+}
+
+/* Each SDL_calloc() fails once while the older driver starts */
+static void xboxone_no_memory(void)
+{
+    int i;
+    bool failed;
+
+    REQUIRE(SDL_SetMemoryFunctions(malloc, FailingCalloc, realloc, free));
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GIP, "0");
+    FakeHid_Plug(0x045e, 0x02ea, 0xff, 71, 208);
+    InitJoysticks();
+
+    for (i = 1; ; ++i) {
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+        SDL_UpdateJoysticks();
+        CHECK(FindJoystick() == 0);
+
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+        failing_calloc = i;
+        SDL_UpdateJoysticks();
+        failed = (failing_calloc == 0);
+        failing_calloc = 0;
+        if (!failed) {
+            break;
+        }
+    }
+
+    /* The device and its driver */
+    CHECK(i > 2);
+    CHECK(FindJoystick() != 0);
+}
+
 static const RegressionCase cases[] = {
     { "gip_rejected_first_fragment", gip_rejected_first_fragment },
     { "gip_huge_length", gip_huge_length },
@@ -1408,6 +1525,8 @@ static const RegressionCase cases[] = {
     { "xboxone_serial_with_zeros", xboxone_serial_with_zeros },
     { "xboxone_short_bluetooth_reports", xboxone_short_bluetooth_reports },
     { "gip_high_bits", gip_high_bits },
+    { "gip_no_memory", gip_no_memory },
+    { "xboxone_no_memory", xboxone_no_memory },
     { NULL, NULL }
 };
 

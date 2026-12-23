@@ -2133,6 +2133,10 @@ static void HIDAPI_DriverXboxOne_FreeDevice(SDL_HIDAPI_Device *device)
 {
     SDL_DriverXboxOne_Context *ctx = (SDL_DriverXboxOne_Context *)device->context;
 
+    if (!ctx) {
+        return;
+    }
+
     SDL_DestroyDescriptor(ctx->descriptor);
 
     HIDAPI_GIP_DestroyChunkBuffer(ctx);
