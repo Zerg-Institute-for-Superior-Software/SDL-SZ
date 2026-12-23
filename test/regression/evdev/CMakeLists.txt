@@ -8,6 +8,7 @@ add_sdl_regression_test(evdev
     CASES
         dead_keys
         lift_during_overflow
+        long_device_name
         replace_contact
         replace_contact_during_overflow
         single_touch

@@ -37,6 +37,7 @@
 typedef struct FakeTouchscreen
 {
     int fd;
+    char name[256];
 
     struct
     {
@@ -56,7 +57,7 @@ typedef struct FakeTouchscreen
     int overflows;
 } FakeTouchscreen;
 
-static FakeTouchscreen screen;
+static FakeTouchscreen screen = { .name = "Fake touchscreen" };
 
 static void QueueEvent(int type, int code, int value)
 {
@@ -290,8 +291,10 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
     if (request == EVIOCSCLOCKID) {
         return 0;
     } else if (number == _IOC_NR(EVIOCGNAME(0))) {
-        SDL_strlcpy((char *)arg, "Fake touchscreen", size);
-        return 0;
+        /* The kernel doesn't terminate a name that is too long */
+        const size_t length = SDL_min(SDL_strlen(screen.name) + 1, size);
+        SDL_memcpy(arg, screen.name, length);
+        return (int)length;
     } else if (number == _IOC_NR(EVIOCGBIT(EV_REL, 0))) {
         SDL_memset(arg, 0, size);
         return 0;
@@ -469,6 +472,35 @@ static void lift_during_overflow(void)
     EndPacket();
     CheckTouches("up 12, ");
     CHECK(HasRightFingers());
+    SDL_Quit();
+}
+
+/* Checks that this is the start of the name of the device */
+static void CheckName(const char *name, size_t length)
+{
+    REQUIRE(name != NULL);
+    CHECK_INT(SDL_strlen(name), length);
+    CHECK(SDL_strncmp(name, screen.name, length) == 0);
+}
+
+static void long_device_name(void)
+{
+    int i;
+
+    for (i = 0; i < (int)sizeof(screen.name) - 1; ++i) {
+        screen.name[i] = (char)('a' + i % 26);
+    }
+    Start(SDL_UDEV_DEVICE_KEYBOARD | SDL_UDEV_DEVICE_MOUSE | SDL_UDEV_DEVICE_TOUCHSCREEN);
+    CheckName(SDL_GetKeyboardNameForID((SDL_KeyboardID)screen.fd), 127);
+    CheckName(SDL_GetMouseNameForID((SDL_MouseID)screen.fd), 127);
+    CheckName(SDL_GetTouchDeviceName((SDL_TouchID)screen.fd), 63);
+    SDL_Quit();
+
+    SDL_strlcpy(screen.name, "Short name", sizeof(screen.name));
+    Start(SDL_UDEV_DEVICE_KEYBOARD | SDL_UDEV_DEVICE_MOUSE | SDL_UDEV_DEVICE_TOUCHSCREEN);
+    CheckName(SDL_GetKeyboardNameForID((SDL_KeyboardID)screen.fd), 10);
+    CheckName(SDL_GetMouseNameForID((SDL_MouseID)screen.fd), 10);
+    CheckName(SDL_GetTouchDeviceName((SDL_TouchID)screen.fd), 10);
     SDL_Quit();
 }
 
@@ -816,6 +848,7 @@ static void dead_keys(void)
 static const RegressionCase cases[] = {
     { "dead_keys", dead_keys },
     { "lift_during_overflow", lift_during_overflow },
+    { "long_device_name", long_device_name },
     { "replace_contact", replace_contact },
     { "replace_contact_during_overflow", replace_contact_during_overflow },
     { "single_touch", single_touch },

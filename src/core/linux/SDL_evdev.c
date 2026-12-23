@@ -664,8 +664,9 @@ static bool SDL_EVDEV_init_keyboard(SDL_evdevlist_item *item, int udev_class)
 {
     char name[128];
 
-    name[0] = '\0';
-    ioctl(item->fd, EVIOCGNAME(sizeof(name)), name);
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    ioctl(item->fd, EVIOCGNAME(sizeof(name) - 1), name);
 
     SDL_AddKeyboard((SDL_KeyboardID)item->fd, name);
 
@@ -683,8 +684,9 @@ static bool SDL_EVDEV_init_mouse(SDL_evdevlist_item *item, int udev_class)
     int ret;
     struct input_absinfo abs_info;
 
-    name[0] = '\0';
-    ioctl(item->fd, EVIOCGNAME(sizeof(name)), name);
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    ioctl(item->fd, EVIOCGNAME(sizeof(name) - 1), name);
 
     SDL_AddMouse((SDL_MouseID)item->fd, name);
 
@@ -730,8 +732,9 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
         return false;
     }
 
-    name[0] = '\0';
-    ioctl(item->fd, EVIOCGNAME(sizeof(name)), name);
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    ioctl(item->fd, EVIOCGNAME(sizeof(name) - 1), name);
 
     item->touchscreen_data->name = SDL_strdup(name);
     if (!item->touchscreen_data->name) {
