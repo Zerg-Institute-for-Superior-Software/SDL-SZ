@@ -413,6 +413,54 @@ static void swapchain_formats(void)
     Quit();
 }
 
+static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
+{
+    XrSwapchainCreateInfo info;
+    XrSwapchain swapchain;
+    SDL_GPUTexture **textures = NULL;
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
+    int i;
+
+    SDL_zero(info);
+    info.type = XR_TYPE_SWAPCHAIN_CREATE_INFO;
+    info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+    info.sampleCount = 1;
+    info.width = 16;
+    info.height = 16;
+    info.faceCount = 1;
+    info.arraySize = 2;
+    info.mipCount = 1;
+    REQUIRE(commands != NULL);
+    REQUIRE(SDL_CreateGPUXRSwapchain(device, (XrSession)(uintptr_t)&fake_xr, &info, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &swapchain, &textures) == XR_SUCCESS);
+    for (i = 0; i < SDL_arraysize(fake_xr.swapchain_images); ++i) {
+        SDL_GPUColorTargetInfo target_info;
+
+        SDL_SetGPUTextureName(device, textures[i], "Image of the swapchain");
+        SDL_zero(target_info);
+        target_info.texture = textures[i];
+        target_info.layer_or_depth_plane = 1;
+        target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target_info, 1, NULL));
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_DestroyGPUXRSwapchain(device, swapchain, textures) == XR_SUCCESS);
+}
+
+static void swapchain_memory(void)
+{
+    SDL_GPUDevice *device;
+    int expected_blocks;
+
+    Init();
+    device = CreateXRDevice();
+    CreateAndDestroySwapchain(device); /* the command buffer stays */
+    expected_blocks = used_blocks;
+    CreateAndDestroySwapchain(device);
+    CHECK_INT(used_blocks, expected_blocks);
+    SDL_DestroyGPUDevice(device);
+    Quit();
+}
+
 #else
 
 static void Skip(void)
@@ -421,11 +469,13 @@ static void Skip(void)
 }
 
 #define swapchain_formats Skip
+#define swapchain_memory Skip
 
 #endif /* HAVE_GPU_OPENXR */
 
 static const RegressionCase cases[] = {
     { "swapchain_formats", swapchain_formats },
+    { "swapchain_memory", swapchain_memory },
     { NULL, NULL }
 };
 

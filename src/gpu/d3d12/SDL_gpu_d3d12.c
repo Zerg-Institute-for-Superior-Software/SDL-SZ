@@ -10547,16 +10547,18 @@ static XrResult D3D12_DestroyXRSwapchain(
 
     // We always want to destroy the swapchain images, so don't early return if xrDestroySwapchain fails for some reason
     for (Uint32 i = 0; i < swapchainCount; i++) {
-        D3D12Texture *container = (D3D12Texture *)swapchainImages[i];
+        D3D12TextureContainer *container = (D3D12TextureContainer *)swapchainImages[i];
 
         if (!container->externallyManaged) {
             SDL_SetError("Invalid GPU Texture handle.");
             return XR_ERROR_HANDLE_INVALID;
         }
 
-        D3D12_INTERNAL_DestroyTexture(container);
+        D3D12_INTERNAL_DestroyTexture(container->activeTexture);
 
         // Free the container now that it's unused
+        SDL_free(container->debugName);
+        SDL_free(container->textures);
         SDL_free(container);
     }
 

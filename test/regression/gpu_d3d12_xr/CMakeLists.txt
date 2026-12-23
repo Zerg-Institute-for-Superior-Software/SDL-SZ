@@ -7,4 +7,5 @@ add_sdl_regression_test(gpu_d3d12_xr
     DEFINITIONS SDL_DISABLE_ALLOCA
     CASES
         swapchain_formats
+        swapchain_memory
 )
