@@ -354,6 +354,14 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
 
         SDL_Mouse *mouse = SDL_GetMouse();
 
+        finger = SDL_GetFinger(touch, fingerid);
+        if (down && finger) {
+            /* This finger is already down.
+               Assume the finger-up for the previous touch was lost, and send it.
+               This comes first, so that the synthetic mouse is also released before it is pressed again. */
+            SDL_SendTouch(timestamp, id, fingerid, window, SDL_EVENT_FINGER_CANCELED, x, y, pressure);
+        }
+
         // SDL_HINT_TOUCH_MOUSE_EVENTS: controlling whether touch events should generate synthetic mouse events
         // SDL_HINT_VITA_TOUCH_MOUSE_DEVICE: controlling which touchpad should generate synthetic mouse events, PSVita-only
         {
@@ -414,14 +422,7 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
             return;
         }
 
-        finger = SDL_GetFinger(touch, fingerid);
         if (down) {
-            if (finger) {
-                /* This finger is already down.
-                   Assume the finger-up for the previous touch was lost, and send it. */
-                SDL_SendTouch(timestamp, id, fingerid, window, SDL_EVENT_FINGER_CANCELED, x, y, pressure);
-            }
-
             if (SDL_IsMousePassthroughWindow(window)) {
                 SDL_UnlockTouch();
                 return;

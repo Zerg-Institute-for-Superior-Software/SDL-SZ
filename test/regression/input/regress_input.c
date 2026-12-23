@@ -291,12 +291,84 @@ static void button_released_on_destroyed_window(void)
     SDL_Quit();
 }
 
+#define TOUCHSCREEN 7
+#define TOUCHPAD    8
+
+static void AddTouchDevices(void)
+{
+    REQUIRE(SDL_AddTouch(TOUCHSCREEN, SDL_TOUCH_DEVICE_DIRECT, "touchscreen") >= 0);
+    REQUIRE(SDL_AddTouch(TOUCHPAD, SDL_TOUCH_DEVICE_INDIRECT_RELATIVE, "touchpad") >= 0);
+}
+
+static void SendTouch(SDL_TouchID touch, SDL_FingerID finger, SDL_Window *window, SDL_EventType type, float x, float y)
+{
+    SDL_SendTouch(0, touch, finger, window, type, x, y, 1.0f);
+}
+
+static int CountFingers(SDL_TouchID touch)
+{
+    int count = -1;
+    SDL_Finger **fingers = SDL_GetTouchFingers(touch, &count);
+
+    SDL_free(fingers);
+    return count;
+}
+
+/* Checks and removes the events for the fingers and the left button of the emulated mouse. */
+#define CHECK_TOUCH_EVENTS(finger_down, finger_up, finger_canceled, button_down, button_up) \
+    do {                                                                                    \
+        CHECK_INT(TakeEvents(SDL_EVENT_FINGER_DOWN, NULL), finger_down);                    \
+        CHECK_INT(TakeEvents(SDL_EVENT_FINGER_UP, NULL), finger_up);                        \
+        CHECK_INT(TakeEvents(SDL_EVENT_FINGER_CANCELED, NULL), finger_canceled);            \
+        CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_BUTTON_DOWN, NULL), button_down);              \
+        CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_BUTTON_UP, NULL), button_up);                  \
+    } while (0)
+
+static void finger_down_twice(void)
+{
+    SDL_Window *window;
+    SDL_Event event;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+
+    /* The release of a second finger got lost, the mouse doesn't follow this one */
+    SendTouch(TOUCHSCREEN, 2, window, SDL_EVENT_FINGER_DOWN, 0.1f, 0.1f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 0, 0);
+    SendTouch(TOUCHSCREEN, 2, window, SDL_EVENT_FINGER_DOWN, 0.2f, 0.2f);
+    CHECK_TOUCH_EVENTS(1, 0, 1, 0, 0);
+    CHECK_MOUSE_POSITION(32000, 24000);
+
+    /* The same for the first finger, which now touches another place */
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_DOWN, 0.25f, 0.75f);
+    CHECK_INT(SDL_PeepEvents(&event, 1, SDL_PEEKEVENT, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP), 1);
+    CHECK_INT(event.type, SDL_EVENT_MOUSE_BUTTON_UP);
+    CHECK_TOUCH_EVENTS(1, 0, 1, 1, 1);
+    CHECK_MOUSE_POSITION(16000, 36000);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK);
+
+    /* The mouse still follows this finger */
+    SDL_SendTouchMotion(0, TOUCHSCREEN, 1, window, 0.5f, 0.75f, 1.0f);
+    CHECK_MOUSE_POSITION(32000, 36000);
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_UP, 0.5f, 0.75f);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+    CHECK_INT(CountFingers(TOUCHSCREEN), 1);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
     { "touch_queries_without_video", touch_queries_without_video },
     { "relative_motion_after_resize", relative_motion_after_resize },
     { "button_released_on_destroyed_window", button_released_on_destroyed_window },
+    { "finger_down_twice", finger_down_twice },
     { NULL, NULL }
 };
 

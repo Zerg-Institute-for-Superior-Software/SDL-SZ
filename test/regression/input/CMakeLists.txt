@@ -6,4 +6,5 @@ add_sdl_regression_test(input
         touch_queries_without_video
         relative_motion_after_resize
         button_released_on_destroyed_window
+        finger_down_twice
 )
