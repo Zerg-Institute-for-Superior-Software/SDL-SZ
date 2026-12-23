@@ -70,4 +70,5 @@ add_bsd_regression_test(netbsd_hidapi
         non_ascii_strings
         indexed_strings
         open_missing_device
+        error_messages
 )

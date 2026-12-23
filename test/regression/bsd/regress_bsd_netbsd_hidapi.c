@@ -310,12 +310,42 @@ static void open_missing_device(void)
     hid_exit();
 }
 
+/* SDL_GetError() has the reason for a failure */
+static void error_messages(void)
+{
+    wchar_t string[32];
+    hid_device *device;
+
+    SDL_ClearError();
+    CHECK(hid_open_path("uaudio0") == NULL);
+    CHECK(SDL_strcmp(SDL_GetError(), "") != 0);
+
+    SDL_ClearError();
+    system_state.unavailable = FD_UHID + 1;
+    CHECK(hid_open_path("uhidev0") == NULL);
+    CHECK(SDL_strstr(SDL_GetError(), strerror(EBUSY)) != NULL);
+    system_state.unavailable = 0;
+
+    device = hid_open_path("uhidev0");
+    REQUIRE(device != NULL);
+    SDL_ClearError();
+    CHECK_INT(hid_get_product_string(device, string, 0), -1);
+    CHECK(SDL_strcmp(SDL_GetError(), "") != 0);
+    SDL_ClearError();
+    system_state.unplugged = true;
+    CHECK_INT(hid_get_product_string(device, string, SDL_arraysize(string)), -1);
+    CHECK(SDL_strstr(SDL_GetError(), strerror(EIO)) != NULL);
+    hid_close(device);
+    hid_exit();
+}
+
 static const RegressionCase cases[] = {
     { "strings_of_unplugged_device", strings_of_unplugged_device },
     { "descriptor_leak", descriptor_leak },
     { "non_ascii_strings", non_ascii_strings },
     { "indexed_strings", indexed_strings },
     { "open_missing_device", open_missing_device },
+    { "error_messages", error_messages },
     { NULL, NULL }
 };
 
