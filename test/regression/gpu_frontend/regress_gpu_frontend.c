@@ -837,6 +837,45 @@ static void viewport_of_mip_level(void)
     SDL_Quit();
 }
 
+/* The position of a scissor is unsigned in Metal and WebGPU, and must not be negative in Vulkan */
+static void negative_scissor(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1);
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *render_pass;
+
+    REQUIRE(command_buffer != NULL);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+    SDL_zero(target);
+    target.texture = texture; /* 16x16 */
+    render_pass = SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL);
+    REQUIRE(render_pass != NULL);
+
+    CheckScissor(command_buffer, render_pass, 0, 0, 16, 16, true);
+    CheckScissor(command_buffer, render_pass, 3, 5, 13, 11, true);
+    CheckScissor(command_buffer, render_pass, 0, 0, 0, 0, true);
+    CheckScissor(command_buffer, render_pass, 16, 16, 0, 0, true);
+
+    /* These end inside of the target */
+    CheckScissor(command_buffer, render_pass, -1, 0, 8, 8, false);
+    CheckScissor(command_buffer, render_pass, 0, -1, 8, 8, false);
+    CheckScissor(command_buffer, render_pass, -2, -3, 6, 6, false);
+    CheckScissor(command_buffer, render_pass, 8, 0, -8, 8, false);
+    CheckScissor(command_buffer, render_pass, 0, 8, 8, -8, false);
+
+    CheckScissor(command_buffer, render_pass, -8, -8, 4, 4, false);
+    CheckScissor(command_buffer, render_pass, 8, 0, SDL_MAX_SINT32, 8, false);
+    CheckScissor(command_buffer, render_pass, 0, SDL_MAX_SINT32, 8, SDL_MAX_SINT32, false);
+
+    SDL_EndGPURenderPass(render_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_from_layers_and_slices", blit_from_layers_and_slices },
@@ -845,6 +884,7 @@ static const RegressionCase cases[] = {
     { "render_to_layers_and_slices", render_to_layers_and_slices },
     { "compute_pass_with_3d_texture", compute_pass_with_3d_texture },
     { "viewport_of_mip_level", viewport_of_mip_level },
+    { "negative_scissor", negative_scissor },
     { NULL, NULL }
 };
 

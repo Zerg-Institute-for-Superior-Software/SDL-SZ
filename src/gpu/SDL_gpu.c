@@ -2215,9 +2215,14 @@ void SDL_SetGPUScissor(
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
 
+        if (scissor->x < 0 || scissor->y < 0 || scissor->w < 0 || scissor->h < 0) {
+            SDL_assert_release(!"Scissor rectangle position and size cannot be negative");
+            return;
+        }
+
         RenderPass *pass = (RenderPass *)render_pass;
-        if (((Uint32) (scissor->x + scissor->w) > pass->max_viewport_width) ||
-            ((Uint32) (scissor->y + scissor->h) > pass->max_viewport_height)) {
+        if (((Uint32)scissor->x + (Uint32)scissor->w > pass->max_viewport_width) ||
+            ((Uint32)scissor->y + (Uint32)scissor->h > pass->max_viewport_height)) {
             SDL_assert_release(!"Scissor rectangle size exceeds current render target dimensions");
             return;
         }
