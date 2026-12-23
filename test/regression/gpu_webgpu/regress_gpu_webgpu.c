@@ -3549,6 +3549,40 @@ static void large_uniform_data(void)
     DestroyDevice(device);
 }
 
+/* WebGPU only writes multiples of 4 bytes to a buffer */
+static void small_uniform_data(void)
+{
+    static const Uint8 data[] = { 1, 2, 3, 4, 5, 6, 7 };
+    SDL_GPUDevice *device = CreateDevice();
+    UniformPipelines pipelines;
+    UniformStage stage;
+
+    CreateUniformPipelines(device, &pipelines);
+    for (stage = UNIFORMS_VERTEX; stage < NUM_UNIFORM_STAGES; ++stage) {
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPURenderPass *render_pass;
+        SDL_GPUComputePass *compute_pass;
+        Uint32 length;
+
+        printf("stage %d\n", (int)stage);
+        fake.num_uniforms = 0;
+        BeginUniformPass(cmd, stage, &pipelines, &render_pass, &compute_pass);
+        for (length = 1; length <= sizeof(data); ++length) {
+            PushUniformData(cmd, stage, 0, data, length);
+            RunUniformShader(render_pass, compute_pass);
+        }
+        EndUniformPass(render_pass, compute_pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+        for (length = 1; length <= sizeof(data); ++length) {
+            const Uint32 value = GetUniform(stage, (int)length - 1, 0);
+            CHECK(SDL_memcmp(&value, data, SDL_min(length, 4)) == 0);
+        }
+    }
+    ReleaseUniformPipelines(device, &pipelines);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3619,6 +3653,7 @@ static const RegressionCase cases[] = {
     { "low_power_adapter", low_power_adapter },
     { "many_uniform_pushes", many_uniform_pushes },
     { "large_uniform_data", large_uniform_data },
+    { "small_uniform_data", small_uniform_data },
     { NULL, NULL }
 };
 

@@ -5082,10 +5082,10 @@ static void WEBGPU_INTERNAL_PushUniformData(WebGPUCommandBuffer *cmdBuf, Uint32 
     }
 
     WebGPUQueuedUniformDataUpload upload = {
-        .data = SDL_malloc(length),
+        .data = SDL_calloc(1, ALIGN_VALUE(length, 4)),
         .buffer = cmdBuf->uniformBuffers[bufferSlot],
         .offset = *writeOffset,
-        .length = length,
+        .length = ALIGN_VALUE(length, 4), // Only multiples of 4 bytes can be written.
     };
     SDL_memcpy(upload.data, data, length);
 

@@ -1152,8 +1152,8 @@ static bool FakeCheckBufferRange(WGPUBuffer buffer, WGPUBufferUsage usage, uint6
 void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, uint64_t offset, const void *data, size_t size)
 {
     FakeUse(queue, FAKE_QUEUE);
-    FakeCheck(offset % 4 == 0 && size % 4 == 0, "write of range %u + %u, which are no multiples of 4", (unsigned int)offset, (unsigned int)size);
-    if (FakeCheckBufferRange(buffer, WGPUBufferUsage_CopyDst, offset, size) &&
+    if (FakeCheck(offset % 4 == 0 && size % 4 == 0, "write of range %u + %u, which are no multiples of 4", (unsigned int)offset, (unsigned int)size) &&
+        FakeCheckBufferRange(buffer, WGPUBufferUsage_CopyDst, offset, size) &&
         FakeCheck(buffer->map_state == WGPUBufferMapState_Unmapped, "write to a mapped buffer") && size) {
         memcpy(buffer->data + offset, data, size);
     }
