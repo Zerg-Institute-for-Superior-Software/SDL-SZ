@@ -85,5 +85,6 @@ if(SDL_DIALOG)
             "${SDL3_SOURCE_DIR}/src/dialog/haiku/SDL_haikudialog.cc"
         CASES
             all_files_filter
+            errors
     )
 endif()

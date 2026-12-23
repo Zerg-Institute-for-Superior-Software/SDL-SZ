@@ -38,6 +38,17 @@ void SDL_QuitBeApp(void)
     --num_app_users;
 }
 
+/* The dialog fails if it can't allocate one of its objects */
+static int failing_allocation = -1;
+
+void *operator new(size_t size, const std::nothrow_t &) noexcept
+{
+    if (failing_allocation >= 0 && failing_allocation-- == 0) {
+        return NULL;
+    }
+    return ::operator new(size);
+}
+
 static void SDLCALL store_choice(void *userdata, const char * const *files, int filter)
 {
     std::string *choice = (std::string *)userdata;
@@ -90,8 +101,50 @@ static void test_all_files_filter(void)
     }
 }
 
+static void SDLCALL expect_error(void *userdata, const char * const *files, int filter)
+{
+    CHECK(files == NULL);
+    printf("%s\n", SDL_GetError());
+    CHECK(*SDL_GetError() != '\0');
+    ++*(int *)userdata;
+}
+
+/* The application can only quit if nothing uses it anymore. */
+static void test_errors(void)
+{
+    static const SDL_DialogFileFilter invalid = { "Images", "*.png" };
+    static const SDL_DialogFileFilter images = { "Images", "png;jpeg" };
+    int i;
+    int num_calls = 0;
+
+    SDL_ClearError();
+    SDL_ShowOpenFileDialog(expect_error, &num_calls, NULL, &invalid, 1, NULL, false);
+    CHECK_INT(num_calls, 1);
+    CHECK_INT(num_app_users, 0);
+
+    num_calls = num_app_users = 0;
+    SDL_ClearError();
+    SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "portal");
+    SDL_ShowOpenFileDialog(expect_error, &num_calls, NULL, &images, 1, NULL, false);
+    SDL_ResetHint(SDL_HINT_FILE_DIALOG_DRIVER);
+    CHECK_INT(num_calls, 1);
+    CHECK_INT(num_app_users, 0);
+
+    for (i = 0; i < 3; ++i) {
+        num_calls = num_app_users = 0;
+        SDL_ClearError();
+        failing_allocation = i;
+        SDL_ShowOpenFileDialog(expect_error, &num_calls, NULL, &images, 1, NULL, false);
+        CHECK_INT(failing_allocation, -1);
+        CHECK_INT(num_calls, 1);
+        CHECK_INT(num_app_users, 0);
+    }
+    CHECK(BFilePanel::current == NULL);
+}
+
 static const RegressionCase cases[] = {
     { "all_files_filter", test_all_files_filter },
+    { "errors", test_errors },
     { NULL, NULL }
 };
 
