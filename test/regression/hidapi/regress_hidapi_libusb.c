@@ -38,6 +38,7 @@ static struct
     libusb_context context;
     libusb_device device;
     libusb_device_handle handle;
+    int num_contexts;
     int num_open;
     int num_claimed;
 
@@ -58,12 +59,14 @@ static struct
 
 static int LIBUSB_CALL FakeInit(libusb_context **context)
 {
+    ++usb.num_contexts;
     *context = &usb.context;
     return 0;
 }
 
 static void LIBUSB_CALL FakeExit(libusb_context *context)
 {
+    --usb.num_contexts;
 }
 
 static ssize_t LIBUSB_CALL FakeGetDeviceList(libusb_context *context, libusb_device ***list)
@@ -401,6 +404,7 @@ static void InitHIDAPI(void)
 static void QuitHIDAPI(void)
 {
     CHECK_INT(SDL_hid_exit(), 0);
+    CHECK_INT(usb.num_contexts, 0);
     CHECK_INT(usb.num_open, 0);
     CHECK_INT(usb.num_claimed, 0);
     SDL_DestroyMutex(usb.lock);
@@ -718,6 +722,44 @@ static void open_without_transfer(void)
     CloseDevice(SDL_hid_open_path(device_path));
 }
 
+static void init_without_event_thread(void)
+{
+    SDL_realloc_func original_realloc;
+    SDL_free_func original_free;
+
+    /* This works, and finds the path of the device */
+    InitHIDAPI();
+    CHECK_INT(SDL_hid_exit(), 0);
+
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(FailingMalloc, FailingCalloc, original_realloc, original_free);
+
+    /* There is no memory for the parameters of the thread */
+    failing_malloc_size = sizeof(RunInputThreadParam);
+    SDL_SetAtomicInt(&num_failed_mallocs, 0);
+    failing_size = 0;
+    SDL_ClearError();
+    CHECK_INT(SDL_hid_init(), -1);
+    CHECK(SDL_GetError()[0] != '\0');
+    CHECK(SDL_GetAtomicInt(&num_failed_mallocs) > 0);
+    CHECK_INT(usb.num_contexts, 0);
+    failing_malloc_size = 0;
+
+    /* Or for the thread itself */
+    failing_size = sizeof(SDL_Thread);
+    num_failed = 0;
+    SDL_ClearError();
+    CHECK_INT(SDL_hid_init(), -1);
+    CHECK(SDL_GetError()[0] != '\0');
+    CHECK(num_failed > 0);
+    CHECK_INT(usb.num_contexts, 0);
+    failing_size = 0;
+
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+    REQUIRE(SDL_hid_init() == 0);
+    CloseDevice(SDL_hid_open_path(device_path));
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
@@ -729,6 +771,7 @@ static const RegressionCase cases[] = {
     { "full_object_table", full_object_table },
     { "read_out_of_memory", read_out_of_memory },
     { "open_without_transfer", open_without_transfer },
+    { "init_without_event_thread", init_without_event_thread },
     { NULL, NULL }
 };
 

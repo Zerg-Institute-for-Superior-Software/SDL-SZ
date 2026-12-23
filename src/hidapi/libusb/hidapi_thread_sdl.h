@@ -191,15 +191,21 @@ static int RunInputThread(void *param)
     return 0;
 }
 
-static void hidapi_thread_create(hidapi_thread_state *state, void *(*func)(void*), void *func_arg)
+static int hidapi_thread_create(hidapi_thread_state *state, void *(*func)(void*), void *func_arg)
 {
-    RunInputThreadParam *param = (RunInputThreadParam *)malloc(sizeof(*param));
-    /* Note that the hidapi code didn't check for thread creation failure.
-     * We'll crash if malloc() fails
-     */
+    RunInputThreadParam *param = (RunInputThreadParam *)SDL_malloc(sizeof(*param));
+    if (param == NULL) {
+        state->thread = NULL;
+        return -1;
+    }
     param->func = func;
     param->func_arg = func_arg;
     state->thread = SDL_CreateThread(RunInputThread, "libusb", param);
+    if (state->thread == NULL) {
+        SDL_free(param);
+        return -1; /* Error set by SDL_CreateThread */
+    }
+    return 0;
 }
 
 static void hidapi_thread_join(hidapi_thread_state *state)

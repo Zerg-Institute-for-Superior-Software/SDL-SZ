@@ -34,5 +34,6 @@ if(HAVE_LIBUSB)
             full_object_table
             read_out_of_memory
             open_without_transfer
+            init_without_event_thread
     )
 endif()
