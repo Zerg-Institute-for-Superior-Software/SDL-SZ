@@ -15,7 +15,9 @@
 #include "SDL_internal.h"
 
 #include "kernel.h"
+#include "kernel_util.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -300,6 +302,55 @@ int PollSema(int sema_id)
     semaphore = GetSemaphore(sema_id);
     if (semaphore && semaphore->count > 0) {
         --semaphore->count;
+        result = sema_id;
+    }
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
+int WaitSemaEx(int sema_id, int signal, u64 *timeout)
+{
+    struct timespec end;
+    Semaphore *semaphore;
+    int result = -1;
+    int error = 0;
+
+    if (!timeout) {
+        SDL_assert(signal == 1);
+        return WaitSema(sema_id);
+    }
+
+    clock_gettime(CLOCK_REALTIME, &end);
+    end.tv_sec += (time_t)(*timeout / SDL_US_PER_SECOND);
+    end.tv_nsec += (long)(*timeout % SDL_US_PER_SECOND) * SDL_NS_PER_US;
+    if (end.tv_nsec >= SDL_NS_PER_SECOND) {
+        end.tv_nsec -= SDL_NS_PER_SECOND;
+        ++end.tv_sec;
+    }
+
+    pthread_mutex_lock(&lock);
+    while ((semaphore = GetSemaphore(sema_id)) != NULL && semaphore->count < signal && error != ETIMEDOUT) {
+        error = pthread_cond_timedwait(&changed, &lock, &end);
+    }
+    if (semaphore && semaphore->count >= signal) {
+        semaphore->count -= signal;
+        result = sema_id;
+    }
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
+int ReferSemaStatus(int sema_id, ee_sema_t *info)
+{
+    const Semaphore *semaphore;
+    int result = -1;
+
+    pthread_mutex_lock(&lock);
+    semaphore = GetSemaphore(sema_id);
+    if (semaphore) {
+        SDL_zerop(info);
+        info->count = semaphore->count;
+        info->max_count = semaphore->max_count;
         result = sema_id;
     }
     pthread_mutex_unlock(&lock);

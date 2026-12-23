@@ -30,6 +30,7 @@
 
 #include <kernel.h>
 
+// The kernel functions return the ID of the semaphore, or a negative number if they fail
 struct SDL_Semaphore
 {
     s32 semid;
@@ -82,7 +83,7 @@ bool SDL_WaitSemaphoreTimeoutNS(SDL_Semaphore *sem, Sint64 timeoutNS)
     }
 
     if (timeoutNS == 0) {
-        return (PollSema(sem->semid) == 0);
+        return (PollSema(sem->semid) >= 0);
     }
 
     timeout_ptr = NULL;
@@ -92,7 +93,7 @@ bool SDL_WaitSemaphoreTimeoutNS(SDL_Semaphore *sem, Sint64 timeoutNS)
         timeout_ptr = &timeout_usec;
     }
 
-    return (WaitSemaEx(sem->semid, 1, timeout_ptr) == 0);
+    return (WaitSemaEx(sem->semid, 1, timeout_ptr) >= 0);
 }
 
 // Returns the current count of the semaphore
@@ -104,7 +105,7 @@ Uint32 SDL_GetSemaphoreValue(SDL_Semaphore *sem)
         return 0;
     }
 
-    if (ReferSemaStatus(sem->semid, &info) == 0) {
+    if (ReferSemaStatus(sem->semid, &info) >= 0) {
         return info.count;
     }
     return 0;

@@ -10,6 +10,16 @@ function(add_ps2_regression_test NAME)
     )
 endfunction()
 
+add_ps2_regression_test(semaphore
+    SOURCES
+        regress_ps2_semaphore.c
+        fake_kernel.c
+        "${SDL3_SOURCE_DIR}/src/thread/ps2/SDL_syssem.c"
+    DEFINITIONS SDL_THREAD_PS2=1
+    CASES
+        take_semaphore
+)
+
 add_ps2_regression_test(thread
     SOURCES
         regress_ps2_thread.c

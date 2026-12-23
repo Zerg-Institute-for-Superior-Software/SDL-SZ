@@ -14,6 +14,9 @@
 #ifndef fake_ps2_kernel_h_
 #define fake_ps2_kernel_h_
 
+typedef int s32;
+typedef unsigned long long u64;
+
 #define THS_RUN     0x01
 #define THS_READY   0x02
 #define THS_DORMANT 0x10
@@ -58,6 +61,7 @@ int SignalSema(int sema_id);
 int iSignalSema(int sema_id);
 int WaitSema(int sema_id);
 int PollSema(int sema_id);
+int ReferSemaStatus(int sema_id, ee_sema_t *info);
 
 /* Returns the state of the thread (THS_*), or a negative number on failure */
 int ReferThreadStatus(int thread_id, ee_thread_status_t *info);
