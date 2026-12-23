@@ -782,6 +782,34 @@ static void triton_battery_range(void)
     SDL_CloseJoystick(joystick);
 }
 
+static void hori_first_report(void)
+{
+    /* Up on the D-pad is 0, and so is an empty battery */
+    static const Uint8 dpad[] = { 0x00, 0x10, 0x04, 0x0f, 0xff };
+    static const Uint8 hats[] = { SDL_HAT_UP, SDL_HAT_UP, SDL_HAT_DOWN, SDL_HAT_CENTERED, SDL_HAT_CENTERED };
+    Uint8 report[64];
+    int i;
+
+    FakeHid_Plug(USB_VENDOR_HORI, USB_PRODUCT_HORI_STEAM_CONTROLLER_BT, 0, 0, 0);
+    FakeHid_GetInfo()->bus_type = SDL_HID_API_BUS_BLUETOOTH;
+    InitJoysticks();
+
+    SDL_memcpy(report, hori_report, sizeof(report));
+    report[0] = 0x00;
+    for (i = 0; i < (int)SDL_arraysize(dpad); ++i) {
+        SDL_Joystick *joystick = OpenJoystick();
+
+        report[5] = dpad[i];
+        report[24] = (Uint8)i;
+        SendReport(report, sizeof(report));
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), hats[i]);
+        CHECK_INT(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH), (dpad[i] & 0x10) != 0);
+        CHECK_INT(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_WEST), (dpad[i] & 0x80) != 0);
+        CheckBattery(joystick, SDL_POWERSTATE_ON_BATTERY, i * 10);
+        SDL_CloseJoystick(joystick);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -798,6 +826,7 @@ static const RegressionCase cases[] = {
     { "hori_serial_after_reopening", hori_serial_after_reopening },
     { "hori_battery_range", hori_battery_range },
     { "triton_battery_range", triton_battery_range },
+    { "hori_first_report", hori_first_report },
     { NULL, NULL }
 };
 

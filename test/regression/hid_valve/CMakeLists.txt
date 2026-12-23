@@ -22,4 +22,5 @@ add_sdl_regression_test(hid_valve
         hori_serial_after_reopening
         hori_battery_range
         triton_battery_range
+        hori_first_report
 )

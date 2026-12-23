@@ -98,6 +98,8 @@ static bool HIDAPI_DriverSteamHori_OpenJoystick(SDL_HIDAPI_Device *device, SDL_J
     SDL_AssertJoysticksLocked();
 
     SDL_zeroa(ctx->last_state);
+    ctx->last_state[5] = 0x0F; // The D-pad is centered, 0 is up
+    ctx->last_state[24] = 0xFF; // The battery level isn't known yet
 
     /* Initialize the joystick capabilities */
     joystick->nbuttons = SDL_GAMEPAD_NUM_HORI_BUTTONS;
