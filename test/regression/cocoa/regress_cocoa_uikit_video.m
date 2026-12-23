@@ -43,9 +43,11 @@ static bool SetupWindowData(SDL_VideoDevice *_this, SDL_Window *window, UIWindow
 
 #include "uikitwindow_functions.h"
 
+static UIInterfaceOrientation interface_orientation = UIInterfaceOrientationPortrait;
+
 UIInterfaceOrientation UIKit_GetInterfaceOrientation(void)
 {
-    return UIInterfaceOrientationPortrait;
+    return interface_orientation;
 }
 
 UIWindowScene *UIKit_GetActiveWindowScene(void)
@@ -252,8 +254,86 @@ static void test_standby_display_mode(void)
     SDL_Quit();
 }
 
+static void rotate_device(UIInterfaceOrientation orientation)
+{
+    interface_orientation = orientation;
+    SDL_OnApplicationDidChangeStatusBarOrientation();
+}
+
+/* Returns whether there was exactly one event of a type, with this size, and removes the events of this type */
+static bool got_mode_event(Uint32 type, int w, int h)
+{
+    SDL_Event event;
+    int count = 0;
+    bool result = false;
+
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) > 0) {
+        result = (event.display.data1 == w && event.display.data2 == h);
+        ++count;
+    }
+    return result && count == 1;
+}
+
+/* Creates a window that has set a fullscreen mode in portrait orientation */
+static SDL_Window *create_fullscreen_window(SDL_DisplayID display)
+{
+    SDL_Window *window = SDL_CreateWindow("test", 400, 800, 0);
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(display, NULL);
+
+    REQUIRE(window != NULL);
+    REQUIRE(modes != NULL && modes[0] != NULL && modes[1] != NULL);
+    CHECK(SDL_SetWindowFullscreenMode(window, (modes[0]->w == 400) ? modes[0] : modes[1]));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    SDL_free(modes);
+    CHECK(SDL_GetCurrentDisplayMode(display) != SDL_GetDesktopDisplayMode(display));
+    return window;
+}
+
+/* The desktop mode always has the orientation of the device. */
+static void test_rotate_fullscreen(void)
+{
+    SDL_DisplayID display;
+    const SDL_DisplayMode *desktop;
+    SDL_Window *window;
+
+    init_video();
+    display = SDL_GetPrimaryDisplay();
+    desktop = SDL_GetDesktopDisplayMode(display);
+    REQUIRE(desktop != NULL);
+    CHECK_INT(desktop->w, 400);
+    CHECK_INT(desktop->h, 800);
+
+    /* No window is fullscreen */
+    rotate_device(UIInterfaceOrientationLandscapeLeft);
+    CHECK_INT(desktop->w, 800);
+    CHECK_INT(desktop->h, 400);
+    CHECK(got_mode_event(SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED, 800, 400));
+    CHECK(got_mode_event(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, 800, 400));
+    rotate_device(UIInterfaceOrientationPortrait);
+    CHECK_INT(desktop->w, 400);
+    CHECK_INT(desktop->h, 800);
+    CHECK(got_mode_event(SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED, 400, 800));
+    CHECK(got_mode_event(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, 400, 800));
+
+    /* A window has set a fullscreen mode */
+    window = create_fullscreen_window(display);
+    rotate_device(UIInterfaceOrientationLandscapeLeft);
+    CHECK_INT(desktop->w, 800);
+    CHECK_INT(desktop->h, 400);
+    CHECK(got_mode_event(SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED, 800, 400));
+    CHECK_INT(SDL_GetCurrentDisplayMode(display)->w, 800);
+
+    /* The desktop mode can only be restored if it has the orientation of the device */
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(SDL_GetCurrentDisplayMode(display) == desktop);
+
+    SDL_Quit();
+    CHECK_INT(FakeObjC_CountObjects("SDL_UIKitDisplayModeData"), 0);
+}
+
 static const RegressionCase cases[] = {
     { "remove_display", test_remove_display },
+    { "rotate_fullscreen", test_rotate_fullscreen },
     { "standby_display_mode", test_standby_display_mode },
     { NULL, NULL }
 };

@@ -573,17 +573,17 @@ void SDL_OnApplicationDidChangeStatusBarOrientation(void)
         /* The desktop display mode should be kept in sync with the screen
          * orientation so that updating a window's fullscreen state to
          * fullscreen desktop keeps the window dimensions in the
-         * correct orientation. */
-        if (isLandscape != (mode->w > mode->h)) {
-            SDL_DisplayMode new_mode;
-            SDL_copyp(&new_mode, mode);
-            new_mode.w = mode->h;
-            new_mode.h = mode->w;
+         * correct orientation. SDL_SetDesktopDisplayMode() can't be used
+         * for this, it ignores changes while a window has set a fullscreen mode. */
+        if (isLandscape ? (mode->w < mode->h) : (mode->w > mode->h)) {
+            int height = mode->w;
+            mode->w = mode->h;
+            mode->h = height;
 
-            // Make sure we don't free the current display mode data
-            mode->internal = NULL;
-
-            SDL_SetDesktopDisplayMode(display, &new_mode);
+            SDL_SendDisplayEvent(display, SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED, mode->w, mode->h);
+            if (display->current_mode == mode) {
+                SDL_SendDisplayEvent(display, SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, mode->w, mode->h);
+            }
         }
 
         // Same deal with the fullscreen modes

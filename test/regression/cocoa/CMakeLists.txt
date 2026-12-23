@@ -106,6 +106,7 @@ if(SDL_DUMMYVIDEO)
             uikitwindow_functions.h
         CASES
             remove_display
+            rotate_fullscreen
             standby_display_mode
     )
 
