@@ -27,6 +27,7 @@ add_sdl_regression_test(x11window
         fullscreen_on_unplugged_monitor
         fullscreen_on_unplugged_monitor_without_wm
         minimize_on_unplugged_monitor
+        minimize_with_pending_changes
         fullscreen_instead_of_other_window
         mode_of_unplugged_monitor
         mode_switch_timeout

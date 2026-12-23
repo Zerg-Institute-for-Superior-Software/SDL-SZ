@@ -1824,7 +1824,7 @@ void X11_MinimizeWindow(SDL_VideoDevice *_this, SDL_Window *window)
     const int screen = (displaydata ? displaydata->screen : 0);
     Display *display = data->videodata->display;
 
-    if (data->pending_operation & SDL_WINDOW_FULLSCREEN) {
+    if (data->pending_operation & (X11_PENDING_OP_FULLSCREEN | X11_PENDING_OP_MAXIMIZE | X11_PENDING_OP_RESTORE)) {
         SDL_SyncWindow(window);
     }
 

@@ -1668,16 +1668,21 @@ static Bool AnyEvent(Display *display, XEvent *event, XPointer arg)
 }
 
 static bool wm_fullscreen;
+static bool wm_maximized;
 static bool wm_minimized;
 static XRectangle wm_windowed;
 
 static void SetNetWMState(void)
 {
-    Atom atoms[2];
+    Atom atoms[4];
     int count = 0;
 
     if (wm_fullscreen) {
         atoms[count++] = PeerAtom("_NET_WM_STATE_FULLSCREEN");
+    }
+    if (wm_maximized) {
+        atoms[count++] = PeerAtom("_NET_WM_STATE_MAXIMIZED_VERT");
+        atoms[count++] = PeerAtom("_NET_WM_STATE_MAXIMIZED_HORZ");
     }
     if (wm_minimized) {
         atoms[count++] = PeerAtom("_NET_WM_STATE_HIDDEN");
@@ -1696,6 +1701,13 @@ static void RunWindowManager(void)
         }
         if (event.xclient.message_type == PeerAtom("WM_CHANGE_STATE")) {
             wm_minimized = true;
+            SetNetWMState();
+        } else if (event.xclient.message_type == PeerAtom("_NET_ACTIVE_WINDOW")) {
+            wm_minimized = false;
+            SetNetWMState();
+        } else if (event.xclient.message_type == PeerAtom("_NET_WM_STATE") &&
+                   (Atom)event.xclient.data.l[1] == PeerAtom("_NET_WM_STATE_MAXIMIZED_VERT")) {
+            wm_maximized = (event.xclient.data.l[0] == 1); /* the size doesn't matter here */
             SetNetWMState();
         } else if (event.xclient.message_type == PeerAtom("_NET_WM_STATE") &&
                    (Atom)event.xclient.data.l[1] == PeerAtom("_NET_WM_STATE_FULLSCREEN") &&
@@ -1893,6 +1905,70 @@ static void minimize_on_unplugged_monitor(void)
     QuitPeer();
 }
 
+static bool IsMaximized(void)
+{
+    return (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+}
+
+/* The app minimizes the window before the window manager has done what it asked for before */
+static void minimize_with_pending_changes(void)
+{
+    int w, h;
+
+    StartPeer();
+    StartWindowManager();
+    StartWithTwoMonitors();
+    CreateWindow(300, 220, SDL_WINDOW_RESIZABLE);
+
+    /* The window can leave fullscreen while it's minimized */
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(SDL_MinimizeWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+    CHECK(wm_fullscreen && wm_minimized);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(SDL_RestoreWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(!wm_fullscreen && !wm_minimized);
+    CHECK(!IsFullscreen());
+    CHECK(!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED));
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, 300);
+    CHECK_INT(h, 220);
+
+    /* A maximized window is still maximized after it was minimized */
+    CHECK(SDL_MaximizeWindow(window));
+    CHECK(SDL_MinimizeWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(SDL_RestoreWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(wm_maximized && !wm_minimized);
+    CHECK(IsMaximized());
+
+    /* Also if it's minimized again at once */
+    CHECK(SDL_MinimizeWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(SDL_RestoreWindow(window));
+    CHECK(SDL_MinimizeWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(SDL_RestoreWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(wm_maximized && !wm_minimized);
+    CHECK(IsMaximized());
+
+    /* It isn't if the app has just restored it */
+    CHECK(SDL_RestoreWindow(window));
+    CHECK(SDL_MinimizeWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(SDL_RestoreWindow(window));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(!wm_maximized && !wm_minimized);
+    CHECK(!IsMaximized());
+
+    QuitPeer();
+}
+
 /* The app makes a window fullscreen on a monitor that already has a fullscreen window, which is minimized then */
 static void fullscreen_instead_of_other_window(void)
 {
@@ -2024,6 +2100,11 @@ static void fullscreen_on_unplugged_monitor_without_wm(void)
     SKIP("SDL was built without XRandR");
 }
 
+static void minimize_with_pending_changes(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
 static void fullscreen_instead_of_other_window(void)
 {
     SKIP("SDL was built without XRandR");
@@ -2069,6 +2150,7 @@ static const RegressionCase cases[] = {
     { "fullscreen_on_unplugged_monitor", fullscreen_on_unplugged_monitor },
     { "fullscreen_on_unplugged_monitor_without_wm", fullscreen_on_unplugged_monitor_without_wm },
     { "minimize_on_unplugged_monitor", minimize_on_unplugged_monitor },
+    { "minimize_with_pending_changes", minimize_with_pending_changes },
     { "fullscreen_instead_of_other_window", fullscreen_instead_of_other_window },
     { "mode_of_unplugged_monitor", mode_of_unplugged_monitor },
     { "mode_switch_timeout", mode_switch_timeout },
