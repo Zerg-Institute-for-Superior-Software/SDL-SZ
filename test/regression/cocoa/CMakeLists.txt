@@ -9,6 +9,7 @@ endif()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/Foundation/Foundation.h" CONTENT "#include \"fakefoundation.h\"\n")
 foreach(header
     ApplicationServices/ApplicationServices.h
+    Carbon/Carbon.h
     Cocoa/Cocoa.h
     IOKit/pwr_mgt/IOPMLib.h
     UniformTypeIdentifiers/UniformTypeIdentifiers.h
@@ -39,6 +40,11 @@ add_cocoa_regression_test(clipboard
         text_userdata
         uri_list_size
         file_urls
+)
+
+add_cocoa_regression_test(keyboard
+    CASES
+        option_as_alt_hint
 )
 
 add_cocoa_regression_test(tray

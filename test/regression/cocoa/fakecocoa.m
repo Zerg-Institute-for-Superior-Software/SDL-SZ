@@ -171,6 +171,11 @@ NSString *const NSPasteboardURLReadingFileURLsOnlyKey = @"NSPasteboardURLReading
 
 @implementation NSEvent
 
++ (NSEventModifierFlags)modifierFlags
+{
+    return 0;
+}
+
 + (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *event))handler
 {
     return [[NSObject alloc] init];
@@ -205,6 +210,11 @@ NSApplication *NSApp;
 @end
 
 @implementation NSView
+
+- (instancetype)initWithFrame:(NSRect)frame
+{
+    return [super init];
+}
 
 @end
 

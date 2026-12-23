@@ -37,6 +37,53 @@ typedef uint32_t IOPMAssertionID;
 - (void)setSize:(NSSize)size;
 @end
 
+typedef int32_t CGError;
+
+/* Keyboard layouts, a test that needs the functions defines them */
+
+typedef uint8_t UInt8;
+typedef uint16_t UInt16;
+typedef uint32_t UInt32;
+typedef int32_t OSStatus;
+typedef UInt16 UniChar;
+typedef unsigned long UniCharCount;
+typedef struct __TISInputSource *TISInputSourceRef;
+typedef struct UCKeyboardLayout UCKeyboardLayout;
+
+enum
+{
+    noErr = 0,
+    kUCKeyActionDown = 0,
+    kUCKeyTranslateNoDeadKeysMask = 1,
+    shiftKey = 1 << 9,
+    alphaLock = 1 << 10,
+    optionKey = 1 << 11,
+    kKeyboardISO = 0x49534f20,
+    kCGEventSourceStateCombinedSessionState = 0
+};
+
+/* The modifier keys of events */
+#define NX_DEVICELCTLKEYMASK   0x00000001
+#define NX_DEVICELSHIFTKEYMASK 0x00000002
+#define NX_DEVICERSHIFTKEYMASK 0x00000004
+#define NX_DEVICELCMDKEYMASK   0x00000008
+#define NX_DEVICERCMDKEYMASK   0x00000010
+#define NX_DEVICELALTKEYMASK   0x00000020
+#define NX_DEVICERALTKEYMASK   0x00000040
+#define NX_DEVICERCTLKEYMASK   0x00002000
+#define NX_SHIFTMASK           0x00020000
+#define NX_CONTROLMASK         0x00040000
+#define NX_ALTERNATEMASK       0x00080000
+#define NX_COMMANDMASK         0x00100000
+
+extern CFStringRef kTISPropertyUnicodeKeyLayoutData;
+extern TISInputSourceRef TISCopyCurrentKeyboardLayoutInputSource(void);
+extern void *TISGetInputSourceProperty(TISInputSourceRef source, CFStringRef key);
+extern UInt8 LMGetKbdType(void);
+extern UInt32 KBGetLayoutType(UInt16 keyboard_type);
+extern OSStatus UCKeyTranslate(const UCKeyboardLayout *layout, UInt16 key, UInt16 action, UInt32 modifiers, UInt32 keyboard_type, UInt32 options, UInt32 *dead_key_state, UniCharCount max_length, UniCharCount *length, UniChar *string);
+extern uint64_t CGEventSourceFlagsState(int state);
+
 /* The names of types, the one for "text/plain" is "fake.text/plain" */
 
 extern CFStringRef kUTTagClassMIMEType;
@@ -105,6 +152,9 @@ typedef enum
     NSEventTypeLeftMouseUp = 2,
     NSEventTypeRightMouseDown = 3,
     NSEventTypeRightMouseUp = 4,
+    NSEventTypeKeyDown = 10,
+    NSEventTypeKeyUp = 11,
+    NSEventTypeFlagsChanged = 12,
     NSEventTypeOtherMouseDown = 25,
     NSEventTypeOtherMouseUp = 26
 } NSEventType;
@@ -116,7 +166,12 @@ typedef enum
     NSEventMaskOtherMouseUp = 1 << NSEventTypeOtherMouseUp
 } NSEventMask;
 
+typedef NSUInteger NSEventModifierFlags;
+#define NSEventModifierFlagCapsLock (1 << 16)
+#define NSEventModifierFlagCommand  (1 << 20)
+
 @interface NSEvent : NSObject
++ (NSEventModifierFlags)modifierFlags;
 + (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *event))handler;
 + (void)removeMonitor:(id)monitor;
 @end
@@ -126,7 +181,14 @@ typedef enum
 @property(readonly) NSInteger buttonNumber;
 @property(readonly) NSPoint locationInWindow;
 @property(readonly) NSWindow *window;
+@property(readonly) NSEventModifierFlags modifierFlags;
+@property(readonly) NSTimeInterval timestamp;
+@property(readonly) NSInteger windowNumber;
+@property(readonly) NSString *charactersIgnoringModifiers;
+@property(readonly, getter=isARepeat) BOOL ARepeat;
+@property(readonly) unsigned short keyCode;
 + (NSPoint)mouseLocation;
++ (NSEvent *)keyEventWithType:(NSEventType)type location:(NSPoint)location modifierFlags:(NSEventModifierFlags)flags timestamp:(NSTimeInterval)time windowNumber:(NSInteger)number context:(id)context characters:(NSString *)keys charactersIgnoringModifiers:(NSString *)unmodified_keys isARepeat:(BOOL)repeat keyCode:(unsigned short)code;
 @end
 
 @interface NSNotification : NSObject
@@ -145,6 +207,13 @@ typedef void *NSModalSession;
 @interface NSResponder : NSObject
 @end
 
+@interface NSResponder (NotFaked)
+- (void)interpretKeyEvents:(NSArray<NSEvent *> *)events;
+@end
+
+@protocol NSTextInputClient
+@end
+
 @interface NSApplication : NSResponder
 + (NSApplication *)sharedApplication;
 - (void)activateIgnoringOtherApps:(BOOL)flag;
@@ -159,9 +228,13 @@ extern NSApplication *NSApp;
 /* Views and windows */
 
 @interface NSView : NSResponder
+- (instancetype)initWithFrame:(NSRect)frame;
 @end
 
 @interface NSView (NotFaked)
+@property(readonly) NSView *superview;
+- (void)addSubview:(NSView *)view;
+- (void)removeFromSuperview;
 @property(readonly) NSRect bounds;
 @property(readonly) NSWindow *window;
 - (NSPoint)convertPoint:(NSPoint)point fromView:(NSView *)view;
@@ -183,6 +256,10 @@ extern NSApplication *NSApp;
 @end
 
 @interface NSWindow (NotFaked)
+@property(readonly) NSRect frame;
+@property(strong) NSView *contentView;
+- (NSRect)contentRectForFrameRect:(NSRect)frame;
+- (BOOL)makeFirstResponder:(NSResponder *)responder;
 - (NSPoint)convertPointToScreen:(NSPoint)point;
 - (NSRect)convertRectToScreen:(NSRect)rect;
 @end

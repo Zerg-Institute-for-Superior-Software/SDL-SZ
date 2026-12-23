@@ -85,6 +85,21 @@ static inline BOOL NSPointInRect(NSPoint point, NSRect rect)
     return point.x >= NSMinX(rect) && point.x < NSMaxX(rect) && point.y >= NSMinY(rect) && point.y < NSMaxY(rect);
 }
 
+typedef struct
+{
+    NSUInteger location, length;
+} NSRange;
+
+typedef NSRange *NSRangePointer;
+
+#define NSNotFound ((NSInteger)0x7fffffffffffffff)
+
+static inline NSRange NSMakeRange(NSUInteger location, NSUInteger length)
+{
+    const NSRange range = { location, length };
+    return range;
+}
+
 @class NSString;
 
 typedef struct
@@ -123,7 +138,8 @@ __attribute__((objc_root_class))
 @end
 
 typedef NSUInteger NSStringEncoding;
-#define NSUTF8StringEncoding 4
+#define NSUTF8StringEncoding  4
+#define NSUTF32StringEncoding 0x8c000100
 
 @interface NSString : NSObject <NSCopying>
 {
@@ -141,9 +157,17 @@ typedef NSUInteger NSStringEncoding;
 
 @interface NSString (NotFaked)
 - (NSString *)stringByDeletingLastPathComponent;
+- (NSString *)substringToIndex:(NSUInteger)index;
 @end
 
 @interface NSConstantString : NSString
+@end
+
+@interface NSAttributedString : NSObject
+@end
+
+@interface NSAttributedString (NotFaked)
+- (NSString *)string;
 @end
 
 @interface NSMutableString : NSString
@@ -159,6 +183,8 @@ typedef NSUInteger NSStringEncoding;
 + (instancetype)arrayWithObjects:(const id *)objects count:(NSUInteger)count;
 - (NSUInteger)count;
 - (ObjectType)objectAtIndex:(NSUInteger)index;
++ (instancetype)array;
++ (instancetype)arrayWithObject:(ObjectType)object;
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id __unsafe_unretained *)buffer count:(NSUInteger)count;
 @end
 
@@ -254,6 +280,7 @@ extern NSArray *NSSearchPathForDirectoriesInDomains(NSSearchPathDirectory direct
 typedef const void *CFTypeRef;
 typedef const struct __CFString *CFStringRef;
 typedef struct __CFArray *CFMutableArrayRef;
+typedef const struct __CFData *CFDataRef;
 typedef uint32_t CFStringEncoding;
 typedef enum
 {
@@ -267,6 +294,7 @@ extern CFTypeRef CFRetain(CFTypeRef object);
 extern void CFRelease(CFTypeRef object);
 extern CFStringRef CFStringCreateWithCString(void *allocator, const char *string, CFStringEncoding encoding);
 extern CFComparisonResult CFStringCompare(CFStringRef a, CFStringRef b, int options);
+extern const unsigned char *CFDataGetBytePtr(CFDataRef data); /* A test that needs it defines it */
 
 /* The number of objects of a class that were created and not deallocated */
 extern int FakeObjC_CountObjects(const char *class_name);

@@ -235,6 +235,10 @@ struct ConstantString
 
 @end
 
+@implementation NSAttributedString
+
+@end
+
 @implementation NSArray
 
 + (instancetype)arrayWithObjects:(const id *)objects count:(NSUInteger)count
@@ -254,6 +258,16 @@ struct ConstantString
     }
     array->num_items = count;
     return array;
+}
+
++ (instancetype)array
+{
+    return [self arrayWithObjects:NULL count:0];
+}
+
++ (instancetype)arrayWithObject:(id)object
+{
+    return [self arrayWithObjects:&object count:1];
 }
 
 - (void)dealloc
