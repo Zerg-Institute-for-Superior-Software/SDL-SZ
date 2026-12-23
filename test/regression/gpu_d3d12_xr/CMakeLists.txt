@@ -8,6 +8,7 @@ add_sdl_regression_test(gpu_d3d12_xr
     CASES
         swapchain_formats
         swapchain_memory
+        swapchain_failure
         device_memory
         create_device_with_error
 )

@@ -10706,23 +10706,24 @@ static XrResult D3D12_CreateXRSwapchain(
     }
 
     Uint32 swapchainImageCount;
+    XrSwapchainImageD3D12KHR *swapchainImages = NULL;
+    D3D12TextureContainer **textureContainers = NULL;
     result = renderer->xr->xrEnumerateSwapchainImages(*swapchain, 0, &swapchainImageCount, NULL);
     if (result != XR_SUCCESS) {
-        return result;
+        goto fail;
     }
 
-    XrSwapchainImageD3D12KHR *swapchainImages = (XrSwapchainImageD3D12KHR *)SDL_calloc(swapchainImageCount, sizeof(XrSwapchainImageD3D12KHR));
+    swapchainImages = (XrSwapchainImageD3D12KHR *)SDL_calloc(swapchainImageCount, sizeof(XrSwapchainImageD3D12KHR));
     for (layerIndex = 0; layerIndex < swapchainImageCount; layerIndex++) {
         swapchainImages[layerIndex].type = XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR;
     }
 
     result = renderer->xr->xrEnumerateSwapchainImages(*swapchain, swapchainImageCount, &swapchainImageCount, (XrSwapchainImageBaseHeader *)swapchainImages);
     if (result != XR_SUCCESS) {
-        SDL_free(swapchainImages);
-        return result;
+        goto fail;
     }
 
-    D3D12TextureContainer **textureContainers = (D3D12TextureContainer **)SDL_calloc(swapchainImageCount, sizeof(D3D12TextureContainer *));
+    textureContainers = (D3D12TextureContainer **)SDL_calloc(swapchainImageCount, sizeof(D3D12TextureContainer *));
 
     Uint32 depth = 1;
 
@@ -10768,10 +10769,14 @@ static XrResult D3D12_CreateXRSwapchain(
                     for (Uint32 depthIndex = 0; depthIndex < depth; depthIndex += 1) {
                         D3D12_RENDER_TARGET_VIEW_DESC rtvDesc;
 
-                        D3D12_INTERNAL_AssignStagingDescriptorHandle(
-                            renderer,
-                            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-                            &texture->subresources[subresourceIndex].rtvHandles[depthIndex]);
+                        if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+                                renderer,
+                                D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                                &texture->subresources[subresourceIndex].rtvHandles[depthIndex])) {
+                            D3D12_INTERNAL_DestroyTexture(texture);
+                            result = XR_ERROR_RUNTIME_FAILURE;
+                            goto fail;
+                        }
 
                         rtvDesc.Format = SDLToD3D12_TextureFormat[format];
 
@@ -10828,6 +10833,19 @@ static XrResult D3D12_CreateXRSwapchain(
     SDL_free(swapchainImages);
 
     return XR_SUCCESS;
+
+fail:
+    if (textureContainers) {
+        for (Uint32 idx = 0; idx < swapchainImageCount && textureContainers[idx]; idx++) {
+            D3D12_INTERNAL_DestroyTexture(textureContainers[idx]->activeTexture);
+            SDL_free(textureContainers[idx]->textures);
+            SDL_free(textureContainers[idx]);
+        }
+        SDL_free(textureContainers);
+    }
+    SDL_free(swapchainImages);
+    renderer->xr->xrDestroySwapchain(*swapchain);
+    return result;
 #else
     (void)driverData;
     (void)session;

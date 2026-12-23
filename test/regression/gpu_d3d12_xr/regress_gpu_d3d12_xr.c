@@ -43,6 +43,16 @@ static HRESULT CreateCommandQueue(ID3D12Device *device, const D3D12_COMMAND_QUEU
     return FAILED(create_command_queue_error) ? create_command_queue_error : ID3D12Device_CreateCommandQueue(device, desc, riid, queue);
 }
 
+/* Returned instead of creating a descriptor heap */
+static HRESULT create_descriptor_heap_error = S_OK;
+
+static HRESULT CreateDescriptorHeap(ID3D12Device *device, const D3D12_DESCRIPTOR_HEAP_DESC *desc, REFIID riid, void **heap)
+{
+    return FAILED(create_descriptor_heap_error) ? create_descriptor_heap_error : ID3D12Device_CreateDescriptorHeap(device, desc, riid, heap);
+}
+
+#undef ID3D12Device_CreateDescriptorHeap
+#define ID3D12Device_CreateDescriptorHeap(device, desc, riid, heap) CreateDescriptorHeap(device, desc, riid, heap)
 #undef ID3D12Device_CreateCommandQueue
 #define ID3D12Device_CreateCommandQueue(device, desc, riid, queue) CreateCommandQueue(device, desc, riid, queue)
 
@@ -58,9 +68,11 @@ static struct
     int64_t swapchain_formats[4];
     Uint32 num_swapchain_formats;
     const char *failing_function;
+    int calls_until_image_failure; /* 1 for the next call of xrEnumerateSwapchainImages(), 0 for none */
 
     /* What the runtime has seen */
     int instances;
+    int swapchains;
     int libraries_loaded;
     ID3D12Resource *swapchain_images[3];
 } fake_xr;
@@ -152,6 +164,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL fake_xrCreateSwapchain(XrSession session, 
             D3D_GUID(D3D_IID_ID3D12Resource),
             (void **)&fake_xr.swapchain_images[i])));
     }
+    ++fake_xr.swapchains;
     *swapchain = (XrSwapchain)(uintptr_t)&fake_xr;
     return XR_SUCCESS;
 }
@@ -161,6 +174,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL fake_xrEnumerateSwapchainImages(XrSwapchai
     XrSwapchainImageD3D12KHR *images = (XrSwapchainImageD3D12KHR *)base_headers;
     Uint32 i;
 
+    if (fake_xr.calls_until_image_failure > 0 && --fake_xr.calls_until_image_failure == 0) {
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
     for (i = 0; i < capacity; ++i) {
         images[i].texture = fake_xr.swapchain_images[i];
     }
@@ -177,6 +193,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL fake_xrDestroySwapchain(XrSwapchain swapch
         CHECK_INT(ID3D12Resource_Release(fake_xr.swapchain_images[i]), 0);
         fake_xr.swapchain_images[i] = NULL;
     }
+    --fake_xr.swapchains;
     return XR_SUCCESS;
 }
 
@@ -413,13 +430,10 @@ static void swapchain_formats(void)
     Quit();
 }
 
-static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
+/* It has 3 images with 2 layers. */
+static XrResult CreateSwapchain(SDL_GPUDevice *device, XrSwapchain *swapchain, SDL_GPUTexture ***textures)
 {
     XrSwapchainCreateInfo info;
-    XrSwapchain swapchain;
-    SDL_GPUTexture **textures = NULL;
-    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
-    int i;
 
     SDL_zero(info);
     info.type = XR_TYPE_SWAPCHAIN_CREATE_INFO;
@@ -430,8 +444,18 @@ static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
     info.faceCount = 1;
     info.arraySize = 2;
     info.mipCount = 1;
+    return SDL_CreateGPUXRSwapchain(device, (XrSession)(uintptr_t)&fake_xr, &info, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, swapchain, textures);
+}
+
+static void CreateAndDestroySwapchain(SDL_GPUDevice *device)
+{
+    XrSwapchain swapchain;
+    SDL_GPUTexture **textures = NULL;
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
+    int i;
+
     REQUIRE(commands != NULL);
-    REQUIRE(SDL_CreateGPUXRSwapchain(device, (XrSession)(uintptr_t)&fake_xr, &info, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &swapchain, &textures) == XR_SUCCESS);
+    REQUIRE(CreateSwapchain(device, &swapchain, &textures) == XR_SUCCESS);
     for (i = 0; i < SDL_arraysize(fake_xr.swapchain_images); ++i) {
         SDL_GPUColorTargetInfo target_info;
 
@@ -457,6 +481,52 @@ static void swapchain_memory(void)
     expected_blocks = used_blocks;
     CreateAndDestroySwapchain(device);
     CHECK_INT(used_blocks, expected_blocks);
+    SDL_DestroyGPUDevice(device);
+    Quit();
+}
+
+/* Nothing is left of a swapchain that couldn't be created, because the app has nothing that it could destroy. */
+static void swapchain_failure(void)
+{
+    SDL_GPUDevice *device;
+    D3D12StagingDescriptorPool *pool;
+    D3D12StagingDescriptor used;
+    XrSwapchain swapchain;
+    SDL_GPUTexture **textures = NULL;
+    int i, expected_blocks;
+
+    Init();
+    device = CreateXRDevice();
+    CreateAndDestroySwapchain(device);
+    SDL_SetError("The memory for the message stays"); /* also if another one is set later */
+    expected_blocks = used_blocks;
+
+    for (i = 1; i <= 2; ++i) {
+        fake_xr.calls_until_image_failure = i;
+        CHECK_INT(CreateSwapchain(device, &swapchain, &textures), XR_ERROR_RUNTIME_FAILURE);
+        CHECK_INT(fake_xr.calls_until_image_failure, 0);
+        CHECK(textures == NULL);
+        CHECK_INT(fake_xr.swapchains, 0);
+        CHECK_INT(used_blocks, expected_blocks);
+    }
+
+    /* There are descriptors for some of the 6 layers, and there is no memory for more. */
+    pool = ((D3D12Renderer *)device->driverData)->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_RTV];
+    create_descriptor_heap_error = E_OUTOFMEMORY;
+    for (i = 5; i >= 0; --i) {
+        while (pool->freeDescriptorCount > (Uint32)i) {
+            REQUIRE(D3D12_INTERNAL_AssignStagingDescriptorHandle((D3D12Renderer *)device->driverData, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, &used));
+        }
+        CHECK(CreateSwapchain(device, &swapchain, &textures) != XR_SUCCESS);
+        CHECK(textures == NULL);
+        CHECK_INT(fake_xr.swapchains, 0);
+        CHECK_INT(pool->freeDescriptorCount, i);
+        CHECK_INT(used_blocks, expected_blocks);
+    }
+    create_descriptor_heap_error = S_OK;
+    CreateAndDestroySwapchain(device);
+    CHECK_INT(fake_xr.swapchains, 0);
+
     SDL_DestroyGPUDevice(device);
     Quit();
 }
@@ -515,6 +585,7 @@ static void Skip(void)
 
 #define swapchain_formats Skip
 #define swapchain_memory Skip
+#define swapchain_failure Skip
 #define device_memory Skip
 #define create_device_with_error Skip
 
@@ -523,6 +594,7 @@ static void Skip(void)
 static const RegressionCase cases[] = {
     { "swapchain_formats", swapchain_formats },
     { "swapchain_memory", swapchain_memory },
+    { "swapchain_failure", swapchain_failure },
     { "device_memory", device_memory },
     { "create_device_with_error", create_device_with_error },
     { NULL, NULL }
