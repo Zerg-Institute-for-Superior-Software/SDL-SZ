@@ -4831,14 +4831,14 @@ static int SDLCALL surface_testSaveBMPNULLPixels(void *arg)
                 }
             }
             for (locked = 0; locked < 2; ++locked) {
-                bool result;
+                bool success;
 
                 if (locked) {
                     CHECK_FUNC(SDL_LockSurface, (surface));
                 }
                 SDL_ClearError();
-                result = SDL_SaveBMP_IO(surface, SDL_IOFromDynamicMem(), true);
-                SDLTest_AssertCheck(result == saved, "Verify result from SDL_SaveBMP_IO with a %s surface with %s, locked %d, expected: %i, got: %i", name, description, locked, saved, result);
+                success = SDL_SaveBMP_IO(surface, SDL_IOFromDynamicMem(), true);
+                SDLTest_AssertCheck(success == saved, "Verify result from SDL_SaveBMP_IO with a %s surface with %s, locked %d, expected: %i, got: %i", name, description, locked, saved, success);
                 SDLTest_AssertCheck(saved || *SDL_GetError(), "Verify that there is an error message, got: '%s'", SDL_GetError());
                 if (locked) {
                     SDL_UnlockSurface(surface);
