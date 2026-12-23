@@ -18,4 +18,7 @@ add_sdl_regression_test(input
         touching_pen_leaves_proximity
         pen_leaves_with_destroyed_window
         pen_emulation_without_pen_events
+        keycodes_from_key_events
+        non_latin_keycodes_from_key_events
+        typed_characters
 )

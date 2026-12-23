@@ -954,6 +954,162 @@ static void pen_emulation_without_pen_events(void)
     SDL_Quit();
 }
 
+/* Sends a key with a keycode like the Emscripten driver, and returns the keycode of the events. */
+static SDL_Keycode TypeKeyWithKeycode(SDL_Scancode scancode, SDL_Keycode keycode)
+{
+    SDL_Event down, up;
+
+    SDL_SendKeyboardKeyAndKeycode(0, SDL_DEFAULT_KEYBOARD_ID, 0, scancode, keycode, true);
+    SDL_SendKeyboardKeyAndKeycode(0, SDL_DEFAULT_KEYBOARD_ID, 0, scancode, keycode, false);
+    CHECK_INT(TakeEvents(SDL_EVENT_KEY_DOWN, &down), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_KEY_UP, &up), 1);
+    CHECK_INT(down.key.scancode, scancode);
+    CHECK_INT(up.key.key, down.key.key);
+    return down.key.key;
+}
+
+static SDL_Keycode TypeShiftedKeyWithKeycode(SDL_Scancode scancode, SDL_Keycode keycode)
+{
+    SDL_Keycode result;
+
+    SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, SDL_SCANCODE_LSHIFT, true);
+    SDL_FlushEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP);
+    result = TypeKeyWithKeycode(scancode, keycode);
+    SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, SDL_SCANCODE_LSHIFT, false);
+    SDL_FlushEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP);
+    return result;
+}
+
+static void keycodes_from_key_events(void)
+{
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+
+    /* A French keyboard */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_Q, 'a'), 'a');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_A, 'q'), 'q');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_SEMICOLON, 'm'), 'm');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_M, ','), ',');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_D, 'd'), 'd');
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_Q, SDL_KMOD_NONE, true), 'a');
+    CHECK_INT(SDL_GetScancodeFromKey('a', NULL), SDL_SCANCODE_Q);
+
+    /* The events have the keycode without modifiers, also if we haven't seen that yet */
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_Q, 'A'), 'a');
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_W, 'Z'), 'z');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_W, 'z'), 'z');
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_LEFTBRACKET, 0xDC), 0xFC);
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_LEFTBRACKET, 0xFC), 0xFC);
+
+    /* The numbers of a French keyboard need shift, but the events have them without it by default */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_1, '&'), '1');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_2, 0xE9), '2');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_0, 0xE0), '0');
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_1, '1'), '1');
+    CHECK(SDL_SetHint(SDL_HINT_KEYCODE_OPTIONS, "none"));
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_1, '&'), '&');
+    CHECK(SDL_ResetHint(SDL_HINT_KEYCODE_OPTIONS));
+
+    /* The names of the keys are still the capital letters */
+    CHECK(SDL_strcmp(SDL_GetKeyName('a'), "A") == 0);
+    CHECK(SDL_strcmp(SDL_GetKeyName('m'), "M") == 0);
+    CHECK_INT(SDL_GetKeyFromName("A"), 'a');
+
+    /* A Turkish keyboard */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_Q, 'q'), 'q');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_I, 0x131), 0x131);
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_I, 'I'), 0x131);
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_1, '1'), '1');
+
+    SDL_Quit();
+}
+
+/* The option "latin_letters" is on by default */
+static void non_latin_keycodes_from_key_events(void)
+{
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+
+    /* A Russian keyboard, all its keys are used like those of an English one */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_A, 0x444), 'a');
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_S, 0x42B), 's');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_SEMICOLON, 0x436), ';');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_1, '1'), '1');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_SLASH, '.'), '/');
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_A, SDL_KMOD_NONE, false), 0x444);
+
+    /* The user switches to French and to Greek, where one of the letter keys has punctuation */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_Q, 'a'), 'a');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_SEMICOLON, 'm'), 'm');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_A, 0x3B1), 'a');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_Q, ';'), 'q');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_S, 0x3C3), 's');
+
+    CHECK(SDL_SetHint(SDL_HINT_KEYCODE_OPTIONS, "none"));
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_S, 0x3C3), 0x3C3);
+    CHECK(SDL_ResetHint(SDL_HINT_KEYCODE_OPTIONS));
+
+    /* A Hebrew keyboard has punctuation on some letter keys, and Latin letters with shift */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_A, 0x5E9), 'a');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_W, '\''), 'w');
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_A, 'A'), 'a');
+    CHECK_INT(TypeShiftedKeyWithKeycode(SDL_SCANCODE_W, 'W'), 'w');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_W, '\''), 'w');
+
+    /* This is forgotten when the video subsystem quits */
+    SDL_Quit();
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_SEMICOLON, 'm'), 'm');
+
+    /* On a Russian keyboard this key also has a letter, so it's enough to recognize the layout */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_SEMICOLON, 0x436), ';');
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_SLASH, '.'), '/');
+
+    /* The euro sign doesn't belong to a layout */
+    CHECK_INT(TypeKeyWithKeycode(SDL_SCANCODE_Q, 'a'), 'a');
+    TypeShiftedKeyWithKeycode(SDL_SCANCODE_4, 0x20AC);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_Q, SDL_KMOD_NONE, true), 'a');
+    SDL_Quit();
+}
+
+/* Sends a character like the on-screen keyboard of iOS, and returns the keycode of the events. */
+static SDL_Keycode TypeCharacter(Uint32 ch, SDL_Scancode *scancode)
+{
+    SDL_Event event;
+
+    SDL_FlushEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP);
+    SDL_SendKeyboardUnicodeKey(0, ch);
+    CHECK_INT(TakeEvents(SDL_EVENT_KEY_DOWN, &event), 1);
+    if (scancode) {
+        *scancode = event.key.scancode;
+    }
+    return event.key.key;
+}
+
+static void typed_characters(void)
+{
+    SDL_Scancode scancode;
+
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+
+    CHECK_INT(TypeCharacter('a', &scancode), 'a');
+    CHECK_INT(scancode, SDL_SCANCODE_A);
+    CHECK_INT(TypeCharacter('1', &scancode), '1');
+    CHECK_INT(scancode, SDL_SCANCODE_1);
+    CHECK_INT(TypeCharacter(0xE9, &scancode), 0xE9);
+    CHECK_INT(scancode, SDL_SCANCODE_RESERVED);
+    CHECK_INT(TypeCharacter(0x436, NULL), 0x436);
+    CHECK_INT(TypeCharacter(0x4E00, NULL), 0x4E00);
+    CHECK_INT(TypeCharacter(0x1F600, NULL), 0x1F600);
+    CHECK_INT(TypeCharacter(0xE9, &scancode), 0xE9);
+    CHECK_INT(scancode, SDL_SCANCODE_RESERVED);
+    CHECK_INT(TypeCharacter('a', NULL), 'a');
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -972,6 +1128,9 @@ static const RegressionCase cases[] = {
     { "touching_pen_leaves_proximity", touching_pen_leaves_proximity },
     { "pen_leaves_with_destroyed_window", pen_leaves_with_destroyed_window },
     { "pen_emulation_without_pen_events", pen_emulation_without_pen_events },
+    { "keycodes_from_key_events", keycodes_from_key_events },
+    { "non_latin_keycodes_from_key_events", non_latin_keycodes_from_key_events },
+    { "typed_characters", typed_characters },
     { NULL, NULL }
 };
 
