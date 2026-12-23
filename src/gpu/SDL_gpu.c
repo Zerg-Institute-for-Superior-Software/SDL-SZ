@@ -2123,8 +2123,9 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
             commandBufferHeader->render_pass.color_targets[i] = render_pass_info->color_target_infos[i].texture;
 
             TextureCommonHeader *textureHeader = (TextureCommonHeader *)render_pass_info->color_target_infos[i].texture;
-            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, textureHeader->info.width);
-            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, textureHeader->info.height);
+            Uint32 mip_level = render_pass_info->color_target_infos[i].mip_level;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, SDL_max(1u, textureHeader->info.width >> mip_level));
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, SDL_max(1u, textureHeader->info.height >> mip_level));
         }
         commandBufferHeader->render_pass.num_color_targets = render_pass_info->num_color_targets;
 
@@ -2132,8 +2133,9 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
             commandBufferHeader->render_pass.depth_stencil_target = render_pass_info->depth_stencil_target_info->texture;
 
             TextureCommonHeader *textureHeader = (TextureCommonHeader *)render_pass_info->depth_stencil_target_info->texture;
-            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, textureHeader->info.width);
-            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, textureHeader->info.height);
+            Uint32 mip_level = render_pass_info->depth_stencil_target_info->mip_level;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, SDL_max(1u, textureHeader->info.width >> mip_level));
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, SDL_max(1u, textureHeader->info.height >> mip_level));
         } else {
             commandBufferHeader->render_pass.depth_stencil_target = NULL;
         }

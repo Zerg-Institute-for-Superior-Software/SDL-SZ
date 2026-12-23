@@ -30,6 +30,9 @@ typedef struct FakeCommandBuffer
 {
     CommandBufferCommonHeader common;
 
+    int num_viewports; /* that were set */
+    int num_scissors;
+
     FakePipeline *pipeline; /* bound now */
     SDL_GPUTextureSamplerBinding source;
     BlitFragmentUniforms uniforms;
@@ -124,6 +127,12 @@ static void Fake_EndComputePass(SDL_GPUCommandBuffer *command_buffer)
 
 static void Fake_SetViewport(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUViewport *viewport)
 {
+    ++((FakeCommandBuffer *)command_buffer)->num_viewports;
+}
+
+static void Fake_SetScissor(SDL_GPUCommandBuffer *command_buffer, const SDL_Rect *scissor)
+{
+    ++((FakeCommandBuffer *)command_buffer)->num_scissors;
 }
 
 static void Fake_BindGraphicsPipeline(SDL_GPUCommandBuffer *command_buffer, SDL_GPUGraphicsPipeline *pipeline)
@@ -206,6 +215,7 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     ASSIGN_DRIVER_FUNC(EndRenderPass, Fake)
     ASSIGN_DRIVER_FUNC(PushFragmentUniformData, Fake)
     ASSIGN_DRIVER_FUNC(ReleaseTexture, Fake)
+    ASSIGN_DRIVER_FUNC(SetScissor, Fake)
     ASSIGN_DRIVER_FUNC(SetViewport, Fake)
     ASSIGN_DRIVER_FUNC(Submit, Fake)
     ASSIGN_DRIVER_FUNC(SupportsTextureFormat, Fake)
@@ -713,6 +723,120 @@ static void compute_pass_with_3d_texture(void)
     SDL_Quit();
 }
 
+/* Checks if debug mode accepts a rectangle as the scissor */
+static void CheckScissor(SDL_GPUCommandBuffer *command_buffer, SDL_GPURenderPass *render_pass, int x, int y, int w, int h, bool accepted)
+{
+    FakeCommandBuffer *fake_buffer = (FakeCommandBuffer *)command_buffer;
+    const int num_scissors = fake_buffer->num_scissors;
+    SDL_Rect scissor;
+
+    scissor.x = x;
+    scissor.y = y;
+    scissor.w = w;
+    scissor.h = h;
+    SDL_SetGPUScissor(render_pass, &scissor);
+    if (fake_buffer->num_scissors != num_scissors + (accepted ? 1 : 0)) {
+        printf("wrong result for the scissor %d,%d %dx%d\n", x, y, w, h);
+        CHECK(!"scissors are accepted if they are inside of the target");
+    }
+}
+
+/* Checks if debug mode accepts a rectangle as the viewport, and also as the scissor */
+static void CheckViewportAndScissor(SDL_GPUCommandBuffer *command_buffer, SDL_GPURenderPass *render_pass, int x, int y, int w, int h, bool accepted)
+{
+    FakeCommandBuffer *fake_buffer = (FakeCommandBuffer *)command_buffer;
+    const int num_viewports = fake_buffer->num_viewports;
+    SDL_GPUViewport viewport;
+
+    SDL_zero(viewport);
+    viewport.x = (float)x;
+    viewport.y = (float)y;
+    viewport.w = (float)w;
+    viewport.h = (float)h;
+    viewport.max_depth = 1.0f;
+    SDL_SetGPUViewport(render_pass, &viewport);
+    if (fake_buffer->num_viewports != num_viewports + (accepted ? 1 : 0)) {
+        printf("wrong result for the viewport %d,%d %dx%d\n", x, y, w, h);
+        CHECK(!"viewports are accepted if they are inside of the target");
+    }
+    CheckScissor(command_buffer, render_pass, x, y, w, h, accepted);
+}
+
+/* The targets of a render pass are mip levels, and the smallest one limits the viewport and the scissor */
+static void viewport_of_mip_level(void)
+{
+    static const int color_sizes[][2] = { { 40, 8 }, { 20, 4 }, { 10, 2 }, { 5, 1 }, { 2, 1 } };
+    static const int depth_sizes[][2] = { { 16, 33 }, { 8, 16 }, { 4, 8 }, { 2, 4 }, { 1, 2 } };
+    const int num_levels = SDL_arraysize(color_sizes);
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUCommandBuffer *command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *color_texture, *depth_texture;
+    int color_level, depth_level;
+
+    REQUIRE(command_buffer != NULL);
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = color_sizes[0][0];
+    info.height = color_sizes[0][1];
+    info.layer_count_or_depth = 1;
+    info.num_levels = num_levels;
+    color_texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(color_texture != NULL);
+    info.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    info.width = depth_sizes[0][0];
+    info.height = depth_sizes[0][1];
+    depth_texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(depth_texture != NULL);
+
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+    for (color_level = -1; color_level < num_levels; ++color_level) { /* -1 is a pass without this target */
+        for (depth_level = -1; depth_level < num_levels; ++depth_level) {
+            SDL_GPUColorTargetInfo color_target;
+            SDL_GPUDepthStencilTargetInfo depth_target;
+            SDL_GPURenderPass *render_pass;
+            int w = SDL_MAX_SINT32, h = SDL_MAX_SINT32;
+
+            if (color_level < 0 && depth_level < 0) {
+                continue;
+            }
+            SDL_zero(color_target);
+            if (color_level >= 0) {
+                color_target.texture = color_texture;
+                color_target.mip_level = color_level;
+                w = SDL_min(w, color_sizes[color_level][0]);
+                h = SDL_min(h, color_sizes[color_level][1]);
+            }
+            SDL_zero(depth_target);
+            if (depth_level >= 0) {
+                depth_target.texture = depth_texture;
+                depth_target.mip_level = (Uint8)depth_level;
+                w = SDL_min(w, depth_sizes[depth_level][0]);
+                h = SDL_min(h, depth_sizes[depth_level][1]);
+            }
+            render_pass = SDL_BeginGPURenderPass(command_buffer, &color_target, (color_level >= 0) ? 1 : 0, (depth_level >= 0) ? &depth_target : NULL);
+            REQUIRE(render_pass != NULL);
+            printf("color level %d, depth level %d\n", color_level, depth_level);
+            CheckViewportAndScissor(command_buffer, render_pass, 0, 0, w, h, true);
+            CheckViewportAndScissor(command_buffer, render_pass, w - 1, h - 1, 1, 1, true);
+            CheckViewportAndScissor(command_buffer, render_pass, 0, 0, w + 1, h, false);
+            CheckViewportAndScissor(command_buffer, render_pass, 0, 0, w, h + 1, false);
+            CheckViewportAndScissor(command_buffer, render_pass, 1, 0, w, h, false);
+            CheckViewportAndScissor(command_buffer, render_pass, 0, 1, w, h, false);
+            SDL_EndGPURenderPass(render_pass);
+        }
+    }
+
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, color_texture);
+    SDL_ReleaseGPUTexture(device, depth_texture);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_from_layers_and_slices", blit_from_layers_and_slices },
@@ -720,6 +844,7 @@ static const RegressionCase cases[] = {
     { "sampled_integer_formats", sampled_integer_formats },
     { "render_to_layers_and_slices", render_to_layers_and_slices },
     { "compute_pass_with_3d_texture", compute_pass_with_3d_texture },
+    { "viewport_of_mip_level", viewport_of_mip_level },
     { NULL, NULL }
 };
 
