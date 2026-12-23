@@ -36,6 +36,7 @@ static struct
     int num_open[1 + NUM_UHID]; /* For each of the descriptors above */
     int unavailable;            /* This descriptor can't be opened */
     bool unplugged;
+    const char *product;        /* NULL for the default */
 } system_state;
 
 static int FakeOpen(const char *path)
@@ -93,7 +94,7 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
         struct usb_device_info *info = (struct usb_device_info *)arg;
         memset(info, 0, sizeof(*info));
         strcpy(info->udi_vendor, "ACME");
-        strcpy(info->udi_product, "Gamepad");
+        SDL_strlcpy(info->udi_product, system_state.product ? system_state.product : "Gamepad", sizeof(info->udi_product));
         strcpy(info->udi_serial, "1234");
         return 0;
     }
@@ -112,6 +113,7 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
 #define strlcpy                 SDL_strlcpy /* These are not in every libc on Linux */
 #define strlcat                 SDL_strlcat
 
+#define HIDAPI_USING_SDL_RUNTIME /* Like SDL_hidapi.c */
 #include "../../../src/hidapi/netbsd/hid.c"
 
 #undef open
@@ -205,9 +207,44 @@ static void descriptor_leak(void)
     hid_exit();
 }
 
+/* The strings of the kernel are UTF-8. This doesn't depend on the locale, which is "C" here. */
+static void non_ascii_strings(void)
+{
+    static const struct
+    {
+        const char *product;
+        const wchar_t expected[16];
+    } tests[] = {
+        { "Gamepad", L"Gamepad" },
+        { "", L"" },
+        { "Man\xC3\xA9ga\xE2\x84\xA2", { 'M', 'a', 'n', 0xE9, 'g', 'a', 0x2122 } },
+        { "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0 \xF0\x9F\x8E\xAE", { 0x30B2, 0x30FC, 0x30E0, ' ', 0x1F3AE } },
+        { "A\xFF" "B", { 'A', 0xFFFD, 'B' } }, /* Not UTF-8 */
+    };
+    wchar_t string[32];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        hid_device *device;
+
+        printf("%s\n", tests[i].product);
+        system_state.product = tests[i].product;
+        device = hid_open_path("uhidev0");
+        REQUIRE(device != NULL);
+        CHECK_INT(hid_get_product_string(device, string, SDL_arraysize(string)), 0);
+        CHECK(wcscmp(string, tests[i].expected) == 0);
+        CHECK_INT(hid_get_product_string(device, string, 2), 0);
+        CHECK(string[0] == tests[i].expected[0]);
+        CHECK(string[1] == 0);
+        hid_close(device);
+    }
+    hid_exit();
+}
+
 static const RegressionCase cases[] = {
     { "strings_of_unplugged_device", strings_of_unplugged_device },
     { "descriptor_leak", descriptor_leak },
+    { "non_ascii_strings", non_ascii_strings },
     { NULL, NULL }
 };
 

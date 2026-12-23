@@ -70,6 +70,21 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 	wchar_t *ret = NULL;
 
 	if (utf8) {
+#ifdef HIDAPI_USING_SDL_RUNTIME
+		/* mbstowcs() depends on the locale, which isn't UTF-8 unless the program calls setlocale() */
+		const char *pos = utf8;
+		size_t wlen = 0;
+		while (SDL_StepUTF8(&pos, NULL)) {
+			wlen++;
+		}
+		ret = (wchar_t*) calloc(wlen+1, sizeof(wchar_t));
+		if (ret == NULL) {
+			return NULL;
+		}
+		for (size_t i = 0; i < wlen; i++) {
+			ret[i] = (wchar_t) SDL_StepUTF8(&utf8, NULL);
+		}
+#else
 		size_t wlen = mbstowcs(NULL, utf8, 0);
 		if ((size_t) -1 == wlen) {
 			return wcsdup(L"");
@@ -81,6 +96,7 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 		}
 		mbstowcs(ret, utf8, wlen+1);
 		ret[wlen] = 0x0000;
+#endif /* HIDAPI_USING_SDL_RUNTIME */
 	}
 
 	return ret;
