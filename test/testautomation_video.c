@@ -2317,16 +2317,12 @@ static int SDLCALL video_getSetWindowState(void *arg)
     SDLTest_AssertPass("SDL_MaximizeWindow()");
     SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
 
-    desiredW = windowedW + 10;
-    desiredH = windowedH + 10;
-    result = SDL_SetWindowSize(window, desiredW, desiredH);
+    result = SDL_SetWindowSize(window, desiredW + 10, desiredH + 10);
     SDLTest_AssertPass("SDL_SetWindowSize()");
     SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
 
     if (!skipPos) {
-        desiredX = windowedX + 10;
-        desiredY = windowedY + 10;
-        result = SDL_SetWindowPosition(window, desiredX, desiredY);
+        result = SDL_SetWindowPosition(window, desiredX + 10, desiredY + 10);
         SDLTest_AssertPass("SDL_SetWindowPosition()");
         SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
     }
@@ -2343,21 +2339,22 @@ static int SDLCALL video_getSetWindowState(void *arg)
     SDLTest_AssertPass("SDL_GetWindowFlags()");
     SDLTest_AssertCheck(!(flags & SDL_WINDOW_MAXIMIZED), "Verify that the `SDL_WINDOW_MAXIMIZED` flag is cleared: %s", !(flags & SDL_WINDOW_MAXIMIZED) ? "true" : "false");
 
+    /* Make sure the window has the same size and position as before it was maximized. */
     if (!skipPos) {
-        int previousX = desiredX + 1;
-        int previousY = desiredY + 1;
-        SDL_GetWindowPosition(window, &previousX, &previousY);
+        currentX = desiredX + 1;
+        currentY = desiredY + 1;
+        SDL_GetWindowPosition(window, &currentX, &currentY);
         SDLTest_AssertPass("Call to SDL_GetWindowPosition()");
-        SDLTest_AssertCheck(desiredX == currentX, "Verify returned X coordinate; expected: %d, got: %d", previousX, currentX);
-        SDLTest_AssertCheck(desiredY == currentY, "Verify returned Y coordinate; expected: %d, got: %d", previousY, currentY);
+        SDLTest_AssertCheck(desiredX == currentX, "Verify returned X coordinate; expected: %d, got: %d", desiredX, currentX);
+        SDLTest_AssertCheck(desiredY == currentY, "Verify returned Y coordinate; expected: %d, got: %d", desiredY, currentY);
     }
 
-    int previousW = desiredW + 1;
-    int previousH = desiredH + 1;
-    SDL_GetWindowSize(window, &previousW, &previousH);
+    currentW = desiredW + 1;
+    currentH = desiredH + 1;
+    SDL_GetWindowSize(window, &currentW, &currentH);
     SDLTest_AssertPass("Call to SDL_GetWindowSize()");
-    SDLTest_AssertCheck(desiredW == currentW, "Verify returned width; expected: %d, got: %d", previousW, currentW);
-    SDLTest_AssertCheck(desiredH == currentH, "Verify returned height; expected: %d, got: %d", previousH, currentH);
+    SDLTest_AssertCheck(desiredW == currentW, "Verify returned width; expected: %d, got: %d", desiredW, currentW);
+    SDLTest_AssertCheck(desiredH == currentH, "Verify returned height; expected: %d, got: %d", desiredH, currentH);
 
     /* Change size and position, maximize and restore */
     desiredW = windowedW - 5;

@@ -34,6 +34,7 @@ add_sdl_regression_test(testlib/video
     SOURCES regress_testlib_video.c
     CASES
         closest_display_mode
+        change_window_while_maximized
 )
 
 # The code for Windows, with a fake dbghelp.dll
