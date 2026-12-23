@@ -5119,6 +5119,22 @@ static void WEBGPU_INTERNAL_PushUniformData(WebGPUCommandBuffer *cmdBuf, Uint32 
         SET_STRING_ERROR_AND_RETURN("Uniform data is too large!", );
     }
 
+    // Get all of the memory first, so that the slot keeps its old data on failure.
+    if (cmdBuf->numQueuedUniformUploads == cmdBuf->queuedUniformUploadCapacity) {
+        Uint32 capacity = SDL_max(cmdBuf->queuedUniformUploadCapacity * 2, 1);
+        WebGPUQueuedUniformDataUpload *uploads = SDL_realloc(cmdBuf->queuedUniformUploads, capacity * sizeof(*uploads));
+        if (!uploads) {
+            return;
+        }
+        cmdBuf->queuedUniformUploads = uploads;
+        cmdBuf->queuedUniformUploadCapacity = capacity;
+    }
+    void *uploadData = SDL_calloc(1, ALIGN_VALUE(length, 4));
+    if (!uploadData) {
+        return;
+    }
+    SDL_memcpy(uploadData, data, length);
+
     // A shader can access this much behind the offset, even if there's less data.
     if (*writeOffset + UNIFORM_BUFFER_SIZE > DEFAULT_UNIFORM_BUFFER_SIZE) {
         WEBGPU_INTERNAL_UseNextUniformBuffer(cmdBuf, bufferSlot);
@@ -5126,15 +5142,12 @@ static void WEBGPU_INTERNAL_PushUniformData(WebGPUCommandBuffer *cmdBuf, Uint32 
     }
 
     WebGPUQueuedUniformDataUpload upload = {
-        .data = SDL_calloc(1, ALIGN_VALUE(length, 4)),
+        .data = uploadData,
         .buffer = cmdBuf->uniformBuffers[bufferSlot],
         .offset = *writeOffset,
         .length = ALIGN_VALUE(length, 4), // Only multiples of 4 bytes can be written.
     };
-    SDL_memcpy(upload.data, data, length);
-
-    WEBGPU_INTERNAL_InsertElementIntoArray(cmdBuf->queuedUniformUploads, cmdBuf->queuedUniformUploadCapacity,
-                                           cmdBuf->numQueuedUniformUploads, WebGPUQueuedUniformDataUpload, upload);
+    cmdBuf->queuedUniformUploads[cmdBuf->numQueuedUniformUploads++] = upload;
 
     *readOffset = *writeOffset;
     *writeOffset += ALIGN_VALUE(length, 256);

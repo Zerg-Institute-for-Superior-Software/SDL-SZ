@@ -29,6 +29,7 @@
 
 #include "regression.h"
 
+#include "../../testautomation_memory.h"
 #include "fake_webgpu.h"
 
 static SDL_GPUDevice *CreateDeviceWithProperties(SDL_PropertiesID props)
@@ -3583,6 +3584,60 @@ static void small_uniform_data(void)
     DestroyDevice(device);
 }
 
+/* If there is no memory for uniform data, the slot keeps what it had */
+static void uniform_data_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    UniformPipelines pipelines;
+    UniformStage stage;
+    int num_pushes, i, j;
+
+    CreateUniformPipelines(device, &pipelines);
+    for (stage = UNIFORMS_VERTEX; stage < NUM_UNIFORM_STAGES; ++stage) {
+        for (num_pushes = 1; num_pushes < 6; ++num_pushes) {
+            bool failed = true;
+
+            for (i = 0; failed; ++i) {
+                SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+                SDL_GPURenderPass *render_pass;
+                SDL_GPUComputePass *compute_pass;
+                Uint32 data;
+
+                fake.num_uniforms = 0;
+                BeginUniformPass(cmd, stage, &pipelines, &render_pass, &compute_pass);
+
+                /* The push that fails can be the first one of the command buffer, or a later one */
+                for (j = 1; j <= num_pushes; ++j) {
+                    data = j;
+                    if (j == num_pushes) {
+                        SDL_ClearError();
+                        FailAllocation(i);
+                    }
+                    PushUniformData(cmd, stage, 0, &data, sizeof(data));
+                }
+                failed = RestoreAllocations();
+                CHECK((*SDL_GetError() != '\0') == failed);
+                CHECK(failed || i > 0);
+                RunUniformShader(render_pass, compute_pass);
+                data = 100;
+                PushUniformData(cmd, stage, 0, &data, sizeof(data));
+                RunUniformShader(render_pass, compute_pass);
+                EndUniformPass(render_pass, compute_pass);
+                CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+                if (!failed) {
+                    CHECK_INT(GetUniform(stage, 0, 0), num_pushes);
+                } else if (num_pushes > 1) {
+                    CHECK_INT(GetUniform(stage, 0, 0), num_pushes - 1);
+                }
+                CHECK_INT(GetUniform(stage, 1, 0), 100);
+            }
+        }
+    }
+    ReleaseUniformPipelines(device, &pipelines);
+    DestroyDevice(device);
+}
+
 static void Download(SDL_GPUCopyPass *pass, SDL_GPUBuffer *buffer, Uint32 offset, SDL_GPUTransferBuffer *transfer_buffer, Uint32 transfer_offset, Uint32 size)
 {
     SDL_GPUBufferRegion source;
@@ -3888,6 +3943,7 @@ static const RegressionCase cases[] = {
     { "many_uniform_pushes", many_uniform_pushes },
     { "large_uniform_data", large_uniform_data },
     { "small_uniform_data", small_uniform_data },
+    { "uniform_data_without_memory", uniform_data_without_memory },
     { "copy_small_sizes", copy_small_sizes },
     { "depth_download_padding", depth_download_padding },
     { "unaligned_copy", unaligned_copy },
