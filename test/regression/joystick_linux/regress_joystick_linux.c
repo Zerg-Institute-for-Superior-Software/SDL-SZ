@@ -643,6 +643,67 @@ static void sensor_timestamp_wrap(void)
     CloseJoystick(joystick);
 }
 
+/* Opens the gamepad and checks which sensors it has, and the values of those for the raw values 100 to 600 */
+static void CheckSensors(bool has_accelerometer, bool has_gyro)
+{
+    static const SDL_SensorType types[2] = { SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO };
+    const bool expected[2] = { has_accelerometer, has_gyro };
+    FakeDevice *sensors = &fake_devices[1];
+    SDL_Gamepad *gamepad;
+    int i, j;
+
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(joystick_id);
+    REQUIRE(gamepad != NULL);
+    for (i = 0; i < 2; ++i) {
+        CHECK_INT(SDL_GamepadHasSensor(gamepad, types[i]), expected[i]);
+        CHECK_INT(SDL_SetGamepadSensorEnabled(gamepad, types[i], true), expected[i]);
+    }
+    for (i = 0; i < 6; ++i) {
+        QueueEvent(sensors, EV_ABS, ABS_X + i, 100 * (i + 1));
+    }
+    SendEvent(sensors, EV_MSC, MSC_TIMESTAMP, 1000);
+    for (i = 0; i < 2; ++i) {
+        const float unit = (types[i] == SDL_SENSOR_ACCEL) ? SDL_STANDARD_GRAVITY : (SDL_PI_F / 180.0f);
+        float data[3] = { 0.0f, 0.0f, 0.0f };
+
+        CHECK_INT(SDL_GetGamepadSensorData(gamepad, types[i], data, 3), expected[i]);
+        for (j = 0; j < 3; ++j) {
+            CHECK(!SDL_isinff(data[j]) && !SDL_isnanf(data[j]));
+            if (expected[i]) {
+                const float value = 100.0f * (i * 3 + j + 1) / sensors->abs[ABS_X + i * 3 + j].resolution * unit;
+                CHECK(SDL_fabsf(data[j] - value) < 0.0001f);
+            }
+        }
+    }
+    SDL_CloseGamepad(gamepad);
+    QuitJoysticks();
+}
+
+/* A resolution of 0 means that it isn't known what the values stand for */
+static void sensor_without_resolution(void)
+{
+    FakeDevice *gamepad = PlugGamepad();
+    FakeDevice *sensors = PlugDevice(1, SDL_UDEV_DEVICE_ACCELEROMETER, "Pad motion sensors");
+    int i;
+
+    gamepad->uniq = sensors->uniq = "00:11:22:33:44:55";
+    for (i = ABS_X; i <= ABS_RZ; ++i) {
+        AddAxis(sensors, i, -32768, 32767, 0);
+        sensors->abs[i].resolution = (i < ABS_RX) ? 8192 : 1024;
+    }
+    CheckSensors(true, true);
+
+    sensors->abs[ABS_Z].resolution = 0;
+    CheckSensors(false, true);
+
+    sensors->abs[ABS_RX].resolution = 0;
+    CheckSensors(false, false);
+
+    sensors->abs[ABS_Z].resolution = 8192;
+    CheckSensors(true, false);
+}
+
 /* The kernel cuts off a name that doesn't fit, without a terminator */
 static void CheckLongName(FakeDevice *device)
 {
@@ -1042,6 +1103,7 @@ static const RegressionCase cases[] = {
     { "last_button_and_axis", last_button_and_axis },
     { "last_button_and_axis_classic", last_button_and_axis_classic },
     { "sensor_timestamp_wrap", sensor_timestamp_wrap },
+    { "sensor_without_resolution", sensor_without_resolution },
     { "long_name", long_name },
     { "long_name_classic", long_name_classic },
     { "long_steam_name", long_steam_name },

@@ -1386,9 +1386,9 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
             joystick->hwdata->has_accelerometer = true;
             for (i = 0; i < 3; ++i) {
                 struct input_absinfo absinfo;
-                if (ioctl(fd_sensor, EVIOCGABS(ABS_X + i), &absinfo) < 0) {
+                if (ioctl(fd_sensor, EVIOCGABS(ABS_X + i), &absinfo) < 0 || absinfo.resolution == 0) {
                     joystick->hwdata->has_accelerometer = false;
-                    break; // do not report an accelerometer if we can't read all axes
+                    break; // do not report an accelerometer if we can't read all axes or don't know their scale
                 }
                 joystick->hwdata->accelerometer_scale[i] = absinfo.resolution;
 #ifdef DEBUG_INPUT_EVENTS
@@ -1404,9 +1404,9 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
             joystick->hwdata->has_gyro = true;
             for (i = 0; i < 3; ++i) {
                 struct input_absinfo absinfo;
-                if (ioctl(fd_sensor, EVIOCGABS(ABS_RX + i), &absinfo) < 0) {
+                if (ioctl(fd_sensor, EVIOCGABS(ABS_RX + i), &absinfo) < 0 || absinfo.resolution == 0) {
                     joystick->hwdata->has_gyro = false;
-                    break; // do not report a gyro if we can't read all axes
+                    break; // do not report a gyro if we can't read all axes or don't know their scale
                 }
                 joystick->hwdata->gyro_scale[i] = absinfo.resolution;
 #ifdef DEBUG_INPUT_EVENTS

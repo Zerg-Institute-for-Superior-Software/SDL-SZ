@@ -12,6 +12,7 @@ add_sdl_regression_test(joystick_linux
         last_button_and_axis
         last_button_and_axis_classic
         sensor_timestamp_wrap
+        sensor_without_resolution
         long_name
         long_name_classic
         long_steam_name
