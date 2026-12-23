@@ -7,6 +7,7 @@ add_sdl_regression_test(joystick
     CASES
         virtual_256_controls
         ignore_hints_while_locked
+        malformed_device_lists
 )
 
 # The fake devices also build elsewhere, but there other drivers would look for controllers of the machine.

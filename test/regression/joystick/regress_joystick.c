@@ -14,6 +14,8 @@
 
 #include "SDL_internal.h"
 
+#include "joystick/SDL_joystick_c.h"
+
 #include "run_with_timeout.h"
 
 static SDL_Joystick *OpenVirtualJoystick(const SDL_VirtualJoystickDesc *desc)
@@ -129,9 +131,53 @@ static void ignore_hints_while_locked(void)
     SDL_Quit();
 }
 
+static int SDLCALL CheckDeviceLists(void *userdata)
+{
+    /* All lists have the device 0x1234/0x5678, and nothing else that is valid */
+    static const char *lists[] = {
+        "0x1234/0x5678",
+        "0x1234/0x5678,",
+        "0xVVVV/0xPPPP,0x1234/0x5678",
+        "# One device per line, as 0xVVVV/0xPPPP\n0x1234/0x5678\n",
+        "# One device per line, as 0xVVVV/0xPPPP\r\n0x1234/0x5678\r\n",
+        "0x1234/0x5678,0xVVVV/0xPPPP",
+        "0x/0x,0x1234/0x5678",
+        "0x,0x1234/0x5678,0x",
+        "0xABCD/0x,0x1234/0x5678",
+        "0xABCD/0xPPPP,0x1234/0x5678",
+        "0xVVVV/0xABCD,0x1234/0x5678",
+        "0x1234/0x5678,0xABCD/0x"
+    };
+    SDL_vidpid_list list;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(lists); ++i) {
+        SDL_zero(list);
+        SDL_LoadVIDPIDListFromHints(&list, lists[i], lists[i]);
+        if (list.num_included_entries != 1 || list.num_excluded_entries != 1) {
+            SDL_Log("Wrong number of devices in \"%s\"", lists[i]);
+        }
+        CHECK_INT(list.num_included_entries, 1);
+        CHECK_INT(list.num_excluded_entries, 1);
+        SDL_free(list.excluded_entries);
+        list.excluded_entries = NULL;
+        list.num_excluded_entries = 0;
+        CHECK(SDL_VIDPIDInList(0x1234, 0x5678, &list));
+        SDL_free(list.included_entries);
+    }
+    return 0;
+}
+
+static void malformed_device_lists(void)
+{
+    /* This was an endless loop with a strtol() that doesn't take the 0 of "0xV" */
+    RunWithTimeout(CheckDeviceLists, NULL);
+}
+
 static const RegressionCase cases[] = {
     { "virtual_256_controls", virtual_256_controls },
     { "ignore_hints_while_locked", ignore_hints_while_locked },
+    { "malformed_device_lists", malformed_device_lists },
     { NULL, NULL }
 };
 

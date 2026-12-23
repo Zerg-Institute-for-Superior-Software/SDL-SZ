@@ -5236,7 +5236,7 @@ static void SDL_IgnoreJoystickHintUpdated(void)
 
 static void SDL_LoadVIDPIDListFromHint(const char *hint, int *num_entries, int *max_entries, Uint32 **entries)
 {
-    Uint32 entry;
+    Uint32 entry = 0;
     char *spot;
     char *file = NULL;
 
@@ -5251,11 +5251,21 @@ static void SDL_LoadVIDPIDListFromHint(const char *hint, int *num_entries, int *
     }
 
     while ((spot = SDL_strstr(spot, "0x")) != NULL) {
-        entry = (Uint16)SDL_strtol(spot, &spot, 0);
-        entry <<= 16;
-        spot = SDL_strstr(spot, "0x");
-        if (!spot) {
-            break;
+        if (SDL_isxdigit((unsigned char)spot[2])) {
+            entry = (Uint16)SDL_strtol(spot, &spot, 0);
+            entry <<= 16;
+            spot = SDL_strstr(spot, "0x");
+            if (!spot) {
+                break;
+            }
+        }
+        if (!SDL_isxdigit((unsigned char)spot[2])) {
+            // This isn't a number, and SDL_strtol() might not even skip the 0. Go on with the next entry.
+            spot = SDL_strpbrk(spot, ",\r\n");
+            if (!spot) {
+                break;
+            }
+            continue;
         }
         entry |= (Uint16)SDL_strtol(spot, &spot, 0);
 
