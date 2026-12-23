@@ -20,6 +20,8 @@
 
 static SDL_Renderer *CreateRenderer(void)
 {
+    /* On Windows, SDL_GPU would choose Direct3D 12 */
+    SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan");
     return CreateRendererWithDriver("gpu");
 }
 
