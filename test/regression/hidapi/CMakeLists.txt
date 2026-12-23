@@ -1,0 +1,13 @@
+# The fake devices replace libudev, the kernel and libusb, only their headers are needed.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT HAVE_HIDAPI)
+    return()
+endif()
+
+if(HAVE_LIBUDEV_H)
+    add_sdl_regression_test(hidapi/linux
+        SOURCES regress_hidapi_linux.c
+        CASES
+            ble_feature_report
+            usb_feature_report
+    )
+endif()

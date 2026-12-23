@@ -1336,29 +1336,45 @@ int HID_API_EXPORT hid_send_feature_report(hid_device *dev, const unsigned char 
 	return res;
 }
 
+static int get_ble_feature_report(hid_device *dev, unsigned char *data, size_t length)
+{
+	/* Versions of BlueZ before 5.56 don't include the report in the data,
+	 * and versions of BlueZ >= 5.56 include 2 copies of the report.
+	 * We'll fix it so that there is a single copy of the report in both cases.
+	 * The second copy takes a byte that the caller doesn't have. BlueZ creates the
+	 * device with uhid, which limits reports to 4096 bytes.
+	 */
+	unsigned char buf[4096 + 1];
+	size_t size = (length < sizeof(buf)) ? length + 1 : sizeof(buf);
+	int copies = 0;
+	int res;
+
+	buf[0] = data[0];
+	res = ioctl(dev->device_handle, HIDIOCGFEATURE(size), buf);
+	if (res <= 0)
+		return res;
+
+	while (copies < 2 && copies < res && buf[copies] == data[0])
+		++copies;
+	res -= copies;
+	if ((size_t)res > length - 1)
+		res = (int)(length - 1);
+	memcpy(&data[1], &buf[copies], res);
+	return res + 1;
+}
+
 int HID_API_EXPORT hid_get_feature_report(hid_device *dev, unsigned char *data, size_t length)
 {
 	int res;
-	unsigned char report = data[0];
 
 	register_device_error(dev, NULL);
 
-	res = ioctl(dev->device_handle, HIDIOCGFEATURE(length), data);
+	if (dev->needs_ble_hack && length > 1)
+		res = get_ble_feature_report(dev, data, length);
+	else
+		res = ioctl(dev->device_handle, HIDIOCGFEATURE(length), data);
 	if (res < 0)
 		register_device_error_format(dev, "ioctl (GFEATURE): %s", strerror(errno));
-	else if (dev->needs_ble_hack) {
-		/* Versions of BlueZ before 5.56 don't include the report in the data,
-		 * and versions of BlueZ >= 5.56 include 2 copies of the report.
-		 * We'll fix it so that there is a single copy of the report in both cases
-		 */
-		if (data[0] == report && data[1] == report) {
-			memmove(&data[0], &data[1], res);
-		} else if (data[0] != report) {
-			memmove(&data[1], &data[0], res);
-			data[0] = report;
-			++res;
-		}
-	}
 
 	return res;
 }
