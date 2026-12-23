@@ -18,6 +18,7 @@
 #include "joystick/SDL_sysjoystick.h"
 #include "video/SDL_sysvideo.h"
 
+#include "count_allocations.h"
 #include "run_with_timeout.h"
 
 static SDL_Joystick *OpenVirtualJoystick(const SDL_VirtualJoystickDesc *desc)
@@ -343,6 +344,52 @@ static void release_capsense_on_removal(void)
     SDL_Quit();
 }
 
+static void name_without_memory(void)
+{
+    static const char *expected = "Test Device";
+    SDL_VirtualJoystickDesc desc;
+    int i;
+
+    CountAllocations();
+    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.name = expected;
+
+    /* SDL returns this if it can't keep the name of a joystick. It needs a table of its own the first time. */
+    REQUIRE(SDL_GetPersistentString(expected) != NULL);
+
+    /* The lists of names keep the names of joysticks that are gone. From some point on they can't grow. */
+    for (i = 0; i < 100; ++i) {
+        SDL_JoystickID instance_id;
+        const char *name;
+        int start;
+
+        array_allocations_fail = true;
+        instance_id = SDL_AttachVirtualJoystick(&desc);
+        REQUIRE(instance_id != 0);
+
+        name = SDL_GetJoystickNameForID(instance_id);
+        CHECK(name && SDL_strcmp(name, expected) == 0);
+        start = num_allocations;
+        name = SDL_GetJoystickNameForID(instance_id);
+        CHECK(name && SDL_strcmp(name, expected) == 0);
+        CHECK_INT(num_allocations, start);
+
+        name = SDL_GetGamepadNameForID(instance_id);
+        CHECK(name && SDL_strcmp(name, expected) == 0);
+        start = num_allocations;
+        name = SDL_GetGamepadNameForID(instance_id);
+        CHECK(name && SDL_strcmp(name, expected) == 0);
+        CHECK_INT(num_allocations, start);
+
+        array_allocations_fail = false;
+        REQUIRE(SDL_DetachVirtualJoystick(instance_id));
+    }
+    CHECK(num_failed_allocations > 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "virtual_256_controls", virtual_256_controls },
     { "ignore_hints_while_locked", ignore_hints_while_locked },
@@ -350,6 +397,7 @@ static const RegressionCase cases[] = {
     { "guid_driver_signature", guid_driver_signature },
     { "async_update_during_video_quit", async_update_during_video_quit },
     { "release_capsense_on_removal", release_capsense_on_removal },
+    { "name_without_memory", name_without_memory },
     { NULL, NULL }
 };
 

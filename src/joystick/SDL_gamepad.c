@@ -426,7 +426,10 @@ static const char *SDL_UpdateGamepadNameForID(SDL_JoystickID instance_id)
 
     if (!name || SDL_strcmp(name, current_name) != 0) {
         name = SDL_strdup(current_name);
-        SDL_InsertIntoHashTable(SDL_gamepad_names, (const void *)(uintptr_t)instance_id, name, true);
+        if (!SDL_InsertIntoHashTable(SDL_gamepad_names, (const void *)(uintptr_t)instance_id, name, true)) {
+            SDL_free(name);
+            return SDL_GetPersistentString(current_name);
+        }
     }
     return name;
 }

@@ -10,7 +10,7 @@
   freely.
 */
 
-/* Counts the blocks of memory that SDL has allocated in the main thread */
+/* Counts the blocks of memory that SDL has allocated in the main thread, and can let it run out of memory */
 
 #ifndef count_allocations_h_
 #define count_allocations_h_
@@ -23,6 +23,8 @@ static SDL_realloc_func real_realloc;
 static SDL_free_func real_free;
 static SDL_ThreadID counting_thread;
 static int num_allocations;
+static bool array_allocations_fail;
+static int num_failed_allocations;
 
 static void AddAllocations(int count)
 {
@@ -42,7 +44,13 @@ static void *SDLCALL CountingMalloc(size_t size)
 
 static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
 {
-    void *mem = real_calloc(nmemb, size);
+    void *mem;
+
+    if (array_allocations_fail && nmemb > 1 && SDL_GetCurrentThreadID() == counting_thread) {
+        ++num_failed_allocations;
+        return NULL;
+    }
+    mem = real_calloc(nmemb, size);
     if (mem) {
         AddAllocations(1);
     }
