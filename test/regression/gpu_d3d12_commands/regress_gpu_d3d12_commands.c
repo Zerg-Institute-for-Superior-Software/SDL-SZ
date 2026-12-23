@@ -3523,6 +3523,26 @@ static void submission_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+static int SDLCALL TryLock(void *mutex)
+{
+    if (!SDL_TryLockMutex((SDL_Mutex *)mutex)) {
+        return 0;
+    }
+    SDL_UnlockMutex((SDL_Mutex *)mutex);
+    return 1;
+}
+
+/* The thread that has locked a mutex can lock it again, so this has to be checked on another one. */
+static bool IsUnlocked(SDL_Mutex *mutex)
+{
+    SDL_Thread *thread = SDL_CreateThread(TryLock, "lock", mutex);
+    int result = 0;
+
+    REQUIRE(thread != NULL);
+    SDL_WaitThread(thread, &result);
+    return result == 1;
+}
+
 /* A window that has no memory isn't claimed, and nothing is left of its swapchain, so it can be claimed later. */
 static void claim_window_out_of_memory(void)
 {
@@ -3554,6 +3574,7 @@ static void claim_window_out_of_memory(void)
         failed = (allocations_until_failure == 0);
         allocations_until_failure = 0;
         CHECK((D3D12_INTERNAL_FetchWindowData(window) != NULL) == claimed);
+        CHECK(IsUnlocked(test_renderer->windowLock));
         if (claimed) {
             CHECK_INT(test_renderer->claimedWindowCount, SDL_arraysize(other_windows) + 1);
             CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
@@ -3605,6 +3626,7 @@ static void names_out_of_memory(void)
     SDL_GPUComputePipelineCreateInfo info;
     ID3DBlob *code;
     bool failed;
+    int expected_blocks = 0;
     int i = 0;
 
     CheckFreedMemory();
@@ -3655,6 +3677,11 @@ static void names_out_of_memory(void)
         CHECK(num_names >= (failed ? 2 : 3));
         SDL_ReleaseGPUBuffer(device, buffer);
         SDL_ReleaseGPUTexture(device, texture);
+        CHECK(SDL_WaitForGPUIdle(device));
+        if (i == 1) {
+            expected_blocks = used_blocks;
+        }
+        CHECK_INT(used_blocks, expected_blocks);
     } while (failed);
     CHECK(i > 3 * 2);
 
