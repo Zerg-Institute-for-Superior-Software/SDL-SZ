@@ -411,17 +411,46 @@ static void SW_ScaleTurnedCopy(CopyExData *data, const SDL_FRect *dstrect)
     data->dstrect.h = SDL_min(h, SDL_max(data->srcrect.h, 1));
 }
 
+/* Scaling the coordinates and rotating at the final size keeps all texels, but a scale that isn't uniform also changes
+ * the shape of the rotated texture, so it has to be applied after the rotation. A difference that moves no corner by a
+ * pixel doesn't matter, the scale of a logical presentation is often rounded like that. */
+static bool SW_CanScaleBeforeRotation(const SDL_FRect *dstrect, const SDL_FPoint *center, float scale_x, float scale_y)
+{
+    // No corner is farther away from the center than this
+    const float distance = SDL_max(SDL_fabsf(center->x), SDL_fabsf(dstrect->w - center->x)) +
+                           SDL_max(SDL_fabsf(center->y), SDL_fabsf(dstrect->h - center->y));
+
+    // SDLgfx_rotateSurface() has 16 bits for the integer part of its coordinates, stay well below that
+    return SDL_fabsf(scale_x - scale_y) * distance < 1.0f && SDL_max(scale_x, scale_y) * distance < 8192.0f;
+}
+
 static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                           const SDL_FRect *srcrect, const SDL_FRect *dstrect,
                           const double angle, const SDL_FPoint *center, const SDL_FlipMode flip, float scale_x, float scale_y)
 {
     CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), 0, &cmd->data.draw.first);
+    const bool right_angle = (SDL_fmod(angle, 90.0) == 0.0);
+    SDL_FRect scaled_dstrect;
+    SDL_FPoint scaled_center;
 
     if (!verts) {
         return false;
     }
 
     cmd->data.draw.count = 1;
+
+    if (!right_angle && SW_CanScaleBeforeRotation(dstrect, center, scale_x, scale_y)) {
+        scaled_dstrect.x = dstrect->x * scale_x;
+        scaled_dstrect.y = dstrect->y * scale_y;
+        scaled_dstrect.w = dstrect->w * scale_x;
+        scaled_dstrect.h = dstrect->h * scale_y;
+        scaled_center.x = center->x * scale_x;
+        scaled_center.y = center->y * scale_y;
+        dstrect = &scaled_dstrect;
+        center = &scaled_center;
+        scale_x = 1.0f;
+        scale_y = 1.0f;
+    }
 
     verts->srcrect.x = (int)srcrect->x;
     verts->srcrect.y = (int)srcrect->y;
@@ -440,7 +469,7 @@ static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_T
     verts->scale_y = scale_y;
     verts->has_turned_rect = false;
 
-    if ((scale_x != 1.0f || scale_y != 1.0f) && SDL_fmod(angle, 90.0) == 0.0) {
+    if ((scale_x != 1.0f || scale_y != 1.0f) && right_angle) {
         SW_ScaleTurnedCopy(verts, dstrect);
     }
 

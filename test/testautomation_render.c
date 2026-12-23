@@ -5354,6 +5354,125 @@ static int SDLCALL render_testRightAngleScaled(void *arg)
 }
 
 /**
+ * Tests that a rotated texture has the same pixels with a render scale and with coordinates that are multiplied by it
+ */
+static int SDLCALL render_testRotatedScaledCoordinates(void *arg)
+{
+    static const struct
+    {
+        float scale_x, scale_y;
+        SDL_FRect dst;
+        SDL_FPoint center;
+    } copies[] = {
+        { 4.0f, 4.0f, { 5.0f, 6.0f, 12.0f, 8.0f }, { 6.0f, 4.0f } },        /* all texels are visible with the scale */
+        { 2.0f, 2.0f, { 16.0f, 18.0f, 16.5f, 8.5f }, { 3.0f, 2.5f } },
+        { 1.5f, 1.5f, { 20.5f, 20.0f, 24.0f, 16.0f }, { 12.0f, 8.0f } },
+        { 2.99f, 3.0f, { 8.0f, 8.0f, 16.0f, 12.0f }, { 8.0f, 6.0f } },      /* rounded, like the scale of a logical presentation */
+        { 0.5f, 0.5f, { 40.0f, 60.0f, 96.0f, 64.0f }, { 48.0f, 32.0f } }
+    };
+    static const double angles[] = { 30.0, 45.0, -100.0, 181.0 };
+    static const SDL_BlendMode blend_modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    static const SDL_ScaleMode scale_modes[] = { SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_LINEAR };
+    int i, j, k, m, n, x, y;
+    Uint32 pixels[48 * 32];
+    SDL_Surface *surface;
+    SDL_Texture *texture;
+    SDL_Renderer *software = createFormatRenderer(SDL_PIXELFORMAT_ARGB8888, 96, 96, &surface);
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (y = 0; y < 32; ++y) {
+        for (x = 0; x < 48; ++x) {
+            pixels[y * 48 + x] = 0xFF000000 | ((Uint32)(60 + x * 4) << 16) | ((Uint32)(60 + y * 6) << 8) | (((x + y) & 1) ? 200 : 20);
+        }
+    }
+    texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 48, 32);
+    CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, 48 * 4))
+
+    for (i = 0; i < SDL_arraysize(copies); ++i) {
+        const float scale_x = copies[i].scale_x;
+        const float scale_y = copies[i].scale_y;
+        const SDL_FRect *dst = &copies[i].dst;
+        const SDL_FRect scaled_dst = { dst->x * scale_x, dst->y * scale_y, dst->w * scale_x, dst->h * scale_y };
+        const SDL_FPoint scaled_center = { copies[i].center.x * scale_x, copies[i].center.y * scale_y };
+
+        for (j = 0; j < SDL_arraysize(angles); ++j) {
+            const SDL_FlipMode flip = (j & 1) ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE;
+
+            for (k = 0; k < SDL_arraysize(blend_modes); ++k) {
+                for (m = 0; m < SDL_arraysize(scale_modes); ++m) {
+                    SDL_Surface *results[2] = { NULL, NULL };
+                    int num_drawn = 0, num_wrong = 0;
+
+                    CHECK_FUNC(SDL_SetTextureBlendMode, (texture, blend_modes[k]))
+                    CHECK_FUNC(SDL_SetTextureScaleMode, (texture, scale_modes[m]))
+                    for (n = 0; n < 2; ++n) {
+                        CHECK_FUNC(SDL_SetRenderScale, (software, 1.0f, 1.0f))
+                        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 255, 255, 255))
+                        CHECK_FUNC(SDL_RenderClear, (software))
+                        if (n == 0) {
+                            CHECK_FUNC(SDL_SetRenderScale, (software, scale_x, scale_y))
+                            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, dst, angles[j], &copies[i].center, flip))
+                        } else {
+                            CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &scaled_dst, angles[j], &scaled_center, flip))
+                        }
+                        CHECK_FUNC(SDL_FlushRenderer, (software))
+                        results[n] = SDL_DuplicateSurface(surface);
+                        SDLTest_AssertCheck(results[n] != NULL, "Validate result from SDL_DuplicateSurface()");
+                    }
+                    if (results[0] && results[1]) {
+                        for (y = 0; y < surface->h; ++y) {
+                            for (x = 0; x < surface->w; ++x) {
+                                Uint8 r = 0, g = 0, b = 0, a = 0, expected_r = 0, expected_g = 0, expected_b = 0, expected_a = 0;
+                                CHECK_FUNC(SDL_ReadSurfacePixel, (results[0], x, y, &r, &g, &b, &a))
+                                CHECK_FUNC(SDL_ReadSurfacePixel, (results[1], x, y, &expected_r, &expected_g, &expected_b, &expected_a))
+                                if (expected_b != 255) {
+                                    ++num_drawn;
+                                }
+                                if (r != expected_r || g != expected_g || b != expected_b || a != expected_a) {
+                                    ++num_wrong;
+                                }
+                            }
+                        }
+                        SDLTest_AssertCheck(num_drawn > 0 && num_wrong == 0, "Validate copy %d with a render scale of %gx%g, rotated by %g degrees, flip %d, blend mode %d, scale mode %d, expected: 0 different pixels, got: %d of %d",
+                                            i, scale_x, scale_y, angles[j], flip, (int)blend_modes[k], scale_modes[m], num_wrong, num_drawn);
+                    }
+                    SDL_DestroySurface(results[0]);
+                    SDL_DestroySurface(results[1]);
+                }
+            }
+        }
+    }
+    SDL_DestroyTexture(texture);
+
+    /* A scale that isn't uniform changes the shape: this square becomes a rhombus with a width of 90 and a height of 22 pixels */
+    {
+        const SDL_FRect square = { 4.0f, 40.0f, 16.0f, 16.0f };
+
+        texture = createPixelTexture(software, SDL_PIXELFORMAT_ARGB8888, 200, 100, 50, 255);
+        CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+        CHECK_FUNC(SDL_RenderClear, (software))
+        CHECK_FUNC(SDL_SetRenderScale, (software, 4.0f, 1.0f))
+        CHECK_FUNC(SDL_RenderTextureRotated, (software, texture, NULL, &square, 45.0, NULL, SDL_FLIP_NONE))
+        CHECK_FUNC(SDL_FlushRenderer, (software))
+        checkPixel(surface, 48, 48, 200, 100, 50, 255, 0, "the middle of the rhombus");
+        checkPixel(surface, 48 - 34, 48, 200, 100, 50, 255, 0, "the left side of the rhombus");
+        checkPixel(surface, 48 + 34, 48, 200, 100, 50, 255, 0, "the right side of the rhombus");
+        checkPixel(surface, 48, 48 + 8, 200, 100, 50, 255, 0, "the bottom of the rhombus");
+        checkPixel(surface, 48, 48 + 16, 0, 0, 0, 255, 0, "the target below the rhombus");
+        checkPixel(surface, 48 + 34, 48 + 8, 0, 0, 0, 255, 0, "the target next to the lower right side of the rhombus");
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that nothing is drawn if a flipped or rotated part of a texture starts right behind the texture
  */
 static int SDLCALL render_testRotatedSourceOutside(void *arg)
@@ -6408,6 +6527,10 @@ static const SDLTest_TestCaseReference renderTestRightAngleScaled = {
     render_testRightAngleScaled, "render_testRightAngleScaled", "Tests flipped textures and right angles with a render scale", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestRotatedScaledCoordinates = {
+    render_testRotatedScaledCoordinates, "render_testRotatedScaledCoordinates", "Tests rotated textures with a render scale", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestRotatedSourceOutside = {
     render_testRotatedSourceOutside, "render_testRotatedSourceOutside", "Tests flipped and rotated copies from the edge of a texture", TEST_ENABLED
 };
@@ -6508,6 +6631,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestRotatedBlendModeMul,
     &renderTestRotatedScaledPosition,
     &renderTestRightAngleScaled,
+    &renderTestRotatedScaledCoordinates,
     &renderTestRotatedSourceOutside,
     &renderTestBlend16BitFormats,
     &renderTestBlendLines16BitFormats,
