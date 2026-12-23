@@ -362,6 +362,51 @@ static void finger_down_twice(void)
     SDL_Quit();
 }
 
+static void finger_up_without_window(void)
+{
+    SDL_Window *window;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+
+    /* The evdev driver sends touches to the window with the mouse focus, and here it loses it */
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    SDL_SetMouseFocus(NULL);
+    SendTouch(TOUCHSCREEN, 1, NULL, SDL_EVENT_FINGER_UP, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+
+    /* The next touch is a click again */
+    SendTouch(TOUCHSCREEN, 2, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    SendTouch(TOUCHSCREEN, 2, window, SDL_EVENT_FINGER_UP, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+
+    /* A touch that began without a window doesn't release the button of a real mouse */
+    PressMouse(window, true);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 1, 0);
+    SendTouch(TOUCHSCREEN, 3, NULL, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    SendTouch(TOUCHSCREEN, 3, window, SDL_EVENT_FINGER_UP, 0.5f, 0.5f);
+    SendTouch(TOUCHSCREEN, 4, NULL, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    SendTouch(TOUCHSCREEN, 4, NULL, SDL_EVENT_FINGER_UP, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(2, 2, 0, 0, 0);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK);
+
+    /* The same for a touch that began on a window that lets input through */
+    window->flags |= SDL_WINDOW_MOUSE_PASSTHROUGH;
+    SendTouch(TOUCHSCREEN, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    window->flags &= ~SDL_WINDOW_MOUSE_PASSTHROUGH;
+    SendTouch(TOUCHSCREEN, 5, window, SDL_EVENT_FINGER_UP, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 0);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK);
+    PressMouse(window, false);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 1);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -369,6 +414,7 @@ static const RegressionCase cases[] = {
     { "relative_motion_after_resize", relative_motion_after_resize },
     { "button_released_on_destroyed_window", button_released_on_destroyed_window },
     { "finger_down_twice", finger_down_twice },
+    { "finger_up_without_window", finger_up_without_window },
     { NULL, NULL }
 };
 

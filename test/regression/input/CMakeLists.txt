@@ -7,4 +7,5 @@ add_sdl_regression_test(input
         relative_motion_after_resize
         button_released_on_destroyed_window
         finger_down_twice
+        finger_up_without_window
 )

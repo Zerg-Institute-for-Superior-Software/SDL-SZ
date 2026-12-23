@@ -42,6 +42,7 @@ static SDL_Touch **SDL_touchDevices SDL_GUARDED_BY(SDL_event_lock) = NULL;
 
 // for mapping touch events to mice
 static bool finger_touching = false;
+static bool finger_pressed_mouse = false;
 static SDL_FingerID track_fingerid;
 static SDL_TouchID track_touchid;
 
@@ -372,9 +373,9 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
     #else
                 if (mouse->touch_mouse_events) {
     #endif
-                    if (window) {
-                        if (down) {
-                            if (finger_touching == false) {
+                    if (down) {
+                        if (finger_touching == false) {
+                            if (window) {
                                 float pos_x = (x * (float)window->w);
                                 float pos_y = (y * (float)window->h);
                                 if (pos_x < 0) {
@@ -391,21 +392,19 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
                                 }
                                 SDL_SendMouseMotion(timestamp, window, SDL_TOUCH_MOUSEID, false, pos_x, pos_y);
                                 SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, true);
+                                finger_pressed_mouse = !SDL_IsMousePassthroughWindow(window);
                             }
-                        } else {
-                            if (finger_touching == true && track_touchid == id && track_fingerid == fingerid) {
-                                SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, false);
-                            }
-                        }
-                    }
-                    if (down) {
-                        if (finger_touching == false) {
                             finger_touching = true;
                             track_touchid = id;
                             track_fingerid = fingerid;
                         }
                     } else {
                         if (finger_touching == true && track_touchid == id && track_fingerid == fingerid) {
+                            // The window may be gone when the finger is lifted
+                            if (finger_pressed_mouse) {
+                                SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, false);
+                                finger_pressed_mouse = false;
+                            }
                             finger_touching = false;
                         }
                     }
