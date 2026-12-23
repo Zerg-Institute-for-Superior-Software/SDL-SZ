@@ -12223,6 +12223,81 @@ static int SDLCALL surface_testRotateMultiply(void *arg)
 }
 
 /**
+ * Tests that a rotated surface keeps the blend mode and the color and alpha modulation
+ */
+static int SDLCALL surface_testRotateBlitSettings(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB4444
+    };
+    const SDL_BlendMode modes[] = {
+        SDL_BLENDMODE_BLEND, SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_ADD, SDL_BLENDMODE_MOD, SDL_BLENDMODE_MUL
+    };
+    const float angles[] = { 0.0f, 45.0f, 90.0f };
+    int i, j, k, variant;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const char *name = SDL_GetPixelFormatName(formats[i]);
+
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            /* Without and with modulation, and with modulation and a colorkey */
+            for (variant = 0; variant < 3; ++variant) {
+                const Uint8 color_mod = variant ? 0xCC : 0xFF;
+                const Uint8 alpha_mod = variant ? 0x99 : 0xFF;
+                SDL_Surface *surface = SDL_CreateSurface(11, 11, formats[i]);
+                int expected;
+
+                SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(%s)", name);
+                if (!surface) {
+                    return TEST_ABORTED;
+                }
+                CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, SDL_MapSurfaceRGB(surface, 0x88, 0x88, 0x88)));
+                CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, modes[j]));
+                CHECK_FUNC(SDL_SetSurfaceColorMod, (surface, color_mod, color_mod, color_mod));
+                CHECK_FUNC(SDL_SetSurfaceAlphaMod, (surface, alpha_mod));
+                if (variant == 2) {
+                    CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, SDL_MapSurfaceRGB(surface, 0xFF, 0x00, 0xFF)));
+                }
+                expected = BlitToGray(surface, true);
+
+                for (k = 0; k < SDL_arraysize(angles); ++k) {
+                    SDL_Surface *rotated = SDL_RotateSurface(surface, angles[k]);
+                    SDL_BlendMode mode = SDL_BLENDMODE_INVALID;
+                    Uint8 r = 0, g = 0, b = 0, a = 0;
+                    int actual;
+
+                    SDLTest_AssertCheck(rotated != NULL, "SDL_RotateSurface(%s, %g), variant %d", name, angles[k], variant);
+                    if (!rotated) {
+                        continue;
+                    }
+                    CHECK_FUNC(SDL_GetSurfaceBlendMode, (rotated, &mode));
+                    SDLTest_AssertCheck(mode == modes[j], "Blend mode, expected: 0x%x, got: 0x%x", (unsigned int)modes[j], (unsigned int)mode);
+                    CHECK_FUNC(SDL_GetSurfaceColorMod, (rotated, &r, &g, &b));
+                    CHECK_FUNC(SDL_GetSurfaceAlphaMod, (rotated, &a));
+                    SDLTest_AssertCheck(r == color_mod && g == color_mod && b == color_mod && a == alpha_mod, "Modulation, expected: %d,%d,%d,%d, got: %d,%d,%d,%d",
+                                        color_mod, color_mod, color_mod, alpha_mod, r, g, b, a);
+                    if (variant != 2 && (formats[i] != SDL_PIXELFORMAT_ARGB8888 || modes[j] != SDL_BLENDMODE_MOD)) {
+                        /* White is the background and the colorkey of formats like ARGB8888 with SDL_BLENDMODE_MOD */
+                        SDLTest_AssertCheck(!SDL_SurfaceHasColorKey(rotated), "Verify that the rotated surface has no colorkey");
+                    }
+                    actual = BlitToGray(rotated, true);
+                    SDLTest_AssertCheck(SDL_abs(actual - expected) <= 1, "Color on gray, expected: %d, got: %d", expected, actual);
+                    /* The background isn't transparent if the format has no alpha, but black or white doesn't change anything with these modes */
+                    if (angles[k] == 45.0f && variant != 1 && (SDL_ISPIXELFORMAT_ALPHA(formats[i]) || modes[j] == SDL_BLENDMODE_ADD || modes[j] == SDL_BLENDMODE_MOD || modes[j] == SDL_BLENDMODE_MUL)) {
+                        actual = BlitToGray(rotated, false);
+                        SDLTest_AssertCheck(actual == 0x64, "Corner on gray, expected: 100, got: %d", actual);
+                    }
+                    SDL_DestroySurface(rotated);
+                }
+                SDL_DestroySurface(surface);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Returns the value of a pixel with 1 to 4 bytes
  */
 static Uint32 GetPixelValue(SDL_Surface *surface, int x, int y)
@@ -14096,6 +14171,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateMultiply = {
     surface_testRotateMultiply, "surface_testRotateMultiply", "Tests rotating surfaces with multiplying blend modes.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateBlitSettings = {
+    surface_testRotateBlitSettings, "surface_testRotateBlitSettings", "Tests that rotated surfaces keep their blend mode and modulation.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestRotateColorkey = {
     surface_testRotateColorkey, "surface_testRotateColorkey", "Test rotating surfaces with a colorkey.", TEST_ENABLED
 };
@@ -14316,6 +14395,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestRotateProperty,
     &surfaceTestRotateManyTurns,
     &surfaceTestRotateMultiply,
+    &surfaceTestRotateBlitSettings,
     &surfaceTestRotateColorkey,
     &surfaceTestDuplicateIdentical,
     &surfaceTestPixelColorspace,

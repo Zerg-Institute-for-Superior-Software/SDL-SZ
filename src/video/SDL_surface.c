@@ -2625,9 +2625,24 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
     } else {
         SDL_Surface *convert = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
         if (convert) {
+            const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(surface->format);
+            const bool has_colorkey = SDL_SurfaceHasColorKey(convert);
+            SDL_BlendMode blend_mode = SDL_BLENDMODE_NONE;
+
+            // The blend mode selects the background. Without alpha it has to be white for SDL_BLENDMODE_MUL, too.
+            SDL_GetSurfaceBlendMode(surface, &blend_mode);
+            SDL_SetSurfaceBlendMode(convert, (blend_mode == SDL_BLENDMODE_MUL && !has_alpha) ? SDL_BLENDMODE_MOD : blend_mode);
+
             SDL_Surface *tmp = SDLgfx_rotateSurface(convert, angle, 1, 0, 0, &rect_dest, cangle, sangle, &center);
             if (tmp) {
+                if (!has_colorkey) {
+                    // Don't turn the white background into a colorkey of the new surface
+                    SDL_SetSurfaceColorKey(tmp, false, 0);
+                }
                 rotated = SDL_ConvertSurfaceAndColorspace(tmp, surface->format, surface->palette, surface->colorspace, surface->props);
+                if (rotated && (blend_mode != SDL_BLENDMODE_NONE || !has_alpha)) {
+                    SDL_SetSurfaceBlendMode(rotated, blend_mode);
+                }
                 SDL_DestroySurface(tmp);
             }
             SDL_DestroySurface(convert);
@@ -2635,6 +2650,9 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
     }
 
     if (rotated) {
+        SDL_SetSurfaceColorMod(rotated, surface->map.info.r, surface->map.info.g, surface->map.info.b);
+        SDL_SetSurfaceAlphaMod(rotated, surface->map.info.a);
+
         if (SDL_HasProperty(surface->props, SDL_PROP_SURFACE_ROTATION_FLOAT)) {
             const float rotation = (SDL_GetFloatProperty(surface->props, SDL_PROP_SURFACE_ROTATION_FLOAT, 0.0f) - angle);
             SDL_SetFloatProperty(SDL_GetSurfaceProperties(rotated), SDL_PROP_SURFACE_ROTATION_FLOAT, rotation);
