@@ -146,7 +146,8 @@ static void backslashes_before_quote(void)
     }
 }
 
-/* Passes an argument to a batch file and checks that %~1 is the same text there. */
+/* Passes an argument to a batch file and checks that %~1 is the same text there.
+   The cases can run at the same time in the same folder, so each one needs its own names for its files. */
 static void CheckBatchArgument(const char *path, const char *argument)
 {
     static const char script[] =
@@ -265,10 +266,9 @@ static void batch_unicode_spaces(void)
 }
 
 /* Passes arguments to a batch file that uses "%1" and "%~1". An operator in them must not start a command. */
-static void CheckBatchOperators(const char * const *arguments, int count)
+static void CheckBatchOperators(const char *path, const char * const *arguments, int count)
 {
     static const char script[] = "@echo off\r\necho \"%1\"\r\necho \"%~1\"\r\n";
-    const char *path = ".\\regress_quotes.bat";
     int i;
 
     REQUIRE(SDL_SaveFile(path, script, sizeof(script) - 1));
@@ -327,7 +327,7 @@ static void batch_quotes(void)
     for (i = 0; i < SDL_arraysize(arguments); ++i) {
         CheckBatchArgument(".\\regress_quotes.bat", arguments[i]);
     }
-    CheckBatchOperators(operators, SDL_arraysize(operators));
+    CheckBatchOperators(".\\regress_quotes.bat", operators, SDL_arraysize(operators));
 
     for (i = 0; i < SDL_arraysize(folders); ++i) {
         char path[64];
@@ -355,7 +355,7 @@ static void batch_leading_quote(void)
         "a&echo.ABCDE\"",
     };
 
-    CheckBatchOperators(arguments, SDL_arraysize(arguments));
+    CheckBatchOperators(".\\regress_leading_quote.bat", arguments, SDL_arraysize(arguments));
 }
 
 static void batch_trailing_dots(void)
