@@ -25,4 +25,5 @@ add_sdl_regression_test(input
         replace_keymap_entries
         key_names_on_french_keyboard
         add_keyboard_without_video
+        replace_keymap
 )

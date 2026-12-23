@@ -1330,6 +1330,43 @@ static void add_keyboard_without_video(void)
     SDL_Quit();
 }
 
+/* SDL owns the current keymap if it was created for that, otherwise the driver does. */
+static void replace_keymap(void)
+{
+    SDL_Keymap *driver_keymap, *owned_keymap;
+    int before;
+
+    PoisonFreedMemory();
+    CountAllocations();
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+    driver_keymap = CreateFrenchKeymap();
+
+    /* This creates a keymap that SDL owns, and it's destroyed when the driver sets its own */
+    before = SDL_GetAtomicInt(&num_allocations);
+    TypeKeyWithKeycode(SDL_SCANCODE_Q, 'x');
+    CHECK(SDL_GetAtomicInt(&num_allocations) > before);
+    SDL_SetKeymap(driver_keymap, false);
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), before);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_Q, SDL_KMOD_NONE, false), 'a');
+
+    /* The driver can use its keymap again after another one was set */
+    owned_keymap = SDL_CreateKeymap(true);
+    REQUIRE(owned_keymap != NULL);
+    SDL_SetKeymapEntry(owned_keymap, SDL_SCANCODE_Q, SDL_KMOD_NONE, 'y');
+    SDL_SetKeymap(owned_keymap, false);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_Q, SDL_KMOD_NONE, false), 'y');
+    CHECK_INT(SDL_GetKeymapKeycode(driver_keymap, SDL_SCANCODE_Q, SDL_KMOD_NONE), 'a');
+    SDL_SetKeymap(owned_keymap, false);
+    CHECK_INT(SDL_GetKeyFromScancode(SDL_SCANCODE_Q, SDL_KMOD_NONE, false), 'y');
+    SDL_SetKeymap(driver_keymap, false);
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), before);
+
+    SDL_DestroyKeymap(driver_keymap);
+    CHECK(SDL_GetCurrentKeymap(true) == NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -1355,6 +1392,7 @@ static const RegressionCase cases[] = {
     { "replace_keymap_entries", replace_keymap_entries },
     { "key_names_on_french_keyboard", key_names_on_french_keyboard },
     { "add_keyboard_without_video", add_keyboard_without_video },
+    { "replace_keymap", replace_keymap },
     { NULL, NULL }
 };
 

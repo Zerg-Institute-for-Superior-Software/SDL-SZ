@@ -284,8 +284,9 @@ void SDL_SetKeymap(SDL_Keymap *keymap, bool send_event)
 {
     SDL_Keyboard *keyboard = &SDL_keyboard;
 
-    const Uint32 keymap_flags = SDL_GetKeymapFlags(keymap);
-    if (keymap_flags & SDL_KEYMAP_AUTO_RELEASE) {
+    // The other keymaps belong to the video driver
+    const Uint32 old_keymap_flags = SDL_GetKeymapFlags(keyboard->keymap);
+    if (keyboard->keymap != keymap && (old_keymap_flags & SDL_KEYMAP_AUTO_RELEASE)) {
         SDL_DestroyKeymap(keyboard->keymap);
     }
 
