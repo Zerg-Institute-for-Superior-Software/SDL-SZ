@@ -282,9 +282,9 @@ def main():
     match_count = 0
     for path in args.paths:
         if path.is_file():
-            match_count = find_symbols_in_file(path, apply_exclude_paths=args.apply_exclude_paths)
+            match_count += find_symbols_in_file(path, apply_exclude_paths=args.apply_exclude_paths)
         else:
-            match_count = find_symbols_in_dir(path, apply_exclude_paths=args.apply_exclude_paths)
+            match_count += find_symbols_in_dir(path, apply_exclude_paths=args.apply_exclude_paths)
 
     if match_count:
         print("If the stdlib usage is intentional, add a '// This should NOT be SDL_<symbol>()' line comment.")
