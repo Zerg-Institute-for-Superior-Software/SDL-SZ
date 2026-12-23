@@ -335,6 +335,8 @@ typedef const void *CFTypeRef;
 typedef const struct __CFString *CFStringRef;
 typedef struct __CFArray *CFMutableArrayRef;
 typedef const struct __CFData *CFDataRef;
+typedef const struct __CFURL *CFURLRef;
+typedef long CFIndex;
 typedef uint32_t CFStringEncoding;
 typedef enum
 {
@@ -355,7 +357,7 @@ static inline id CFBridgingRelease(CFTypeRef object)
 }
 
 extern CFTypeRef CFRetain(CFTypeRef object);
-extern void CFRelease(CFTypeRef object);
+extern void CFRelease(CFTypeRef object); /* Ends the program for NULL */
 extern CFStringRef CFStringCreateWithCString(void *allocator, const char *string, CFStringEncoding encoding);
 extern CFComparisonResult CFStringCompare(CFStringRef a, CFStringRef b, int options);
 extern const unsigned char *CFDataGetBytePtr(CFDataRef data); /* A test that needs it defines it */

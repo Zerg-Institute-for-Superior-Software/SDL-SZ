@@ -568,6 +568,9 @@ CFTypeRef CFRetain(CFTypeRef object)
 
 void CFRelease(CFTypeRef object)
 {
+    if (!object) {
+        FakeFoundation_Raise("crash", "CFRelease() was called with NULL");
+    }
     (void)(__bridge_transfer id)object;
 }
 

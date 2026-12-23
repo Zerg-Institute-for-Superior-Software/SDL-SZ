@@ -87,6 +87,11 @@ add_cocoa_regression_test(messagebox
         no_buttons
 )
 
+add_cocoa_regression_test(openurl
+    CASES
+        invalid_url
+)
+
 add_cocoa_regression_test(tray
     CASES
         entry_enabled

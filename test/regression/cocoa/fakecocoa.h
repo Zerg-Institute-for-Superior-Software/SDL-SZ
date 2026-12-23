@@ -84,6 +84,11 @@ extern UInt32 KBGetLayoutType(UInt16 keyboard_type);
 extern OSStatus UCKeyTranslate(const UCKeyboardLayout *layout, UInt16 key, UInt16 action, UInt32 modifiers, UInt32 keyboard_type, UInt32 options, UInt32 *dead_key_state, UniCharCount max_length, UniCharCount *length, UniChar *string);
 extern uint64_t CGEventSourceFlagsState(int state);
 
+/* Launch Services, a test that needs these defines them */
+
+extern CFURLRef CFURLCreateWithBytes(void *allocator, const UInt8 *bytes, CFIndex length, CFStringEncoding encoding, CFURLRef base);
+extern OSStatus LSOpenCFURLRef(CFURLRef url, CFURLRef *launched_url);
+
 /* The names of types, the one for "text/plain" is "fake.text/plain" */
 
 extern CFStringRef kUTTagClassMIMEType;
