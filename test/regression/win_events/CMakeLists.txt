@@ -5,4 +5,12 @@ if(WIN32)
             maximum_size
             erase_background_gdi_objects
     )
+
+    add_sdl_regression_test(win_events/wait
+        SOURCES regress_win_events_wait.c
+        CASES
+            timeout_not_shortened
+    )
+    # Like in the library, or some compilers warn about its typedefs
+    target_include_directories(regress_win_events_wait SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
 endif()
