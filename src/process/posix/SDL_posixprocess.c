@@ -62,7 +62,13 @@ static pthread_mutex_t inherit_lock = PTHREAD_MUTEX_INITIALIZER;
 
 struct SDL_ProcessData {
     pid_t pid;
+    SDL_ProcessData *next;
 };
+
+// Processes that were still running when they were destroyed. Somebody has to wait for them once they exit, or they stay
+// around as zombies.
+static SDL_SpinLock destroyed_processes_lock;
+static SDL_ProcessData *destroyed_processes;
 
 // What the child that launches a background process reports back
 typedef struct BackgroundLaunch
@@ -209,6 +215,23 @@ static pid_t WaitForPID(pid_t pid, int *status, int options)
     return result;
 }
 
+static void ReapDestroyedProcesses(void)
+{
+    SDL_LockSpinlock(&destroyed_processes_lock);
+    SDL_ProcessData **link = &destroyed_processes;
+    while (*link) {
+        SDL_ProcessData *data = *link;
+        if (WaitForPID(data->pid, NULL, WNOHANG) == 0) {
+            // Still running
+            link = &data->next;
+        } else {
+            *link = data->next;
+            SDL_free(data);
+        }
+    }
+    SDL_UnlockSpinlock(&destroyed_processes_lock);
+}
+
 static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *result, int *nonblocking_fd)
 {
     SDL_IOStream *io = (SDL_IOStream *)SDL_GetPointerProperty(props, property, NULL);
@@ -285,6 +308,8 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     int stderr_pipe[2] = { -1, -1 };
     int nonblocking_fds[3] = { -1, -1, -1 };
     int fd = -1;
+
+    ReapDestroyedProcesses();
 
     // Keep the malloc() before exec() so that an OOM won't run a process at all
     envp = SDL_GetEnvironmentVariables(env);
@@ -679,7 +704,16 @@ void SDL_SYS_DestroyProcess(SDL_Process *process)
         SDL_CloseIO(io);
     }
 
-    SDL_free(process->internal);
+    SDL_ProcessData *data = process->internal;
+    if (process->alive && !process->background) {
+        SDL_LockSpinlock(&destroyed_processes_lock);
+        data->next = destroyed_processes;
+        destroyed_processes = data;
+        SDL_UnlockSpinlock(&destroyed_processes_lock);
+    } else {
+        SDL_free(data);
+    }
+    ReapDestroyedProcesses();
 }
 
 #endif // SDL_PROCESS_POSIX

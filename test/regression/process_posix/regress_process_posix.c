@@ -833,6 +833,69 @@ static void pipe_failure(void)
     SDL_DestroyProperties(props);
 }
 
+/* Waits until a child has exited, but leaves it to others to clean up after it. They may have done that already. */
+static void WaitForChildExit(pid_t pid)
+{
+    siginfo_t info;
+
+    REQUIRE(waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) == 0 || errno == ECHILD);
+}
+
+static void destroy_running_process(void)
+{
+    const char *cat_args[] = { "cat", NULL };
+    const char *sleep_args[] = { program, "--child", "sleep", "20000", "0", NULL };
+    pid_t pids[5];
+    pid_t running;
+    SDL_Process *process;
+    const int allocations = SDL_GetNumAllocations();
+    int i;
+
+    REQUIRE(!HasChildren());
+
+    /* These are running until SDL_DestroyProcess() closes their input */
+    for (i = 0; i < SDL_arraysize(pids); ++i) {
+        process = SDL_CreateProcess(cat_args, true);
+        REQUIRE(process != NULL);
+        pids[i] = process->internal->pid;
+        CHECK(!SDL_WaitProcess(process, false, NULL));
+        SDL_DestroyProcess(process);
+    }
+    for (i = 0; i < SDL_arraysize(pids); ++i) {
+        WaitForChildExit(pids[i]);
+    }
+
+    /* Creating another process gets rid of them, but not of this one, which keeps running */
+    process = SDL_CreateProcess(sleep_args, false);
+    REQUIRE(process != NULL);
+    running = process->internal->pid;
+    for (i = 0; i < SDL_arraysize(pids); ++i) {
+        CHECK_INT(waitpid(pids[i], NULL, WNOHANG), -1);
+    }
+    SDL_DestroyProcess(process);
+    CHECK_INT(waitpid(running, NULL, WNOHANG), 0);
+
+    /* Destroying another process is enough, too, whether that one is running or not */
+    process = SDL_CreateProcess(sleep_args, false);
+    REQUIRE(process != NULL);
+    pids[0] = process->internal->pid;
+    CHECK(kill(running, SIGKILL) == 0);
+    WaitForChildExit(running);
+    SDL_DestroyProcess(process);
+    CHECK_INT(waitpid(running, NULL, WNOHANG), -1);
+    CHECK_INT(waitpid(pids[0], NULL, WNOHANG), 0);
+
+    process = SDL_CreateProcess(sleep_args, false);
+    REQUIRE(process != NULL);
+    CHECK(kill(pids[0], SIGKILL) == 0);
+    WaitForChildExit(pids[0]);
+    CHECK(SDL_KillProcess(process, true));
+    CHECK(SDL_WaitProcess(process, true, NULL));
+    SDL_DestroyProcess(process);
+    CHECK(!HasChildren());
+    CHECK_INT(SDL_GetNumAllocations(), allocations);
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -846,6 +909,7 @@ static const RegressionCase cases[] = {
     { "create_options_out_of_memory", create_options_out_of_memory },
     { "fork_failure", fork_failure },
     { "pipe_failure", pipe_failure },
+    { "destroy_running_process", destroy_running_process },
     { NULL, NULL }
 };
 
