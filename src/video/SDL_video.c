@@ -2034,8 +2034,14 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
         if (commit) {
             // If we're switching between a fullscreen Space and exclusive fullscreen, we need to get back to normal first.
             if (fullscreen && Cocoa_IsWindowInFullscreenSpace(window) && !window->last_fullscreen_exclusive_display && window->fullscreen_exclusive) {
+                const SDL_DisplayID displayID = display->id;
                 if (!Cocoa_SetWindowFullscreenSpace(window, false, true)) {
                     goto error;
+                }
+
+                // This handles events until the window has left the Space, so the display may be gone. Start again then.
+                if (!DisplayExists(displayID)) {
+                    return SDL_UpdateFullscreenMode(window, fullscreen, commit);
                 }
             } else if (fullscreen && window->last_fullscreen_exclusive_display && !window->fullscreen_exclusive) {
                 for (i = 0; i < _this->num_displays; ++i) {

@@ -71,6 +71,7 @@ add_sdl_regression_test(cocoa/fullscreen_space
     CASES
         desktop_change
         remove_display_while_changing_mode
+        remove_display_while_leaving_space
 )
 
 add_cocoa_regression_test(filesystem

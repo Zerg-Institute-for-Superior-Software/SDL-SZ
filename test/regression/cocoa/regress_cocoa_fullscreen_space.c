@@ -39,6 +39,9 @@ static bool covers_screen;
 /* This one is gone when the mode of a monitor has changed */
 static SDL_DisplayID display_to_unplug;
 
+/* This one is gone when the window has left its Space */
+static SDL_DisplayID display_to_unplug_after_space;
+
 /* The width of the mode that the monitor is in */
 static int monitor_w;
 
@@ -66,6 +69,11 @@ bool Cocoa_SetWindowFullscreenSpace(SDL_Window *window, bool state, bool blockin
     if (state != in_space) {
         in_space = state;
         SDL_SendWindowEvent(window, state ? SDL_EVENT_WINDOW_ENTER_FULLSCREEN : SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, 0, 0);
+    }
+    if (!state && blocking && display_to_unplug_after_space) {
+        /* The real function calls SDL_PumpEvents() while it waits */
+        SDL_DelVideoDisplay(display_to_unplug_after_space, true);
+        display_to_unplug_after_space = 0;
     }
     return true;
 }
@@ -297,9 +305,62 @@ static void test_remove_display_while_changing_mode(void)
     }
 }
 
+/* The app switches from a fullscreen Space to a mode of the second monitor. A monitor is unplugged while the window leaves
+   the Space: the second one, or the one with the Space. */
+static void test_remove_display_while_leaving_space(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, WatchedFree));
+
+    for (int i = 0; i < 4; ++i) {
+        const bool unplug_target = (i & 1) == 0;
+        SDL_DisplayID first, second;
+        SDL_DisplayMode mode;
+        SDL_Window *window;
+
+        freed_byte = (i & 2) ? 0xDD : 0; /* With zeros, the freed display looks like one without a fullscreen window */
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "cocoa", SDL_HINT_OVERRIDE);
+        REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+        first = SDL_GetPrimaryDisplay();
+        create_mode(&mode, DESKTOP_W, DESKTOP_H);
+        second = SDL_AddBasicVideoDisplay(&mode);
+        REQUIRE(second != 0);
+        window = SDL_CreateWindow("test", 200, 100, 0);
+        REQUIRE(window != NULL);
+        REQUIRE(SDL_SetWindowFullscreen(window, true));
+        REQUIRE(in_space && SDL_GetDisplayForWindow(window) == first);
+
+        covers_screen = false;
+        REQUIRE(SDL_GetClosestFullscreenDisplayMode(second, 640, 480, 0.0f, false, &mode));
+        display_to_unplug_after_space = unplug_target ? second : first;
+        watched_display = SDL_GetVideoDisplay(display_to_unplug_after_space);
+        CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+        CHECK(display_to_unplug_after_space == 0);
+        CHECK(!FreedDisplayWasChanged());
+        CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+
+        /* Without its monitor, there is no mode to set */
+        CHECK_INT(in_space, unplug_target);
+        CHECK_INT(covers_screen, !unplug_target);
+        CHECK_INT(monitor_w, unplug_target ? DESKTOP_W : 640);
+        CHECK_INT(SDL_GetDisplayForWindow(window), unplug_target ? first : second);
+
+        CHECK(SDL_SetWindowFullscreen(window, false));
+        CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+        CHECK(!in_space);
+        CHECK_INT(monitor_w, DESKTOP_W);
+        SDL_Quit();
+    }
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change", test_desktop_change },
     { "remove_display_while_changing_mode", test_remove_display_while_changing_mode },
+    { "remove_display_while_leaving_space", test_remove_display_while_leaving_space },
     { NULL, NULL }
 };
 
