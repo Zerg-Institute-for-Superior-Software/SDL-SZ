@@ -336,6 +336,65 @@ static void batch_trailing_dots(void)
     CHECK(SDL_RemovePath(paths[0]));
 }
 
+static void RejectProcess(void)
+{
+    CHECK(!"no process is created");
+}
+
+static void batch_line_breaks(void)
+{
+    static const char * const arguments[] = {
+        "a\nb",
+        "a\rb",
+        "a\r\nb",
+        "a b\n",
+        "\n",
+    };
+    static const char * const paths[] = {
+        ".\\regress_lines.bat",
+        ".\\regress_lines.CMD",
+    };
+    static const char script[] = "@echo off\r\necho [%~1] [%~2] [%~3]\r\n";
+    /* Other programs get them. The child prints a \n as \r\n. */
+    const char *program_args[] = { GetChildPath(), "print", "a\nb", "c\rd", "e f\r\n", "\n", "last.bat", NULL };
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(paths); ++i) {
+        const char *args[] = { paths[i], "first", "second", "third", NULL };
+
+        REQUIRE(SDL_SaveFile(paths[i], script, sizeof(script) - 1));
+        CheckProcessOutput(args, "[first] [second] [third]\r\n");
+
+        /* cmd.exe would end the command there, so the batch file wouldn't get the rest */
+        create_process_hook = RejectProcess;
+        for (j = 1; j <= 3; ++j) {
+            const char *argument = args[j];
+
+            for (k = 0; k < SDL_arraysize(arguments); ++k) {
+                SDL_Process *process;
+
+                args[j] = arguments[k];
+                SDL_ClearError();
+                process = SDL_CreateProcess(args, true);
+                CHECK(process == NULL);
+                CHECK(SDL_strstr(SDL_GetError(), "line break") != NULL);
+                if (process) {
+                    char *output = (char *)SDL_ReadProcess(process, NULL, NULL);
+
+                    printf("argument %d, text %d: %s", j, k, output ? output : "(nothing)\n");
+                    SDL_free(output);
+                    SDL_DestroyProcess(process);
+                }
+            }
+            args[j] = argument;
+        }
+        create_process_hook = NULL;
+        CHECK(SDL_RemovePath(paths[i]));
+    }
+
+    CheckProcessOutput(program_args, "[a\r\nb]\r\n[c\rd]\r\n[e f\r\r\n]\r\n[\r\n]\r\n[last.bat]\r\n");
+}
+
 static SDL_ThreadID first_thread;
 static SDL_Semaphore *first_has_pipes;
 static SDL_Semaphore *second_is_created;
@@ -667,6 +726,7 @@ static const RegressionCase cases[] = {
     { "batch_quotes", batch_quotes },
     { "batch_separators", batch_separators },
     { "batch_trailing_dots", batch_trailing_dots },
+    { "batch_line_breaks", batch_line_breaks },
     { "inherited_pipes", inherited_pipes },
     { "invalid_standard_handles", invalid_standard_handles },
     { "background_exit_code", background_exit_code },

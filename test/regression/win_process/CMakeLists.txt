@@ -16,6 +16,7 @@ add_sdl_regression_test(win_process
         batch_quotes
         batch_separators
         batch_trailing_dots
+        batch_line_breaks
         inherited_pipes
         invalid_standard_handles
         background_exit_code

@@ -157,6 +157,12 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
         const char *a = args[i];
         bool quotes = needs_quotes(a, batch_file, i == 0);
 
+        /* cmd.exe ends the command at a line feed and drops carriage returns, even in quotes, and can't escape them */
+        if (batch_file && SDL_strpbrk(a, "\r\n")) {
+            *args_out = NULL;
+            return SDL_SetError("The arguments of a batch file can't contain line breaks");
+        }
+
         if (quotes) {
             len += 2;
         }
