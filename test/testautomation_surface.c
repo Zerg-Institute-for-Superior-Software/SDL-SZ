@@ -12088,6 +12088,76 @@ static int SDLCALL surface_testRotateProperty(void *arg)
 }
 
 /**
+ * Tests rotating by many turns, only the direction counts
+ */
+static int SDLCALL surface_testRotateManyTurns(void *arg)
+{
+    /* All of these values have an exact representation */
+    const struct
+    {
+        float angle, direction;
+    } tests[] = {
+        { 90.0f * 5, 90.0f },
+        { -90.0f, 270.0f },
+        { 360.0f * 100 + 45.0f, 45.0f },
+        { 90.0f * 131073, 90.0f },
+        { 90.0f * -131073, 270.0f },
+        { 90.0f * 1073741824.0f, 0.0f },
+        { 90.0f * 2147483648.0f, 0.0f },
+        { 90.0f * -2147483648.0f, 0.0f },
+        { 90.0f * 4294967296.0f, 0.0f },
+        { 90.0f * -4294967296.0f, 0.0f },
+        { 90.0f * 72057594037927936.0f, 0.0f }
+    };
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_INDEX8 };
+    int i, j, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Surface *surface = SDL_CreateSurface(7, 4, formats[i]);
+        const int bpp = SDL_BYTESPERPIXEL(formats[i]);
+
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(%s)", SDL_GetPixelFormatName(formats[i]));
+        if (!surface) {
+            return TEST_ABORTED;
+        }
+        for (y = 0; y < surface->h; ++y) {
+            for (x = 0; x < surface->w * bpp; ++x) {
+                ((Uint8 *)surface->pixels)[y * surface->pitch + x] = (Uint8)(1 + y * 60 + x * 7);
+            }
+        }
+        if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (surface, true, 0));
+        }
+
+        for (j = 0; j < SDL_arraysize(tests); ++j) {
+            SDL_Surface *rotated = SDL_RotateSurface(surface, tests[j].angle);
+            SDL_Surface *expected = SDL_RotateSurface(surface, tests[j].direction);
+            int wrong = 0;
+
+            SDLTest_AssertCheck(rotated != NULL && expected != NULL, "SDL_RotateSurface(%g)", tests[j].angle);
+            if (rotated && expected) {
+                SDLTest_AssertCheck(rotated->w == expected->w && rotated->h == expected->h, "Rotated by %g degrees, expected size: %dx%d, got: %dx%d", tests[j].angle, expected->w, expected->h, rotated->w, rotated->h);
+                for (y = 0; y < SDL_min(rotated->h, expected->h); ++y) {
+                    for (x = 0; x < SDL_min(rotated->w, expected->w); ++x) {
+                        const Uint8 *a = (const Uint8 *)rotated->pixels + y * rotated->pitch + x * bpp;
+                        const Uint8 *b = (const Uint8 *)expected->pixels + y * expected->pitch + x * bpp;
+                        if (SDL_memcmp(a, b, bpp) != 0) {
+                            ++wrong;
+                        }
+                    }
+                }
+                SDLTest_AssertCheck(wrong == 0, "Rotated by %g degrees like by %g, expected: 0 wrong pixels, got: %d", tests[j].angle, tests[j].direction, wrong);
+            }
+            SDL_DestroySurface(rotated);
+            SDL_DestroySurface(expected);
+        }
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Returns the value of a pixel with 1 to 4 bytes
  */
 static Uint32 GetPixelValue(SDL_Surface *surface, int x, int y)
@@ -13953,6 +14023,10 @@ static const SDLTest_TestCaseReference surfaceTestRotateProperty = {
     surface_testRotateProperty, "surface_testRotateProperty", "Test the rotation property of rotated surfaces.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestRotateManyTurns = {
+    surface_testRotateManyTurns, "surface_testRotateManyTurns", "Tests rotating a surface by many turns.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestRotateColorkey = {
     surface_testRotateColorkey, "surface_testRotateColorkey", "Test rotating surfaces with a colorkey.", TEST_ENABLED
 };
@@ -14171,6 +14245,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestScaleHugeSize,
     &surfaceTestRotateNULLPixels,
     &surfaceTestRotateProperty,
+    &surfaceTestRotateManyTurns,
     &surfaceTestRotateColorkey,
     &surfaceTestDuplicateIdentical,
     &surfaceTestPixelColorspace,

@@ -113,6 +113,9 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
     double sinangle;
     double cosangle;
 
+    // Full turns don't change anything, and the number of quarter turns has to fit into an int
+    angle = SDL_fmod(angle, 360.0);
+
     radangle = angle * (SDL_PI_D / 180.0);
     sinangle = SDL_sin(radangle);
     cosangle = SDL_cos(radangle);
@@ -571,6 +574,7 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
      * the off-by-one problem in transformSurfaceRGBA that expresses itself when the rotation is near
      * multiples of 90 degrees.
      */
+    angle = SDL_fmod(angle, 360.0);
     angle90 = (int)(angle / 90);
     if (angle90 == angle / 90) {
         angle90 %= 4;
