@@ -21,4 +21,6 @@ add_sdl_regression_test(joystick_linux
         classic_initial_state
         unplug_after_mapping_check
         close_after_mapping_check
+        open_out_of_memory
+        open_out_of_memory_classic
 )

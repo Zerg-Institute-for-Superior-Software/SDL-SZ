@@ -1427,6 +1427,7 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
     if (joystick->nhats > 0) {
         if (!allocate_hatdata(joystick)) {
             joystick->nhats = 0;
+            SDL_zeroa(joystick->hwdata->has_hat);
         }
     }
 
@@ -1727,6 +1728,9 @@ static void HandleBall(SDL_Joystick *stick, Uint8 ball, int axis, int value)
 {
     SDL_AssertJoysticksLocked();
 
+    if (ball >= stick->nballs) {
+        return;
+    }
     stick->hwdata->balls[ball].axis[axis] += value;
 }
 
@@ -2099,12 +2103,18 @@ static void HandleClassicEvents(SDL_Joystick *joystick)
             // The state at the time of opening comes as events with JS_EVENT_INIT
             switch (events[i].type & ~JS_EVENT_INIT) {
             case JS_EVENT_BUTTON:
+                if (!joystick->hwdata->key_pam) {
+                    break;
+                }
                 code = joystick->hwdata->key_pam[events[i].number];
                 SDL_SendJoystickButton(timestamp, joystick,
                                        joystick->hwdata->key_map[code],
                                        (events[i].value != 0));
                 break;
             case JS_EVENT_AXIS:
+                if (!joystick->hwdata->abs_pam) {
+                    break;
+                }
                 code = joystick->hwdata->abs_pam[events[i].number];
                 switch (code) {
                 case ABS_HAT0X:

@@ -863,6 +863,58 @@ static void close_after_mapping_check(void)
     CloseJoystick(joystick);
 }
 
+/* Opens the joystick with one allocation less each time. If it opens anyway, its inputs must not crash. */
+static void CheckOpenOutOfMemory(FakeDevice *device, void (*queue_events)(FakeDevice *device))
+{
+    bool failed = true;
+    int i;
+
+    InitJoysticks();
+    for (i = 0; failed; ++i) {
+        SDL_Joystick *joystick;
+
+        FailAllocation(i);
+        joystick = SDL_OpenJoystick(joystick_id);
+        failed = RestoreAllocations();
+        CHECK(joystick != NULL || failed);
+        queue_events(device);
+        SDL_UpdateJoysticks();
+        device->queue_size = 0;
+        SDL_CloseJoystick(joystick);
+        CHECK_INT(device->num_open, 0);
+    }
+    QuitJoysticks();
+}
+
+static void QueueAllEvents(FakeDevice *device)
+{
+    QueueEvent(device, EV_KEY, BTN_A, 1);
+    QueueEvent(device, EV_ABS, ABS_X, 20000);
+    QueueEvent(device, EV_ABS, ABS_HAT0X, 1);
+    QueueEvent(device, EV_REL, REL_X, 1);
+    QueueEvent(device, EV_SYN, SYN_REPORT, 0);
+}
+
+static void open_out_of_memory(void)
+{
+    FakeDevice *device = PlugGamepad();
+
+    device->has_ball = true;
+    CheckOpenOutOfMemory(device, QueueAllEvents);
+}
+
+static void QueueAllClassicEvents(FakeDevice *device)
+{
+    QueueClassicEvent(device, JS_EVENT_BUTTON, 0, 1);
+    QueueClassicEvent(device, JS_EVENT_AXIS, 0, 20000);
+    QueueClassicEvent(device, JS_EVENT_AXIS, 2, 32767);
+}
+
+static void open_out_of_memory_classic(void)
+{
+    CheckOpenOutOfMemory(PlugClassicJoystick(), QueueAllClassicEvents);
+}
+
 static const RegressionCase cases[] = {
     { "mapping_check_without_device", mapping_check_without_device },
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
@@ -879,6 +931,8 @@ static const RegressionCase cases[] = {
     { "classic_initial_state", classic_initial_state },
     { "unplug_after_mapping_check", unplug_after_mapping_check },
     { "close_after_mapping_check", close_after_mapping_check },
+    { "open_out_of_memory", open_out_of_memory },
+    { "open_out_of_memory_classic", open_out_of_memory_classic },
     { NULL, NULL }
 };
 
