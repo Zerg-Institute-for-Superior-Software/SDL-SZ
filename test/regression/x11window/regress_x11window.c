@@ -1360,6 +1360,7 @@ static void UnplugMonitor(int monitor);
 #define MODE_ID(i)   ((RRMode)(0x500 + (i)))
 
 static SDL_DYNX11FN_XCheckIfEvent real_XCheckIfEvent;
+static int output_infos; /* that SDL hasn't freed */
 
 static Status MonitorQueryVersion(Display *display, int *major, int *minor)
 {
@@ -1421,11 +1422,15 @@ static XRROutputInfo *MonitorGetOutputInfo(Display *display, XRRScreenResources 
     info->crtc = monitors[monitor].connected ? CRTC_ID(monitor) : None;
     info->modes = modes;
     info->nmode = SDL_arraysize(modes);
+    ++output_infos;
     return info;
 }
 
 static void MonitorFreeOutputInfo(XRROutputInfo *info)
 {
+    if (info) {
+        --output_infos;
+    }
     free(info);
 }
 
@@ -1830,6 +1835,31 @@ static void minimize_on_unplugged_monitor(void)
     QuitPeer();
 }
 
+/* The mode of a monitor can't change after it was unplugged, but SDL tries it if it hasn't heard of that yet */
+static void mode_of_unplugged_monitor(void)
+{
+    SDL_DisplayMode mode;
+
+    StartPeer();
+    StartWithTwoMonitors();
+    CreateWindow(300, 220, 0);
+    CHECK_INT(output_infos, 0);
+
+    mode = GetSmallMode(1);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    monitors[1].connected = false;
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(output_infos, 0);
+    CHECK_INT(monitors[1].mode, 0);
+
+    monitors[1].connected = true;
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(output_infos, 0);
+    CHECK_INT(monitors[1].mode, 1);
+
+    QuitPeer();
+}
+
 #else
 
 static void fullscreen_on_unplugged_monitor(void)
@@ -1843,6 +1873,11 @@ static void fullscreen_on_unplugged_monitor_without_wm(void)
 }
 
 static void minimize_on_unplugged_monitor(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
+static void mode_of_unplugged_monitor(void)
 {
     SKIP("SDL was built without XRandR");
 }
@@ -1870,6 +1905,7 @@ static const RegressionCase cases[] = {
     { "fullscreen_on_unplugged_monitor", fullscreen_on_unplugged_monitor },
     { "fullscreen_on_unplugged_monitor_without_wm", fullscreen_on_unplugged_monitor_without_wm },
     { "minimize_on_unplugged_monitor", minimize_on_unplugged_monitor },
+    { "mode_of_unplugged_monitor", mode_of_unplugged_monitor },
     { NULL, NULL }
 };
 
