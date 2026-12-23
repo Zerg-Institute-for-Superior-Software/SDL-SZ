@@ -58,6 +58,17 @@ static HRESULT CheckFeatureSupport(ID3D12Device *device, D3D12_FEATURE feature, 
 #undef ID3D12Device_CheckFeatureSupport
 #define ID3D12Device_CheckFeatureSupport(device, feature, data, size) CheckFeatureSupport(device, feature, data, size)
 
+/* Returned instead of creating the command queue of a device */
+static HRESULT create_command_queue_error = S_OK;
+
+static HRESULT CreateCommandQueue(ID3D12Device *device, const D3D12_COMMAND_QUEUE_DESC *desc, REFIID riid, void **queue)
+{
+    return FAILED(create_command_queue_error) ? create_command_queue_error : ID3D12Device_CreateCommandQueue(device, desc, riid, queue);
+}
+
+#undef ID3D12Device_CreateCommandQueue
+#define ID3D12Device_CreateCommandQueue(device, desc, riid, queue) CreateCommandQueue(device, desc, riid, queue)
+
 /* Returned instead of creating a swapchain for this window */
 static HRESULT create_swapchain_error = S_OK;
 static HWND create_swapchain_error_window;
@@ -1803,6 +1814,25 @@ static void removed_device_error(void)
     DestroyDevice(device);
 }
 
+static void create_device_with_error(void)
+{
+    static const HRESULT errors[] = { E_OUTOFMEMORY, DXGI_ERROR_DEVICE_REMOVED };
+    int i;
+
+    CheckFreedMemory();
+    DestroyDevice(CreateDevice());
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    for (i = 0; i < SDL_arraysize(errors); ++i) {
+        create_command_queue_error = errors[i];
+        SDL_ClearError();
+        CHECK(SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_DXBC, false, "direct3d12") == NULL);
+        CHECK(SDL_strstr(SDL_GetError(), "D3D12CommandQueue") != NULL);
+    }
+    create_command_queue_error = S_OK;
+    DestroyDevice(CreateDevice());
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1832,6 +1862,7 @@ static const RegressionCase cases[] = {
     { "removed_device_wait_for_idle", removed_device_wait_for_idle },
     { "removed_device_uniform_data", removed_device_uniform_data },
     { "removed_device_error", removed_device_error },
+    { "create_device_with_error", create_device_with_error },
     { NULL, NULL }
 };
 

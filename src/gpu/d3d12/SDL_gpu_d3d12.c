@@ -10852,8 +10852,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
     // Load the DXGI library
     renderer->dxgi_dll = SDL_LoadObject(DXGI_DLL);
     if (renderer->dxgi_dll == NULL) {
+        SET_ERROR("%s", "Could not find " DXGI_DLL);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        SET_STRING_ERROR_AND_RETURN("Could not find " DXGI_DLL, NULL);
+        return NULL;
     }
 
 #ifdef HAVE_IDXGIINFOQUEUE
@@ -10896,8 +10897,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         renderer->dxgi_dll,
         CREATE_DXGI_FACTORY1_FUNC);
     if (pCreateDXGIFactory1 == NULL) {
+        SET_ERROR("%s", "Could not load function: " CREATE_DXGI_FACTORY1_FUNC);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        SET_STRING_ERROR_AND_RETURN("Could not load function: " CREATE_DXGI_FACTORY1_FUNC, NULL);
+        return NULL;
     }
 
     // Create the DXGI factory
@@ -10905,8 +10907,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         &D3D_IID_IDXGIFactory1,
         (void **)&factory1);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not create DXGIFactory", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not create DXGIFactory", NULL);
+        return NULL;
     }
 
     // Check for DXGI 1.4 support
@@ -10915,8 +10918,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         D3D_GUID(D3D_IID_IDXGIFactory4),
         (void **)&renderer->factory);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "DXGI1.4 support not found, required for DX12", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("DXGI1.4 support not found, required for DX12", NULL);
+        return NULL;
     }
     IDXGIFactory1_Release(factory1);
 
@@ -10947,32 +10951,37 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         XrExtensionProperties gpuExtension;
 
         if (!xrInstance) {
+            SET_ERROR("%s", "You must specify an out pointer for the OpenXR instance");
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            SET_STRING_ERROR_AND_RETURN("You must specify an out pointer for the OpenXR instance", NULL);
+            return NULL;
         }
 
         if (!xrSystemId) {
+            SET_ERROR("%s", "You must specify an out pointer for the OpenXR system ID");
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            SET_STRING_ERROR_AND_RETURN("You must specify an out pointer for the OpenXR system ID", NULL);
+            return NULL;
         }
 
         if (!SDL_OpenXR_LoadLibrary()) {
+            SET_ERROR("%s", "This should have failed in PrepareDevice first!");
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            SET_STRING_ERROR_AND_RETURN("This should have failed in PrepareDevice first!", NULL);
+            return NULL;
         }
 
         if (!D3D12_INTERNAL_SearchForOpenXrGpuExtension(&gpuExtension)) {
             SDL_LogDebug(SDL_LOG_CATEGORY_GPU, "Failed to find a compatible OpenXR D3D12 extension");
             SDL_OpenXR_UnloadLibrary();
+            SET_ERROR("%s", "Failed to find XR_KHR_D3D12_enable extension");
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            SET_STRING_ERROR_AND_RETURN("Failed to find XR_KHR_D3D12_enable extension", NULL);
+            return NULL;
         }
 
         if (!SDL_OPENXR_INTERNAL_GPUInitOpenXR(debugMode, gpuExtension, props, xrInstance, xrSystemId, &renderer->xr)) {
             SDL_LogDebug(SDL_LOG_CATEGORY_GPU, "Failed to init OpenXR");
             SDL_OpenXR_UnloadLibrary();
+            SET_ERROR("%s", "Failed to initialize OpenXR");
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            SET_STRING_ERROR_AND_RETURN("Failed to initialize OpenXR", NULL);
+            return NULL;
         }
 
         renderer->xrInstance = *xrInstance;
@@ -10982,8 +10991,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
 
         if (D3D12_INTERNAL_GetXrGraphicsRequirements(*xrInstance, *xrSystemId, &featureLevel, &xrAdapter) != XR_SUCCESS) {
             SDL_OpenXR_UnloadLibrary();
+            SET_ERROR("%s", "Failed to get XR graphics requirements");
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            SET_STRING_ERROR_AND_RETURN("Failed to get XR graphics requirements", NULL);
+            return NULL;
         }
 
         // Need factory1 again for adapter enumeration
@@ -10993,15 +11003,17 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
             (void **)&factory1ForXr);
         if (FAILED(res)) {
             SDL_OpenXR_UnloadLibrary();
+            D3D12_INTERNAL_SetError(renderer, "Could not create DXGIFactory for XR adapter lookup", res);
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            CHECK_D3D12_ERROR_AND_RETURN("Could not create DXGIFactory for XR adapter lookup", NULL);
+            return NULL;
         }
 
         if (!D3D12_INTERNAL_GetAdapterByLuid(xrAdapter, factory1ForXr, &renderer->adapter)) {
             IDXGIFactory1_Release(factory1ForXr);
             SDL_OpenXR_UnloadLibrary();
+            SET_ERROR("%s", "Failed to find adapter matching XR LUID");
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            SET_STRING_ERROR_AND_RETURN("Failed to find adapter matching XR LUID", NULL);
+            return NULL;
         }
         IDXGIFactory1_Release(factory1ForXr);
     } else
@@ -11028,21 +11040,24 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         }
 
         if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Could not find adapter for D3D12Device", res);
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            CHECK_D3D12_ERROR_AND_RETURN("Could not find adapter for D3D12Device", NULL);
+            return NULL;
         }
     }
 
     // Get information about the selected adapter. Used for logging info.
     res = IDXGIAdapter1_GetDesc1(renderer->adapter, &adapterDesc);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not get adapter description", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not get adapter description", NULL);
+        return NULL;
     }
     res = IDXGIAdapter1_CheckInterfaceSupport(renderer->adapter, D3D_GUID(D3D_IID_IDXGIDevice), &umdVersion);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not get adapter driver version", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not get adapter driver version", NULL);
+        return NULL;
     }
 
     renderer->props = SDL_CreateProperties();
@@ -11083,8 +11098,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
     // Load the D3D library
     renderer->d3d12_dll = SDL_LoadObject(D3D12_DLL);
     if (renderer->d3d12_dll == NULL) {
+        SET_ERROR("%s", "Could not find " D3D12_DLL);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        SET_STRING_ERROR_AND_RETURN("Could not find " D3D12_DLL, NULL);
+        return NULL;
     }
 
     // Load the CreateDevice function
@@ -11093,16 +11109,18 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         renderer->d3d12_dll,
         "D3D12XboxCreateDevice");
     if (D3D12XboxCreateDeviceFunc == NULL) {
+        SET_ERROR("%s", "Could not load function: D3D12XboxCreateDevice");
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        SET_STRING_ERROR_AND_RETURN("Could not load function: D3D12XboxCreateDevice", NULL);
+        return NULL;
     }
 #else
     pD3D12CreateDevice = (PFN_D3D12_CREATE_DEVICE)SDL_LoadFunction(
         renderer->d3d12_dll,
         D3D12_CREATE_DEVICE_FUNC);
     if (pD3D12CreateDevice == NULL) {
+        SET_ERROR("%s", "Could not load function: " D3D12_CREATE_DEVICE_FUNC);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        SET_STRING_ERROR_AND_RETURN("Could not load function: " D3D12_CREATE_DEVICE_FUNC, NULL);
+        return NULL;
     }
 #endif
 
@@ -11110,8 +11128,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         renderer->d3d12_dll,
         D3D12_SERIALIZE_ROOT_SIGNATURE_FUNC);
     if (renderer->pD3D12SerializeRootSignature == NULL) {
+        SET_ERROR("%s", "Could not load function: " D3D12_SERIALIZE_ROOT_SIGNATURE_FUNC);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        SET_STRING_ERROR_AND_RETURN("Could not load function: " D3D12_SERIALIZE_ROOT_SIGNATURE_FUNC, NULL);
+        return NULL;
     }
 
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
@@ -11200,8 +11219,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
             &createDeviceParams,
             IID_GRAPHICS_PPV_ARGS(&renderer->device));
         if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Could not create D3D12Device", res);
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            CHECK_D3D12_ERROR_AND_RETURN("Could not create D3D12Device", NULL);
+            return NULL;
         }
 
         s_Device = renderer->device;
@@ -11220,8 +11240,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         ID3D12DeviceFactory_Release(factory);
 
         if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Could not create D3D12Device", res);
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            CHECK_D3D12_ERROR_AND_RETURN("Could not create D3D12Device", NULL);
+            return NULL;
         }
     } else {
         res = pD3D12CreateDevice(
@@ -11231,8 +11252,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
             (void **)&renderer->device);
 
         if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Could not create D3D12Device", res);
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            CHECK_D3D12_ERROR_AND_RETURN("Could not create D3D12Device", NULL);
+            return NULL;
         }
     }
 
@@ -11294,8 +11316,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
             (void **)&renderer->commandQueue);
 
         if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Could not create D3D12CommandQueue", res);
             D3D12_INTERNAL_DestroyRenderer(renderer);
-            CHECK_D3D12_ERROR_AND_RETURN("Could not create D3D12CommandQueue", NULL);
+            return NULL;
         }
 #if (defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
         s_CommandQueue = renderer->commandQueue;
@@ -11321,8 +11344,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         D3D_GUID(D3D_IID_ID3D12CommandSignature),
         (void **)&renderer->indirectDrawCommandSignature);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not create indirect draw command signature", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not create indirect draw command signature", NULL);
+        return NULL;
     }
 
     indirectArgumentDesc.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
@@ -11336,8 +11360,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         D3D_GUID(D3D_IID_ID3D12CommandSignature),
         (void **)&renderer->indirectIndexedDrawCommandSignature);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not create indirect indexed draw command signature", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not create indirect indexed draw command signature", NULL);
+        return NULL;
     }
 
     indirectArgumentDesc.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
@@ -11351,8 +11376,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         D3D_GUID(D3D_IID_ID3D12CommandSignature),
         (void **)&renderer->indirectDispatchCommandSignature);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not create indirect dispatch command signature", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not create indirect dispatch command signature", NULL);
+        return NULL;
     }
 
     // Initialize pools
@@ -11497,8 +11523,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         renderer->allowedFramesInFlight,
         D3D12XBOX_FRAME_INTERVAL_FLAG_NONE);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not get set frame interval", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not get set frame interval", NULL);
+        return NULL;
     }
 
     res = renderer->device->ScheduleFrameEventX(
@@ -11507,8 +11534,9 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         NULL,
         D3D12XBOX_SCHEDULE_FRAME_EVENT_FLAG_NONE);
     if (FAILED(res)) {
+        D3D12_INTERNAL_SetError(renderer, "Could not schedule frame events", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
-        CHECK_D3D12_ERROR_AND_RETURN("Could not schedule frame events", NULL);
+        return NULL;
     }
 #endif
 
