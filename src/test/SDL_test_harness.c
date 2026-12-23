@@ -831,12 +831,14 @@ static int SDLCALL SDLTest_TestSuiteCommonArg(void *data, char **argv, int index
     }
     else if (SDL_strcasecmp(argv[index], "--seed") == 0) {
         if (argv[index + 1]) {
+            SDL_free(runner->user.runSeed);
             runner->user.runSeed = SDL_strdup(argv[index + 1]);
             return 2;
         }
     }
     else if (SDL_strcasecmp(argv[index], "--filter") == 0) {
         if (argv[index + 1]) {
+            SDL_free(runner->user.filter);
             runner->user.filter = SDL_strdup(argv[index + 1]);
             return 2;
         }

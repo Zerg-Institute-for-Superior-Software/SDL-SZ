@@ -61,6 +61,7 @@ typedef struct
 } BlockHeader;
 
 static int damaged_blocks;
+static SDL_AtomicInt num_blocks;
 
 static void *SDLCALL GuardedMalloc(size_t size)
 {
@@ -78,6 +79,7 @@ static void *SDLCALL GuardedMalloc(size_t size)
     mem = (Uint8 *)(header + 1);
     memset(mem, 0x55, size);
     memcpy(mem + size, header->guard, sizeof(header->guard));
+    SDL_AddAtomicInt(&num_blocks, 1);
     return mem;
 }
 
@@ -97,6 +99,7 @@ static void SDLCALL GuardedFree(void *mem)
             ++damaged_blocks;
         }
         free(header);
+        SDL_AddAtomicInt(&num_blocks, -1);
     }
 }
 
@@ -433,6 +436,41 @@ static void timeout_after_failed_setup(void)
     CHECK_INT(active_timers, 0);
 }
 
+/* Returns the number of blocks that are left after these arguments were parsed */
+static int CountBlocksLeftByArguments(SDLTest_TestSuiteReference **suites, char **argv, int argc)
+{
+    const int before = SDL_GetAtomicInt(&num_blocks);
+    SDLTest_CommonState *state = SDLTest_CommonCreateState(argv, 0);
+    SDLTest_TestSuiteRunner *runner;
+
+    REQUIRE(state != NULL);
+    runner = SDLTest_CreateTestSuiteRunner(state, suites);
+    REQUIRE(runner != NULL);
+    REQUIRE(SDLTest_CommonDefaultArgs(state, argc, argv));
+    SDLTest_DestroyTestSuiteRunner(runner);
+    SDLTest_CommonDestroyState(state);
+    return SDL_GetAtomicInt(&num_blocks) - before;
+}
+
+/* If an argument is repeated, the last one counts */
+static void repeated_arguments(void)
+{
+    SDLTest_TestSuiteReference *suites[] = { &good_suite, NULL };
+    char *once[] = { "harness", "--seed", "1", "--filter", "first", NULL };
+    char *two_seeds[] = { "harness", "--seed", "1", "--seed", "2", NULL };
+    char *two_filters[] = { "harness", "--filter", "first", "--filter", "second", NULL };
+
+    /* The first call may also initialize something that is kept */
+    CountBlocksLeftByArguments(suites, once, 5);
+    CHECK_INT(CountBlocksLeftByArguments(suites, once, 5), 0);
+    CHECK_INT(CountBlocksLeftByArguments(suites, two_seeds, 5), 0);
+    CHECK_INT(CountBlocksLeftByArguments(suites, two_filters, 5), 0);
+
+    CHECK_INT(RunSuites(suites, two_filters), 0);
+    CHECK_INT(first_runs, 0);
+    CHECK_INT(second_runs, 1);
+}
+
 static const RegressionCase cases[] = {
     { "random_order_of_one_suite", random_order_of_one_suite },
     { "random_order_of_empty_suite", random_order_of_empty_suite },
@@ -440,6 +478,7 @@ static const RegressionCase cases[] = {
     { "final_result_of_iterations", final_result_of_iterations },
     { "out_of_memory", out_of_memory },
     { "timeout_after_failed_setup", timeout_after_failed_setup },
+    { "repeated_arguments", repeated_arguments },
     { NULL, NULL }
 };
 

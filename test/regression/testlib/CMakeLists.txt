@@ -7,6 +7,7 @@ add_sdl_regression_test(testlib/harness
         final_result_of_iterations
         out_of_memory
         timeout_after_failed_setup
+        repeated_arguments
 )
 
 add_sdl_regression_test(testlib/memory
