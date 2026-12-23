@@ -328,6 +328,79 @@ static void more_than_three_axes(void)
     QuitHaptics();
 }
 
+/* Memory functions that can fail */
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static int num_allocations;
+static int failing_allocation; /* 1 is the next one, 0 is none */
+
+static bool AllocationFails(void)
+{
+    return failing_allocation > 0 && --failing_allocation == 0;
+}
+
+static void *SDLCALL TestMalloc(size_t size)
+{
+    void *memory = AllocationFails() ? NULL : original_malloc(size);
+    num_allocations += (memory != NULL);
+    return memory;
+}
+
+static void *SDLCALL TestCalloc(size_t count, size_t size)
+{
+    void *memory = AllocationFails() ? NULL : original_calloc(count, size);
+    num_allocations += (memory != NULL);
+    return memory;
+}
+
+static void SDLCALL TestFree(void *memory)
+{
+    num_allocations -= (memory != NULL);
+    original_free(memory);
+}
+
+static void custom_effect_without_memory(void)
+{
+    static Uint16 data[64];
+    SDL_Haptic *haptic = OpenWheel();
+    SDL_HapticEffect effect;
+    SDL_HapticEffectID id;
+    int i;
+
+    SDL_zero(effect);
+    effect.type = SDL_HAPTIC_CUSTOM;
+    effect.custom.direction.type = SDL_HAPTIC_CARTESIAN;
+    effect.custom.channels = 2;
+    effect.custom.samples = SDL_arraysize(data) / 2;
+    effect.custom.data = data;
+
+    /* Let each allocation fail, until there are no more */
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(TestMalloc, TestCalloc, original_realloc, TestFree));
+    for (i = 1; ; ++i) {
+        printf("allocation %d\n", i);
+        num_allocations = 0;
+        failing_allocation = i;
+        id = SDL_CreateHapticEffect(haptic, &effect);
+        if (failing_allocation > 0) {
+            break;
+        }
+        CHECK_INT(id, -1);
+        CHECK_INT(num_allocations, 0);
+    }
+    failing_allocation = 0;
+    CHECK(i > 5);
+    CHECK(id >= 0);
+    SDL_DestroyHapticEffect(haptic, id);
+    CHECK_INT(num_allocations, 0);
+    REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free));
+
+    SDL_CloseHaptic(haptic);
+    QuitHaptics();
+}
+
 static const RegressionCase cases[] = {
     { "product_name", product_name },
     { "missing_product_name", missing_product_name },
@@ -336,6 +409,7 @@ static const RegressionCase cases[] = {
     { "effect_repeat_interval", effect_repeat_interval },
     { "open_from_joystick_twice", open_from_joystick_twice },
     { "more_than_three_axes", more_than_three_axes },
+    { "custom_effect_without_memory", custom_effect_without_memory },
     { NULL, NULL }
 };
 
