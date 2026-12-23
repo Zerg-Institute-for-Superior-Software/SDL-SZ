@@ -1674,10 +1674,17 @@ static bool SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, c
             clip = statecache->viewport;
         }
 
-        // Set Scissor Rect Validation: w/h must be <= render pass
+        // Set Scissor Rect Validation: w/h must be <= render pass attachment texture bounds.
+        // Use the actual texture bound to the active render pass rather than METAL_GetOutputSize(),
+        // because CAMetalLayer.drawableSize can change during a window resize after the drawable
+        // was acquired for this render pass.
         SDL_zero(output);
 
-        if (renderer->target) {
+        id<MTLTexture> passTexture = data.mtlpassdesc.colorAttachments[0].texture;
+        if (passTexture != nil) {
+            output.w = (int)passTexture.width;
+            output.h = (int)passTexture.height;
+        } else if (renderer->target) {
             output.w = renderer->target->w;
             output.h = renderer->target->h;
         } else {
