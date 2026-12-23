@@ -358,6 +358,7 @@ static inline id CFBridgingRelease(CFTypeRef object)
 
 extern CFTypeRef CFRetain(CFTypeRef object);
 extern void CFRelease(CFTypeRef object); /* Ends the program for NULL */
+extern CFTypeRef CFAutorelease(CFTypeRef object); /* Ends the program for NULL */
 extern CFStringRef CFStringCreateWithCString(void *allocator, const char *string, CFStringEncoding encoding);
 extern CFComparisonResult CFStringCompare(CFStringRef a, CFStringRef b, int options);
 extern const unsigned char *CFDataGetBytePtr(CFDataRef data); /* A test that needs it defines it */

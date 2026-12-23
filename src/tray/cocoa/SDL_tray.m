@@ -90,6 +90,16 @@ struct SDL_Tray {
     SDL_TrayActivateCallback secondary_activate_callback;
 };
 
+// The callbacks may destroy the tray while Cocoa still works with its objects, this keeps an object
+// until the current event is over. A local variable can't do that, because the optimizer may drop its
+// reference before the last method that uses it returns.
+static void KeepDuringEvent(id object)
+{
+    if (object) {
+        CFAutorelease(CFBridgingRetain(object));
+    }
+}
+
 @implementation SDLTrayCallbackHandler
 
 static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
@@ -140,20 +150,26 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
     if (callback) {
         // The callback may destroy the tray, so don't touch it after this
         callback(self.tray->userdata, self.tray, &position);
-    } else if (self.tray->menu) {
-        [self.tray->statusItem popUpStatusItemMenu:self.tray->menu->nsmenu];
+    } else {
+        [self showMenu];
     }
 }
 
 - (void)showMenu
 {
     if (self.tray && self.tray->menu) {
+        KeepDuringEvent(self.tray->menu->nsmenu);
         [self.tray->statusItem popUpStatusItemMenu:self.tray->menu->nsmenu];
     }
 }
 
 - (void)menu:(id)sender
 {
+    // An open menu can outlive the tray, its entries are gone then
+    if (!self.tray) {
+        return;
+    }
+
     if ([sender isKindOfClass:[NSMenuItem class]]) {
         NSValue *val = [(NSMenuItem *)sender representedObject];
         if (val) {

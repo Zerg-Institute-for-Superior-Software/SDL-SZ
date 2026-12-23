@@ -107,6 +107,7 @@ add_cocoa_regression_test(tray
         null_label
         separator_label
         menu_objects
+        destroy_with_open_menu
         create_with_full_object_table
 )
 

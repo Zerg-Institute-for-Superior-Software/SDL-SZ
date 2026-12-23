@@ -37,6 +37,142 @@ CGDirectDisplayID CGMainDisplayID(void)
     return 1;
 }
 
+/* The user */
+
+extern void FakeObjC_SendMessage(id receiver, SEL selector, id argument);
+
+static NSEvent *current_event;
+static id delayed_target;
+static SEL delayed_selector;
+static int num_popups;
+
+/* A click with a button of the mouse, 0 is the left one */
+@interface ClickEvent : NSEvent
+{
+    NSInteger button;
+}
+@end
+
+@implementation ClickEvent
+
+- (instancetype)initWithButton:(NSInteger)value
+{
+    self = [super init];
+    button = value;
+    return self;
+}
+
+- (NSEventType)type
+{
+    return (button == 0) ? NSEventTypeLeftMouseUp : (button == 1) ? NSEventTypeRightMouseUp : NSEventTypeOtherMouseUp;
+}
+
+- (NSInteger)buttonNumber
+{
+    return button;
+}
+
+- (NSPoint)locationInWindow
+{
+    return NSMakePoint(5, 5);
+}
+
+- (NSWindow *)window
+{
+    return nil;
+}
+
+@end
+
+@interface NSEvent (User)
+@end
+
+@implementation NSEvent (User)
+
++ (NSPoint)mouseLocation
+{
+    return NSMakePoint(5, 5);
+}
+
+@end
+
+@interface NSApplication (User)
+@end
+
+@implementation NSApplication (User)
+
+- (NSEvent *)currentEvent
+{
+    return current_event;
+}
+
+@end
+
+@interface NSObject (User)
+@end
+
+@implementation NSObject (User)
+
+/* This retains the object until the method was called */
+- (void)performSelector:(SEL)selector withObject:(id)argument afterDelay:(NSTimeInterval)delay
+{
+    delayed_target = self;
+    delayed_selector = selector;
+}
+
+@end
+
+@interface NSStatusItem (User)
+@end
+
+@implementation NSStatusItem (User)
+
+/* The user opens the menu, closes it, and has selected the first entry. The menu has to exist
+ * until this returns. Cocoa isn't compiled with ARC, so nothing here retains it. */
+- (void)popUpStatusItemMenu:(__unsafe_unretained NSMenu *)menu
+{
+    ++num_popups;
+    @autoreleasepool {
+        [menu.delegate menuWillOpen:menu];
+    }
+    REQUIRE(FakeObjC_CountObjects("NSMenu") == 1);
+    @autoreleasepool {
+        [menu.delegate menuDidClose:menu];
+    }
+    REQUIRE(FakeObjC_CountObjects("NSMenu") == 1);
+    @autoreleasepool {
+        NSMenuItem *item = [menu itemAtIndex:0];
+
+        FakeObjC_SendMessage(item.target, item.action, item);
+    }
+    REQUIRE(FakeObjC_CountObjects("NSMenu") == 1);
+}
+
+@end
+
+/* What Cocoa does with a click on the status item */
+static void send_click(SDL_Tray *tray, NSInteger button)
+{
+    @autoreleasepool {
+        NSStatusBarButton *status_button = tray->statusItem.button;
+
+        current_event = [[ClickEvent alloc] initWithButton:button];
+        FakeObjC_SendMessage(status_button.target, status_button.action, status_button);
+        current_event = nil;
+    }
+}
+
+/* What Cocoa does in the event loop after SDL_ShowTrayMenu() */
+static void send_delayed_message(void)
+{
+    @autoreleasepool {
+        id target = delayed_target;
+
+        delayed_target = nil;
+        FakeObjC_SendMessage(target, delayed_selector, nil);
+    }
+}
+
 static void check_enabled(SDL_TrayMenu *menu, SDL_TrayEntryFlags flags)
 {
     SDL_TrayEntry *enabled = SDL_InsertTrayEntryAt(menu, -1, "Enabled", flags);
@@ -204,6 +340,115 @@ static void test_menu_objects(void)
     CHECK_INT(FakeObjC_CountObjects("SDLMenuDelegate"), 0);
 }
 
+typedef enum
+{
+    DESTROY_NEVER,
+    DESTROY_WHEN_OPENED,
+    DESTROY_WHEN_CLOSED,
+    DESTROY_WHEN_SELECTED
+} DestroyTime;
+
+typedef struct MenuTest
+{
+    SDL_Tray *tray;
+    DestroyTime destroy_time;
+    int num_opened;
+    int num_closed;
+    int num_selected;
+} MenuTest;
+
+static void destroy_tray_at(MenuTest *test, DestroyTime destroy_time)
+{
+    if (test->destroy_time == destroy_time) {
+        /* A callback of an Objective-C application can have a pool of its own */
+        @autoreleasepool {
+            SDL_DestroyTray(test->tray);
+        }
+        CHECK_INT(SDL_GetActiveTrayCount(), 0);
+    }
+}
+
+static void SDLCALL menu_test_opened(void *userdata, SDL_TrayMenu *menu, bool open)
+{
+    MenuTest *test = (MenuTest *)userdata;
+
+    if (open) {
+        ++test->num_opened;
+        destroy_tray_at(test, DESTROY_WHEN_OPENED);
+    } else {
+        ++test->num_closed;
+        destroy_tray_at(test, DESTROY_WHEN_CLOSED);
+    }
+}
+
+static void SDLCALL menu_test_selected(void *userdata, SDL_TrayEntry *entry)
+{
+    MenuTest *test = (MenuTest *)userdata;
+
+    ++test->num_selected;
+    destroy_tray_at(test, DESTROY_WHEN_SELECTED);
+}
+
+/* Opens the menu once, and destroys the tray in one of the callbacks */
+static void use_menu(DestroyTime destroy_time, bool delayed)
+{
+    MenuTest test;
+
+    SDL_zero(test);
+    test.destroy_time = destroy_time;
+    num_popups = 0;
+
+    @autoreleasepool {
+        SDL_TrayMenu *menu;
+        SDL_TrayEntry *entry;
+
+        test.tray = SDL_CreateTray(NULL, "Test");
+        REQUIRE(test.tray != NULL);
+        menu = SDL_CreateTrayMenu(test.tray);
+        REQUIRE(menu != NULL);
+        entry = SDL_InsertTrayEntryAt(menu, -1, "Quit", SDL_TRAYENTRY_BUTTON);
+        REQUIRE(entry != NULL);
+        SDL_SetTrayEntryCallback(entry, menu_test_selected, &test);
+        CHECK(SDL_SetTrayMenuOpenCallback(menu, menu_test_opened, &test));
+    }
+
+    if (delayed) {
+        CHECK(SDL_ShowTrayMenu(test.tray, NULL));
+        CHECK_INT(num_popups, 0);
+        send_delayed_message();
+    } else {
+        send_click(test.tray, 0);
+    }
+    CHECK_INT(num_popups, 1);
+    CHECK_INT(test.num_opened, 1);
+    CHECK_INT(test.num_closed, destroy_time != DESTROY_WHEN_OPENED);
+    CHECK_INT(test.num_selected, destroy_time == DESTROY_NEVER || destroy_time == DESTROY_WHEN_SELECTED);
+
+    if (destroy_time == DESTROY_NEVER) {
+        CHECK_INT(FakeObjC_CountObjects("NSMenu"), 1);
+        @autoreleasepool {
+            SDL_DestroyTray(test.tray);
+        }
+    }
+    CHECK_INT(SDL_GetActiveTrayCount(), 0);
+    CHECK_INT(FakeObjC_CountObjects("NSMenu"), 0);
+    CHECK_INT(FakeObjC_CountObjects("NSMenuItem"), 0);
+    CHECK_INT(FakeObjC_CountObjects("SDLMenuDelegate"), 0);
+}
+
+/* A callback can destroy the tray while Cocoa works with the menu. After that no callback is called. */
+static void test_destroy_with_open_menu(void)
+{
+    int delayed;
+
+    for (delayed = 0; delayed < 2; ++delayed) {
+        use_menu(DESTROY_NEVER, delayed != 0);
+        use_menu(DESTROY_WHEN_SELECTED, delayed != 0);
+        use_menu(DESTROY_WHEN_CLOSED, delayed != 0);
+        use_menu(DESTROY_WHEN_OPENED, delayed != 0);
+    }
+}
+
 static void *create_test_tray(void)
 {
     return SDL_CreateTray(NULL, "Test");
@@ -235,6 +480,7 @@ static const RegressionCase cases[] = {
     { "null_label", test_null_label },
     { "separator_label", test_separator_label },
     { "menu_objects", test_menu_objects },
+    { "destroy_with_open_menu", test_destroy_with_open_menu },
     { "create_with_full_object_table", test_create_with_full_object_table },
     { NULL, NULL }
 };

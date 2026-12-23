@@ -21,6 +21,7 @@ extern void *FakeObjC_CreateInstance(Class cls);
 extern bool FakeObjC_IsKindOfClass(id object, Class cls);
 extern bool FakeObjC_RespondsToSelector(id object, SEL selector);
 extern void FakeObjC_SendMessage(id receiver, SEL selector, id argument);
+extern void *objc_autorelease(void *object);
 
 void FakeFoundation_Raise(const char *exception, const char *reason)
 {
@@ -572,6 +573,14 @@ void CFRelease(CFTypeRef object)
         FakeFoundation_Raise("crash", "CFRelease() was called with NULL");
     }
     (void)(__bridge_transfer id)object;
+}
+
+CFTypeRef CFAutorelease(CFTypeRef object)
+{
+    if (!object) {
+        FakeFoundation_Raise("crash", "CFAutorelease() was called with NULL");
+    }
+    return objc_autorelease((void *)object);
 }
 
 CFStringRef CFStringCreateWithCString(void *allocator, const char *string, CFStringEncoding encoding)

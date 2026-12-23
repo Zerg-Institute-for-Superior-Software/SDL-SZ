@@ -398,6 +398,14 @@ static NSString *fake_clicked_button;
     items[num_items] = nil;
 }
 
+- (NSMenuItem *)itemAtIndex:(NSInteger)index
+{
+    if (index < 0 || index >= num_items) {
+        FakeFoundation_Raise("NSInvalidArgumentException", "-[NSMenu itemAtIndex:]");
+    }
+    return items[index];
+}
+
 - (void)setSubmenu:(NSMenu *)menu forItem:(NSMenuItem *)item
 {
     item.submenu = menu;

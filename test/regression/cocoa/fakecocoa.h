@@ -357,6 +357,9 @@ typedef enum
 @class NSMenu;
 
 @protocol NSMenuDelegate <NSObject>
+@optional
+- (void)menuWillOpen:(NSMenu *)menu;
+- (void)menuDidClose:(NSMenu *)menu;
 @end
 
 typedef NSInteger NSControlStateValue;
@@ -385,6 +388,7 @@ typedef NSInteger NSControlStateValue;
 @property(weak) id<NSMenuDelegate> delegate;
 - (void)insertItem:(NSMenuItem *)item atIndex:(NSInteger)index;
 - (void)removeItem:(NSMenuItem *)item;
+- (NSMenuItem *)itemAtIndex:(NSInteger)index;
 - (void)setSubmenu:(NSMenu *)menu forItem:(NSMenuItem *)item;
 @end
 
