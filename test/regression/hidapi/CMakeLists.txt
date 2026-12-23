@@ -14,6 +14,7 @@ if(HAVE_LIBUDEV_H)
             device_info_strings
             non_ascii_strings
             manufacturer_from_database
+            manufacturer_for_all_usages
     )
 endif()
 

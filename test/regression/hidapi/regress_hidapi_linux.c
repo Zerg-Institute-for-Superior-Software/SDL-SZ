@@ -637,6 +637,23 @@ static void manufacturer_from_database(void)
     QuitHIDAPI();
 }
 
+static void manufacturer_for_all_usages(void)
+{
+    SDL_hid_device_info *devs;
+
+    PlugDevice(0, "HID_ID=0003:0000054C:000009CC\nHID_NAME=Pad\nHID_UNIQ=\n", combined_descriptor, sizeof(combined_descriptor))->usb_product = "Pad";
+    SDL_SetHint(SDL_HINT_HIDAPI_ENUMERATE_ONLY_CONTROLLERS, "0");
+    InitHIDAPI();
+
+    devs = SDL_hid_enumerate(0, 0);
+    CheckManufacturer(devs, L"Sony Corp.");
+    CheckManufacturer(devs->next, L"Sony Corp.");
+    CheckManufacturer(devs->next->next, L"Sony Corp.");
+    CHECK(devs->next->next->next == NULL);
+    SDL_hid_free_enumeration(devs);
+    QuitHIDAPI();
+}
+
 static const RegressionCase cases[] = {
     { "ble_feature_report", ble_feature_report },
     { "usb_feature_report", usb_feature_report },
@@ -645,6 +662,7 @@ static const RegressionCase cases[] = {
     { "device_info_strings", device_info_strings },
     { "non_ascii_strings", non_ascii_strings },
     { "manufacturer_from_database", manufacturer_from_database },
+    { "manufacturer_for_all_usages", manufacturer_for_all_usages },
     { NULL, NULL }
 };
 

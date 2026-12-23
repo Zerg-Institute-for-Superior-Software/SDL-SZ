@@ -1103,7 +1103,10 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 						if (strcmp(udev_list_entry_get_name(entry), key) == 0) {
 							manufacturer_string = udev_list_entry_get_value(entry);
 							if (manufacturer_string) {
-								tmp->manufacturer_string = utf8_to_wchar_t(manufacturer_string);
+								/* There is a record for each usage of the device */
+								for (struct hid_device_info *usage_dev = tmp; usage_dev; usage_dev = usage_dev->next) {
+									usage_dev->manufacturer_string = utf8_to_wchar_t(manufacturer_string);
+								}
 							}
 							break;
 						}
