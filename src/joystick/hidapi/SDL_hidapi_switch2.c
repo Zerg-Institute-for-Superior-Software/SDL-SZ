@@ -1695,7 +1695,7 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
                 gyro_data[0] *= 800.0f / delta;
                 gyro_data[1] *= 800.0f / delta;
                 gyro_data[2] *= 800.0f / delta;
-                memcpy(ctx->last_quat, quat_data, sizeof(ctx->last_quat));
+                SDL_memcpy(ctx->last_quat, quat_data, sizeof(ctx->last_quat));
                 sensor_timestamp_ns = ctx->sensor_ticks * 1250000;
                 sensor_data_ok = true;
                 break;
