@@ -116,7 +116,7 @@ typedef struct lg4ff_device {
 
     SDL_Joystick *hid_handle;
 
-    bool stop_thread;
+    SDL_AtomicInt stop_thread;
     SDL_Thread *thread;
     char thread_name_buf[256];
 
@@ -880,7 +880,7 @@ static int SDLCALL SDL_HIDAPI_HapticDriverLg4ff_ThreadFunction(void *ctx_in)
 {
     lg4ff_device *ctx = (lg4ff_device *)ctx_in;
     while (true) {
-        if (ctx->stop_thread) {
+        if (SDL_GetAtomicInt(&ctx->stop_thread)) {
             return 0;
         }
         SDL_LockMutex(ctx->mutex);
@@ -952,7 +952,7 @@ static void *SDL_HIDAPI_HapticDriverLg4ff_Open(SDL_Joystick *joystick)
     ctx->release_number = SDL_GetJoystickProductVersion(joystick);
 
     SDL_snprintf(ctx->thread_name_buf, sizeof(ctx->thread_name_buf), "SDL_hidapihaptic_lg4ff %d %04x:%04x", SDL_GetJoystickID(joystick), USB_VENDOR_ID_LOGITECH, ctx->product_id);
-    ctx->stop_thread = false;
+    SDL_SetAtomicInt(&ctx->stop_thread, 0);
     ctx->thread = SDL_CreateThread(SDL_HIDAPI_HapticDriverLg4ff_ThreadFunction, ctx->thread_name_buf, ctx);
 
     if (ctx->product_id == USB_DEVICE_ID_LOGITECH_WHEEL &&
@@ -987,7 +987,7 @@ static void SDL_HIDAPI_HapticDriverLg4ff_Close(SDL_HIDAPI_HapticDevice *device)
 
     SDL_HIDAPI_HapticDriverLg4ff_StopEffects(device);
 
-    ctx->stop_thread = true;
+    SDL_SetAtomicInt(&ctx->stop_thread, 1);
     SDL_WaitThread(ctx->thread, NULL);
 
     // let effects finish, the thread can't do that while the joysticks are locked here
@@ -1162,7 +1162,9 @@ static bool SDL_HIDAPI_HapticDriverLg4ff_SetGain(SDL_HIDAPI_HapticDevice *device
     if (gain < 0) {
         gain = 0;
     }
+    SDL_LockMutex(ctx->mutex);
     ctx->app_gain = (65535 * gain) / 100;
+    SDL_UnlockMutex(ctx->mutex);
     return true;
 }
 
