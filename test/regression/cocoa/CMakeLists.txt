@@ -186,6 +186,7 @@ if(SDL_VULKAN)
             uikit_vulkan_application.c
         CASES
             library_paths
+            default_names
             application_symbol
     )
 

@@ -140,12 +140,21 @@ bool Cocoa_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
             numPaths = SDL_arraysize(defaultPaths);
         }
 
-        for (i = 0; i < numPaths && _this->vulkan_config.loader_handle == NULL; i++) {
-            foundPath = paths[i];
-            if (!Cocoa_Vulkan_LibraryPathIsUsable(foundPath)) {
+        for (i = 0; i < numPaths && !vkGetInstanceProcAddr; i++) {
+            if (!Cocoa_Vulkan_LibraryPathIsUsable(paths[i])) {
                 continue;
             }
-            _this->vulkan_config.loader_handle = SDL_LoadObject(foundPath);
+            SDL_SharedObject *handle = SDL_LoadObject(paths[i]);
+            if (!handle) {
+                continue;
+            }
+
+            // Unload the previous library, it wasn't a Vulkan loader
+            Cocoa_Vulkan_UnloadLibrary(_this);
+            foundPath = paths[i];
+            _this->vulkan_config.loader_handle = handle;
+            vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)SDL_LoadFunction(
+                _this->vulkan_config.loader_handle, "vkGetInstanceProcAddr");
         }
 
         if (_this->vulkan_config.loader_handle == NULL) {
@@ -154,8 +163,6 @@ bool Cocoa_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
 
         SDL_strlcpy(_this->vulkan_config.loader_path, foundPath,
                     SDL_arraysize(_this->vulkan_config.loader_path));
-        vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)SDL_LoadFunction(
-            _this->vulkan_config.loader_handle, "vkGetInstanceProcAddr");
     }
 
     if (!vkGetInstanceProcAddr) {

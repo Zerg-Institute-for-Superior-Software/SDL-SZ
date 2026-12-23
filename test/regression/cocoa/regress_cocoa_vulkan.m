@@ -202,6 +202,75 @@ static void test_library_paths(void)
     CHECK(device.vulkan_config.loader_handle == NULL);
 }
 
+/* Without a path, the names of the frameworks and libraries are tried in this order. */
+static void test_default_names(void)
+{
+    static const char *const names[] = {
+        "vulkan.framework/vulkan",
+        "libvulkan.1.dylib",
+        "libvulkan.dylib",
+        "MoltenVK.framework/MoltenVK",
+        "libMoltenVK.dylib"
+    };
+    SDL_VideoDevice device;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(names); ++i) {
+        /* It's the only one */
+        setup(&device);
+        library_path = names[i];
+        CHECK(Cocoa_Vulkan_LoadLibrary(&device, NULL));
+        CHECK(device.vulkan_config.loader_handle == (SDL_SharedObject *)&library);
+        CHECK(SDL_strcmp(device.vulkan_config.loader_path, names[i]) == 0);
+        CHECK_INT(num_loads, 1);
+
+        if (i + 1 < SDL_arraysize(names)) {
+            /* There is another one after it */
+            setup(&device);
+            library_path = names[i];
+            second_path = names[i + 1];
+            CHECK(Cocoa_Vulkan_LoadLibrary(&device, NULL));
+            CHECK(device.vulkan_config.loader_handle == (SDL_SharedObject *)&library);
+            CHECK_INT(num_loads, 1);
+            CHECK_INT(num_unloads, 0);
+
+            /* The first one isn't a Vulkan loader */
+            setup(&device);
+            library_path = names[i];
+            library_has_vulkan = false;
+            second_path = names[SDL_arraysize(names) - 1];
+            CHECK(Cocoa_Vulkan_LoadLibrary(&device, NULL));
+            CHECK(device.vulkan_config.loader_handle == (SDL_SharedObject *)&second_library);
+            CHECK(SDL_strcmp(device.vulkan_config.loader_path, second_path) == 0);
+            CHECK(device.vulkan_config.vkGetInstanceProcAddr == (void *)Fake_vkGetInstanceProcAddr);
+            CHECK_INT(num_loads, 2);
+            CHECK_INT(num_unloads, 1);
+            Cocoa_Vulkan_UnloadLibrary(&device);
+            CHECK_INT(num_unloads, 2);
+        }
+
+        /* It isn't a Vulkan loader, and there is no other */
+        setup(&device);
+        library_path = names[i];
+        library_has_vulkan = false;
+        CHECK(!Cocoa_Vulkan_LoadLibrary(&device, NULL));
+        CHECK(SDL_strstr(SDL_GetError(), "vkGetInstanceProcAddr") != NULL);
+        CHECK(SDL_strstr(SDL_GetError(), names[i]) != NULL);
+        CHECK(device.vulkan_config.loader_handle == NULL);
+        CHECK_INT(num_loads, 1);
+        CHECK_INT(num_unloads, 1);
+    }
+
+    /* The names aren't used if there is a path or a hint */
+    setup(&device);
+    CHECK(!Cocoa_Vulkan_LoadLibrary(&device, "other.dylib"));
+    CHECK(SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "other.dylib"));
+    CHECK(!Cocoa_Vulkan_LoadLibrary(&device, NULL));
+    CHECK(SDL_ResetHint(SDL_HINT_VULKAN_LIBRARY));
+    CHECK(device.vulkan_config.loader_handle == NULL);
+    CHECK_INT(num_loads, 0);
+}
+
 extern const char *GetApplicationPath(void);
 
 /* See uikit_vulkan_application.c */
@@ -212,6 +281,7 @@ static void test_application_symbol(void)
 
 static const RegressionCase cases[] = {
     { "library_paths", test_library_paths },
+    { "default_names", test_default_names },
     { "application_symbol", test_application_symbol },
     { NULL, NULL }
 };
