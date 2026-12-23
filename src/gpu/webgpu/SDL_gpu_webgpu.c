@@ -1122,6 +1122,8 @@ typedef struct WebGPUComputeShaderBindGroupLayouts
 
 typedef struct WebGPUShader
 {
+    ShaderCommonHeader header;
+
     WGPUShaderModule shader;
 
     char *entrypoint;
@@ -3683,6 +3685,13 @@ static SDL_GPUShader *WEBGPU_CreateShader(
 
     desc.nextInChain = &source.chain;
     shader->shader = wgpuDeviceCreateShaderModule(((WebGPURenderer *)driverData)->device, &desc);
+
+    shader->header.num_samplers = createinfo->num_samplers;
+    shader->header.num_readonly_storage_textures = createinfo->num_readonly_storage_textures;
+    shader->header.num_readonly_storage_buffers = createinfo->num_readonly_storage_buffers;
+    shader->header.num_readwrite_storage_textures = createinfo->num_readwrite_storage_textures;
+    shader->header.num_readwrite_storage_buffers = createinfo->num_readwrite_storage_buffers;
+    shader->header.num_uniform_buffers = createinfo->num_uniform_buffers;
 
     shader->entrypoint = SDL_strdup(createinfo->entrypoint);
     shader->numSamplers = createinfo->num_samplers;

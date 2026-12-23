@@ -107,6 +107,16 @@ typedef struct TextureCommonHeader
     SDL_GPUTextureCreateInfo info;
 } TextureCommonHeader;
 
+typedef struct ShaderCommonHeader
+{
+    Uint32 num_samplers;
+    Uint32 num_readonly_storage_textures;
+    Uint32 num_readonly_storage_buffers;
+    Uint32 num_readwrite_storage_textures;
+    Uint32 num_readwrite_storage_buffers;
+    Uint32 num_uniform_buffers;
+} ShaderCommonHeader;
+
 typedef struct GraphicsPipelineCommonHeader
 {
     Uint32 num_vertex_samplers;

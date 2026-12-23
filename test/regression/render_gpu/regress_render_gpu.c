@@ -72,6 +72,7 @@ static void out_of_memory_vertices(void)
  */
 static struct
 {
+    ShaderCommonHeader header;
     SDL_GPUShader *shader; /* what the Vulkan backend has created */
     int shader_number;
     SDL_GPUGraphicsPipeline *pipelines[64];
@@ -86,6 +87,9 @@ static SDL_GPUShader *SameAddress_CreateShader(SDL_GPURenderer *driver_data, con
 {
     REQUIRE(same_address.shader == NULL);
     same_address.shader = vulkan_backend.CreateShader(driver_data, info);
+    if (same_address.shader) {
+        same_address.header = *(const ShaderCommonHeader *)same_address.shader;
+    }
     ++same_address.shader_number;
     return same_address.shader ? (SDL_GPUShader *)&same_address : NULL;
 }
@@ -494,6 +498,82 @@ static void viewport_after_clip_rect(void)
     DestroyRenderer(renderer);
 }
 
+static void fragment_uniform_validation(void)
+{
+    static const Uint32 code[] = { 0x07230203 };
+    const float uniform_data[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+    const float uniform_data2[4] = { 5.0f, 6.0f, 7.0f, 8.0f };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_GPUDevice *device = SDL_GetGPURendererDevice(renderer);
+    SDL_GPUShaderCreateInfo shader_info;
+    SDL_GPURenderStateCreateInfo state_info;
+    SDL_GPUShader *shader0, *shader1;
+    SDL_GPURenderState *state0, *state1;
+
+    REQUIRE(device != NULL);
+
+    /* Shader with 0 uniform buffers: every slot_index must fail */
+    SDL_zero(shader_info);
+    shader_info.code = (const Uint8 *)code;
+    shader_info.code_size = sizeof(code);
+    shader_info.entrypoint = "main";
+    shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    shader_info.num_uniform_buffers = 0;
+    shader0 = SDL_CreateGPUShader(device, &shader_info);
+    REQUIRE(shader0 != NULL);
+
+    SDL_zero(state_info);
+    state_info.fragment_shader = shader0;
+    state0 = SDL_CreateGPURenderState(renderer, &state_info);
+    REQUIRE(state0 != NULL);
+
+    CHECK(!SDL_SetGPURenderStateFragmentUniforms(state0, 0, uniform_data, sizeof(uniform_data)));
+    CHECK(!SDL_SetGPURenderStateFragmentUniforms(state0, MAX_UNIFORM_BUFFERS_PER_STAGE, uniform_data, sizeof(uniform_data)));
+
+    /* Shader with 1 uniform buffer: slot 0 succeeds, slot 1+ and NULL data fail */
+    shader_info.num_uniform_buffers = 1;
+    shader1 = SDL_CreateGPUShader(device, &shader_info);
+    REQUIRE(shader1 != NULL);
+
+    state_info.fragment_shader = shader1;
+    state1 = SDL_CreateGPURenderState(renderer, &state_info);
+    REQUIRE(state1 != NULL);
+
+    CHECK(!SDL_SetGPURenderStateFragmentUniforms(state1, 1, uniform_data, sizeof(uniform_data)));
+    CHECK(!SDL_SetGPURenderStateFragmentUniforms(state1, MAX_UNIFORM_BUFFERS_PER_STAGE, uniform_data, sizeof(uniform_data)));
+    CHECK(!SDL_SetGPURenderStateFragmentUniforms(state1, 0, NULL, sizeof(uniform_data)));
+    CHECK(SDL_SetGPURenderStateFragmentUniforms(state1, 0, uniform_data, sizeof(uniform_data)));
+    CHECK(SDL_SetGPURenderStateFragmentUniforms(state1, 0, uniform_data2, sizeof(uniform_data2)));
+
+    /* Zero-length clears the uniform slot cleanly without crashing */
+    CHECK(SDL_SetGPURenderStateFragmentUniforms(state1, 0, NULL, 0));
+    CHECK(SDL_SetGPURenderStateFragmentUniforms(state1, 0, uniform_data, sizeof(uniform_data)));
+
+    /* Invalid / zero counts on sampler and storage bindings */
+    CHECK(!SDL_SetGPURenderStateSamplerBindings(state1, -1, NULL));
+    CHECK(!SDL_SetGPURenderStateSamplerBindings(state1, 1, NULL));
+    CHECK(SDL_SetGPURenderStateSamplerBindings(state1, 0, NULL));
+    CHECK(!SDL_SetGPURenderStateStorageTextures(state1, -1, NULL));
+    CHECK(!SDL_SetGPURenderStateStorageTextures(state1, 1, NULL));
+    CHECK(SDL_SetGPURenderStateStorageTextures(state1, 0, NULL));
+    CHECK(!SDL_SetGPURenderStateStorageBuffers(state1, -1, NULL));
+    CHECK(!SDL_SetGPURenderStateStorageBuffers(state1, 1, NULL));
+    CHECK(SDL_SetGPURenderStateStorageBuffers(state1, 0, NULL));
+
+    /* Active draw with valid uniform succeeds */
+    CHECK(SDL_SetGPURenderState(renderer, state1));
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    CHECK(SDL_SetGPURenderState(renderer, NULL));
+
+    SDL_DestroyGPURenderState(state1);
+    SDL_DestroyGPURenderState(state0);
+    SDL_ReleaseGPUShader(device, shader1);
+    SDL_ReleaseGPUShader(device, shader0);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -504,6 +584,7 @@ static const RegressionCase cases[] = {
     { "texture_alpha", texture_alpha },
     { "clip_rect_in_viewport", clip_rect_in_viewport },
     { "viewport_after_clip_rect", viewport_after_clip_rect },
+    { "fragment_uniform_validation", fragment_uniform_validation },
     { NULL, NULL }
 };
 

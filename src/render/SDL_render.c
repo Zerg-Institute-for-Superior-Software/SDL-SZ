@@ -26,6 +26,7 @@
 #include "SDL_render_debug_font.h"
 #include "software/SDL_render_sw_c.h"
 #include "../events/SDL_windowevents_c.h"
+#include "../gpu/SDL_sysgpu.h"
 #include "../video/SDL_pixels_c.h"
 #include "../video/SDL_video_c.h"
 
@@ -6819,6 +6820,21 @@ SDL_GPURenderState *SDL_CreateGPURenderState(SDL_Renderer *renderer, const SDL_G
         return NULL;
     }
 
+    CHECK_PARAM(createinfo->num_sampler_bindings < 0 || (createinfo->num_sampler_bindings > 0 && !createinfo->sampler_bindings)) {
+        SDL_InvalidParamError("sampler_bindings");
+        return NULL;
+    }
+
+    CHECK_PARAM(createinfo->num_storage_textures < 0 || (createinfo->num_storage_textures > 0 && !createinfo->storage_textures)) {
+        SDL_InvalidParamError("storage_textures");
+        return NULL;
+    }
+
+    CHECK_PARAM(createinfo->num_storage_buffers < 0 || (createinfo->num_storage_buffers > 0 && !createinfo->storage_buffers)) {
+        SDL_InvalidParamError("storage_buffers");
+        return NULL;
+    }
+
     SDL_GPUDevice *device = (SDL_GPUDevice *)SDL_GetPointerProperty(renderer->props, SDL_PROP_RENDERER_GPU_DEVICE_POINTER, NULL);
     if (!device) {
         SDL_SetError("Renderer isn't associated with a GPU device");
@@ -6832,6 +6848,7 @@ SDL_GPURenderState *SDL_CreateGPURenderState(SDL_Renderer *renderer, const SDL_G
 
     state->renderer = renderer;
     state->fragment_shader = createinfo->fragment_shader;
+    state->max_uniform_buffers = ((const ShaderCommonHeader *)createinfo->fragment_shader)->num_uniform_buffers;
 
     if (createinfo->num_sampler_bindings > 0) {
         state->sampler_bindings = (SDL_GPUTextureSamplerBinding *)SDL_calloc(createinfo->num_sampler_bindings, sizeof(*state->sampler_bindings));
@@ -6839,7 +6856,7 @@ SDL_GPURenderState *SDL_CreateGPURenderState(SDL_Renderer *renderer, const SDL_G
             SDL_DestroyGPURenderState(state);
             return NULL;
         }
-        SDL_memcpy(state->sampler_bindings, createinfo->sampler_bindings, createinfo->num_sampler_bindings * sizeof(*state->sampler_bindings));
+        SDL_memcpy(state->sampler_bindings, createinfo->sampler_bindings, (size_t)createinfo->num_sampler_bindings * sizeof(*state->sampler_bindings));
         state->num_sampler_bindings = createinfo->num_sampler_bindings;
     }
 
@@ -6849,7 +6866,7 @@ SDL_GPURenderState *SDL_CreateGPURenderState(SDL_Renderer *renderer, const SDL_G
             SDL_DestroyGPURenderState(state);
             return NULL;
         }
-        SDL_memcpy(state->storage_textures, createinfo->storage_textures, createinfo->num_storage_textures * sizeof(*state->storage_textures));
+        SDL_memcpy(state->storage_textures, createinfo->storage_textures, (size_t)createinfo->num_storage_textures * sizeof(*state->storage_textures));
         state->num_storage_textures = createinfo->num_storage_textures;
     }
 
@@ -6859,7 +6876,7 @@ SDL_GPURenderState *SDL_CreateGPURenderState(SDL_Renderer *renderer, const SDL_G
             SDL_DestroyGPURenderState(state);
             return NULL;
         }
-        SDL_memcpy(state->storage_buffers, createinfo->storage_buffers, createinfo->num_storage_buffers * sizeof(*state->storage_buffers));
+        SDL_memcpy(state->storage_buffers, createinfo->storage_buffers, (size_t)createinfo->num_storage_buffers * sizeof(*state->storage_buffers));
         state->num_storage_buffers = createinfo->num_storage_buffers;
     }
 
@@ -6871,12 +6888,25 @@ bool SDL_SetGPURenderStateSamplerBindings(SDL_GPURenderState *state, int num_sam
     if (!state) {
         return SDL_InvalidParamError("state");
     }
+    if (num_sampler_bindings < 0 || (num_sampler_bindings > 0 && !sampler_bindings)) {
+        return SDL_InvalidParamError("sampler_bindings");
+    }
 
     if (!FlushRenderCommandsIfGPURenderStateNeeded(state)) {
         return false;
     }
 
-    Sint32 length = sizeof(SDL_GPUTextureSamplerBinding) * num_sampler_bindings;
+    if (num_sampler_bindings == 0) {
+        SDL_free(state->sampler_bindings);
+        state->sampler_bindings = NULL;
+        state->num_sampler_bindings = 0;
+        return true;
+    }
+
+    size_t length;
+    if (!SDL_size_mul_check_overflow((size_t)num_sampler_bindings, sizeof(SDL_GPUTextureSamplerBinding), &length)) {
+        return SDL_OutOfMemory();
+    }
     SDL_GPUTextureSamplerBinding *new_sampler_bindings = (SDL_GPUTextureSamplerBinding *)SDL_realloc(state->sampler_bindings, length);
     if (!new_sampler_bindings) {
         return false;
@@ -6893,12 +6923,25 @@ bool SDL_SetGPURenderStateStorageTextures(SDL_GPURenderState *state, int num_sto
     if (!state) {
         return SDL_InvalidParamError("state");
     }
+    if (num_storage_textures < 0 || (num_storage_textures > 0 && !storage_textures)) {
+        return SDL_InvalidParamError("storage_textures");
+    }
 
     if (!FlushRenderCommandsIfGPURenderStateNeeded(state)) {
         return false;
     }
 
-    Sint32 length = sizeof(SDL_GPUTexture *) * num_storage_textures;
+    if (num_storage_textures == 0) {
+        SDL_free(state->storage_textures);
+        state->storage_textures = NULL;
+        state->num_storage_textures = 0;
+        return true;
+    }
+
+    size_t length;
+    if (!SDL_size_mul_check_overflow((size_t)num_storage_textures, sizeof(SDL_GPUTexture *), &length)) {
+        return SDL_OutOfMemory();
+    }
     SDL_GPUTexture **new_storage_textures = (SDL_GPUTexture **)SDL_realloc(state->storage_textures, length);
     if (!new_storage_textures) {
         return false;
@@ -6915,12 +6958,25 @@ bool SDL_SetGPURenderStateStorageBuffers(SDL_GPURenderState *state, int num_stor
     if (!state) {
         return SDL_InvalidParamError("state");
     }
+    if (num_storage_buffers < 0 || (num_storage_buffers > 0 && !storage_buffers)) {
+        return SDL_InvalidParamError("storage_buffers");
+    }
 
     if (!FlushRenderCommandsIfGPURenderStateNeeded(state)) {
         return false;
     }
 
-    Sint32 length = sizeof(SDL_GPUBuffer *) * num_storage_buffers;
+    if (num_storage_buffers == 0) {
+        SDL_free(state->storage_buffers);
+        state->storage_buffers = NULL;
+        state->num_storage_buffers = 0;
+        return true;
+    }
+
+    size_t length;
+    if (!SDL_size_mul_check_overflow((size_t)num_storage_buffers, sizeof(SDL_GPUBuffer *), &length)) {
+        return SDL_OutOfMemory();
+    }
     SDL_GPUBuffer **new_storage_buffers = (SDL_GPUBuffer **)SDL_realloc(state->storage_buffers, length);
     if (!new_storage_buffers) {
         return false;
@@ -6937,9 +6993,29 @@ bool SDL_SetGPURenderStateFragmentUniforms(SDL_GPURenderState *state, Uint32 slo
     if (!state) {
         return SDL_InvalidParamError("state");
     }
+    if (slot_index >= MAX_UNIFORM_BUFFERS_PER_STAGE || slot_index >= state->max_uniform_buffers) {
+        return SDL_SetError("slot_index %" SDL_PRIu32 " exceeds fragment shader uniform buffer count (%" SDL_PRIu32 ")", slot_index, state->max_uniform_buffers);
+    }
+    if (!data && length > 0) {
+        return SDL_InvalidParamError("data");
+    }
 
     if (!FlushRenderCommandsIfGPURenderStateNeeded(state)) {
         return false;
+    }
+
+    if (length == 0) {
+        for (int i = 0; i < state->num_uniform_buffers; i++) {
+            if (state->uniform_buffers[i].slot_index == slot_index) {
+                SDL_free(state->uniform_buffers[i].data);
+                if (i + 1 < state->num_uniform_buffers) {
+                    state->uniform_buffers[i] = state->uniform_buffers[state->num_uniform_buffers - 1];
+                }
+                --state->num_uniform_buffers;
+                return true;
+            }
+        }
+        return true;
     }
 
     for (int i = 0; i < state->num_uniform_buffers; i++) {
@@ -6956,7 +7032,7 @@ bool SDL_SetGPURenderStateFragmentUniforms(SDL_GPURenderState *state, Uint32 slo
         }
     }
 
-    SDL_GPURenderStateUniformBuffer *buffers = (SDL_GPURenderStateUniformBuffer *)SDL_realloc(state->uniform_buffers, (state->num_uniform_buffers + 1) * sizeof(*state->uniform_buffers));
+    SDL_GPURenderStateUniformBuffer *buffers = (SDL_GPURenderStateUniformBuffer *)SDL_realloc(state->uniform_buffers, (size_t)(state->num_uniform_buffers + 1) * sizeof(*state->uniform_buffers));
     if (!buffers) {
         return false;
     }

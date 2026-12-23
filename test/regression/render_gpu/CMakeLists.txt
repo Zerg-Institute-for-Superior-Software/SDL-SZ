@@ -10,4 +10,5 @@ add_sdl_regression_test(render_gpu
         texture_alpha
         clip_rect_in_viewport
         viewport_after_clip_rect
+        fragment_uniform_validation
 )

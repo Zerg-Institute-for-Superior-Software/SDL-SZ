@@ -1169,6 +1169,8 @@ struct D3D12CommandBuffer
 
 struct D3D12Shader
 {
+    ShaderCommonHeader header;
+
     void *bytecode;
     size_t bytecodeSize;
 
@@ -3587,6 +3589,12 @@ static SDL_GPUShader *D3D12_CreateShader(
         SDL_free(bytecode);
         return NULL;
     }
+    shader->header.num_samplers = createinfo->num_samplers;
+    shader->header.num_readonly_storage_textures = createinfo->num_readonly_storage_textures;
+    shader->header.num_readonly_storage_buffers = createinfo->num_readonly_storage_buffers;
+    shader->header.num_readwrite_storage_textures = createinfo->num_readwrite_storage_textures;
+    shader->header.num_readwrite_storage_buffers = createinfo->num_readwrite_storage_buffers;
+    shader->header.num_uniform_buffers = createinfo->num_uniform_buffers;
     shader->stage = createinfo->stage;
     shader->numSamplers = createinfo->num_samplers;
     shader->numReadonlyStorageBuffers = createinfo->num_readonly_storage_buffers;

@@ -570,6 +570,8 @@ typedef struct VulkanSampler
 
 typedef struct VulkanShader
 {
+    ShaderCommonHeader header;
+
     VkShaderModule shaderModule;
     char *entrypointName;
     SDL_GPUShaderStage stage;
@@ -7463,6 +7465,12 @@ static SDL_GPUShader *VULKAN_CreateShader(
         SDL_free(vulkanShader);
         return NULL;
     }
+    vulkanShader->header.num_samplers = createinfo->num_samplers;
+    vulkanShader->header.num_readonly_storage_textures = createinfo->num_readonly_storage_textures;
+    vulkanShader->header.num_readonly_storage_buffers = createinfo->num_readonly_storage_buffers;
+    vulkanShader->header.num_readwrite_storage_textures = createinfo->num_readwrite_storage_textures;
+    vulkanShader->header.num_readwrite_storage_buffers = createinfo->num_readwrite_storage_buffers;
+    vulkanShader->header.num_uniform_buffers = createinfo->num_uniform_buffers;
     vulkanShader->stage = createinfo->stage;
     vulkanShader->numSamplers = createinfo->num_samplers;
     vulkanShader->numReadonlyStorageTextures = createinfo->num_readonly_storage_textures;

@@ -151,6 +151,7 @@ struct SDL_GPURenderState
     Uint32 last_command_generation; // last command queue generation this state was in.
 
     SDL_GPUShader *fragment_shader;
+    Uint32 max_uniform_buffers;
 
     int num_sampler_bindings;
     SDL_GPUTextureSamplerBinding *sampler_bindings;

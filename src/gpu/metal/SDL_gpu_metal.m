@@ -485,6 +485,8 @@ typedef struct MetalWindowData
 
 typedef struct MetalShader
 {
+    ShaderCommonHeader header;
+
     id<MTLLibrary> library;
     id<MTLFunction> function;
 
@@ -1480,6 +1482,15 @@ static SDL_GPUShader *METAL_CreateShader(
         }
 
         result = SDL_calloc(1, sizeof(MetalShader));
+        if (!result) {
+            return NULL;
+        }
+        result->header.num_samplers = createinfo->num_samplers;
+        result->header.num_readonly_storage_textures = createinfo->num_readonly_storage_textures;
+        result->header.num_readonly_storage_buffers = createinfo->num_readonly_storage_buffers;
+        result->header.num_readwrite_storage_textures = createinfo->num_readwrite_storage_textures;
+        result->header.num_readwrite_storage_buffers = createinfo->num_readwrite_storage_buffers;
+        result->header.num_uniform_buffers = createinfo->num_uniform_buffers;
         result->library = libraryFunction.library;
         result->function = libraryFunction.function;
         result->stage = createinfo->stage;
