@@ -995,6 +995,8 @@ struct D3D12Renderer
     D3D12StagingDescriptorPool *stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES];
     D3D12GPUDescriptorHeapPool gpuDescriptorHeapPools[2];
 
+    SDL_AtomicInt allResourcesReferenceCount; // adds to the reference count of every resource
+
     // Deferred resource releasing
 
     D3D12Buffer **buffersToDestroy;
@@ -1136,6 +1138,8 @@ struct D3D12CommandBuffer
     D3D12UniformBuffer *computeUniformBuffers[MAX_UNIFORM_BUFFERS_PER_STAGE];
 
     // Resource tracking
+    bool tracksAllResources; // there was no memory to track them one by one
+
     D3D12Texture **usedTextures;
     Uint32 usedTextureCount;
     Uint32 usedTextureCapacity;
@@ -2169,6 +2173,24 @@ static void D3D12_INTERNAL_BufferTransitionToDefaultUsage(
 
 // Resource tracking
 
+// Nothing can be destroyed or cycled until this command buffer is done
+static void D3D12_INTERNAL_TrackAllResources(
+    D3D12CommandBuffer *commandBuffer)
+{
+    if (!commandBuffer->tracksAllResources) {
+        commandBuffer->tracksAllResources = true;
+        (void)SDL_AtomicIncRef(&commandBuffer->renderer->allResourcesReferenceCount);
+    }
+}
+
+static bool D3D12_INTERNAL_IsReferenced(
+    D3D12Renderer *renderer,
+    SDL_AtomicInt *referenceCount)
+{
+    return SDL_GetAtomicInt(referenceCount) > 0 ||
+           SDL_GetAtomicInt(&renderer->allResourcesReferenceCount) > 0;
+}
+
 #define TRACK_RESOURCE(resource, type, array, count, capacity) \
     Uint32 i;                                                  \
                                                                \
@@ -2179,10 +2201,15 @@ static void D3D12_INTERNAL_BufferTransitionToDefaultUsage(
     }                                                          \
                                                                \
     if (commandBuffer->count == commandBuffer->capacity) {     \
-        commandBuffer->capacity += 1;                          \
-        commandBuffer->array = (type *)SDL_realloc(            \
+        type *newArray = (type *)SDL_realloc(                  \
             commandBuffer->array,                              \
-            commandBuffer->capacity * sizeof(type));           \
+            (commandBuffer->capacity + 1) * sizeof(type));     \
+        if (!newArray) {                                       \
+            D3D12_INTERNAL_TrackAllResources(commandBuffer);   \
+            return;                                            \
+        }                                                      \
+        commandBuffer->array = newArray;                       \
+        commandBuffer->capacity += 1;                          \
     }                                                          \
     commandBuffer->array[commandBuffer->count] = resource;     \
     commandBuffer->count += 1;                                 \
@@ -2504,26 +2531,33 @@ static bool D3D12_INTERNAL_ExpandStagingDescriptorPool(
     return true;
 }
 
-static void D3D12_INTERNAL_TrackGPUDescriptorHeap(
+// Returns false if there is no memory to remember it, because it has to be returned to the pool later
+static bool D3D12_INTERNAL_TrackGPUDescriptorHeap(
     D3D12CommandBuffer *commandBuffer,
     D3D12DescriptorHeap *descriptorHeap)
 {
     Uint32 i;
     for (i = 0; i < commandBuffer->usedDescriptorHeapCount; i += 1) {
         if (commandBuffer->usedDescriptorHeaps[i] == descriptorHeap) {
-            return;
+            return true;
         }
     }
 
     if (commandBuffer->usedDescriptorHeapCount == commandBuffer->usedDescriptorHeapCapacity) {
-        commandBuffer->usedDescriptorHeapCapacity += 1;
-        commandBuffer->usedDescriptorHeaps = (D3D12DescriptorHeap **)SDL_realloc(
+        D3D12DescriptorHeap **usedDescriptorHeaps = (D3D12DescriptorHeap **)SDL_realloc(
             commandBuffer->usedDescriptorHeaps,
-            commandBuffer->usedDescriptorHeapCapacity * sizeof(D3D12DescriptorHeap *));
+            (commandBuffer->usedDescriptorHeapCapacity + 1) * sizeof(D3D12DescriptorHeap *));
+        if (!usedDescriptorHeaps) {
+            return false;
+        }
+        commandBuffer->usedDescriptorHeaps = usedDescriptorHeaps;
+        commandBuffer->usedDescriptorHeapCapacity += 1;
     }
 
     commandBuffer->usedDescriptorHeaps[commandBuffer->usedDescriptorHeapCount] = descriptorHeap;
     commandBuffer->usedDescriptorHeapCount += 1;
+
+    return true;
 }
 
 static D3D12DescriptorHeap *D3D12_INTERNAL_AcquireGPUDescriptorHeapFromPool(
@@ -2539,11 +2573,24 @@ static D3D12DescriptorHeap *D3D12_INTERNAL_AcquireGPUDescriptorHeapFromPool(
         result = pool->heaps[pool->count - 1];
         pool->count -= 1;
     } else {
-        result = D3D12_INTERNAL_CreateDescriptorHeap(
-            renderer,
-            descriptorHeapType,
-            descriptorHeapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? VIEW_GPU_DESCRIPTOR_COUNT : SAMPLER_GPU_DESCRIPTOR_COUNT,
-            false);
+        // Make room for returning it to the pool, because that can't fail
+        D3D12DescriptorHeap **heaps = (D3D12DescriptorHeap **)SDL_realloc(
+            pool->heaps,
+            (pool->capacity + 1) * sizeof(D3D12DescriptorHeap *));
+
+        result = NULL;
+        if (heaps != NULL) {
+            pool->heaps = heaps;
+
+            result = D3D12_INTERNAL_CreateDescriptorHeap(
+                renderer,
+                descriptorHeapType,
+                descriptorHeapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? VIEW_GPU_DESCRIPTOR_COUNT : SAMPLER_GPU_DESCRIPTOR_COUNT,
+                false);
+            if (result != NULL) {
+                pool->capacity += 1;
+            }
+        }
     }
     SDL_UnlockMutex(pool->lock);
 
@@ -2563,13 +2610,6 @@ static void D3D12_INTERNAL_ReturnGPUDescriptorHeapToPool(
     heap->currentDescriptorIndex = 0;
 
     SDL_LockMutex(pool->lock);
-    if (pool->count >= pool->capacity) {
-        pool->capacity *= 2;
-        pool->heaps = (D3D12DescriptorHeap **)SDL_realloc(
-            pool->heaps,
-            pool->capacity * sizeof(D3D12DescriptorHeap *));
-    }
-
     pool->heaps[pool->count] = heap;
     pool->count += 1;
     SDL_UnlockMutex(pool->lock);
@@ -4445,7 +4485,7 @@ static void D3D12_INTERNAL_CycleActiveTexture(
     for (Uint32 i = 0; i < container->textureCount; i += 1) {
         texture = container->textures[i];
 
-        if (SDL_GetAtomicInt(&texture->referenceCount) == 0) {
+        if (!D3D12_INTERNAL_IsReferenced(renderer, &texture->referenceCount)) {
             container->activeTexture = texture;
             return;
         }
@@ -4493,7 +4533,7 @@ static D3D12TextureSubresource *D3D12_INTERNAL_PrepareTextureSubresourceForWrite
     if (
         container->canBeCycled &&
         cycle &&
-        SDL_GetAtomicInt(&subresource->parent->referenceCount) > 0) {
+        D3D12_INTERNAL_IsReferenced(commandBuffer->renderer, &subresource->parent->referenceCount)) {
         D3D12_INTERNAL_CycleActiveTexture(
             commandBuffer->renderer,
             container);
@@ -4519,7 +4559,7 @@ static void D3D12_INTERNAL_CycleActiveBuffer(
     // If a previously-cycled buffer is available, we can use that.
     for (Uint32 i = 0; i < container->bufferCount; i += 1) {
         D3D12Buffer *buffer = container->buffers[i];
-        if (SDL_GetAtomicInt(&buffer->referenceCount) == 0) {
+        if (!D3D12_INTERNAL_IsReferenced(renderer, &buffer->referenceCount)) {
             container->activeBuffer = buffer;
             return;
         }
@@ -4560,7 +4600,7 @@ static D3D12Buffer *D3D12_INTERNAL_PrepareBufferForWrite(
 {
     if (
         cycle &&
-        SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
+        D3D12_INTERNAL_IsReferenced(commandBuffer->renderer, &container->activeBuffer->referenceCount)) {
         D3D12_INTERNAL_CycleActiveBuffer(
             commandBuffer->renderer,
             container);
@@ -4869,22 +4909,27 @@ static void D3D12_BeginRenderPass(
     }
 }
 
-static void D3D12_INTERNAL_TrackUniformBuffer(
+// Returns false if there is no memory to remember it, because it has to be returned to the pool later
+static bool D3D12_INTERNAL_TrackUniformBuffer(
     D3D12CommandBuffer *commandBuffer,
     D3D12UniformBuffer *uniformBuffer)
 {
     Uint32 i;
     for (i = 0; i < commandBuffer->usedUniformBufferCount; i += 1) {
         if (commandBuffer->usedUniformBuffers[i] == uniformBuffer) {
-            return;
+            return true;
         }
     }
 
     if (commandBuffer->usedUniformBufferCount == commandBuffer->usedUniformBufferCapacity) {
-        commandBuffer->usedUniformBufferCapacity += 1;
-        commandBuffer->usedUniformBuffers = (D3D12UniformBuffer **)SDL_realloc(
+        D3D12UniformBuffer **usedUniformBuffers = (D3D12UniformBuffer **)SDL_realloc(
             commandBuffer->usedUniformBuffers,
-            commandBuffer->usedUniformBufferCapacity * sizeof(D3D12UniformBuffer *));
+            (commandBuffer->usedUniformBufferCapacity + 1) * sizeof(D3D12UniformBuffer *));
+        if (!usedUniformBuffers) {
+            return false;
+        }
+        commandBuffer->usedUniformBuffers = usedUniformBuffers;
+        commandBuffer->usedUniformBufferCapacity += 1;
     }
 
     commandBuffer->usedUniformBuffers[commandBuffer->usedUniformBufferCount] = uniformBuffer;
@@ -4893,19 +4938,14 @@ static void D3D12_INTERNAL_TrackUniformBuffer(
     D3D12_INTERNAL_TrackBuffer(
         commandBuffer,
         uniformBuffer->buffer);
+
+    return true;
 }
 
 static void D3D12_INTERNAL_ReturnUniformBufferToPool(
     D3D12Renderer *renderer,
     D3D12UniformBuffer *uniformBuffer)
 {
-    if (renderer->uniformBufferPoolCount >= renderer->uniformBufferPoolCapacity) {
-        renderer->uniformBufferPoolCapacity *= 2;
-        renderer->uniformBufferPool = (D3D12UniformBuffer **)SDL_realloc(
-            renderer->uniformBufferPool,
-            renderer->uniformBufferPoolCapacity * sizeof(D3D12UniformBuffer *));
-    }
-
     renderer->uniformBufferPool[renderer->uniformBufferPoolCount] = uniformBuffer;
     renderer->uniformBufferPoolCount += 1;
 }
@@ -4922,6 +4962,16 @@ static D3D12UniformBuffer *D3D12_INTERNAL_AcquireUniformBufferFromPool(
         uniformBuffer = renderer->uniformBufferPool[renderer->uniformBufferPoolCount - 1];
         renderer->uniformBufferPoolCount -= 1;
     } else {
+        // Make room for returning it to the pool, because that can't fail
+        D3D12UniformBuffer **uniformBufferPool = (D3D12UniformBuffer **)SDL_realloc(
+            renderer->uniformBufferPool,
+            (renderer->uniformBufferPoolCapacity + 1) * sizeof(D3D12UniformBuffer *));
+        if (!uniformBufferPool) {
+            SDL_UnlockMutex(renderer->acquireUniformBufferLock);
+            return NULL;
+        }
+        renderer->uniformBufferPool = uniformBufferPool;
+
         uniformBuffer = (D3D12UniformBuffer *)SDL_calloc(1, sizeof(D3D12UniformBuffer));
         if (!uniformBuffer) {
             SDL_UnlockMutex(renderer->acquireUniformBufferLock);
@@ -4939,26 +4989,28 @@ static D3D12UniformBuffer *D3D12_INTERNAL_AcquireUniformBufferFromPool(
             SDL_UnlockMutex(renderer->acquireUniformBufferLock);
             return NULL;
         }
+        renderer->uniformBufferPoolCapacity += 1;
     }
 
     SDL_UnlockMutex(renderer->acquireUniformBufferLock);
 
+    if (!D3D12_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer)) {
+        SDL_LockMutex(renderer->acquireUniformBufferLock);
+        D3D12_INTERNAL_ReturnUniformBufferToPool(renderer, uniformBuffer);
+        SDL_UnlockMutex(renderer->acquireUniformBufferLock);
+        return NULL;
+    }
+
     uniformBuffer->drawOffset = 0;
     uniformBuffer->writeOffset = 0;
 
+    // After an error, the command buffer returns it to the pool when it is done
     HRESULT res = ID3D12Resource_Map(
         uniformBuffer->buffer->handle,
         0,
         NULL,
         (void **)&uniformBuffer->buffer->mapPointer);
-    if (FAILED(res)) {
-        SDL_LockMutex(renderer->acquireUniformBufferLock);
-        D3D12_INTERNAL_ReturnUniformBufferToPool(renderer, uniformBuffer);
-        SDL_UnlockMutex(renderer->acquireUniformBufferLock);
-    }
     CHECK_D3D12_ERROR_AND_RETURN("Failed to map buffer pool!", NULL);
-
-    D3D12_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer);
 
     return uniformBuffer;
 }
@@ -5074,8 +5126,16 @@ static bool D3D12_INTERNAL_SetGPUDescriptorHeaps(D3D12CommandBuffer *commandBuff
         return false;
     }
 
-    D3D12_INTERNAL_TrackGPUDescriptorHeap(commandBuffer, viewHeap);
-    D3D12_INTERNAL_TrackGPUDescriptorHeap(commandBuffer, samplerHeap);
+    if (!D3D12_INTERNAL_TrackGPUDescriptorHeap(commandBuffer, viewHeap)) {
+        D3D12_INTERNAL_ReturnGPUDescriptorHeapToPool(commandBuffer->renderer, viewHeap);
+        D3D12_INTERNAL_ReturnGPUDescriptorHeapToPool(commandBuffer->renderer, samplerHeap);
+        return false;
+    }
+    if (!D3D12_INTERNAL_TrackGPUDescriptorHeap(commandBuffer, samplerHeap)) {
+        // The other heap is returned when the command buffer is done
+        D3D12_INTERNAL_ReturnGPUDescriptorHeapToPool(commandBuffer->renderer, samplerHeap);
+        return false;
+    }
 
     commandBuffer->gpuDescriptorHeaps[0] = viewHeap;
     commandBuffer->gpuDescriptorHeaps[1] = samplerHeap;
@@ -6646,7 +6706,7 @@ static void *D3D12_MapTransferBuffer(
 
     if (
         cycle &&
-        SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
+        D3D12_INTERNAL_IsReferenced(renderer, &container->activeBuffer->referenceCount)) {
         D3D12_INTERNAL_CycleActiveBuffer(
             renderer,
             container);
@@ -9119,7 +9179,7 @@ static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer)
     SDL_LockMutex(renderer->disposeLock);
 
     for (Sint32 i = renderer->buffersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->buffersToDestroy[i]->referenceCount) == 0) {
+        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->buffersToDestroy[i]->referenceCount)) {
             D3D12_INTERNAL_DestroyBuffer(
                 renderer->buffersToDestroy[i]);
 
@@ -9129,7 +9189,7 @@ static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer)
     }
 
     for (Sint32 i = renderer->texturesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->texturesToDestroy[i]->referenceCount) == 0) {
+        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->texturesToDestroy[i]->referenceCount)) {
             D3D12_INTERNAL_DestroyTexture(
                 renderer->texturesToDestroy[i]);
 
@@ -9139,7 +9199,7 @@ static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer)
     }
 
     for (Sint32 i = renderer->samplersToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->samplersToDestroy[i]->referenceCount) == 0) {
+        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->samplersToDestroy[i]->referenceCount)) {
             D3D12_INTERNAL_DestroySampler(
                 renderer->samplersToDestroy[i]);
 
@@ -9149,7 +9209,7 @@ static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer)
     }
 
     for (Sint32 i = renderer->graphicsPipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->graphicsPipelinesToDestroy[i]->referenceCount) == 0) {
+        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->graphicsPipelinesToDestroy[i]->referenceCount)) {
             D3D12_INTERNAL_DestroyGraphicsPipeline(
                 renderer->graphicsPipelinesToDestroy[i]);
 
@@ -9159,7 +9219,7 @@ static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer)
     }
 
     for (Sint32 i = renderer->computePipelinesToDestroyCount - 1; i >= 0; i -= 1) {
-        if (SDL_GetAtomicInt(&renderer->computePipelinesToDestroy[i]->referenceCount) == 0) {
+        if (!D3D12_INTERNAL_IsReferenced(renderer, &renderer->computePipelinesToDestroy[i]->referenceCount)) {
             D3D12_INTERNAL_DestroyComputePipeline(
                 renderer->computePipelinesToDestroy[i]);
 
@@ -9300,6 +9360,11 @@ static bool D3D12_INTERNAL_CleanCommandBuffer(
         (void)SDL_AtomicDecRef(&commandBuffer->usedComputePipelines[i]->referenceCount);
     }
     commandBuffer->usedComputePipelineCount = 0;
+
+    if (commandBuffer->tracksAllResources) {
+        (void)SDL_AtomicDecRef(&renderer->allResourcesReferenceCount);
+        commandBuffer->tracksAllResources = false;
+    }
 
     // Reset presentation
     commandBuffer->presentDataCount = 0;

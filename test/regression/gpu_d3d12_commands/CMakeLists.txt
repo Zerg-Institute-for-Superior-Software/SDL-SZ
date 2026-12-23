@@ -37,4 +37,8 @@ add_sdl_regression_test(gpu_d3d12_commands
         command_buffer_out_of_memory
         texture_out_of_memory
         no_descriptors
+        released_resources_without_memory
+        cycled_resources_without_memory
+        uniform_buffers_without_memory
+        descriptor_heaps_without_memory
 )

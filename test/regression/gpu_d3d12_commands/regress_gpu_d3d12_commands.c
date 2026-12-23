@@ -166,12 +166,13 @@ static SDL_malloc_func original_malloc;
 static int used_blocks;
 static int double_frees;
 static int allocations_until_failure; /* if this is 1, then the next one fails */
+static bool out_of_memory; /* if this is true, then all of them fail */
 
 static void *SDLCALL CheckedMalloc(size_t size)
 {
     MemoryBlock *block;
 
-    if (allocations_until_failure > 0 && --allocations_until_failure == 0) {
+    if (out_of_memory || (allocations_until_failure > 0 && --allocations_until_failure == 0)) {
         return NULL;
     }
     block = (MemoryBlock *)original_malloc(sizeof(*block) + size);
@@ -272,7 +273,7 @@ static ID3DBlob *CompileShader(const char *source, const char *profile)
     return code;
 }
 
-static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage stage, const char *source, Uint32 uniform_buffers)
+static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage stage, const char *source, Uint32 uniform_buffers, Uint32 samplers)
 {
     ID3DBlob *code = CompileShader(source, (stage == SDL_GPU_SHADERSTAGE_VERTEX) ? "vs_5_1" : "ps_5_1");
     SDL_GPUShaderCreateInfo info;
@@ -285,14 +286,16 @@ static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage sta
     info.format = SDL_GPU_SHADERFORMAT_DXBC;
     info.stage = stage;
     info.num_uniform_buffers = uniform_buffers;
+    info.num_samplers = samplers;
     shader = SDL_CreateGPUShader(device, &info);
     REQUIRE(shader != NULL);
     ID3D10Blob_Release(code);
     return shader;
 }
 
-/* The pipeline draws triangles to an R8G8B8A8_UNORM texture. Both shaders have the same number of uniform buffers. */
-static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, const char *vertex_source, const char *fragment_source, const SDL_GPUVertexInputState *vertex_input, Uint32 uniform_buffers)
+/* The pipeline draws triangles to an R8G8B8A8_UNORM texture. Both shaders have the same number of uniform buffers,
+   but only the fragment shader has samplers. */
+static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, const char *vertex_source, const char *fragment_source, const SDL_GPUVertexInputState *vertex_input, Uint32 uniform_buffers, Uint32 samplers)
 {
     SDL_GPUColorTargetDescription target;
     SDL_GPUGraphicsPipelineCreateInfo info;
@@ -302,8 +305,8 @@ static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device, co
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 
     SDL_zero(info);
-    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source, uniform_buffers);
-    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source, uniform_buffers);
+    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source, uniform_buffers, 0);
+    info.fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source, uniform_buffers, samplers);
     if (vertex_input) {
         info.vertex_input_state = *vertex_input;
     }
@@ -892,7 +895,7 @@ static void SetUpQueryTest(QueryTest *test)
     int i;
 
     test->device = CreateDevice();
-    test->pipeline = CreateGraphicsPipeline(test->device, vertex_source, fragment_source, NULL, 0);
+    test->pipeline = CreateGraphicsPipeline(test->device, vertex_source, fragment_source, NULL, 0, 0);
     test->target = CreateTexture(test->device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
     test->buffer = CreateBuffer(test->device, SDL_GPU_BUFFERUSAGE_QUERY, sizeof(test->results));
     for (i = 0; i < NUM_QUERY_RESULTS; ++i) {
@@ -1074,7 +1077,7 @@ static void vertex_buffers_with_empty_slots(void)
         vertex_input.num_vertex_buffers = 2;
         vertex_input.vertex_attributes = attributes;
         vertex_input.num_vertex_attributes = 2;
-        pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, &vertex_input, 0);
+        pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, &vertex_input, 0, 0);
 
         SDL_zero(target_info);
         target_info.texture = target;
@@ -1590,7 +1593,7 @@ static void removed_device_descriptors(void)
 
     CheckFreedMemory();
     device = CreateDevice();
-    graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 0);
+    graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 0, 0);
     compute_pipeline = CreateComputePipeline(device, compute_source, 0, 1, 0);
     indirect_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDIRECT, 64);
     SDL_zero(index_binding);
@@ -1742,7 +1745,7 @@ static void removed_device_uniform_data(void)
     CheckFreedMemory();
     for (state = NO_BUFFERS; state < NUM_STATES; ++state) {
         SDL_GPUDevice *device = CreateDevice();
-        SDL_GPUGraphicsPipeline *graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 1);
+        SDL_GPUGraphicsPipeline *graphics_pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 1, 0);
         SDL_GPUComputePipeline *compute_pipeline = CreateComputePipeline(device, compute_source, 0, 1, 1);
         SDL_GPUStorageBufferReadWriteBinding write_binding;
         SDL_GPUColorTargetInfo target_info;
@@ -1870,7 +1873,7 @@ static void command_buffer_out_of_memory(void)
 
     CheckFreedMemory();
     device = CreateDevice();
-    pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 0);
+    pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 0, 0);
     SDL_zero(target_info);
     target_info.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
     REQUIRE(test_renderer->availableCommandBufferCount == 0);
@@ -2060,6 +2063,586 @@ static void no_descriptors(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* A command buffer keeps lists of what it uses. This is more than a new one has room for. */
+#define NUM_USED 6
+
+/* The rows of the textures are aligned like D3D12 wants it, so that copying them needs no other buffer. */
+#define TEXTURE_SIZE 64
+#define TEXTURE_BYTES (TEXTURE_SIZE * TEXTURE_SIZE * 4)
+
+/* Everything that a command buffer can use */
+typedef struct UsedResources
+{
+    SDL_GPUTexture *targets[NUM_USED];
+    SDL_GPUTexture *textures[NUM_USED];
+    SDL_GPUSampler *samplers[NUM_USED];
+    SDL_GPUBuffer *vertex_buffers[NUM_USED];
+    SDL_GPUBuffer *storage_buffers[NUM_USED];
+    SDL_GPUGraphicsPipeline *graphics_pipelines[NUM_USED];
+    SDL_GPUComputePipeline *compute_pipelines[NUM_USED];
+
+    /* The objects of D3D12 for all of these, except the samplers that don't have any */
+    IUnknown *objects[6 * NUM_USED];
+    int num_objects;
+} UsedResources;
+
+static void HoldObject(UsedResources *used, void *object)
+{
+    IUnknown *unknown = (IUnknown *)object;
+
+    IUnknown_AddRef(unknown);
+    used->objects[used->num_objects++] = unknown;
+}
+
+/* Counts the objects that weren't released by SDL yet */
+static int CountUsedObjects(const UsedResources *used)
+{
+    int count = 0;
+    int i;
+
+    for (i = 0; i < used->num_objects; ++i) {
+        IUnknown_AddRef(used->objects[i]);
+        if (IUnknown_Release(used->objects[i]) > 1) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+static void CreateUsedResources(SDL_GPUDevice *device, UsedResources *used)
+{
+    static const char vertex_source[] =
+        "float4 main(float2 position : TEXCOORD0) : SV_Position\n"
+        "{\n"
+        "    return float4(position, 0.0, 1.0);\n"
+        "}\n";
+    static const char fragment_source[] =
+        "Texture2D<float4> image : register(t0, space2);\n"
+        "SamplerState image_sampler : register(s0, space2);\n"
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return image.Sample(image_sampler, float2(0.5, 0.5));\n"
+        "}\n";
+    static const char compute_source[] =
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.Store(0, %d);\n"
+        "}\n";
+    static const float positions[3][2] = { { -1.0f, 1.0f }, { 3.0f, 1.0f }, { -1.0f, -3.0f } };
+    SDL_GPUVertexBufferDescription vertex_buffer;
+    SDL_GPUVertexAttribute attribute;
+    SDL_GPUVertexInputState vertex_input;
+    SDL_GPUSamplerCreateInfo sampler_info;
+    char source[256];
+    int i;
+
+    SDL_zero(vertex_buffer);
+    vertex_buffer.pitch = sizeof(positions[0]);
+    SDL_zero(attribute);
+    attribute.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    SDL_zero(vertex_input);
+    vertex_input.vertex_buffer_descriptions = &vertex_buffer;
+    vertex_input.num_vertex_buffers = 1;
+    vertex_input.vertex_attributes = &attribute;
+    vertex_input.num_vertex_attributes = 1;
+    SDL_zero(sampler_info);
+
+    SDL_zerop(used);
+    for (i = 0; i < NUM_USED; ++i) {
+        const Uint8 color[4] = { (Uint8)(10 + i), 20, 30, 40 };
+
+        used->targets[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, TEXTURE_SIZE, 1);
+        used->textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1, 1);
+        UploadToTexture(device, used->textures[i], 0, 1, color, sizeof(color));
+        used->samplers[i] = SDL_CreateGPUSampler(device, &sampler_info);
+        REQUIRE(used->samplers[i] != NULL);
+        used->vertex_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, sizeof(positions));
+        UploadToBuffer(device, used->vertex_buffers[i], positions, sizeof(positions));
+        used->storage_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(Uint32));
+        used->graphics_pipelines[i] = CreateGraphicsPipeline(device, vertex_source, fragment_source, &vertex_input, 0, 1);
+        SDL_snprintf(source, sizeof(source), compute_source, 50 + i);
+        used->compute_pipelines[i] = CreateComputePipeline(device, source, 0, 1, 0);
+
+        HoldObject(used, ((D3D12TextureContainer *)used->targets[i])->activeTexture->resource);
+        HoldObject(used, ((D3D12TextureContainer *)used->textures[i])->activeTexture->resource);
+        HoldObject(used, ((D3D12BufferContainer *)used->vertex_buffers[i])->activeBuffer->handle);
+        HoldObject(used, ((D3D12BufferContainer *)used->storage_buffers[i])->activeBuffer->handle);
+        HoldObject(used, ((D3D12GraphicsPipeline *)used->graphics_pipelines[i])->pipelineState);
+        HoldObject(used, ((D3D12ComputePipeline *)used->compute_pipelines[i])->pipelineState);
+    }
+}
+
+static void ReleaseUsedResources(SDL_GPUDevice *device, UsedResources *used)
+{
+    int i;
+
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_ReleaseGPUTexture(device, used->targets[i]);
+        SDL_ReleaseGPUTexture(device, used->textures[i]);
+        SDL_ReleaseGPUSampler(device, used->samplers[i]);
+        SDL_ReleaseGPUBuffer(device, used->vertex_buffers[i]);
+        SDL_ReleaseGPUBuffer(device, used->storage_buffers[i]);
+        SDL_ReleaseGPUGraphicsPipeline(device, used->graphics_pipelines[i]);
+        SDL_ReleaseGPUComputePipeline(device, used->compute_pipelines[i]);
+    }
+}
+
+static void WriteStorageBuffer(SDL_GPUCommandBuffer *commands, SDL_GPUBuffer *buffer, SDL_GPUComputePipeline *pipeline)
+{
+    SDL_GPUStorageBufferReadWriteBinding binding;
+    SDL_GPUComputePass *pass;
+
+    SDL_zero(binding);
+    binding.buffer = buffer;
+    pass = SDL_BeginGPUComputePass(commands, NULL, 0, &binding, 1);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+}
+
+static void DownloadTexture(SDL_GPUCopyPass *pass, SDL_GPUTexture *texture, SDL_GPUTransferBuffer *transfer, Uint32 offset)
+{
+    SDL_GPUTextureRegion region;
+    SDL_GPUTextureTransferInfo destination;
+
+    SDL_zero(region);
+    region.texture = texture;
+    region.w = TEXTURE_SIZE;
+    region.h = TEXTURE_SIZE;
+    region.d = 1;
+    SDL_zero(destination);
+    destination.transfer_buffer = transfer;
+    destination.offset = offset;
+    SDL_DownloadFromGPUTexture(pass, &region, &destination);
+}
+
+static void DownloadBuffer(SDL_GPUCopyPass *pass, SDL_GPUBuffer *buffer, Uint32 size, SDL_GPUTransferBuffer *transfer, Uint32 offset)
+{
+    SDL_GPUBufferRegion region;
+    SDL_GPUTransferBufferLocation destination;
+
+    region.buffer = buffer;
+    region.offset = 0;
+    region.size = size;
+    destination.transfer_buffer = transfer;
+    destination.offset = offset;
+    SDL_DownloadFromGPUBuffer(pass, &region, &destination);
+}
+
+/* Uses all of the resources, and copies the results to the transfer buffer: first the targets, then the buffers. */
+static void UseResources(SDL_GPUCommandBuffer *commands, const UsedResources *used, SDL_GPUTransferBuffer *results)
+{
+    SDL_GPUCopyPass *copy_pass;
+    int i;
+
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_GPUColorTargetInfo target_info;
+        SDL_GPUTextureSamplerBinding sampler_binding;
+        SDL_GPUBufferBinding buffer_binding;
+        SDL_GPURenderPass *pass;
+
+        SDL_zero(target_info);
+        target_info.texture = used->targets[i];
+        target_info.load_op = SDL_GPU_LOADOP_CLEAR;
+        target_info.store_op = SDL_GPU_STOREOP_STORE;
+        sampler_binding.texture = used->textures[i];
+        sampler_binding.sampler = used->samplers[i];
+        SDL_zero(buffer_binding);
+        buffer_binding.buffer = used->vertex_buffers[i];
+        pass = SDL_BeginGPURenderPass(commands, &target_info, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(pass, used->graphics_pipelines[i]);
+        SDL_BindGPUFragmentSamplers(pass, 0, &sampler_binding, 1);
+        SDL_BindGPUVertexBuffers(pass, 0, &buffer_binding, 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        WriteStorageBuffer(commands, used->storage_buffers[i], used->compute_pipelines[i]);
+    }
+    copy_pass = SDL_BeginGPUCopyPass(commands);
+    for (i = 0; i < NUM_USED; ++i) {
+        DownloadTexture(copy_pass, used->targets[i], results, i * TEXTURE_BYTES);
+        DownloadBuffer(copy_pass, used->storage_buffers[i], sizeof(Uint32), results, NUM_USED * TEXTURE_BYTES + i * sizeof(Uint32));
+    }
+    SDL_EndGPUCopyPass(copy_pass);
+}
+
+/* What was released must exist until the command buffer that uses it is done, even if there is no memory
+   to remember that it is used. */
+static void released_resources_without_memory(void)
+{
+    static Uint32 data[NUM_USED * (TEXTURE_BYTES / 4 + 1)];
+    SDL_GPUDevice *device;
+    SDL_GPUTransferBuffer *results;
+    int cancel, i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    results = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, sizeof(data));
+    for (cancel = 0; cancel < 2; ++cancel) {
+        const D3D12StagingDescriptorPool *samplers = test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER];
+        SDL_GPUCommandBuffer *commands;
+        UsedResources used;
+        Uint32 free_samplers;
+
+        CreateUsedResources(device, &used);
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(CountUsedObjects(&used), used.num_objects);
+        free_samplers = samplers->freeDescriptorCount;
+
+        commands = AcquireCommandBuffer(device);
+        out_of_memory = true;
+        UseResources(commands, &used, results);
+        out_of_memory = false;
+        ReleaseUsedResources(device, &used);
+        CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(CountUsedObjects(&used), used.num_objects);
+        CHECK_INT(samplers->freeDescriptorCount, free_samplers);
+
+        if (cancel) {
+            CHECK(SDL_CancelGPUCommandBuffer(commands));
+        } else {
+            CHECK(SDL_SubmitGPUCommandBuffer(commands));
+        }
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(CountUsedObjects(&used), 0);
+        CHECK_INT(samplers->freeDescriptorCount, free_samplers + NUM_USED);
+
+        if (!cancel) {
+            ReadTransferBuffer(device, results, data, sizeof(data));
+            for (i = 0; i < NUM_USED; ++i) {
+                CHECK_INT(SDL_Swap32LE(data[(i + 1) * TEXTURE_BYTES / 4 - 1]), 0x281E140A + i);
+                CHECK_INT(data[NUM_USED * TEXTURE_BYTES / 4 + i], 50 + i);
+            }
+        }
+        for (i = 0; i < used.num_objects; ++i) {
+            IUnknown_Release(used.objects[i]);
+        }
+    }
+    SDL_ReleaseGPUTransferBuffer(device, results);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
+/* Writes the data to both, and doesn't wait for anything that still uses them. */
+static void UploadWithCycling(SDL_GPUDevice *device, SDL_GPUCommandBuffer *commands, SDL_GPUTransferBuffer *transfer, SDL_GPUBuffer *buffer, SDL_GPUTexture *texture, int value)
+{
+    void *mapped = SDL_MapGPUTransferBuffer(device, transfer, true);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands);
+    SDL_GPUTransferBufferLocation buffer_source;
+    SDL_GPUBufferRegion buffer_region;
+    SDL_GPUTextureTransferInfo texture_source;
+    SDL_GPUTextureRegion texture_region;
+
+    REQUIRE(mapped != NULL);
+    SDL_memset(mapped, value, TEXTURE_BYTES);
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+
+    buffer_source.transfer_buffer = transfer;
+    buffer_source.offset = 0;
+    buffer_region.buffer = buffer;
+    buffer_region.offset = 0;
+    buffer_region.size = TEXTURE_BYTES;
+    SDL_UploadToGPUBuffer(pass, &buffer_source, &buffer_region, true);
+    SDL_zero(texture_source);
+    texture_source.transfer_buffer = transfer;
+    SDL_zero(texture_region);
+    texture_region.texture = texture;
+    texture_region.w = TEXTURE_SIZE;
+    texture_region.h = TEXTURE_SIZE;
+    texture_region.d = 1;
+    SDL_UploadToGPUTexture(pass, &texture_source, &texture_region, true);
+    SDL_EndGPUCopyPass(pass);
+}
+
+static bool HasOnly(const Uint8 *data, Uint32 size, int value)
+{
+    Uint32 i;
+
+    for (i = 0; i < size; ++i) {
+        if (data[i] != value) {
+            printf("byte %u is %d instead of %d\n", (unsigned int)i, data[i], value);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Cycling must not hand out what a command buffer still uses. */
+static void cycled_resources_without_memory(void)
+{
+    static Uint8 data[3 * TEXTURE_BYTES];
+    SDL_GPUDevice *device;
+    SDL_GPUBuffer *other_buffers[NUM_USED];
+    SDL_GPUTexture *other_textures[NUM_USED];
+    SDL_GPUBuffer *buffer, *copy;
+    SDL_GPUTexture *texture;
+    SDL_GPUTransferBuffer *transfer, *results;
+    SDL_GPUTransferBufferLocation upload_source;
+    SDL_GPUBufferRegion upload_region;
+    SDL_GPUCommandBuffer *commands[2];
+    SDL_GPUCopyPass *pass;
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    for (i = 0; i < NUM_USED; ++i) {
+        other_buffers[i] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+        other_textures[i] = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1, 1);
+    }
+    buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, TEXTURE_BYTES);
+    copy = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, TEXTURE_BYTES);
+    texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, TEXTURE_SIZE, 1);
+    transfer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, TEXTURE_BYTES);
+    results = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, sizeof(data));
+    commands[0] = AcquireCommandBuffer(device);
+    UploadWithCycling(device, commands[0], transfer, buffer, texture, 11);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands[0]));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    for (i = 0; i < SDL_arraysize(commands); ++i) {
+        commands[i] = AcquireCommandBuffer(device);
+    }
+    out_of_memory = true;
+    pass = SDL_BeginGPUCopyPass(commands[0]);
+    for (i = 1; i < NUM_USED; ++i) {
+        SDL_GPUBufferLocation buffers[2];
+        SDL_GPUTextureLocation textures[2];
+
+        SDL_zeroa(buffers);
+        buffers[0].buffer = other_buffers[i - 1];
+        buffers[1].buffer = other_buffers[i];
+        SDL_CopyGPUBufferToBuffer(pass, &buffers[0], &buffers[1], 16, false);
+        SDL_zeroa(textures);
+        textures[0].texture = other_textures[i - 1];
+        textures[1].texture = other_textures[i];
+        SDL_CopyGPUTextureToTexture(pass, &textures[0], &textures[1], 1, 1, 1, false);
+    }
+    DownloadBuffer(pass, buffer, TEXTURE_BYTES, results, 0);
+    DownloadTexture(pass, texture, results, TEXTURE_BYTES);
+    upload_source.transfer_buffer = transfer;
+    upload_source.offset = 0;
+    upload_region.buffer = copy;
+    upload_region.offset = 0;
+    upload_region.size = TEXTURE_BYTES;
+    SDL_UploadToGPUBuffer(pass, &upload_source, &upload_region, false);
+    DownloadBuffer(pass, copy, TEXTURE_BYTES, results, 2 * TEXTURE_BYTES);
+    SDL_EndGPUCopyPass(pass);
+    out_of_memory = false;
+
+    /* The GPU gets to this first, but it doesn't change what the other command buffer sees. */
+    UploadWithCycling(device, commands[1], transfer, buffer, texture, 22);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands[1]));
+    CHECK(SDL_SubmitGPUCommandBuffer(commands[0]));
+    CHECK(SDL_WaitForGPUIdle(device));
+    ReadTransferBuffer(device, results, data, sizeof(data));
+    CHECK(HasOnly(data, TEXTURE_BYTES, 11));
+    CHECK(HasOnly(data + TEXTURE_BYTES, TEXTURE_BYTES, 11));
+    CHECK(HasOnly(data + 2 * TEXTURE_BYTES, TEXTURE_BYTES, 11));
+    ReadBuffer(device, buffer, data, TEXTURE_BYTES);
+    CHECK(HasOnly(data, TEXTURE_BYTES, 22));
+    ReadTexture(device, texture, 0, TEXTURE_SIZE, data, TEXTURE_BYTES);
+    CHECK(HasOnly(data, TEXTURE_BYTES, 22));
+
+    /* They can be used again when the command buffers are done, so there are never more than two of them. */
+    for (i = 0; i < 4; ++i) {
+        commands[0] = AcquireCommandBuffer(device);
+        UploadWithCycling(device, commands[0], transfer, buffer, texture, 33);
+        CHECK(SDL_SubmitGPUCommandBuffer(commands[0]));
+        CHECK(SDL_WaitForGPUIdle(device));
+    }
+    CHECK_INT(((D3D12BufferContainer *)buffer)->bufferCount, 2);
+    CHECK_INT(((D3D12BufferContainer *)transfer)->bufferCount, 2);
+    CHECK_INT(((D3D12TextureContainer *)texture)->textureCount, 2);
+
+    for (i = 0; i < NUM_USED; ++i) {
+        SDL_ReleaseGPUBuffer(device, other_buffers[i]);
+        SDL_ReleaseGPUTexture(device, other_textures[i]);
+    }
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUBuffer(device, copy);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTransferBuffer(device, transfer);
+    SDL_ReleaseGPUTransferBuffer(device, results);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
+/* Creates fences that can be used again later, when there is no memory for new ones. */
+static void CreateFences(SDL_GPUDevice *device)
+{
+    CHECK(SDL_SubmitGPUCommandBuffer(AcquireCommandBuffer(device)));
+    CHECK(SDL_WaitForGPUIdle(device));
+    REQUIRE(test_renderer->availableFenceCount > 0);
+}
+
+static void WaitWithoutMemory(SDL_GPUDevice *device)
+{
+    out_of_memory = true;
+    CHECK(SDL_WaitForGPUIdle(device));
+    out_of_memory = false;
+}
+
+static void CheckUniformBufferPool(Uint32 count)
+{
+    CHECK_INT(test_renderer->uniformBufferPoolCount, count);
+    CHECK(count <= test_renderer->uniformBufferPoolCapacity);
+}
+
+/* These have to be returned to the pool, so the command buffer can't use one that it has no memory to remember. */
+static void uniform_buffers_without_memory(void)
+{
+    static const char source[] =
+        "cbuffer Data : register(b0, space2) { uint value; };\n"
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.Store(0, value);\n"
+        "}\n";
+    const Uint32 value = 1234;
+    SDL_GPUDevice *device;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUCommandBuffer *commands[2];
+    Uint32 result;
+    Uint32 i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    pipeline = CreateComputePipeline(device, source, 0, 1, 1);
+    buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(value));
+    CreateFences(device);
+    for (i = 0; i < SDL_arraysize(commands); ++i) {
+        commands[i] = AcquireCommandBuffer(device);
+    }
+
+    /* Returning all of them doesn't need memory. */
+    for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; ++i) {
+        SDL_PushGPUVertexUniformData(commands[0], i, &value, sizeof(value));
+        SDL_PushGPUFragmentUniformData(commands[0], i, &value, sizeof(value));
+        SDL_PushGPUComputeUniformData(commands[0], i, &value, sizeof(value));
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(commands[0]));
+    WaitWithoutMemory(device);
+    CheckUniformBufferPool(3 * MAX_UNIFORM_BUFFERS_PER_STAGE);
+
+    /* A new command buffer can remember four of them. */
+    out_of_memory = true;
+    for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; ++i) {
+        SDL_ClearError();
+        SDL_PushGPUComputeUniformData(commands[1], i, &value, sizeof(value));
+        CHECK(*SDL_GetError() == '\0');
+    }
+    for (i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; ++i) {
+        SDL_ClearError();
+        SDL_PushGPUVertexUniformData(commands[1], i, &value, sizeof(value));
+        CHECK(*SDL_GetError() != '\0');
+        SDL_ClearError();
+        SDL_PushGPUFragmentUniformData(commands[1], i, &value, sizeof(value));
+        CHECK(*SDL_GetError() != '\0');
+    }
+    WriteStorageBuffer(commands[1], buffer, pipeline);
+    out_of_memory = false;
+    CheckUniformBufferPool(2 * MAX_UNIFORM_BUFFERS_PER_STAGE);
+    SDL_ClearError();
+    SDL_PushGPUVertexUniformData(commands[1], 0, &value, sizeof(value));
+    CHECK(*SDL_GetError() == '\0');
+    CHECK(SDL_SubmitGPUCommandBuffer(commands[1]));
+    WaitWithoutMemory(device);
+    CheckUniformBufferPool(3 * MAX_UNIFORM_BUFFERS_PER_STAGE);
+    ReadBuffer(device, buffer, &result, sizeof(result));
+    CHECK_INT(result, value);
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
+/* This is also what happens after many draws or dispatches with different bindings. Returns true if there was no error. */
+static bool DispatchWithNewDescriptorHeaps(SDL_GPUCommandBuffer *commands, SDL_GPUBuffer *buffer, SDL_GPUComputePipeline *pipeline)
+{
+    D3D12DescriptorHeap *heap = ((D3D12CommandBuffer *)commands)->gpuDescriptorHeaps[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV];
+
+    if (heap) {
+        heap->currentDescriptorIndex = heap->maxDescriptors;
+    }
+    SDL_ClearError();
+    WriteStorageBuffer(commands, buffer, pipeline);
+    return *SDL_GetError() == '\0';
+}
+
+static void CheckDescriptorHeapPools(Uint32 count)
+{
+    int i;
+
+    for (i = 0; i < SDL_arraysize(test_renderer->gpuDescriptorHeapPools); ++i) {
+        CHECK_INT(test_renderer->gpuDescriptorHeapPools[i].count, count);
+        CHECK(count <= test_renderer->gpuDescriptorHeapPools[i].capacity);
+    }
+}
+
+/* The same for the heaps with the descriptors that the shaders use. */
+static void descriptor_heaps_without_memory(void)
+{
+    static const char source[] =
+        "RWByteAddressBuffer result : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)] void main()\n"
+        "{\n"
+        "    result.InterlockedAdd(0, 1);\n"
+        "}\n";
+    const Uint32 zero = 0;
+    SDL_GPUDevice *device;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUCommandBuffer *commands[2];
+    Uint32 num_dispatches;
+    int i;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    pipeline = CreateComputePipeline(device, source, 0, 1, 0);
+    buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, sizeof(zero));
+    UploadToBuffer(device, buffer, &zero, sizeof(zero));
+    CreateFences(device);
+    for (i = 0; i < SDL_arraysize(commands); ++i) {
+        commands[i] = AcquireCommandBuffer(device);
+    }
+
+    /* Returning all of them doesn't need memory, although there are more than a new device has. */
+    CheckDescriptorHeapPools(4);
+    for (i = 0; i < 5; ++i) {
+        CHECK(DispatchWithNewDescriptorHeaps(commands[0], buffer, pipeline));
+    }
+    CheckDescriptorHeapPools(0);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands[0]));
+    WaitWithoutMemory(device);
+    CheckDescriptorHeapPools(5);
+
+    /* A new command buffer can remember two of each. After that, there is first no memory for a third one of both.
+       Then only one of them fails once, when the pipeline is bound, and the dispatch can try it again. */
+    out_of_memory = true;
+    CHECK(DispatchWithNewDescriptorHeaps(commands[1], buffer, pipeline));
+    CHECK(DispatchWithNewDescriptorHeaps(commands[1], buffer, pipeline));
+    CHECK(!DispatchWithNewDescriptorHeaps(commands[1], buffer, pipeline));
+    out_of_memory = false;
+    CheckDescriptorHeapPools(3);
+    allocations_until_failure = 2;
+    CHECK(!DispatchWithNewDescriptorHeaps(commands[1], buffer, pipeline));
+    CHECK_INT(allocations_until_failure, 0);
+    CHECK(DispatchWithNewDescriptorHeaps(commands[1], buffer, pipeline));
+    CHECK(SDL_SubmitGPUCommandBuffer(commands[1]));
+    WaitWithoutMemory(device);
+    CheckDescriptorHeapPools(5);
+    ReadBuffer(device, buffer, &num_dispatches, sizeof(num_dispatches));
+    CHECK_INT(num_dispatches, 5 + 4);
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -2093,6 +2676,10 @@ static const RegressionCase cases[] = {
     { "command_buffer_out_of_memory", command_buffer_out_of_memory },
     { "texture_out_of_memory", texture_out_of_memory },
     { "no_descriptors", no_descriptors },
+    { "released_resources_without_memory", released_resources_without_memory },
+    { "cycled_resources_without_memory", cycled_resources_without_memory },
+    { "uniform_buffers_without_memory", uniform_buffers_without_memory },
+    { "descriptor_heaps_without_memory", descriptor_heaps_without_memory },
     { NULL, NULL }
 };
 
