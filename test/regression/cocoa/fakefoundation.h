@@ -208,6 +208,9 @@ typedef enum
 /* A test that needs it defines it */
 extern NSArray *NSSearchPathForDirectoriesInDomains(NSSearchPathDirectory directory, NSSearchPathDomainMask domainMask, BOOL expandTilde);
 
+/* The number of objects of a class that were created and not deallocated */
+extern int FakeObjC_CountObjects(const char *class_name);
+
 /* Prints the exception and ends the program */
 extern void FakeFoundation_Raise(const char *exception, const char *reason) __attribute__((noreturn));
 

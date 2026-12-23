@@ -242,13 +242,17 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
 
 @end
 
+// SDL_free() doesn't release the objects in a structure, so the functions below set them to nil first
 static void DestroySDLMenu(SDL_TrayMenu *menu)
 {
     for (int i = 0; i < menu->nEntries; i++) {
-        if (menu->entries[i] && menu->entries[i]->submenu) {
-            DestroySDLMenu(menu->entries[i]->submenu);
+        if (menu->entries[i]) {
+            if (menu->entries[i]->submenu) {
+                DestroySDLMenu(menu->entries[i]->submenu);
+            }
+            menu->entries[i]->nsitem = nil;
+            SDL_free(menu->entries[i]);
         }
-        SDL_free(menu->entries[i]);
     }
 
     SDL_free(menu->entries);
@@ -259,6 +263,8 @@ static void DestroySDLMenu(SDL_TrayMenu *menu)
         [menu->parent_tray->statusItem setMenu:nil];
     }
 
+    menu->nsmenu = nil;
+    menu->delegate = nil;
     SDL_free(menu);
 }
 
@@ -530,6 +536,7 @@ void SDL_RemoveTrayEntry(SDL_TrayEntry *entry)
 
     [menu->nsmenu removeItem:entry->nsitem];
 
+    entry->nsitem = nil;
     SDL_free(entry);
 }
 

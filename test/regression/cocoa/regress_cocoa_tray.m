@@ -123,10 +123,57 @@ static void test_separator_label(void)
     SDL_DestroyTray(tray);
 }
 
+static void SDLCALL menu_opened(void *userdata, SDL_TrayMenu *menu, bool open)
+{
+}
+
+/* The menus and their entries are gone after they were removed. */
+static void test_menu_objects(void)
+{
+    SDL_Tray *tray = NULL;
+
+    @autoreleasepool {
+        SDL_TrayMenu *menu, *submenu;
+        SDL_TrayEntry *entry;
+
+        tray = SDL_CreateTray(NULL, "Test");
+        REQUIRE(tray != NULL);
+        menu = SDL_CreateTrayMenu(tray);
+        REQUIRE(menu != NULL);
+        CHECK(SDL_SetTrayMenuOpenCallback(menu, menu_opened, NULL));
+        CHECK(SDL_InsertTrayEntryAt(menu, -1, "First", SDL_TRAYENTRY_BUTTON) != NULL);
+        CHECK(SDL_InsertTrayEntryAt(menu, -1, NULL, 0) != NULL);
+        entry = SDL_InsertTrayEntryAt(menu, -1, "More", SDL_TRAYENTRY_SUBMENU);
+        REQUIRE(entry != NULL);
+        submenu = SDL_CreateTraySubmenu(entry);
+        REQUIRE(submenu != NULL);
+        CHECK(SDL_SetTrayMenuOpenCallback(submenu, menu_opened, NULL));
+        CHECK(SDL_InsertTrayEntryAt(submenu, -1, "Second", SDL_TRAYENTRY_BUTTON) != NULL);
+    }
+    CHECK_INT(FakeObjC_CountObjects("NSMenuItem"), 4);
+    CHECK_INT(FakeObjC_CountObjects("NSMenu"), 2);
+    CHECK_INT(FakeObjC_CountObjects("SDLMenuDelegate"), 2);
+
+    @autoreleasepool {
+        SDL_RemoveTrayEntry((SDL_TrayEntry *)SDL_GetTrayEntries(SDL_GetTrayMenu(tray), NULL)[2]);
+    }
+    CHECK_INT(FakeObjC_CountObjects("NSMenuItem"), 2);
+    CHECK_INT(FakeObjC_CountObjects("NSMenu"), 1);
+    CHECK_INT(FakeObjC_CountObjects("SDLMenuDelegate"), 1);
+
+    @autoreleasepool {
+        SDL_DestroyTray(tray);
+    }
+    CHECK_INT(FakeObjC_CountObjects("NSMenuItem"), 0);
+    CHECK_INT(FakeObjC_CountObjects("NSMenu"), 0);
+    CHECK_INT(FakeObjC_CountObjects("SDLMenuDelegate"), 0);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", test_entry_enabled },
     { "null_label", test_null_label },
     { "separator_label", test_separator_label },
+    { "menu_objects", test_menu_objects },
     { NULL, NULL }
 };
 

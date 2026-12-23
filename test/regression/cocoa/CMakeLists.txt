@@ -35,4 +35,5 @@ add_cocoa_regression_test(tray
         entry_enabled
         null_label
         separator_label
+        menu_objects
 )
