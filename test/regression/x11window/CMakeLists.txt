@@ -17,6 +17,7 @@ add_sdl_regression_test(x11window
         aspect_ratio_without_maximum
         parent_of_former_modal_window
         parent_of_recreated_window
+        colormap_is_freed
 )
 
 # The cases change the input focus and the settings of the X server, so they can't run at the same time

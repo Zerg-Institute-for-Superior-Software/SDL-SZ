@@ -671,6 +671,7 @@ bool X11_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
         // OK, we got a colormap, now fill it in as best as we can
         XColor *colorcells = SDL_malloc(visual->map_entries * sizeof(XColor));
         if (!colorcells) {
+            X11_XFreeColormap(display, xattr.colormap);
             return false;
         }
 
@@ -747,6 +748,7 @@ bool X11_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
                            CWBackingStore | CWColormap),
                           &xattr);
     if (!w) {
+        X11_XFreeColormap(display, xattr.colormap);
         return SDL_SetError("Couldn't create window");
     }
 
@@ -851,6 +853,7 @@ bool X11_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
 
     if (!SetupWindowData(_this, window, w)) {
         X11_XDestroyWindow(display, w);
+        X11_XFreeColormap(display, xattr.colormap);
         return false;
     }
     windowdata = window->internal;
@@ -2304,6 +2307,7 @@ void X11_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
         if (!(window->flags & SDL_WINDOW_EXTERNAL)) {
             X11_XDestroyWindow(display, data->xwindow);
+            X11_XFreeColormap(display, data->colormap);
             X11_XFlush(display);
         }
         SDL_free(data);

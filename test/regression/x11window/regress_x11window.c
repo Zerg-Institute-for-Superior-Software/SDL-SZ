@@ -22,6 +22,7 @@
 #include "video/x11/SDL_x11video.h"
 #include "video/x11/SDL_x11xfixes.h"
 
+#include "../../testautomation_memory.h"
 #include "regression.h"
 
 static Display *peer;
@@ -374,6 +375,40 @@ static void net_wm_state_format(void)
     CHECK(!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED));
 
     QuitPeer();
+}
+
+/* The last colormap that was created for a window, and how many there were */
+static Colormap last_colormap;
+static int colormap_count;
+static SDL_DYNX11FN_XCreateColormap real_XCreateColormap;
+
+static Colormap RecordingCreateColormap(Display *display, Window w, Visual *visual, int alloc)
+{
+    last_colormap = real_XCreateColormap(display, w, visual, alloc);
+    ++colormap_count;
+    return last_colormap;
+}
+
+static int x_error;
+
+static int RecordError(Display *display, XErrorEvent *error)
+{
+    x_error = error->error_code;
+    return 0;
+}
+
+/* If the X server still has the colormap, after it has done everything that SDL wanted */
+static bool ColormapExists(Colormap colormap)
+{
+    XErrorHandler handler;
+
+    X11_XSync(SDL_GetVideoDevice()->internal->display, False);
+    handler = X11_XSetErrorHandler(RecordError);
+    x_error = Success;
+    X11_XUninstallColormap(peer, colormap); /* does nothing if it isn't installed */
+    X11_XSync(peer, False);
+    X11_XSetErrorHandler(handler);
+    return x_error == Success;
 }
 
 /* What the window manager does with the window when its border changes */
@@ -915,6 +950,85 @@ static void parent_of_recreated_window(void)
     QuitPeer();
 }
 
+/* Creates and destroys a window, also if there is no memory for a part of it */
+static void CheckColormapOfWindow(void)
+{
+    int i;
+
+    colormap_count = 0;
+    CreateWindow(320, 240, 0);
+    CHECK_INT(colormap_count, 1);
+    CHECK(ColormapExists(last_colormap));
+    SDL_DestroyWindow(window);
+    CHECK(!ColormapExists(last_colormap));
+
+    for (i = 0; i < 1000; ++i) {
+        bool failed;
+
+        colormap_count = 0;
+        FailAllocation(i);
+        window = SDL_CreateWindow("x11window", 320, 240, 0);
+        failed = RestoreAllocations();
+        if (window) {
+            CHECK_INT(colormap_count, 1);
+            CHECK(ColormapExists(last_colormap));
+            SDL_DestroyWindow(window);
+        }
+        if (colormap_count > 0) {
+            CHECK(!ColormapExists(last_colormap));
+        }
+        if (!failed) {
+            break;
+        }
+    }
+    CHECK(i > 0 && i < 1000);
+}
+
+/* Each window has its own colormap. Unlike the window, an X server only destroys it if it's told to, or at the end. */
+static void colormap_is_freed(void)
+{
+    XVisualInfo template, *visuals;
+    XSetWindowAttributes attributes;
+    Window external_xwindow;
+    SDL_Window *external;
+    char visual_id[32];
+    int count = 0;
+
+    StartPeer();
+    real_XCreateColormap = X11_XCreateColormap;
+    X11_XCreateColormap = RecordingCreateColormap;
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    CheckColormapOfWindow();
+
+    /* This kind has a colormap that SDL must fill */
+    SDL_zero(template);
+    template.screen = DefaultScreen(peer);
+    template.class = DirectColor;
+    visuals = X11_XGetVisualInfo(peer, VisualScreenMask | VisualClassMask, &template, &count);
+    if (visuals && count > 0) {
+        SDL_snprintf(visual_id, sizeof(visual_id), "0x%lx", (unsigned long)visuals[0].visualid);
+        SDL_SetHint(SDL_HINT_VIDEO_X11_WINDOW_VISUALID, visual_id);
+        CheckColormapOfWindow();
+        SDL_ResetHint(SDL_HINT_VIDEO_X11_WINDOW_VISUALID);
+    }
+    if (visuals) {
+        X11_XFree(visuals);
+    }
+
+    /* The colormap of a window that SDL hasn't created isn't SDL's either */
+    SDL_zero(attributes);
+    attributes.colormap = real_XCreateColormap(peer, root, DefaultVisual(peer, DefaultScreen(peer)), AllocNone);
+    external_xwindow = X11_XCreateWindow(peer, root, 0, 0, 320, 240, 0, CopyFromParent, InputOutput, CopyFromParent, CWColormap, &attributes);
+    X11_XMapRaised(peer, external_xwindow);
+    X11_XSync(peer, False);
+    external = WrapPeerWindow(external_xwindow);
+    SDL_DestroyWindow(external);
+    CHECK(ColormapExists(attributes.colormap));
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -928,6 +1042,7 @@ static const RegressionCase cases[] = {
     { "aspect_ratio_without_maximum", aspect_ratio_without_maximum },
     { "parent_of_former_modal_window", parent_of_former_modal_window },
     { "parent_of_recreated_window", parent_of_recreated_window },
+    { "colormap_is_freed", colormap_is_freed },
     { NULL, NULL }
 };
 
