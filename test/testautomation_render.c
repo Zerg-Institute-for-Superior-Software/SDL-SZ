@@ -6893,6 +6893,112 @@ static int SDLCALL render_testSoftwareUnalignedPitch(void *arg)
 }
 
 /**
+ * Tests drawing points, lines and rects that are more than 4 GB after the start of the surface
+ */
+static int SDLCALL render_testSoftwareLargePitch(void *arg)
+{
+    /* The last 4 rows start after 4 GB, or 2 GB of 16-bit pixels. Only a few bytes of each row are used, so this normally doesn't need that much physical memory */
+    enum { WIDTH = 8, HEIGHT = 36, PITCH = 0x8000000 };
+    const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGB332, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_ARGB8888 };
+    const SDL_BlendMode blendmodes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    const SDL_FPoint points[] = { { 7.0f, 0.0f }, { 0.0f, 16.0f }, { 6.0f, 32.0f }, { 7.0f, 35.0f } };
+    const SDL_FRect rect = { 0.0f, 32.0f, 5.0f, 4.0f };
+    const SDL_FRect fill = { 3.0f, 32.0f, 4.0f, 4.0f };
+    const struct {
+        const char *name;
+        SDL_FPoint points[2];
+    } lines[] = {
+        { "a horizontal line", { { 1.0f, 34.0f }, { 6.0f, 34.0f } } },
+        { "a horizontal line to the left", { { 7.0f, 33.0f }, { 0.0f, 33.0f } } },
+        { "a vertical line", { { 2.0f, 32.0f }, { 2.0f, 35.0f } } },
+        { "a vertical line up", { { 5.0f, 35.0f }, { 5.0f, 32.0f } } },
+        { "a long vertical line", { { 3.0f, 9.0f }, { 3.0f, 34.0f } } },
+        { "a diagonal line down to the right", { { 0.0f, 32.0f }, { 3.0f, 35.0f } } },
+        { "a diagonal line down to the left", { { 5.0f, 32.0f }, { 2.0f, 35.0f } } },
+        { "a diagonal line up to the left", { { 7.0f, 35.0f }, { 4.0f, 32.0f } } },
+        { "a diagonal line up to the right", { { 1.0f, 35.0f }, { 4.0f, 32.0f } } },
+        { "a sloped line", { { 0.0f, 32.0f }, { 7.0f, 34.0f } } }
+    };
+    const int num_draws = SDL_arraysize(lines) + 3;
+    Uint8 *pixels;
+    int i, j, k, n, y;
+
+    if (sizeof(void *) < 8) {
+        SDLTest_Log("The address space is too small");
+        return TEST_SKIPPED;
+    }
+    pixels = (Uint8 *)SDL_malloc((size_t)(HEIGHT - 1) * PITCH + WIDTH * 4);
+    if (!pixels) {
+        SDLTest_Log("Can't allocate the pixels: %s", SDL_GetError());
+        return TEST_SKIPPED;
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const int length = WIDTH * SDL_BYTESPERPIXEL(formats[i]);
+        SDL_Surface *surfaces[2];
+        SDL_Renderer *renderers[2];
+
+        surfaces[0] = SDL_CreateSurface(WIDTH, HEIGHT, formats[i]);
+        surfaces[1] = SDL_CreateSurfaceFrom(WIDTH, HEIGHT, formats[i], pixels, PITCH);
+        for (n = 0; n < 2; ++n) {
+            renderers[n] = surfaces[n] ? SDL_CreateSoftwareRenderer(surfaces[n]) : NULL;
+            SDLTest_AssertCheck(renderers[n] != NULL, "Check SDL_CreateSoftwareRenderer result: %s", renderers[n] != NULL ? "success" : SDL_GetError());
+        }
+
+        for (j = 0; j < SDL_arraysize(blendmodes) && renderers[0] && renderers[1]; ++j) {
+            for (k = 0; k < num_draws; ++k) {
+                const char *name = NULL;
+                int changed_rows = 0, wrong_rows = 0;
+
+                for (n = 0; n < 2; ++n) {
+                    for (y = 0; y < HEIGHT; ++y) {
+                        SDL_memset((Uint8 *)surfaces[n]->pixels + (size_t)y * surfaces[n]->pitch, 0x40, length);
+                    }
+                    CHECK_FUNC(SDL_SetRenderDrawBlendMode, (renderers[n], blendmodes[j]))
+                    CHECK_FUNC(SDL_SetRenderDrawColor, (renderers[n], 255, 200, 100, 192))
+                    if (k < SDL_arraysize(lines)) {
+                        name = lines[k].name;
+                        CHECK_FUNC(SDL_RenderLines, (renderers[n], lines[k].points, SDL_arraysize(lines[k].points)))
+                    } else if (k == SDL_arraysize(lines)) {
+                        name = "points";
+                        CHECK_FUNC(SDL_RenderPoints, (renderers[n], points, SDL_arraysize(points)))
+                    } else if (k == SDL_arraysize(lines) + 1) {
+                        name = "a rect";
+                        CHECK_FUNC(SDL_RenderRect, (renderers[n], &rect))
+                    } else {
+                        name = "a filled rect";
+                        CHECK_FUNC(SDL_RenderFillRect, (renderers[n], &fill))
+                    }
+                    CHECK_FUNC(SDL_FlushRenderer, (renderers[n]))
+                }
+
+                for (y = 0; y < HEIGHT; ++y) {
+                    const Uint8 *expected = (const Uint8 *)surfaces[0]->pixels + y * surfaces[0]->pitch;
+                    int x = 0;
+
+                    while (x < length && expected[x] == 0x40) {
+                        ++x;
+                    }
+                    changed_rows += (y >= HEIGHT - 4 && x < length);
+                    wrong_rows += (SDL_memcmp(pixels + (size_t)y * PITCH, expected, length) != 0);
+                }
+                SDLTest_AssertCheck(changed_rows > 0 && wrong_rows == 0,
+                                    "Draw %s on %s with blend mode %d, expected: changes after 4 GB and 0 wrong rows, got: %d changed rows and %d wrong rows",
+                                    name, SDL_GetPixelFormatName(formats[i]), (int)blendmodes[j], changed_rows, wrong_rows);
+            }
+        }
+
+        for (n = 0; n < 2; ++n) {
+            SDL_DestroyRenderer(renderers[n]);
+            SDL_DestroySurface(surfaces[n]);
+        }
+    }
+    SDL_free(pixels);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that the software renderer draws the right colors to render targets that are HDR10 or linear by default
  *
  * \sa SDL_CreateTexture
@@ -9106,6 +9212,10 @@ static const SDLTest_TestCaseReference renderTestSoftwareUnalignedPitch = {
     render_testSoftwareUnalignedPitch, "render_testSoftwareUnalignedPitch", "Tests drawing to surfaces with a pitch that isn't a multiple of the pixel size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareLargePitch = {
+    render_testSoftwareLargePitch, "render_testSoftwareLargePitch", "Tests drawing more than 4 GB after the start of a surface", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware10BitTargets = {
     render_testSoftware10BitTargets, "render_testSoftware10BitTargets", "Tests the colors of render targets with 10 bits per channel", TEST_ENABLED
 };
@@ -9205,6 +9315,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftware10BitColors,
     &renderTestSoftware10BitTargets,
     &renderTestSoftwareUnalignedPitch,
+    &renderTestSoftwareLargePitch,
     NULL
 };
 

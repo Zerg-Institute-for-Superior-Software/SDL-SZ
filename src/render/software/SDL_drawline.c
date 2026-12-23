@@ -31,7 +31,7 @@ static void SDL_DrawLine1(SDL_Surface *dst, int x1, int y1, int x2, int y2, Uint
 {
     if (y1 == y2) {
         int length;
-        int pitch = (dst->pitch / dst->fmt->bytes_per_pixel);
+        size_t pitch = dst->pitch / dst->fmt->bytes_per_pixel;
         Uint8 *pixels;
         if (x1 <= x2) {
             pixels = (Uint8 *)dst->pixels + y1 * pitch + x1;

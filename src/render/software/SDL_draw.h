@@ -37,27 +37,27 @@
 #define DRAW_FASTSETPIXEL4 DRAW_FASTSETPIXEL(Uint32)
 
 #define DRAW_FASTSETPIXELXY(x, y, type, bpp, color) \
-    *(type *)((Uint8 *)dst->pixels + (y)*dst->pitch + (x)*bpp) = (type)color
+    *(type *)((Uint8 *)dst->pixels + (size_t)(y)*dst->pitch + (x)*bpp) = (type)color
 
 #define DRAW_FASTSETPIXELXY1(x, y) DRAW_FASTSETPIXELXY(x, y, Uint8, 1, color)
 #define DRAW_FASTSETPIXELXY2(x, y) DRAW_FASTSETPIXELXY(x, y, Uint16, 2, color)
 #define DRAW_FASTSETPIXELXY4(x, y) DRAW_FASTSETPIXELXY(x, y, Uint32, 4, color)
 
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
-#define DRAW_FASTSETPIXELXY3(x, y)                                     \
-    do {                                                               \
-        Uint8 *pixel = (Uint8 *)dst->pixels + (y)*dst->pitch + (x)*3;  \
-        pixel[0] = (Uint8)color;                                       \
-        pixel[1] = (Uint8)(color >> 8);                                \
-        pixel[2] = (Uint8)(color >> 16);                               \
+#define DRAW_FASTSETPIXELXY3(x, y)                                           \
+    do {                                                                     \
+        Uint8 *pixel = (Uint8 *)dst->pixels + (size_t)(y)*dst->pitch + (x)*3;\
+        pixel[0] = (Uint8)color;                                             \
+        pixel[1] = (Uint8)(color >> 8);                                      \
+        pixel[2] = (Uint8)(color >> 16);                                     \
     } while (0)
 #else
-#define DRAW_FASTSETPIXELXY3(x, y)                                     \
-    do {                                                               \
-        Uint8 *pixel = (Uint8 *)dst->pixels + (y)*dst->pitch + (x)*3;  \
-        pixel[0] = (Uint8)(color >> 16);                               \
-        pixel[1] = (Uint8)(color >> 8);                                \
-        pixel[2] = (Uint8)color;                                       \
+#define DRAW_FASTSETPIXELXY3(x, y)                                           \
+    do {                                                                     \
+        Uint8 *pixel = (Uint8 *)dst->pixels + (size_t)(y)*dst->pitch + (x)*3;\
+        pixel[0] = (Uint8)(color >> 16);                                     \
+        pixel[1] = (Uint8)(color >> 8);                                      \
+        pixel[2] = (Uint8)color;                                             \
     } while (0)
 #endif
 
@@ -143,10 +143,10 @@
         setpixel;                                  \
     } while (0)
 
-#define DRAW_SETPIXELXY(x, y, type, bpp, op)                                     \
-    do {                                                                         \
-        type *pixels = (type *)((Uint8 *)dst->pixels + (y)*dst->pitch + (x)*bpp);\
-        op;                                                                      \
+#define DRAW_SETPIXELXY(x, y, type, bpp, op)                                             \
+    do {                                                                                 \
+        type *pixels = (type *)((Uint8 *)dst->pixels + (size_t)(y)*dst->pitch + (x)*bpp);\
+        op;                                                                              \
     } while (0)
 
 /*
@@ -515,7 +515,7 @@
 #define HLINE(type, op, draw_end)                              \
     {                                                          \
         int length;                                            \
-        int pitch = (dst->pitch / dst->fmt->bytes_per_pixel);  \
+        size_t pitch = dst->pitch / dst->fmt->bytes_per_pixel; \
         type *pixels;                                          \
         if (x1 <= x2) {                                        \
             pixels = (type *)dst->pixels + y1 * pitch + x1;    \
@@ -537,7 +537,7 @@
 #define VLINE(type, op, draw_end)                              \
     {                                                          \
         int length;                                            \
-        int pitch = (dst->pitch / dst->fmt->bytes_per_pixel);  \
+        size_t pitch = dst->pitch / dst->fmt->bytes_per_pixel; \
         type *pixels;                                          \
         if (y1 <= y2) {                                        \
             pixels = (type *)dst->pixels + y1 * pitch + x1;    \
@@ -559,7 +559,7 @@
 #define DLINE(type, op, draw_end)                              \
     {                                                          \
         int length;                                            \
-        int pitch = (dst->pitch / dst->fmt->bytes_per_pixel);  \
+        size_t pitch = dst->pitch / dst->fmt->bytes_per_pixel; \
         type *pixels;                                          \
         if (y1 <= y2) {                                        \
             pixels = (type *)dst->pixels + y1 * pitch + x1;    \
@@ -779,8 +779,8 @@
     do {                                                               \
         int width = rect->w;                                           \
         int height = rect->h;                                          \
-        int pitch = (dst->pitch / dst->fmt->bytes_per_pixel);          \
-        int skip = pitch - width;                                      \
+        size_t pitch = dst->pitch / dst->fmt->bytes_per_pixel;         \
+        size_t skip = pitch - width;                                   \
         type *pixels = (type *)dst->pixels + rect->y * pitch + rect->x;\
         while (height--) {                                             \
             {                                                          \
