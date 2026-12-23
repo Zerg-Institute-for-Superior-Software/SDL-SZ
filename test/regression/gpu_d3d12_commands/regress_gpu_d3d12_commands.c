@@ -69,6 +69,17 @@ static HRESULT CreateCommandQueue(ID3D12Device *device, const D3D12_COMMAND_QUEU
 #undef ID3D12Device_CreateCommandQueue
 #define ID3D12Device_CreateCommandQueue(device, desc, riid, queue) CreateCommandQueue(device, desc, riid, queue)
 
+/* Returned instead of creating a descriptor heap */
+static HRESULT create_descriptor_heap_error = S_OK;
+
+static HRESULT CreateDescriptorHeap(ID3D12Device *device, const D3D12_DESCRIPTOR_HEAP_DESC *desc, REFIID riid, void **heap)
+{
+    return FAILED(create_descriptor_heap_error) ? create_descriptor_heap_error : ID3D12Device_CreateDescriptorHeap(device, desc, riid, heap);
+}
+
+#undef ID3D12Device_CreateDescriptorHeap
+#define ID3D12Device_CreateDescriptorHeap(device, desc, riid, heap) CreateDescriptorHeap(device, desc, riid, heap)
+
 /* Returned instead of creating a swapchain for this window */
 static HRESULT create_swapchain_error = S_OK;
 static HWND create_swapchain_error_window;
@@ -1949,6 +1960,106 @@ static void texture_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+static bool ClaimWindowWithoutDescriptors(SDL_GPUDevice *device, SDL_Window *window)
+{
+    SDL_ClearError();
+    return !SDL_ClaimWindowForGPUDevice(device, window) && SDL_strstr(SDL_GetError(), "descriptor heap") != NULL;
+}
+
+/* Everything that needs a descriptor fails if all of them are used, and there is no memory for more. */
+static void no_descriptors(void)
+{
+    static const SDL_GPUTextureUsageFlags texture_usages[] = {
+        SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+        SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE
+    };
+    static const SDL_GPUBufferUsageFlags buffer_usages[] = {
+        SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+        SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE
+    };
+    D3D12StagingDescriptor used;
+    SDL_GPUTextureCreateInfo texture_info;
+    SDL_GPUBufferCreateInfo buffer_info;
+    SDL_GPUSamplerCreateInfo sampler_info;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    Uint32 free_views;
+    int type, i, failing;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    window = CreateClaimedWindow(device, 64, 48);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+
+    /* There is one left for the render targets, but a texture with two levels needs two of them. */
+    for (type = 0; type < D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES; ++type) {
+        const Uint32 left = (type == D3D12_DESCRIPTOR_HEAP_TYPE_RTV || type == D3D12_DESCRIPTOR_HEAP_TYPE_DSV) ? 1 : 0;
+
+        while (test_renderer->stagingDescriptorPools[type]->freeDescriptorCount > left) {
+            REQUIRE(D3D12_INTERNAL_AssignStagingDescriptorHandle(test_renderer, (D3D12_DESCRIPTOR_HEAP_TYPE)type, &used));
+        }
+    }
+    SDL_zero(texture_info);
+    texture_info.type = SDL_GPU_TEXTURETYPE_2D;
+    texture_info.width = 4;
+    texture_info.height = 4;
+    texture_info.layer_count_or_depth = 1;
+    texture_info.num_levels = 2;
+    SDL_zero(buffer_info);
+    buffer_info.size = 64;
+    SDL_zero(sampler_info);
+
+    for (failing = 1; failing >= 0; --failing) {
+        create_descriptor_heap_error = failing ? E_OUTOFMEMORY : S_OK;
+        for (i = 0; i < SDL_arraysize(texture_usages); ++i) {
+            SDL_GPUTexture *texture;
+
+            texture_info.usage = texture_usages[i];
+            texture_info.format = (i == 2) ? SDL_GPU_TEXTUREFORMAT_D16_UNORM : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+            SDL_ClearError();
+            texture = SDL_CreateGPUTexture(device, &texture_info);
+            CHECK((texture == NULL) == failing);
+            CHECK((*SDL_GetError() != '\0') == failing);
+            SDL_ReleaseGPUTexture(device, texture);
+        }
+        for (i = 0; i < SDL_arraysize(buffer_usages); ++i) {
+            SDL_GPUBuffer *buffer;
+
+            buffer_info.usage = buffer_usages[i];
+            buffer = SDL_CreateGPUBuffer(device, &buffer_info);
+            CHECK((buffer == NULL) == failing);
+            SDL_ReleaseGPUBuffer(device, buffer);
+        }
+        if (failing) {
+            CHECK(SDL_CreateGPUSampler(device, &sampler_info) == NULL);
+            CHECK_INT(test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_RTV]->freeDescriptorCount, 1);
+            CHECK_INT(test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_DSV]->freeDescriptorCount, 1);
+            CHECK(ClaimWindowWithoutDescriptors(device, window));
+
+            /* Now there are enough for the views, but not for the render targets of the window. */
+            create_descriptor_heap_error = S_OK;
+            REQUIRE(D3D12_INTERNAL_AssignStagingDescriptorHandle(test_renderer, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, &used));
+            create_descriptor_heap_error = E_OUTOFMEMORY;
+            free_views = test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV]->freeDescriptorCount;
+            CHECK(ClaimWindowWithoutDescriptors(device, window));
+            CHECK_INT(test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV]->freeDescriptorCount, free_views);
+            CHECK_INT(test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_RTV]->freeDescriptorCount, 1);
+        } else {
+            SDL_GPUSampler *sampler = SDL_CreateGPUSampler(device, &sampler_info);
+
+            CHECK(sampler != NULL);
+            SDL_ReleaseGPUSampler(device, sampler);
+            CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+            CHECK(SDL_SubmitGPUCommandBuffer(DrawFrame(device, window, 64, 48)));
+        }
+    }
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1981,6 +2092,7 @@ static const RegressionCase cases[] = {
     { "create_device_with_error", create_device_with_error },
     { "command_buffer_out_of_memory", command_buffer_out_of_memory },
     { "texture_out_of_memory", texture_out_of_memory },
+    { "no_descriptors", no_descriptors },
     { NULL, NULL }
 };
 

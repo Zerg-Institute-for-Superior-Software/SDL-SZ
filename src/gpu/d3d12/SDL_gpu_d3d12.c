@@ -3512,10 +3512,13 @@ static SDL_GPUSampler *D3D12_CreateSampler(
     samplerDesc.BorderColor[2] = 0;
     samplerDesc.BorderColor[3] = 0;
 
-    D3D12_INTERNAL_AssignStagingDescriptorHandle(
-        renderer,
-        D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
-        &sampler->handle);
+    if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+            renderer,
+            D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+            &sampler->handle)) {
+        SDL_free(sampler);
+        return NULL;
+    }
 
     ID3D12Device_CreateSampler(
         renderer->device,
@@ -3687,10 +3690,13 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
     if (needsSRV) {
         D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc;
 
-        D3D12_INTERNAL_AssignStagingDescriptorHandle(
-            renderer,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            &texture->srvHandle);
+        if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+                renderer,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                &texture->srvHandle)) {
+            D3D12_INTERNAL_DestroyTexture(texture);
+            return NULL;
+        }
 
         srvDesc.Format = SDLToD3D12_TextureFormat[createinfo->format];
         srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -3781,10 +3787,13 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
                 for (Uint32 depthIndex = 0; depthIndex < levelDepth; depthIndex += 1) {
                     D3D12_RENDER_TARGET_VIEW_DESC rtvDesc;
 
-                    D3D12_INTERNAL_AssignStagingDescriptorHandle(
-                        renderer,
-                        D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-                        &texture->subresources[subresourceIndex].rtvHandles[depthIndex]);
+                    if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+                            renderer,
+                            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                            &texture->subresources[subresourceIndex].rtvHandles[depthIndex])) {
+                        D3D12_INTERNAL_DestroyTexture(texture);
+                        return NULL;
+                    }
 
                     rtvDesc.Format = SDLToD3D12_TextureFormat[createinfo->format];
 
@@ -3819,10 +3828,13 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
             if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
                 D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc;
 
-                D3D12_INTERNAL_AssignStagingDescriptorHandle(
-                    renderer,
-                    D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-                    &texture->subresources[subresourceIndex].dsvHandle);
+                if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+                        renderer,
+                        D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+                        &texture->subresources[subresourceIndex].dsvHandle)) {
+                    D3D12_INTERNAL_DestroyTexture(texture);
+                    return NULL;
+                }
 
                 dsvDesc.Format = SDLToD3D12_DepthFormat[createinfo->format];
                 dsvDesc.Flags = (D3D12_DSV_FLAGS)0;
@@ -3850,10 +3862,13 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
             if (needsUAV) {
                 D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc;
 
-                D3D12_INTERNAL_AssignStagingDescriptorHandle(
-                    renderer,
-                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    &texture->subresources[subresourceIndex].uavHandle);
+                if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+                        renderer,
+                        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        &texture->subresources[subresourceIndex].uavHandle)) {
+                    D3D12_INTERNAL_DestroyTexture(texture);
+                    return NULL;
+                }
 
                 uavDesc.Format = SDLToD3D12_TextureFormat[createinfo->format];
 
@@ -4057,10 +4072,13 @@ static D3D12Buffer *D3D12_INTERNAL_CreateBuffer(
 
     if ((usageFlags & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE) ||
         (usageFlags & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE)) {
-        D3D12_INTERNAL_AssignStagingDescriptorHandle(
-            renderer,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            &buffer->uavDescriptor);
+        if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+                renderer,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                &buffer->uavDescriptor)) {
+            D3D12_INTERNAL_DestroyBuffer(buffer);
+            return NULL;
+        }
 
         uavDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -4082,10 +4100,13 @@ static D3D12Buffer *D3D12_INTERNAL_CreateBuffer(
     if (
         (usageFlags & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ) ||
         (usageFlags & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ)) {
-        D3D12_INTERNAL_AssignStagingDescriptorHandle(
-            renderer,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            &buffer->srvDescriptor);
+        if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+                renderer,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                &buffer->srvDescriptor)) {
+            D3D12_INTERNAL_DestroyBuffer(buffer);
+            return NULL;
+        }
 
         srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
         srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -8120,10 +8141,13 @@ static bool D3D12_INTERNAL_InitializeSwapchainTexture(
     pTexture->containerIndex = 0;
 
     // Create the SRV for the swapchain
-    D3D12_INTERNAL_AssignStagingDescriptorHandle(
-        renderer,
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        &pTexture->srvHandle);
+    if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+            renderer,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            &pTexture->srvHandle)) {
+        ID3D12Resource_Release(swapchainTexture);
+        return false; // the container will be cleaned up with the others
+    }
 
     srvDesc.Format = SwapchainCompositionToTextureFormat[composition];
     srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -8140,10 +8164,13 @@ static bool D3D12_INTERNAL_InitializeSwapchainTexture(
         pTexture->srvHandle.cpuHandle);
 
     // Create the RTV for the swapchain
-    D3D12_INTERNAL_AssignStagingDescriptorHandle(
-        renderer,
-        D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-        &pTexture->subresources[0].rtvHandles[0]);
+    if (!D3D12_INTERNAL_AssignStagingDescriptorHandle(
+            renderer,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            &pTexture->subresources[0].rtvHandles[0])) {
+        ID3D12Resource_Release(swapchainTexture);
+        return false; // the container will be cleaned up with the others
+    }
 
     rtvDesc.Format = (composition == SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR) ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : swapchainFormat;
     rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
