@@ -1354,7 +1354,7 @@ static void IOS_MFIJoystickUpdate(SDL_Joystick *joystick)
 
 - (bool)rumbleLeftTrigger:(Uint16)left_rumble andRightTrigger:(Uint16)right_rumble
 {
-    bool result = false;
+    bool result = true;
 
     if (self.leftTriggerMotor && self.rightTriggerMotor) {
         result &= [self.leftTriggerMotor setIntensity:((float)left_rumble / 65535.0f)];

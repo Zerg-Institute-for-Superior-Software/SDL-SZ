@@ -118,8 +118,74 @@ static void symbols_after_disconnect(void)
     QuitJoysticks();
 }
 
+/* Checks what the motors do now, in percent */
+static void CheckMotors(int left_handle, int right_handle, int left_trigger, int right_trigger)
+{
+    CHECK_INT(SDL_lroundf(fake_motors[FAKE_MOTOR_LEFT_HANDLE] * 100.0f), left_handle);
+    CHECK_INT(SDL_lroundf(fake_motors[FAKE_MOTOR_RIGHT_HANDLE] * 100.0f), right_handle);
+    CHECK_INT(SDL_lroundf(fake_motors[FAKE_MOTOR_LEFT_TRIGGER] * 100.0f), left_trigger);
+    CHECK_INT(SDL_lroundf(fake_motors[FAKE_MOTOR_RIGHT_TRIGGER] * 100.0f), right_trigger);
+}
+
+static void WaitForMotors(void)
+{
+    const Uint64 end = SDL_GetTicks() + 2000;
+
+    do {
+        SDL_Delay(5);
+        SDL_UpdateJoysticks();
+    } while ((fake_motors[FAKE_MOTOR_LEFT_HANDLE] > 0.0f || fake_motors[FAKE_MOTOR_LEFT_TRIGGER] > 0.0f) && SDL_GetTicks() < end);
+}
+
+static void trigger_rumble(void)
+{
+    GCController *controller;
+    SDL_Joystick *joystick;
+    SDL_JoystickID id;
+
+    InitJoysticks();
+    controller = FakeGC_ConnectGamepad(YES);
+    id = AddController();
+    joystick = SDL_OpenJoystick(id);
+    REQUIRE(joystick != NULL);
+    CHECK(SDL_GetBooleanProperty(SDL_GetJoystickProperties(joystick), SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN, false));
+
+    /* The rumble ends after its time, first for the handles and then for the triggers */
+    CHECK(SDL_RumbleJoystick(joystick, 0x4000, 0x8000, 50));
+    CheckMotors(25, 50, 0, 0);
+    WaitForMotors();
+    CheckMotors(0, 0, 0, 0);
+    CHECK(SDL_RumbleJoystickTriggers(joystick, 0xFFFF, 0x8000, 50));
+    CheckMotors(0, 0, 100, 50);
+    WaitForMotors();
+    CheckMotors(0, 0, 0, 0);
+
+    /* The app can also end it */
+    CHECK(SDL_RumbleJoystickTriggers(joystick, 0x4000, 0xFFFF, 60000));
+    CheckMotors(0, 0, 25, 100);
+    CHECK(SDL_RumbleJoystickTriggers(joystick, 0, 0, 0));
+    CheckMotors(0, 0, 0, 0);
+    SDL_CloseJoystick(joystick);
+    RemoveController(controller, id);
+
+    /* Not every controller has motors in the triggers */
+    controller = FakeGC_ConnectGamepad(NO);
+    id = AddController();
+    joystick = SDL_OpenJoystick(id);
+    REQUIRE(joystick != NULL);
+    CHECK(!SDL_GetBooleanProperty(SDL_GetJoystickProperties(joystick), SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN, false));
+    CHECK(!SDL_RumbleJoystickTriggers(joystick, 0xFFFF, 0xFFFF, 50));
+    CHECK(SDL_RumbleJoystick(joystick, 0xFFFF, 0xFFFF, 50));
+    CheckMotors(100, 100, 0, 0);
+    SDL_CloseJoystick(joystick);
+    CheckMotors(0, 0, 0, 0);
+    RemoveController(controller, id);
+    QuitJoysticks();
+}
+
 static const RegressionCase cases[] = {
     { "symbols_after_disconnect", symbols_after_disconnect },
+    { "trigger_rumble", trigger_rumble },
     { NULL, NULL }
 };
 

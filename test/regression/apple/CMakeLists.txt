@@ -69,6 +69,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             SOURCES regress_apple_joystick.m fake_gamecontroller.m
             CASES
                 symbols_after_disconnect
+                trigger_rumble
         )
     endif()
 else()
