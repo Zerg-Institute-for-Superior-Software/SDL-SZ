@@ -356,7 +356,7 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
      * Except: support for 4bits, when filling full size.
      */
     if (SDL_BITSPERPIXEL(dst->format) < 8) {
-        if (count == 1 && SDL_GetRectIntersection(&rects[0], &dst->clip_rect, &clipped)) {
+        if (count == 1 && SDL_ClipRect(&rects[0], &dst->clip_rect, &clipped)) {
             const SDL_Rect *r = &clipped;
             if (r->x == 0 && r->y == 0 && r->w == dst->w && r->h == dst->h) {
                 if (SDL_BITSPERPIXEL(dst->format) == 4) {
@@ -442,7 +442,7 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
     for (i = 0; i < count; ++i) {
         rect = &rects[i];
         // Perform clipping
-        if (!SDL_GetRectIntersection(rect, &dst->clip_rect, &clipped)) {
+        if (!SDL_ClipRect(rect, &dst->clip_rect, &clipped)) {
             continue;
         }
         rect = &clipped;

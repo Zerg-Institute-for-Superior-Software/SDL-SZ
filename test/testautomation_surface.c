@@ -8542,6 +8542,165 @@ static int SDLCALL surface_testLargeClipRect(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helper: Count the pixels of a surface with 8 bits per pixel that are not the ones of a tiled part of the source inside of an area,
+ * or not 0 outside of it. The source is 8 pixels wide and its pixels are numbered from 1.
+ */
+static int CountWrongTiledPixels(SDL_Surface *surface, const SDL_Rect *area, const SDL_Rect *tile, int scale)
+{
+    int x, y, wrong = 0;
+
+    for (y = 0; y < surface->h; ++y) {
+        for (x = 0; x < surface->w; ++x) {
+            const SDL_Point point = { x, y };
+            int expected = 0;
+
+            if (SDL_PointInRect(&point, area)) {
+                const int src_x = tile->x + ((x - area->x) / scale) % tile->w;
+                const int src_y = tile->y + ((y - area->y) / scale) % tile->h;
+                expected = 1 + src_y * 8 + src_x;
+            }
+            if (((const Uint8 *)surface->pixels)[y * surface->pitch + x] != expected) {
+                ++wrong;
+            }
+        }
+    }
+    return wrong;
+}
+
+/**
+ * Tests that rectangles can be a lot larger than the surfaces, the parts outside of them are clipped
+ */
+static int SDLCALL surface_testLargeRects(void *arg)
+{
+    const int max = SDL_MAX_SINT32;
+    const int min = SDL_MIN_SINT32;
+    const int large = 1 << 30;
+    const SDL_Rect first_pixel = { 0, 0, 1, 1 };
+    const SDL_Rect whole_src = { 0, 0, 8, 8 };
+    const SDL_Rect whole_dst = { 0, 0, 16, 12 };
+    const SDL_Rect nothing = { 0, 0, 0, 0 };
+    const SDL_Rect large_rect = { 0, 0, large, large };
+    const SDL_Rect max_rect = { 0, 0, max, max };
+    /* Rectangles in the destination, and the visible part of them */
+    const struct {
+        SDL_Rect rect;
+        SDL_Rect visible;
+    } areas[] = {
+        { { 3, 2, 5, 4 }, { 3, 2, 5, 4 } },
+        { { 0, 0, 1000, 1000 }, { 0, 0, 16, 12 } },
+        { { 0, 0, large, large }, { 0, 0, 16, 12 } },
+        { { 0, 0, max, max }, { 0, 0, 16, 12 } },
+        { { 3, 2, max, max }, { 3, 2, 13, 10 } },
+        { { -large, -large, max, max }, { 0, 0, 16, 12 } },
+        { { -large, 2, large + 4, 3 }, { 0, 2, 4, 3 } },
+        { { min, min, max, max }, { 0, 0, 0, 0 } },
+        { { max, 0, max, 12 }, { 0, 0, 0, 0 } },
+        { { 0, large, 16, large }, { 0, 0, 0, 0 } },
+        { { 5, 5, min, min }, { 0, 0, 0, 0 } }
+    };
+    /* Rectangles in the source and the part of them that has pixels, the position in the destination and the part that is drawn there */
+    const struct {
+        SDL_Rect src;
+        SDL_Rect pixels;
+        SDL_Rect dst;
+        SDL_Rect visible;
+    } blits[] = {
+        { { 2, 1, 4, 5 }, { 2, 1, 4, 5 }, { 3, 2, 0, 0 }, { 3, 2, 4, 5 } },
+        { { 0, 0, 1000, 1000 }, { 0, 0, 8, 8 }, { 3, 2, 0, 0 }, { 3, 2, 8, 8 } },
+        { { 0, 0, large, large }, { 0, 0, 8, 8 }, { 3, 2, 0, 0 }, { 3, 2, 8, 8 } },
+        { { 2, 1, max, max }, { 2, 1, 6, 7 }, { 3, 2, 0, 0 }, { 3, 2, 6, 7 } },
+        { { -large, -large, max, max }, { 0, 0, 8, 8 }, { 3 - large, 2 - large, 0, 0 }, { 3, 2, 8, 8 } },
+        { { -large, -large, max, max }, { 0, 0, 8, 8 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+        { { -large, -large, max, max }, { 0, 0, 8, 8 }, { max, max, 0, 0 }, { 0, 0, 0, 0 } },
+        { { max, max, max, max }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+        { { 0, 0, 8, 8 }, { 0, 0, 8, 8 }, { large, large, 0, 0 }, { 0, 0, 0, 0 } }
+    };
+    SDL_Surface *src = SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_INDEX8);
+    SDL_Surface *dst = SDL_CreateSurface(16, 12, SDL_PIXELFORMAT_INDEX8);
+    SDL_Surface *index4 = SDL_CreateSurface(16, 12, SDL_PIXELFORMAT_INDEX4MSB);
+    int i, x, y, wrong;
+
+    SDLTest_AssertCheck(src && dst && index4, "SDL_CreateSurface()");
+    if (!src || !dst || !index4) {
+        SDL_DestroySurface(src);
+        SDL_DestroySurface(dst);
+        SDL_DestroySurface(index4);
+        return TEST_ABORTED;
+    }
+    for (y = 0; y < src->h; ++y) {
+        for (x = 0; x < src->w; ++x) {
+            ((Uint8 *)src->pixels)[y * src->pitch + x] = (Uint8)(1 + y * 8 + x);
+        }
+    }
+
+    for (i = 0; i < SDL_arraysize(areas); ++i) {
+        const SDL_Rect *rect = &areas[i].rect;
+        const SDL_Rect *visible = &areas[i].visible;
+
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, rect, 1));
+        wrong = CountWrongTiledPixels(dst, visible, &first_pixel, 1);
+        SDLTest_AssertCheck(wrong == 0, "SDL_FillSurfaceRect() with {%d,%d,%d,%d}, wrong pixels: %d", rect->x, rect->y, rect->w, rect->h, wrong);
+
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+        CHECK_FUNC(SDL_BlitSurfaceTiled, (src, NULL, dst, rect));
+        wrong = CountWrongTiledPixels(dst, visible, &whole_src, 1);
+        SDLTest_AssertCheck(wrong == 0, "SDL_BlitSurfaceTiled() to {%d,%d,%d,%d}, wrong pixels: %d", rect->x, rect->y, rect->w, rect->h, wrong);
+
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+        CHECK_FUNC(SDL_BlitSurfaceTiledWithScale, (src, NULL, 1.0f, SDL_SCALEMODE_NEAREST, dst, rect));
+        wrong = CountWrongTiledPixels(dst, visible, &whole_src, 1);
+        SDLTest_AssertCheck(wrong == 0, "SDL_BlitSurfaceTiledWithScale() to {%d,%d,%d,%d}, wrong pixels: %d", rect->x, rect->y, rect->w, rect->h, wrong);
+    }
+
+    for (i = 0; i < SDL_arraysize(blits); ++i) {
+        const SDL_Rect *rect = &blits[i].src;
+        const SDL_Rect *pixels = &blits[i].pixels;
+        const SDL_Rect *tiled = SDL_RectEmpty(pixels) ? &nothing : &whole_dst;
+
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+        CHECK_FUNC(SDL_BlitSurface, (src, rect, dst, &blits[i].dst));
+        wrong = CountWrongTiledPixels(dst, &blits[i].visible, pixels, 1);
+        SDLTest_AssertCheck(wrong == 0, "SDL_BlitSurface() from {%d,%d,%d,%d} to %d,%d, wrong pixels: %d",
+                            rect->x, rect->y, rect->w, rect->h, blits[i].dst.x, blits[i].dst.y, wrong);
+
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+        CHECK_FUNC(SDL_BlitSurfaceTiled, (src, rect, dst, NULL));
+        wrong = CountWrongTiledPixels(dst, tiled, pixels, 1);
+        SDLTest_AssertCheck(wrong == 0, "SDL_BlitSurfaceTiled() from {%d,%d,%d,%d}, wrong pixels: %d", rect->x, rect->y, rect->w, rect->h, wrong);
+
+        CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+        CHECK_FUNC(SDL_BlitSurfaceTiledWithScale, (src, rect, 1.0f, SDL_SCALEMODE_NEAREST, dst, NULL));
+        wrong = CountWrongTiledPixels(dst, tiled, pixels, 1);
+        SDLTest_AssertCheck(wrong == 0, "SDL_BlitSurfaceTiledWithScale() from {%d,%d,%d,%d}, wrong pixels: %d", rect->x, rect->y, rect->w, rect->h, wrong);
+    }
+
+    /* The destination is twice as large as the source here, also for the part of it that has pixels */
+    CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, 0));
+    CHECK_FUNC(SDL_BlitSurfaceScaled, (src, &large_rect, dst, &max_rect, SDL_SCALEMODE_NEAREST));
+    wrong = CountWrongTiledPixels(dst, &whole_dst, &whole_src, 2);
+    SDLTest_AssertCheck(wrong == 0, "SDL_BlitSurfaceScaled() with twice the size, wrong pixels: %d", wrong);
+
+    /* Only filling the whole surface is supported with this format */
+    CHECK_FUNC(SDL_FillSurfaceRect, (index4, &max_rect, 5));
+    wrong = 0;
+    for (y = 0; y < index4->h; ++y) {
+        for (x = 0; x < index4->w / 2; ++x) {
+            if (((const Uint8 *)index4->pixels)[y * index4->pitch + x] != 0x55) {
+                ++wrong;
+            }
+        }
+    }
+    SDLTest_AssertCheck(wrong == 0, "SDL_FillSurfaceRect() with SDL_PIXELFORMAT_INDEX4MSB, wrong bytes: %d", wrong);
+
+    SDL_DestroySurface(src);
+    SDL_DestroySurface(dst);
+    SDL_DestroySurface(index4);
+
+    return TEST_COMPLETED;
+}
+
 static int SDLCALL surface_testFlip(void *arg)
 {
     SDL_Surface *surface;
@@ -13586,6 +13745,10 @@ static const SDLTest_TestCaseReference surfaceTestLargeClipRect = {
     surface_testLargeClipRect, "surface_testLargeClipRect", "Tests clip rectangles with very large values.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestLargeRects = {
+    surface_testLargeRects, "surface_testLargeRects", "Tests rectangles that are a lot larger than the surfaces.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestFlip = {
     surface_testFlip, "surface_testFlip", "Test surface flipping.", TEST_ENABLED
 };
@@ -13956,6 +14119,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestCreatePitchOverflow,
     &surfaceTestSetGetClipRect,
     &surfaceTestLargeClipRect,
+    &surfaceTestLargeRects,
     &surfaceTestFlip,
     &surfaceTestFlipView,
     &surfaceTestFlipYUV,

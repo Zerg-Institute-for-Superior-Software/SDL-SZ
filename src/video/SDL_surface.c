@@ -1064,6 +1064,20 @@ bool SDL_GetSurfaceBlendMode(SDL_Surface *surface, SDL_BlendMode *blendMode)
     return true;
 }
 
+// Clip a rectangle to an area of a surface. SDL_GetRectIntersection() doesn't accept very large rectangles, but they are fine here.
+bool SDL_ClipRect(const SDL_Rect *rect, const SDL_Rect *clip, SDL_Rect *result)
+{
+    const int x = SDL_max(rect->x, clip->x);
+    const int y = SDL_max(rect->y, clip->y);
+    const Sint64 right = SDL_min((Sint64)rect->x + rect->w, (Sint64)clip->x + clip->w);
+    const Sint64 bottom = SDL_min((Sint64)rect->y + rect->h, (Sint64)clip->y + clip->h);
+    result->x = x;
+    result->y = y;
+    result->w = (int)SDL_max(right - x, SDL_MIN_SINT32);
+    result->h = (int)SDL_max(bottom - y, SDL_MIN_SINT32);
+    return !SDL_RectEmpty(result);
+}
+
 bool SDL_SetSurfaceClipRect(SDL_Surface *surface, const SDL_Rect *rect)
 {
     SDL_Rect full_rect;
@@ -1085,16 +1099,7 @@ bool SDL_SetSurfaceClipRect(SDL_Surface *surface, const SDL_Rect *rect)
         return true;
     }
 
-    // SDL_GetRectIntersection() doesn't accept very large rectangles, but they are fine to cover the whole surface
-    const int x = SDL_max(rect->x, 0);
-    const int y = SDL_max(rect->y, 0);
-    const Sint64 right = SDL_min((Sint64)rect->x + rect->w, surface->w);
-    const Sint64 bottom = SDL_min((Sint64)rect->y + rect->h, surface->h);
-    surface->clip_rect.x = x;
-    surface->clip_rect.y = y;
-    surface->clip_rect.w = (int)SDL_max(right - x, SDL_MIN_SINT32);
-    surface->clip_rect.h = (int)SDL_max(bottom - y, SDL_MIN_SINT32);
-    return !SDL_RectEmpty(&surface->clip_rect);
+    return SDL_ClipRect(rect, &full_rect, &surface->clip_rect);
 }
 
 bool SDL_GetSurfaceClipRect(SDL_Surface *surface, SDL_Rect *rect)
@@ -1172,13 +1177,13 @@ bool SDL_BlitSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst
     // clip the source rectangle to the source surface
     if (srcrect) {
         SDL_Rect tmp;
-        if (SDL_GetRectIntersection(srcrect, &r_src, &tmp) == false) {
+        if (!SDL_ClipRect(srcrect, &r_src, &tmp)) {
             return true;
         }
 
         // Shift dstrect, if srcrect origin has changed
-        r_dst.x += tmp.x - srcrect->x;
-        r_dst.y += tmp.y - srcrect->y;
+        r_dst.x = (int)SDL_min((Sint64)r_dst.x + tmp.x - srcrect->x, SDL_MAX_SINT32);
+        r_dst.y = (int)SDL_min((Sint64)r_dst.y + tmp.y - srcrect->y, SDL_MAX_SINT32);
 
         // Update srcrect
         r_src = tmp;
@@ -1191,7 +1196,7 @@ bool SDL_BlitSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst
     // clip the destination rectangle against the clip rectangle
     {
         SDL_Rect tmp;
-        if (SDL_GetRectIntersection(&r_dst, &dst->clip_rect, &tmp) == false) {
+        if (!SDL_ClipRect(&r_dst, &dst->clip_rect, &tmp)) {
             return true;
         }
 
@@ -1384,13 +1389,13 @@ bool SDL_BlitSurfaceScaled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surfac
         desired.y = srcrect->y;
         desired.w = SDL_max(srcrect->w, 1);
         desired.h = SDL_max(srcrect->h, 1);
-        if (SDL_GetRectIntersection(&desired, &r_src, &tmp) == false) {
+        if (!SDL_ClipRect(&desired, &r_src, &tmp)) {
             return true;
         }
 
         // Shift dstrect, if srcrect origin has changed
-        r_dst.x += (int)((Sint64)(tmp.x - desired.x) * r_dst.w / desired.w);
-        r_dst.y += (int)((Sint64)(tmp.y - desired.y) * r_dst.h / desired.h);
+        r_dst.x = (int)SDL_min(r_dst.x + (Sint64)(tmp.x - desired.x) * r_dst.w / desired.w, SDL_MAX_SINT32);
+        r_dst.y = (int)SDL_min(r_dst.y + (Sint64)(tmp.y - desired.y) * r_dst.h / desired.h, SDL_MAX_SINT32);
         r_dst.w += (int)((Sint64)(tmp.w - desired.w) * r_dst.w / desired.w);
         r_dst.h += (int)((Sint64)(tmp.h - desired.h) * r_dst.h / desired.h);
 
@@ -1611,7 +1616,7 @@ bool SDL_BlitSurfaceTiled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface
 
     // clip the source rectangle to the source surface
     if (srcrect) {
-        if (SDL_GetRectIntersection(srcrect, &r_src, &r_src) == false) {
+        if (!SDL_ClipRect(srcrect, &r_src, &r_src)) {
             return true;
         }
 
@@ -1620,7 +1625,7 @@ bool SDL_BlitSurfaceTiled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface
 
     // clip the destination rectangle against the clip rectangle
     {
-        if (SDL_GetRectIntersection(&r_dst, &dst->clip_rect, &r_dst) == false) {
+        if (!SDL_ClipRect(&r_dst, &dst->clip_rect, &r_dst)) {
             return true;
         }
 
@@ -1725,7 +1730,7 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
 
     // clip the source rectangle to the source surface
     if (srcrect) {
-        if (SDL_GetRectIntersection(srcrect, &r_src, &r_src) == false) {
+        if (!SDL_ClipRect(srcrect, &r_src, &r_src)) {
             return true;
         }
 
@@ -1734,7 +1739,7 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
 
     // clip the destination rectangle against the clip rectangle
     {
-        if (SDL_GetRectIntersection(&r_dst, &dst->clip_rect, &r_dst) == false) {
+        if (!SDL_ClipRect(&r_dst, &dst->clip_rect, &r_dst)) {
             return true;
         }
 
