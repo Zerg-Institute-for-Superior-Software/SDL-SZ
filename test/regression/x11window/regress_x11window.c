@@ -1199,6 +1199,52 @@ static void sync_window_with_child_windows(void)
     QuitPeer();
 }
 
+/* The owner of a window that SDL hasn't created can destroy it at any time. An error that isn't caught ends the application. */
+static void sync_destroyed_window(void)
+{
+    int i;
+
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    for (i = 0; i < 2; ++i) {
+        const bool sent = (i == 0); /* if the window still exists when the X server gets the last requests for it */
+        const Window external_xwindow = CreatePeerWindow();
+        XErrorHandler handler;
+        Display *display;
+
+        window = WrapPeerWindow(external_xwindow);
+        SDL_PumpEvents();
+        display = window->internal->videodata->display;
+
+        handler = X11_XSetErrorHandler(RecordError);
+        x_error = Success;
+        CHECK(SDL_SetWindowPosition(window, 30, 40));
+        CHECK(SDL_SetWindowSize(window, 100, 120));
+        if (sent) {
+            X11_XSync(display, False);
+        }
+        CHECK_INT(x_error, Success);
+
+        X11_XDestroyWindow(peer, external_xwindow);
+        X11_XSync(peer, False);
+        SDL_SyncWindow(window);
+        X11_XSync(display, False);
+        CHECK_INT(x_error, Success);
+        CHECK_INT(window->internal->pending_operation, X11_PENDING_OP_NONE);
+        /* There is no other size or position that could be expected now */
+        CHECK_INT(window->internal->expected.x, 30);
+        CHECK_INT(window->internal->expected.y, 40);
+        CHECK_INT(window->internal->expected.w, 100);
+        CHECK_INT(window->internal->expected.h, 120);
+
+        SDL_DestroyWindow(window);
+        X11_XSync(display, False);
+        X11_XSetErrorHandler(handler);
+    }
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -1215,6 +1261,7 @@ static const RegressionCase cases[] = {
     { "colormap_is_freed", colormap_is_freed },
     { "settings_manager_starts_late", settings_manager_starts_late },
     { "sync_window_with_child_windows", sync_window_with_child_windows },
+    { "sync_destroyed_window", sync_destroyed_window },
     { NULL, NULL }
 };
 

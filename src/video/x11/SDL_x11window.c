@@ -958,20 +958,21 @@ static void X11_ExternalResizeMoveSync(SDL_Window *window)
     Display *display = data->videodata->display;
     int (*prev_handler)(Display *, XErrorEvent *);
     unsigned int childCount;
-    Window childReturn, root, parent;
+    Window childReturn, root, parent = None;
     Window *children = NULL;
     XWindowAttributes attrs;
     Uint64 timeout = 0;
-    int x, y;
+    int x = 0, y = 0;
     const bool send_move = !!(data->pending_operation & X11_PENDING_OP_MOVE);
     const bool send_resize = !!(data->pending_operation & X11_PENDING_OP_RESIZE);
 
+    // The owner of the window can destroy it at any time, also before the X server gets the request to move or resize it.
+    prev_handler = X11_XSetErrorHandler(X11_CatchAnyError);
     X11_XSync(display, False);
     X11_XQueryTree(display, data->xwindow, &root, &parent, &children, &childCount);
     if (children) {
         X11_XFree(children);
     }
-    prev_handler = X11_XSetErrorHandler(X11_CatchAnyError);
 
     /* Wait a brief time to see if the window manager decided to let the move or resize happen.
      * If the window changes at all, even to an unexpected value, we break out.
@@ -980,10 +981,11 @@ static void X11_ExternalResizeMoveSync(SDL_Window *window)
     while (true) {
         caught_x11_error = false;
         X11_XSync(display, False);
-        X11_XGetWindowAttributes(display, data->xwindow, &attrs);
-        X11_XTranslateCoordinates(display, parent, DefaultRootWindow(display),
-                                  attrs.x, attrs.y, &x, &y, &childReturn);
-        SDL_GlobalToRelativeForWindow(window, x, y, &x, &y);
+        if (X11_XGetWindowAttributes(display, data->xwindow, &attrs)) {
+            X11_XTranslateCoordinates(display, parent, DefaultRootWindow(display),
+                                      attrs.x, attrs.y, &x, &y, &childReturn);
+            SDL_GlobalToRelativeForWindow(window, x, y, &x, &y);
+        }
 
         if (!caught_x11_error) {
             if ((data->pending_operation & X11_PENDING_OP_MOVE) && (x == data->expected.x + data->border_left && y == data->expected.y + data->border_top)) {
@@ -1001,10 +1003,12 @@ static void X11_ExternalResizeMoveSync(SDL_Window *window)
         if (SDL_GetTicksNS() >= timeout) {
             // Timed out without the expected values. Update the requested data so future sync calls won't block.
             data->pending_operation &= ~(X11_PENDING_OP_MOVE | X11_PENDING_OP_RESIZE);
-            data->expected.x = x;
-            data->expected.y = y;
-            data->expected.w = attrs.width;
-            data->expected.h = attrs.height;
+            if (!caught_x11_error) {
+                data->expected.x = x;
+                data->expected.y = y;
+                data->expected.w = attrs.width;
+                data->expected.h = attrs.height;
+            }
             break;
         }
 
