@@ -896,6 +896,7 @@ static struct
     Uint32 viewport;
     CursorContent pending, shown;
     Uint32 shown_ids; /* One bit for each image that was shown */
+    bool entering;    /* The pointer has entered a window, but the client hasn't set the cursor yet */
 } cursor;
 
 /* Use this when the windows are complete, because it takes all surfaces and viewports for those of a cursor. */
@@ -903,6 +904,11 @@ static void watch_cursor(struct wl_resource *resource, const char *interface, co
 {
     if (strcmp(request, "set_cursor") == 0) {
         cursor.surface = (struct wl_resource *)args[1].o;
+        if (cursor.entering) {
+            /* Until now, the client could still show images of the previous cursor */
+            cursor.entering = false;
+            cursor.shown_ids = 0;
+        }
     } else if (strcmp(request, "get_viewport") == 0) {
         cursor.viewport = args[0].n;
     } else if (strcmp(interface, "wp_viewport") == 0 && wl_resource_get_id(resource) == cursor.viewport) {
@@ -972,12 +978,15 @@ static void enter_window(SDL_Window *window)
         SendEvent(pointer, "leave", NextSerial(), get_surface(window));
         SendEvent(pointer, "frame");
     }
-    cursor.shown_ids = 0;
+    cursor.entering = true;
     SendEvent(pointer, "enter", NextSerial(), get_surface(window), 10.0, 10.0);
     SendEvent(pointer, "frame");
     UnlockCompositor();
     settle();
     CHECK(SDL_GetMouseFocus() == window);
+    LockCompositor();
+    CHECK(!cursor.entering);
+    UnlockCompositor();
 }
 
 /* The cursor in this window is watched from now on. */
