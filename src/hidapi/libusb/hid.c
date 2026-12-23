@@ -2098,19 +2098,29 @@ void HID_API_EXPORT hid_close(hid_device *dev)
 }
 
 
+/* The index in a descriptor is 0 if the device doesn't have the string */
+static int get_descriptor_string(hid_device *dev, int string_index, wchar_t *string, size_t maxlen)
+{
+	if (string_index == 0 && string && maxlen) {
+		string[0] = L'\0';
+		return 0;
+	}
+	return hid_get_indexed_string(dev, string_index, string, maxlen);
+}
+
 int HID_API_EXPORT_CALL hid_get_manufacturer_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	return hid_get_indexed_string(dev, dev->manufacturer_index, string, maxlen);
+	return get_descriptor_string(dev, dev->manufacturer_index, string, maxlen);
 }
 
 int HID_API_EXPORT_CALL hid_get_product_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	return hid_get_indexed_string(dev, dev->product_index, string, maxlen);
+	return get_descriptor_string(dev, dev->product_index, string, maxlen);
 }
 
 int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	return hid_get_indexed_string(dev, dev->serial_index, string, maxlen);
+	return get_descriptor_string(dev, dev->serial_index, string, maxlen);
 }
 
 HID_API_EXPORT struct hid_device_info *HID_API_CALL hid_get_device_info(hid_device *dev) {

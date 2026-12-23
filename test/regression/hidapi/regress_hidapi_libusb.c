@@ -522,12 +522,39 @@ static void indexed_string_without_buffer(void)
     CloseDevice(dev);
 }
 
+static void missing_serial_number(void)
+{
+    SDL_hid_device *dev;
+    wchar_t string[16];
+
+    dev = OpenDevice();
+    CHECK_INT(SDL_hid_get_manufacturer_string(dev, string, SDL_arraysize(string)), 0);
+    CHECK(SDL_wcscmp(string, L"Vendor") == 0);
+    CHECK_INT(SDL_hid_get_product_string(dev, string, SDL_arraysize(string)), 0);
+    CHECK(SDL_wcscmp(string, L"Gamepad") == 0);
+    CHECK_INT(SDL_hid_get_serial_number_string(dev, string, SDL_arraysize(string)), 0);
+    CHECK(SDL_wcscmp(string, L"S1") == 0);
+    CHECK_INT(SDL_hid_close(dev), 0);
+
+    /* The index is 0 if a device doesn't have the string */
+    usb.serial_number_index = 0;
+    dev = SDL_hid_open_path(device_path);
+    REQUIRE(dev != NULL);
+    CHECK_INT(SDL_hid_get_serial_number_string(dev, string, SDL_arraysize(string)), 0);
+    CHECK(SDL_wcscmp(string, L"") == 0);
+    CHECK_INT(SDL_hid_get_serial_number_string(dev, string, 1), 0);
+    CHECK_INT(SDL_hid_get_serial_number_string(dev, string, 0), -1);
+    CHECK_INT(SDL_hid_get_serial_number_string(dev, NULL, 16), -1);
+    CloseDevice(dev);
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
     { "read_data", read_data },
     { "open_without_device_list", open_without_device_list },
     { "indexed_string_without_buffer", indexed_string_without_buffer },
+    { "missing_serial_number", missing_serial_number },
     { NULL, NULL }
 };
 

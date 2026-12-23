@@ -25,5 +25,6 @@ if(HAVE_LIBUSB)
             read_data
             open_without_device_list
             indexed_string_without_buffer
+            missing_serial_number
     )
 endif()
