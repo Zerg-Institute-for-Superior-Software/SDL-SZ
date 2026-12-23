@@ -50,6 +50,19 @@ static int RunChild(char *argv[])
         SDL_Delay((Uint32)SDL_atoi(argv[1]));
         return SDL_atoi(argv[2]);
     }
+    if (SDL_strcmp(argv[0], "print") == 0) { /* milliseconds, text */
+        SDL_Delay((Uint32)SDL_atoi(argv[1]));
+        printf("%s\n", argv[2]);
+        return 0;
+    }
+    if (SDL_strcmp(argv[0], "nonblocking") == 0) { /* the exit code has a bit for every non-blocking standard stream */
+        int result = 0;
+        int fd;
+        for (fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd) {
+            result |= (fcntl(fd, F_GETFL) & O_NONBLOCK) ? (1 << fd) : 0;
+        }
+        return result;
+    }
     return 99;
 }
 
@@ -232,11 +245,94 @@ static void background_launch_interrupted(void)
     SDL_DestroyProcess(process);
 }
 
+static bool IsNonBlocking(SDL_IOStream *io)
+{
+    const int fd = (int)SDL_GetNumberProperty(SDL_GetIOProperties(io), SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER, -1);
+
+    return (fcntl(fd, F_GETFL) & O_NONBLOCK) != 0;
+}
+
+/* Starts a process that uses the given streams, or a new pipe for the output if there is no stream for it. */
+static SDL_Process *CreateRedirectedProcess(const char * const *args, SDL_IOStream *in, SDL_IOStream *out, SDL_IOStream *err)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_REDIRECT);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_POINTER, in);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, out ? SDL_PROCESS_STDIO_REDIRECT : SDL_PROCESS_STDIO_APP);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, out);
+    if (err) {
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_REDIRECT);
+        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_POINTER, err);
+    }
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    return process;
+}
+
+static void redirect_process_streams(void)
+{
+    const char *cat_args[] = { "cat", NULL };
+    const char *print_args[] = { program, "--child", "print", "200", "hello", NULL };
+    const char *nonblocking_args[] = { program, "--child", "nonblocking", NULL };
+    const char *bad_args[] = { "/nonexistent/program", NULL };
+    SDL_Process *first, *second, *third;
+    SDL_IOStream *in, *out, *err;
+    char *text;
+    int exit_code = -1;
+
+    /* The second process has to wait for its input */
+    first = SDL_CreateProcess(print_args, true);
+    REQUIRE(first != NULL);
+    second = CreateRedirectedProcess(cat_args, SDL_GetProcessOutput(first), NULL, NULL);
+    REQUIRE(second != NULL);
+    text = (char *)SDL_ReadProcess(second, NULL, &exit_code);
+    CHECK(text && SDL_strcmp(text, "hello\n") == 0);
+    CHECK_INT(exit_code, 0);
+    SDL_free(text);
+    SDL_DestroyProcess(second);
+    CHECK(SDL_WaitProcess(first, true, NULL));
+    SDL_DestroyProcess(first);
+
+    first = SDL_CreateProcess(cat_args, true);
+    third = SDL_CreateProcess(cat_args, true);
+    REQUIRE(first && third);
+    in = SDL_GetProcessInput(first);
+    out = SDL_GetProcessOutput(first);
+    err = SDL_GetProcessInput(third);
+    CHECK(IsNonBlocking(in));
+    CHECK(IsNonBlocking(out));
+    CHECK(IsNonBlocking(err));
+
+    /* The application keeps the streams if there is no second process */
+    CHECK(!CreateRedirectedProcess(bad_args, out, in, err));
+    CHECK(IsNonBlocking(in));
+    CHECK(IsNonBlocking(out));
+    CHECK(IsNonBlocking(err));
+
+    second = CreateRedirectedProcess(nonblocking_args, out, in, err);
+    REQUIRE(second != NULL);
+    CHECK(SDL_WaitProcess(second, true, &exit_code));
+    CHECK_INT(exit_code, 0);
+    SDL_DestroyProcess(second);
+
+    SDL_CloseIO(in);
+    SDL_CloseIO(err);
+    CHECK(SDL_WaitProcess(first, true, NULL));
+    CHECK(SDL_WaitProcess(third, true, NULL));
+    SDL_DestroyProcess(first);
+    SDL_DestroyProcess(third);
+}
+
 static const RegressionCase cases[] = {
     { "read_out_of_memory", read_out_of_memory },
     { "background_launch_failure", background_launch_failure },
     { "wait_interrupted", wait_interrupted },
     { "background_launch_interrupted", background_launch_interrupted },
+    { "redirect_process_streams", redirect_process_streams },
     { NULL, NULL }
 };
 

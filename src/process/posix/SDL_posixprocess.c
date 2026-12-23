@@ -120,7 +120,7 @@ static pid_t WaitForPID(pid_t pid, int *status, int options)
     return result;
 }
 
-static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *result)
+static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *result, int *nonblocking_fd)
 {
     SDL_IOStream *io = (SDL_IOStream *)SDL_GetPointerProperty(props, property, NULL);
     if (!io) {
@@ -132,6 +132,13 @@ static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *resul
     if (fd < 0) {
         SDL_SetError("%s doesn't have SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER available", property);
         return false;
+    }
+
+    // The streams of a process are non-blocking. The new process would share this mode, and programs don't expect it.
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0 && (flags & O_NONBLOCK)) {
+        fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+        *nonblocking_fd = fd;
     }
 
     *result = fd;
@@ -187,6 +194,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     int stdin_pipe[2] = { -1, -1 };
     int stdout_pipe[2] = { -1, -1 };
     int stderr_pipe[2] = { -1, -1 };
+    int nonblocking_fds[3] = { -1, -1, -1 };
     int fd = -1;
 
     // Keep the malloc() before exec() so that an OOM won't run a process at all
@@ -254,7 +262,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
 
     switch (stdin_option) {
     case SDL_PROCESS_STDIO_REDIRECT:
-        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDIN_POINTER, &fd)) {
+        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDIN_POINTER, &fd, &nonblocking_fds[STDIN_FILENO])) {
             goto posix_spawn_fail_all;
         }
         if (posix_spawn_file_actions_adddup2(&fa, fd, STDIN_FILENO) != 0) {
@@ -284,7 +292,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
 
     switch (stdout_option) {
     case SDL_PROCESS_STDIO_REDIRECT:
-        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, &fd)) {
+        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, &fd, &nonblocking_fds[STDOUT_FILENO])) {
             goto posix_spawn_fail_all;
         }
         if (posix_spawn_file_actions_adddup2(&fa, fd, STDOUT_FILENO) != 0) {
@@ -320,7 +328,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     } else {
         switch (stderr_option) {
         case SDL_PROCESS_STDIO_REDIRECT:
-            if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDERR_POINTER, &fd)) {
+            if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDERR_POINTER, &fd, &nonblocking_fds[STDERR_FILENO])) {
                 goto posix_spawn_fail_all;
             }
             if (posix_spawn_file_actions_adddup2(&fa, fd, STDERR_FILENO) != 0) {
@@ -445,6 +453,12 @@ posix_spawn_fail_attr:
     posix_spawnattr_destroy(&attr);
 
 posix_spawn_fail_none:
+    // The application can still use its streams, so put them back into the mode that they had
+    for (int i = 0; i < SDL_arraysize(nonblocking_fds); ++i) {
+        if (nonblocking_fds[i] >= 0) {
+            fcntl(nonblocking_fds[i], F_SETFL, fcntl(nonblocking_fds[i], F_GETFL) | O_NONBLOCK);
+        }
+    }
     if (stdin_pipe[READ_END] >= 0) {
         close(stdin_pipe[READ_END]);
     }
