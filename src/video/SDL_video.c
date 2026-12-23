@@ -544,6 +544,7 @@ static void SDL_DestroyWindowTexture(SDL_VideoDevice *_this, SDL_Window *window)
 
 static SDL_VideoDevice *_this = NULL;
 static SDL_AtomicInt SDL_messagebox_count;
+static SDL_AtomicInt SDL_has_windows; // For threads that can't use _this
 
 static int SDLCALL cmpmodes(const void *A, const void *B)
 {
@@ -2628,6 +2629,7 @@ SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props)
         _this->windows->prev = window;
     }
     _this->windows = window;
+    SDL_SetAtomicInt(&SDL_has_windows, 1);
 
     // Set the parent before creation.
     SDL_UpdateWindowHierarchy(window, parent);
@@ -2945,7 +2947,8 @@ bool SDL_ReconfigureWindow(SDL_Window *window, SDL_WindowFlags flags)
 
 bool SDL_HasWindows(void)
 {
-    return _this && _this->windows;
+    // This is called on the joystick thread, which runs while the video subsystem quits
+    return SDL_GetAtomicInt(&SDL_has_windows) != 0;
 }
 
 SDL_WindowID SDL_GetWindowID(SDL_Window *window)
@@ -4815,6 +4818,9 @@ void SDL_DestroyWindow(SDL_Window *window)
         window->prev->next = window->next;
     } else {
         _this->windows = window->next;
+    }
+    if (!_this->windows) {
+        SDL_SetAtomicInt(&SDL_has_windows, 0);
     }
 
     SDL_free(window->renderers);

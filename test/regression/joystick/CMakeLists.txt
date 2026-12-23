@@ -9,6 +9,7 @@ add_sdl_regression_test(joystick
         ignore_hints_while_locked
         malformed_device_lists
         guid_driver_signature
+        async_update_during_video_quit
 )
 
 # The fake devices also build elsewhere, but there other drivers would look for controllers of the machine.

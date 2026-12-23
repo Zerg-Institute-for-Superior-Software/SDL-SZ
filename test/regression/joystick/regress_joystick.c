@@ -16,6 +16,7 @@
 
 #include "joystick/SDL_joystick_c.h"
 #include "joystick/SDL_sysjoystick.h"
+#include "video/SDL_sysvideo.h"
 
 #include "run_with_timeout.h"
 
@@ -204,11 +205,95 @@ static void guid_driver_signature(void)
     }
 }
 
+static SDL_AtomicInt num_async_updates;
+
+static void SDLCALL CountAsyncUpdates(void *userdata)
+{
+    SDL_AddAtomicInt(&num_async_updates, 1);
+}
+
+/* Presses or releases a button and returns the state after an update in the joystick thread */
+static bool ChangeButtonAsync(SDL_Joystick *joystick, bool down)
+{
+    const Uint64 timeout = SDL_GetTicks() + 5000;
+    int start;
+
+    REQUIRE(SDL_SetJoystickVirtualButton(joystick, 0, down));
+
+    /* Reading the button waits for the end of the update that was counted, because it locks the joysticks */
+    start = SDL_GetAtomicInt(&num_async_updates);
+    while (SDL_GetAtomicInt(&num_async_updates) == start) {
+        REQUIRE(SDL_GetTicks() < timeout);
+        SDL_UpdateJoysticks();
+        SDL_Delay(1);
+    }
+    return SDL_GetJoystickButton(joystick, 0);
+}
+
+static SDL_Joystick *async_joystick;
+static bool async_button_while_freed;
+static void (*original_free_device)(SDL_VideoDevice *device);
+static SDL_VideoDevice *freed_device;
+
+/* Freed memory can have any content, so this fills it and keeps it until the test is over */
+static void FillDeviceHook(SDL_VideoDevice *device)
+{
+    SDL_memset(device, 0xFF, sizeof(*device));
+    freed_device = device;
+    async_button_while_freed = ChangeButtonAsync(async_joystick, true);
+}
+
+static void async_update_during_video_quit(void)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_Window *windows[2];
+
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ASYNC, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK));
+
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_THROTTLE;
+    desc.nbuttons = 1;
+    desc.Update = CountAsyncUpdates;
+    async_joystick = OpenVirtualJoystick(&desc);
+
+    /* Buttons only work in the background if there are no windows */
+    CHECK(ChangeButtonAsync(async_joystick, true));
+    CHECK(!ChangeButtonAsync(async_joystick, false));
+    windows[0] = SDL_CreateWindow("0", 32, 32, SDL_WINDOW_HIDDEN);
+    REQUIRE(windows[0] != NULL);
+    windows[1] = SDL_CreateWindow("1", 32, 32, SDL_WINDOW_HIDDEN);
+    REQUIRE(windows[1] != NULL);
+    REQUIRE(SDL_GetKeyboardFocus() == NULL);
+    CHECK(!ChangeButtonAsync(async_joystick, true));
+    CHECK(!ChangeButtonAsync(async_joystick, false));
+    SDL_DestroyWindow(windows[0]);
+    CHECK(!ChangeButtonAsync(async_joystick, true));
+    CHECK(!ChangeButtonAsync(async_joystick, false));
+    SDL_DestroyWindow(windows[1]);
+    CHECK(ChangeButtonAsync(async_joystick, true));
+    CHECK(!ChangeButtonAsync(async_joystick, false));
+
+    /* The joystick thread goes on while the video subsystem quits */
+    original_free_device = SDL_GetVideoDevice()->free;
+    SDL_GetVideoDevice()->free = FillDeviceHook;
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    REQUIRE(freed_device != NULL);
+    CHECK(async_button_while_freed);
+
+    SDL_CloseJoystick(async_joystick);
+    SDL_Quit();
+    original_free_device(freed_device);
+}
+
 static const RegressionCase cases[] = {
     { "virtual_256_controls", virtual_256_controls },
     { "ignore_hints_while_locked", ignore_hints_while_locked },
     { "malformed_device_lists", malformed_device_lists },
     { "guid_driver_signature", guid_driver_signature },
+    { "async_update_during_video_quit", async_update_during_video_quit },
     { NULL, NULL }
 };
 
