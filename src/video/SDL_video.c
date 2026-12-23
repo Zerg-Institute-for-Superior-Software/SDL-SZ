@@ -2909,7 +2909,7 @@ bool SDL_RecreateWindow(SDL_Window *window, SDL_WindowFlags flags)
         loaded_vulkan = true;
     }
 
-    window->flags = ((flags & CREATE_FLAGS) | SDL_WINDOW_HIDDEN);
+    window->flags = ((flags & (CREATE_FLAGS | SDL_WINDOW_MOUSE_RELATIVE_MODE)) | SDL_WINDOW_HIDDEN);
     window->is_destroying = false;
 
     if (_this->CreateSDLWindow && !(flags & SDL_WINDOW_EXTERNAL)) {

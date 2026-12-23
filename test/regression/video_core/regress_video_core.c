@@ -15,6 +15,7 @@
 
 #include "SDL_internal.h"
 #include "events/SDL_events_c.h"
+#include "events/SDL_mouse_c.h"
 #include "video/SDL_sysvideo.h"
 
 #include "regression.h"
@@ -508,6 +509,35 @@ static void remove_display_while_changing_fullscreen(void)
     SDL_Quit();
 }
 
+/* Creating a renderer can replace the native window, but the app doesn't notice. */
+static void recreate_window_keeps_relative_mouse_mode(void)
+{
+    SDL_Window *window;
+
+    StartVideo();
+    window = CreateTestWindow();
+
+    /* The mode isn't enabled if the app didn't ask for it */
+    REQUIRE(SDL_SetWindowMouseGrab(window, true));
+    REQUIRE(SDL_RecreateWindow(window, SDL_GetWindowFlags(window)));
+    CHECK(SDL_GetWindowMouseGrab(window));
+    CHECK(!SDL_GetWindowRelativeMouseMode(window));
+    CHECK(!SDL_GetMouse()->relative_mode);
+
+    REQUIRE(SDL_SetWindowRelativeMouseMode(window, true));
+    REQUIRE(SDL_GetMouse()->relative_mode);
+    REQUIRE(SDL_RecreateWindow(window, SDL_GetWindowFlags(window)));
+    CHECK(SDL_GetWindowMouseGrab(window));
+    CHECK(SDL_GetWindowRelativeMouseMode(window));
+    CHECK(SDL_GetMouse()->relative_mode);
+
+    CHECK(SDL_SetWindowRelativeMouseMode(window, false));
+    CHECK(!SDL_GetWindowRelativeMouseMode(window));
+    CHECK(!SDL_GetMouse()->relative_mode);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -517,6 +547,7 @@ static const RegressionCase cases[] = {
     { "remove_display_of_fullscreen_window", remove_display_of_fullscreen_window },
     { "leave_fullscreen_on_removed_display", leave_fullscreen_on_removed_display },
     { "remove_display_while_changing_fullscreen", remove_display_while_changing_fullscreen },
+    { "recreate_window_keeps_relative_mouse_mode", recreate_window_keeps_relative_mouse_mode },
     { NULL, NULL }
 };
 
