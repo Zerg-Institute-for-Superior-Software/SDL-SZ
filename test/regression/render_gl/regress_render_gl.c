@@ -608,6 +608,71 @@ static void lock_part_of_updated_texture(void)
     RunWithDrivers(SOFTWARE | ALL_GL, CheckLockAfterUpdate);
 }
 
+static void CheckUnalignedPitch(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_BGRX32 };
+    static const SDL_Rect rect = { 8, 16, 40, 40 };
+    static const Uint8 yuv_red[] = { YUV_RED };
+    SDL_Renderer *renderer = CreateRenderer();
+    Uint8 pixels[OUTPUT_SIZE * (OUTPUT_SIZE * 4 + 3)];
+    SDL_Texture *texture;
+    int i, padding, x, y;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (padding = 1; padding <= 3; ++padding) {
+            const int pitch = rect.w * 4 + padding;
+            const Uint8 *red = (const Uint8 *)((formats[i] == SDL_PIXELFORMAT_RGBA32) ? "\xFF\x20\x00\xFF" : "\x00\x20\xFF\xFF");
+            const int before = regression_failures;
+
+            SDL_memset(pixels, 0x55, sizeof(pixels));
+            for (y = 0; y < rect.h; ++y) {
+                for (x = 0; x < rect.w; ++x) {
+                    SDL_memcpy(&pixels[y * pitch + x * 4], red, 4);
+                }
+            }
+            texture = CreateSolidTexture(renderer, formats[i], OUTPUT_SIZE, OUTPUT_SIZE, 0xFFFFFFFF);
+            REQUIRE(SDL_UpdateTexture(texture, &rect, pixels, pitch));
+            Clear(renderer, 0x000000);
+            REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+            CHECK_PIXEL(renderer, rect.x, rect.y, 0xff2000);
+            CHECK_PIXEL(renderer, rect.x + 1, rect.y + 5, 0xff2000);
+            CHECK_PIXEL(renderer, rect.x + 20, rect.y + 22, 0xff2000);
+            CHECK_PIXEL(renderer, rect.x + rect.w - 1, rect.y + rect.h - 1, 0xff2000);
+            CHECK_PIXEL(renderer, rect.x + rect.w, rect.y + 20, 0xffffff);
+            CHECK_PIXEL(renderer, rect.x + 20, rect.y + rect.h, 0xffffff);
+            if (regression_failures != before) {
+                printf("    for %s with a pitch of %d\n", SDL_GetPixelFormatName(formats[i]), pitch);
+            }
+            SDL_DestroyTexture(texture);
+        }
+    }
+
+    /* An odd pitch for the U and V values */
+    texture = CreateYUVTexture(renderer, SDL_PIXELFORMAT_NV12, SDL_COLORSPACE_BT601_LIMITED, SDL_TEXTUREACCESS_STREAMING, OUTPUT_SIZE, OUTPUT_SIZE, YUV_GRAY);
+    SDL_memset(pixels, 0x55, sizeof(pixels));
+    SDL_memset(pixels, yuv_red[0], OUTPUT_SIZE * OUTPUT_SIZE);
+    for (y = 0; y < OUTPUT_SIZE / 2; ++y) {
+        for (x = 0; x < OUTPUT_SIZE; ++x) {
+            pixels[OUTPUT_SIZE * OUTPUT_SIZE + y * (OUTPUT_SIZE + 1) + x] = yuv_red[1 + (x & 1)];
+        }
+    }
+    REQUIRE(SDL_UpdateNVTexture(texture, NULL, pixels, OUTPUT_SIZE, &pixels[OUTPUT_SIZE * OUTPUT_SIZE], OUTPUT_SIZE + 1));
+    Clear(renderer, 0x000000);
+    REQUIRE(SDL_RenderTexture(renderer, texture, NULL, NULL));
+    CHECK_PIXEL(renderer, 0, 0, RGB_RED);
+    CHECK_PIXEL(renderer, 31, 11, RGB_RED);
+    CHECK_PIXEL(renderer, 63, 63, RGB_RED);
+    SDL_DestroyTexture(texture);
+
+    DestroyRenderer(renderer);
+}
+
+/* The OpenGL renderer uploaded the wrong bytes if the pitch isn't a multiple of the pixel size */
+static void update_texture_with_unaligned_pitch(void)
+{
+    RunWithDrivers(OPENGL | OPENGLES2, CheckUnalignedPitch);
+}
+
 /* New memory contains this while the pixels are read */
 #define OLD_MEMORY 0xa5
 
@@ -1834,6 +1899,7 @@ int main(int argc, char *argv[])
         { "failed_texture_creation", failed_texture_creation },
         { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
         { "lock_part_of_updated_texture", lock_part_of_updated_texture },
+        { "update_texture_with_unaligned_pitch", update_texture_with_unaligned_pitch },
         { "read_pixels_outside_output", read_pixels_outside_output },
         { "palettes_of_two_renderers", palettes_of_two_renderers },
         { "draw_with_two_renderers", draw_with_two_renderers },

@@ -809,6 +809,22 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
     return GL_CheckError("", renderer);
 }
 
+static void GL_UploadPixels(GL_RenderData *renderdata, int x, int y, int w, int h, GLenum format, GLenum formattype, const void *pixels, int pitch, int bpp)
+{
+    const GLenum textype = renderdata->textype;
+
+    if ((pitch % bpp) == 0) {
+        renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / bpp);
+        renderdata->glTexSubImage2D(textype, 0, x, y, w, h, format, formattype, pixels);
+    } else {
+        // OpenGL can only skip whole pixels between the rows
+        renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        for (int row = 0; row < h; ++row) {
+            renderdata->glTexSubImage2D(textype, 0, x, y + row, w, 1, format, formattype, (const Uint8 *)pixels + (size_t)row * pitch);
+        }
+    }
+}
+
 static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                             const SDL_Rect *rect, const void *pixels, int pitch)
 {
@@ -825,10 +841,8 @@ static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
     renderdata->glBindTexture(textype, data->texture);
     renderdata->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, (pitch / texturebpp));
-    renderdata->glTexSubImage2D(textype, 0, rect->x, rect->y, rect->w,
-                                rect->h, data->format, data->formattype,
-                                pixels);
+    GL_UploadPixels(renderdata, rect->x, rect->y, rect->w, rect->h,
+                    data->format, data->formattype, pixels, pitch, texturebpp);
     if (data->yuv) {
         if (texture->format == SDL_PIXELFORMAT_I444) {
             // Skip to the correct offset into the next texture
@@ -950,11 +964,9 @@ static bool GL_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
                                 rect->h, data->format, data->formattype,
                                 Yplane);
 
-    renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, UVpitch / 2);
     renderdata->glBindTexture(textype, data->utexture);
-    renderdata->glTexSubImage2D(textype, 0, rect->x / 2, rect->y / 2,
-                                (rect->w + 1) / 2, (rect->h + 1) / 2,
-                                GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, UVplane);
+    GL_UploadPixels(renderdata, rect->x / 2, rect->y / 2, (rect->w + 1) / 2, (rect->h + 1) / 2,
+                    GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, UVplane, UVpitch, 2);
 
     return GL_CheckError("glTexSubImage2D()", renderer);
 }

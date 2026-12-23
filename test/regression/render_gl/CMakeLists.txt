@@ -14,6 +14,7 @@ add_sdl_regression_test(render_gl
         failed_texture_creation
         lock_part_of_yuv_texture
         lock_part_of_updated_texture
+        update_texture_with_unaligned_pitch
         read_pixels_outside_output
         palettes_of_two_renderers
         draw_with_two_renderers
