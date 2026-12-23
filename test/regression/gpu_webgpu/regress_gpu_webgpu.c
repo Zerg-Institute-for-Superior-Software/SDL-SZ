@@ -3323,6 +3323,179 @@ static void low_power_adapter(void)
     }
 }
 
+typedef enum UniformStage
+{
+    UNIFORMS_VERTEX,
+    UNIFORMS_FRAGMENT,
+    UNIFORMS_COMPUTE,
+    NUM_UNIFORM_STAGES
+} UniformStage;
+
+static void PushUniformData(SDL_GPUCommandBuffer *cmd, UniformStage stage, Uint32 slot, const void *data, Uint32 length)
+{
+    if (stage == UNIFORMS_VERTEX) {
+        SDL_PushGPUVertexUniformData(cmd, slot, data, length);
+    } else if (stage == UNIFORMS_FRAGMENT) {
+        SDL_PushGPUFragmentUniformData(cmd, slot, data, length);
+    } else {
+        SDL_PushGPUComputeUniformData(cmd, slot, data, length);
+    }
+}
+
+/* Pipelines with three uniform buffers in each stage, and what is needed to use them */
+typedef struct UniformPipelines
+{
+    SDL_GPUTexture *target;
+    SDL_GPUGraphicsPipeline *graphics;
+    SDL_GPUComputePipeline *compute;
+} UniformPipelines;
+
+static void CreateUniformPipelines(SDL_GPUDevice *device, UniformPipelines *pipelines)
+{
+    static const Uint8 code[] = "fn main() {}";
+    SDL_GPUShaderCreateInfo2 bindings;
+    SDL_GPUComputePipelineCreateInfo info;
+
+    pipelines->target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 4);
+    SDL_zero(bindings);
+    bindings.num_uniform_buffers = 3;
+    pipelines->graphics = CreatePipelineWithAllBindings(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &bindings, &bindings);
+    SDL_zero(info);
+    info.code = code;
+    info.code_size = sizeof(code) - 1;
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_WGSL;
+    info.num_uniform_buffers = 3;
+    info.threadcount_x = info.threadcount_y = info.threadcount_z = 1;
+    pipelines->compute = SDL_CreateGPUComputePipeline(device, &info);
+    REQUIRE(pipelines->compute != NULL);
+}
+
+static void ReleaseUniformPipelines(SDL_GPUDevice *device, UniformPipelines *pipelines)
+{
+    SDL_ReleaseGPUTexture(device, pipelines->target);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipelines->graphics);
+    SDL_ReleaseGPUComputePipeline(device, pipelines->compute);
+}
+
+/* Begins a pass for a shader in this stage */
+static void BeginUniformPass(SDL_GPUCommandBuffer *cmd, UniformStage stage, const UniformPipelines *pipelines, SDL_GPURenderPass **render_pass, SDL_GPUComputePass **compute_pass)
+{
+    *render_pass = NULL;
+    *compute_pass = NULL;
+    if (stage == UNIFORMS_COMPUTE) {
+        *compute_pass = SDL_BeginGPUComputePass(cmd, NULL, 0, NULL, 0);
+        REQUIRE(*compute_pass != NULL);
+        SDL_BindGPUComputePipeline(*compute_pass, pipelines->compute);
+    } else {
+        *render_pass = BeginRenderPass(cmd, pipelines->target);
+        SDL_BindGPUGraphicsPipeline(*render_pass, pipelines->graphics);
+    }
+}
+
+static void RunUniformShader(SDL_GPURenderPass *render_pass, SDL_GPUComputePass *compute_pass)
+{
+    if (compute_pass) {
+        SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    } else {
+        SDL_DrawGPUPrimitives(render_pass, 3, 1, 0, 0);
+    }
+}
+
+static void EndUniformPass(SDL_GPURenderPass *render_pass, SDL_GPUComputePass *compute_pass)
+{
+    if (compute_pass) {
+        SDL_EndGPUComputePass(compute_pass);
+    } else {
+        SDL_EndGPURenderPass(render_pass);
+    }
+}
+
+/* What the shader saw in a slot during an executed draw or dispatch */
+static Uint32 GetUniform(UniformStage stage, int draw, Uint32 slot)
+{
+    const int index = (stage == UNIFORMS_COMPUTE) ? draw * 4 + slot : draw * 8 + (stage == UNIFORMS_FRAGMENT ? 4 : 0) + slot;
+
+    REQUIRE(index < fake.num_uniforms);
+    return fake.uniforms[index];
+}
+
+/* Each draw and dispatch gets the last data that was pushed before it, no matter how much that is in a command buffer */
+static void many_uniform_pushes(void)
+{
+    const int num_draws = 2500;
+    UniformStage stage;
+    Uint32 data[256];
+
+    for (stage = UNIFORMS_VERTEX; stage < NUM_UNIFORM_STAGES; ++stage) {
+        SDL_GPUDevice *device = CreateDevice();
+        UniformPipelines pipelines;
+        int num_buffers = 0;
+        int round;
+
+        printf("stage %d\n", (int)stage);
+        CreateUniformPipelines(device, &pipelines);
+        SDL_zeroa(data);
+        for (round = 0; round < 2; ++round) {
+            const int first_uniform = fake.num_uniforms / (stage == UNIFORMS_COMPUTE ? 4 : 8);
+            const Uint32 first_value = 1000000 * (round + 1);
+            SDL_GPUCommandBuffer *cmds[2];
+            SDL_GPURenderPass *render_passes[2];
+            SDL_GPUComputePass *compute_passes[2];
+            int num_wrong = 0;
+            int i, j;
+
+            /* Both command buffers are recorded at the same time */
+            for (i = 0; i < 2; ++i) {
+                cmds[i] = SDL_AcquireGPUCommandBuffer(device);
+                BeginUniformPass(cmds[i], stage, &pipelines, &render_passes[i], &compute_passes[i]);
+                data[0] = first_value + i;
+                PushUniformData(cmds[i], stage, 2, data, 16);
+                PushUniformData(cmds[i], stage, 0, data, 16); /* moves the other data by 256 bytes */
+            }
+            for (j = 0; j < num_draws; ++j) {
+                for (i = 0; i < 2; ++i) {
+                    data[0] = first_value + 2 * j + i;
+                    PushUniformData(cmds[i], stage, 0, data, sizeof(data));
+                    if (j % 2 == 0) {
+                        PushUniformData(cmds[i], stage, 1, data, 900);
+                    }
+                    RunUniformShader(render_passes[i], compute_passes[i]);
+                }
+            }
+            for (i = 0; i < 2; ++i) {
+                EndUniformPass(render_passes[i], compute_passes[i]);
+                CHECK(SDL_SubmitGPUCommandBuffer(cmds[i]));
+            }
+
+            for (i = 0; i < 2; ++i) {
+                for (j = 0; j < num_draws; ++j) {
+                    const int draw = first_uniform + i * num_draws + j;
+                    const Uint32 expected[3] = { first_value + 2 * j + i, first_value + 2 * (j / 2 * 2) + i, first_value + i };
+                    Uint32 slot;
+
+                    for (slot = 0; slot < 3; ++slot) {
+                        const Uint32 value = GetUniform(stage, draw, slot);
+                        if (value != expected[slot] && ++num_wrong == 1) {
+                            printf("draw %d of command buffer %d sees %u in slot %u, expected %u\n", j, i, (unsigned int)value, (unsigned int)slot, (unsigned int)expected[slot]);
+                        }
+                    }
+                }
+            }
+            CHECK_INT(num_wrong, 0);
+
+            /* The same buffers are used again */
+            if (round == 0) {
+                num_buffers = fake.num_objects[FAKE_BUFFER];
+            } else {
+                CHECK_INT(fake.num_objects[FAKE_BUFFER], num_buffers);
+            }
+        }
+        ReleaseUniformPipelines(device, &pipelines);
+        DestroyDevice(device);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3391,6 +3564,7 @@ static const RegressionCase cases[] = {
     { "strip_indices", strip_indices },
     { "failed_device", failed_device },
     { "low_power_adapter", low_power_adapter },
+    { "many_uniform_pushes", many_uniform_pushes },
     { NULL, NULL }
 };
 

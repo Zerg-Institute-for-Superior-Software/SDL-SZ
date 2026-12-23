@@ -8,8 +8,6 @@
 // - Allow pipelines to recreate themselves if bind layouts are invalid.
 
 // FIXME: I'm pretty sure 2D array mipmap generation is broken?
-// FIXME: Uniform buffers are constant and therefore will break if the user pushes more than 1MiB of data
-//        to one within a single command buffer. Why would you ever do that? I have no idea. But it might happen.
 // FIXME: We should seperate the swapchain fences from the submitted command buffer fences!
 // FIXME: Frame pacing is screwed up on Firefox. Don't really know why, probably has to do with their stupid 100ms polling
 
@@ -61,6 +59,15 @@
 
 // WebGPU is bad and stinky
 #define ALIGN_VALUE(value, alignment) (value % alignment != 0 ? value + (alignment - (value % alignment)) : value)
+
+#define SET_STRING_ERROR_AND_RETURN(msg, ret)              \
+    do {                                                   \
+        if (renderer->debugMode) {                         \
+            SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s", msg); \
+        }                                                  \
+        SDL_SetError("%s", msg);                           \
+        return ret;                                        \
+    } while (0)
 
 #define TRACK_RESOURCE(resource, type, array, count, capacity, refcountvar)                                                                       \
     for (Sint32 totallyUniqueVariableName = commandBuffer->submitted.count - 1; totallyUniqueVariableName >= 0; totallyUniqueVariableName -= 1) { \
@@ -670,8 +677,9 @@ typedef struct WebGPURenderer
     // 0-3: Vertex
     // 4-7: Fragment
     // 8-11: Compute
+    // Every command buffer starts with the active buffers, and uses the other ones when these are full.
     WebGPUBufferContainer *uniformBuffers[MAX_UNIFORM_BUFFERS_PER_STAGE * 3];
-    // Pre-made bind groups for the uniforms.
+    // Pre-made bind groups for the active uniform buffers.
     // 0: Vertex, 1: Fragment, 2: Compute
     WGPUBindGroup uniformBufferBindGroups[3];
     // Pre-made bind group layouts for the uniforms.
@@ -1070,10 +1078,9 @@ typedef struct WebGPUQueuedUniformDataUpload
 {
     void *data;
 
+    WebGPUBuffer *buffer;
     Uint64 offset;
     Uint32 length;
-    // This doesn't care about stage visibility. It's the raw index of the uniform buffer it'll write to.
-    Uint32 slot;
 } WebGPUQueuedUniformDataUpload;
 
 typedef struct WebGPUQueuedDestroy
@@ -1205,6 +1212,12 @@ typedef struct WebGPUCommandBuffer
 
     // These'll run right before the command buffer is submitted.
     WebGPUQueuedUniformDataUpload *queuedUniformUploads;
+
+    // The buffers that uniform data is pushed to, and their indices in the renderer's uniform buffers.
+    WebGPUBuffer *uniformBuffers[MAX_UNIFORM_BUFFERS_PER_STAGE * 3];
+    Uint32 uniformBufferIndices[MAX_UNIFORM_BUFFERS_PER_STAGE * 3];
+    // The bind groups for them. A stage that only uses the active buffers has the one of the renderer, and this is NULL.
+    WGPUBindGroup uniformBindGroups[3];
 
     WebGPUBuffer *timestampQueryBuffer;
     Uint32 timestampQueryOffsets[2];
@@ -1829,6 +1842,10 @@ static SDL_GPUCommandBuffer *WEBGPU_AcquireCommandBuffer(SDL_GPURenderer *device
     wrapper->device = ((WebGPURenderer *)device)->device;
     wrapper->instance = ((WebGPURenderer *)device)->instance;
 
+    for (int i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE * 3; i++) {
+        wrapper->uniformBuffers[i] = wrapper->renderer->uniformBuffers[i]->activeBuffer;
+    }
+
     WGPUSurface *surfaces;
     WebGPUTextureContainer **acquiredSwapchainTextures;
     surfaces = SDL_calloc(2, sizeof(WGPUSurface));
@@ -1933,6 +1950,12 @@ static void WEBGPU_INTERNAL_UntrackResources(WebGPUSubmittedCommandBuffer *comma
 
 static void WEBGPU_INTERNAL_FreeCommandBuffer(WebGPUCommandBuffer *cmdBuf)
 {
+    for (int i = 0; i < SDL_arraysize(cmdBuf->uniformBindGroups); i++) {
+        if (cmdBuf->uniformBindGroups[i] != NULL) {
+            wgpuBindGroupRelease(cmdBuf->uniformBindGroups[i]);
+        }
+    }
+
     SDL_free(cmdBuf->surfaces);
     SDL_free(cmdBuf->acquiredSwapchainTextures);
     SDL_free(cmdBuf->queuedUniformUploads);
@@ -3124,11 +3147,11 @@ static WebGPUBindGroup *WEBGPU_INTERNAL_CreateBindGroup(WebGPUCommandBuffer *cmd
 static WGPUBindGroup WEBGPU_INTERNAL_GetBindGroup(WebGPUCommandBuffer *cmdBuf, WebGPUBindGroupType type)
 {
     if (type == WEBGPU_BINDGROUP_VERTEXUNIFORMS) {
-        return cmdBuf->renderer->uniformBufferBindGroups[0];
+        return cmdBuf->uniformBindGroups[0] ? cmdBuf->uniformBindGroups[0] : cmdBuf->renderer->uniformBufferBindGroups[0];
     } else if (type == WEBGPU_BINDGROUP_FRAGMENTUNIFORMS) {
-        return cmdBuf->renderer->uniformBufferBindGroups[1];
+        return cmdBuf->uniformBindGroups[1] ? cmdBuf->uniformBindGroups[1] : cmdBuf->renderer->uniformBufferBindGroups[1];
     } else if (type == WEBGPU_BINDGROUP_COMPUTEUNIFORMS) {
-        return cmdBuf->renderer->uniformBufferBindGroups[2];
+        return cmdBuf->uniformBindGroups[2] ? cmdBuf->uniformBindGroups[2] : cmdBuf->renderer->uniformBufferBindGroups[2];
     }
 
     WebGPUBindGroupCacheKey key = WEBGPU_INTERNAL_GenerateKeyForCurrentBinds(cmdBuf, type);
@@ -4996,29 +5019,90 @@ static void WEBGPU_SetViewport(SDL_GPUCommandBuffer *renderPass, const SDL_GPUVi
     wgpuRenderPassEncoderSetViewport(((WebGPUCommandBuffer *)renderPass)->renderPassEncoder, viewport->x, viewport->y, viewport->w, viewport->h, viewport->min_depth, viewport->max_depth);
 }
 
-static void WEBGPU_PushVertexUniformData(SDL_GPUCommandBuffer *commandBuffer, Uint32 slotIndex, const void *data, Uint32 length)
+// Create a bind group for the uniform buffers of a stage. The array has the buffers of all stages.
+static WGPUBindGroup WEBGPU_INTERNAL_CreateUniformBindGroup(WebGPURenderer *renderer, Uint32 stage, WebGPUBuffer *const *buffers)
 {
-    WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
+    WGPUBindGroupEntry entries[MAX_UNIFORM_BUFFERS_PER_STAGE];
+    WGPUBindGroupDescriptor desc = { 0 };
 
-    if (cmdBuf->vertexStageBinds.currentUniformWriteOffsets[slotIndex] + ALIGN_VALUE(length, 256) > DEFAULT_UNIFORM_BUFFER_SIZE) {
-        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Cannot push vertex uniform data as UBO write offset + data length exceeds UBO size!");
-        return;
+    for (int i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i++) {
+        entries[i] = (WGPUBindGroupEntry){
+            .buffer = buffers[i + (stage * MAX_UNIFORM_BUFFERS_PER_STAGE)]->buffer,
+            .size = UNIFORM_BUFFER_SIZE,
+            .nextInChain = NULL,
+            .binding = i,
+            .offset = 0,
+        };
+    }
+
+    desc.layout = renderer->uniformBufferBindGroupLayouts[stage];
+    desc.entries = entries;
+    desc.entryCount = MAX_UNIFORM_BUFFERS_PER_STAGE;
+
+    return wgpuDeviceCreateBindGroup(renderer->device, &desc);
+}
+
+// Continue with another uniform buffer, because the current one is full.
+// All command buffers can use the same ones, since their data is only written right before they are submitted.
+static void WEBGPU_INTERNAL_UseNextUniformBuffer(WebGPUCommandBuffer *cmdBuf, Uint32 bufferSlot)
+{
+    WebGPURenderer *renderer = cmdBuf->renderer;
+    WebGPUBufferContainer *container = renderer->uniformBuffers[bufferSlot];
+    Uint32 stage = bufferSlot / MAX_UNIFORM_BUFFERS_PER_STAGE;
+    Uint32 index = ++cmdBuf->uniformBufferIndices[bufferSlot];
+
+    SDL_LockMutex(renderer->submittingCommandBufferLock);
+    if (index == container->bufferCount) {
+        WebGPUBuffer *newBuf = WEBGPU_INTERNAL_CreateBuffer(renderer, container->size, container->usageFlags, container->bufferType, NULL);
+
+        WEBGPU_INTERNAL_InsertElementIntoArray(container->buffers, container->bufferCapacity, container->bufferCount, WebGPUBuffer *, newBuf);
+    }
+    cmdBuf->uniformBuffers[bufferSlot] = container->buffers[index];
+    SDL_UnlockMutex(renderer->submittingCommandBufferLock);
+
+    if (cmdBuf->uniformBindGroups[stage] != NULL) {
+        wgpuBindGroupRelease(cmdBuf->uniformBindGroups[stage]);
+    }
+    cmdBuf->uniformBindGroups[stage] = WEBGPU_INTERNAL_CreateUniformBindGroup(renderer, stage, cmdBuf->uniformBuffers);
+}
+
+// bufferSlot is the index in the renderer's uniform buffers, and the offsets are the ones of this slot.
+static void WEBGPU_INTERNAL_PushUniformData(WebGPUCommandBuffer *cmdBuf, Uint32 bufferSlot, Uint32 *readOffset, Uint32 *writeOffset, const void *data, Uint32 length)
+{
+    WebGPURenderer *renderer = cmdBuf->renderer;
+
+    if (length > DEFAULT_UNIFORM_BUFFER_SIZE) {
+        SET_STRING_ERROR_AND_RETURN("Uniform data is too large!", );
+    }
+
+    // A shader can access this much behind the offset, even if there's less data.
+    if (*writeOffset + SDL_max(length, UNIFORM_BUFFER_SIZE) > DEFAULT_UNIFORM_BUFFER_SIZE) {
+        WEBGPU_INTERNAL_UseNextUniformBuffer(cmdBuf, bufferSlot);
+        *writeOffset = 0;
     }
 
     WebGPUQueuedUniformDataUpload upload = {
         .data = SDL_malloc(length),
+        .buffer = cmdBuf->uniformBuffers[bufferSlot],
+        .offset = *writeOffset,
         .length = length,
-        .offset = cmdBuf->vertexStageBinds.currentUniformWriteOffsets[slotIndex],
-        .slot = slotIndex,
     };
     SDL_memcpy(upload.data, data, length);
 
     WEBGPU_INTERNAL_InsertElementIntoArray(cmdBuf->queuedUniformUploads, cmdBuf->queuedUniformUploadCapacity,
                                            cmdBuf->numQueuedUniformUploads, WebGPUQueuedUniformDataUpload, upload);
 
-    // jank and gross but it works
-    cmdBuf->vertexStageBinds.currentUniformReadOffsets[slotIndex] = cmdBuf->vertexStageBinds.currentUniformWriteOffsets[slotIndex];
-    cmdBuf->vertexStageBinds.currentUniformWriteOffsets[slotIndex] += ALIGN_VALUE(length, 256);
+    *readOffset = *writeOffset;
+    *writeOffset += ALIGN_VALUE(length, 256);
+}
+
+static void WEBGPU_PushVertexUniformData(SDL_GPUCommandBuffer *commandBuffer, Uint32 slotIndex, const void *data, Uint32 length)
+{
+    WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
+
+    WEBGPU_INTERNAL_PushUniformData(cmdBuf, slotIndex,
+                                    &cmdBuf->vertexStageBinds.currentUniformReadOffsets[slotIndex],
+                                    &cmdBuf->vertexStageBinds.currentUniformWriteOffsets[slotIndex], data, length);
     cmdBuf->vertexStageBinds.uniformBindGroupOutdated = true;
 }
 
@@ -5026,24 +5110,9 @@ static void WEBGPU_PushFragmentUniformData(SDL_GPUCommandBuffer *commandBuffer, 
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
 
-    if (cmdBuf->fragmentStageBinds.currentUniformWriteOffsets[slotIndex] + ALIGN_VALUE(length, 256) > DEFAULT_UNIFORM_BUFFER_SIZE) {
-        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Cannot push fragment uniform data as UBO write offset + data length exceeds UBO size!");
-        return;
-    }
-
-    WebGPUQueuedUniformDataUpload upload = {
-        .data = SDL_malloc(length),
-        .length = length,
-        .offset = cmdBuf->fragmentStageBinds.currentUniformWriteOffsets[slotIndex],
-        .slot = MAX_UNIFORM_BUFFERS_PER_STAGE + slotIndex,
-    };
-    SDL_memcpy(upload.data, data, length);
-
-    WEBGPU_INTERNAL_InsertElementIntoArray(cmdBuf->queuedUniformUploads, cmdBuf->queuedUniformUploadCapacity,
-                                           cmdBuf->numQueuedUniformUploads, WebGPUQueuedUniformDataUpload, upload);
-
-    cmdBuf->fragmentStageBinds.currentUniformReadOffsets[slotIndex] = cmdBuf->fragmentStageBinds.currentUniformWriteOffsets[slotIndex];
-    cmdBuf->fragmentStageBinds.currentUniformWriteOffsets[slotIndex] += ALIGN_VALUE(length, 256);
+    WEBGPU_INTERNAL_PushUniformData(cmdBuf, MAX_UNIFORM_BUFFERS_PER_STAGE + slotIndex,
+                                    &cmdBuf->fragmentStageBinds.currentUniformReadOffsets[slotIndex],
+                                    &cmdBuf->fragmentStageBinds.currentUniformWriteOffsets[slotIndex], data, length);
     cmdBuf->fragmentStageBinds.uniformBindGroupOutdated = true;
 }
 
@@ -5051,25 +5120,9 @@ static void WEBGPU_PushComputeUniformData(SDL_GPUCommandBuffer *commandBuffer, U
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
 
-    if (cmdBuf->computeStageBinds.currentUniformWriteOffsets[slotIndex] + ALIGN_VALUE(length, 256) > DEFAULT_UNIFORM_BUFFER_SIZE) {
-        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Cannot push compute uniform data as UBO write offset + data length exceeds UBO size!");
-        return;
-    }
-
-    WebGPUQueuedUniformDataUpload upload = {
-        .data = SDL_malloc(length),
-        .length = length,
-        .offset = cmdBuf->computeStageBinds.currentUniformWriteOffsets[slotIndex],
-        .slot = (MAX_UNIFORM_BUFFERS_PER_STAGE * 2) + slotIndex,
-    };
-
-    SDL_memcpy(upload.data, data, length);
-
-    WEBGPU_INTERNAL_InsertElementIntoArray(cmdBuf->queuedUniformUploads, cmdBuf->queuedUniformUploadCapacity,
-                                           cmdBuf->numQueuedUniformUploads, WebGPUQueuedUniformDataUpload, upload);
-
-    cmdBuf->computeStageBinds.currentUniformReadOffsets[slotIndex] = cmdBuf->computeStageBinds.currentUniformWriteOffsets[slotIndex];
-    cmdBuf->computeStageBinds.currentUniformWriteOffsets[slotIndex] += ALIGN_VALUE(length, 256);
+    WEBGPU_INTERNAL_PushUniformData(cmdBuf, (MAX_UNIFORM_BUFFERS_PER_STAGE * 2) + slotIndex,
+                                    &cmdBuf->computeStageBinds.currentUniformReadOffsets[slotIndex],
+                                    &cmdBuf->computeStageBinds.currentUniformWriteOffsets[slotIndex], data, length);
     cmdBuf->computeStageBinds.uniformBindGroupOutdated = true;
 }
 
@@ -5821,7 +5874,7 @@ static void WEBGPU_INTERNAL_UploadQueuedUniformData(WebGPUCommandBuffer *cmdBuf)
     for (int i = 0; i < cmdBuf->numQueuedUniformUploads; i++) {
         WebGPUQueuedUniformDataUpload upload = cmdBuf->queuedUniformUploads[i];
 
-        wgpuQueueWriteBuffer(cmdBuf->queue, cmdBuf->renderer->uniformBuffers[upload.slot]->activeBuffer->buffer, upload.offset, upload.data, upload.length);
+        wgpuQueueWriteBuffer(cmdBuf->queue, upload.buffer->buffer, upload.offset, upload.data, upload.length);
         SDL_free(upload.data);
     }
 }
@@ -6133,22 +6186,20 @@ static bool WEBGPU_SetAllowedFramesInFlight(SDL_GPURenderer *driverData, Uint32 
 
 static void WEBGPU_INTERNAL_InitUniformResources(WebGPURenderer *renderer)
 {
+    WebGPUBuffer *buffers[MAX_UNIFORM_BUFFERS_PER_STAGE * 3];
+
     for (int i = 0; i < (MAX_UNIFORM_BUFFERS_PER_STAGE * 3); i++) {
         // 1048576 == 1MiB == 2²⁰
         renderer->uniformBuffers[i] = WEBGPU_INTERNAL_CreateBufferContainer(renderer, DEFAULT_UNIFORM_BUFFER_SIZE, 0, WEBGPU_BUFFER_TYPE_UNIFORM, false, NULL);
+        buffers[i] = renderer->uniformBuffers[i]->activeBuffer;
     }
 
     for (int i = 0; i < 3; i++) {
         WGPUBindGroupLayoutEntry *layoutEntries;
-        WGPUBindGroupEntry *entries;
 
         WGPUBindGroupLayoutDescriptor layoutDesc = { 0 };
-        WGPUBindGroupDescriptor desc = { 0 };
-
-        WGPUBindGroupLayout layout;
 
         layoutEntries = SDL_calloc(MAX_UNIFORM_BUFFERS_PER_STAGE, sizeof(*layoutEntries));
-        entries = SDL_calloc(MAX_UNIFORM_BUFFERS_PER_STAGE, sizeof(*entries));
 
         for (int j = 0; j < MAX_UNIFORM_BUFFERS_PER_STAGE; j++) {
             layoutEntries[j] = (WGPUBindGroupLayoutEntry){ 0 };
@@ -6168,30 +6219,15 @@ static void WEBGPU_INTERNAL_InitUniformResources(WebGPURenderer *renderer)
             } else if (i == 2) {
                 layoutEntries[j].visibility = WGPUShaderStage_Compute;
             }
-
-            entries[j] = (WGPUBindGroupEntry){
-                .buffer = renderer->uniformBuffers[j + (i * MAX_UNIFORM_BUFFERS_PER_STAGE)]->activeBuffer->buffer,
-                .size = UNIFORM_BUFFER_SIZE,
-                .nextInChain = NULL,
-                .binding = j,
-                .offset = 0,
-            };
         }
 
         layoutDesc.entries = layoutEntries;
         layoutDesc.entryCount = MAX_UNIFORM_BUFFERS_PER_STAGE;
 
-        layout = wgpuDeviceCreateBindGroupLayout(renderer->device, &layoutDesc);
-
-        desc.layout = layout;
-        desc.entries = entries;
-        desc.entryCount = MAX_UNIFORM_BUFFERS_PER_STAGE;
-
-        renderer->uniformBufferBindGroups[i] = wgpuDeviceCreateBindGroup(renderer->device, &desc);
-        renderer->uniformBufferBindGroupLayouts[i] = layout;
+        renderer->uniformBufferBindGroupLayouts[i] = wgpuDeviceCreateBindGroupLayout(renderer->device, &layoutDesc);
+        renderer->uniformBufferBindGroups[i] = WEBGPU_INTERNAL_CreateUniformBindGroup(renderer, i, buffers);
 
         SDL_free(layoutEntries);
-        SDL_free(entries);
     }
 }
 

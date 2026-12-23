@@ -33,6 +33,7 @@
 #define FAKE_MAX_COLORS   8
 #define FAKE_MAX_VERTEX_BUFFERS 16
 #define FAKE_MAX_DRAWS    64
+#define FAKE_MAX_UNIFORMS 4
 
 /* what a shader writes to every byte of its writable resources */
 #define FAKE_SHADER_BYTE 0x5A
@@ -122,6 +123,7 @@ typedef struct FakeCommand
     WGPUColor color;
 
     WGPUBindGroup group;
+    uint32_t group_offsets[FAKE_MAX_UNIFORMS];
 
     WGPUQuerySet query_set;
     uint32_t query;
@@ -135,6 +137,7 @@ typedef struct FakeDraw
     WGPURenderPipeline render_pipeline;
     WGPUComputePipeline compute_pipeline;
     WGPUBindGroup groups[FAKE_MAX_GROUPS];
+    uint32_t group_offsets[FAKE_MAX_GROUPS][FAKE_MAX_UNIFORMS];
 
     WGPUBuffer vertex_buffers[FAKE_MAX_VERTEX_BUFFERS];
     uint64_t vertex_offsets[FAKE_MAX_VERTEX_BUFFERS];
@@ -340,6 +343,9 @@ static struct
     int num_objects[FAKE_NUM_TYPES]; /* how many of each type exist */
     FakeDraw draws[FAKE_MAX_DRAWS];  /* all draws and dispatches */
     int num_draws;
+    Uint32 *uniforms;                /* what the executed draws and dispatches see at the start of each uniform buffer */
+    int num_uniforms;
+    int max_uniforms;
     uint64_t num_submissions;
 
     void **allocations;
@@ -1792,6 +1798,9 @@ static void FakeSetBindGroup(FakePass *pass, uint32_t index, WGPUBindGroup group
     FakeCheck(num_dynamic == num_offsets, "%u dynamic offsets for %u buffers", (unsigned int)num_offsets, (unsigned int)num_dynamic);
     FakeKeep(pass->encoder, group);
     pass->state.groups[index] = group;
+    for (i = 0; i < SDL_min(num_offsets, FAKE_MAX_UNIFORMS); ++i) {
+        pass->state.group_offsets[index][i] = offsets[i];
+    }
 }
 
 /* The common part of draws and dispatches */
@@ -1804,7 +1813,9 @@ static void FakeRunShader(FakePass *pass, WGPUPipelineLayout layout)
 
         if (FakeCheck(group != NULL, "bind group %u is missing", (unsigned int)i) &&
             FakeCheck(FakeLayoutsAreEqual(group->layout, layout->groups[i]), "bind group %u has another layout than the pipeline", (unsigned int)i)) {
-            FakeAddCommand(pass->encoder, FAKE_COMMAND_RUN_SHADER)->group = group;
+            FakeCommand *command = FakeAddCommand(pass->encoder, FAKE_COMMAND_RUN_SHADER);
+            command->group = group;
+            memcpy(command->group_offsets, pass->state.group_offsets[i], sizeof(command->group_offsets));
         }
     }
     if (fake.num_draws < FAKE_MAX_DRAWS) {
@@ -2224,15 +2235,21 @@ static void FakeExecuteTexelCopy(const FakeCommand *command, const WGPUTexelCopy
     }
 }
 
-static void FakeExecuteShader(WGPUBindGroup group)
+static void FakeExecuteShader(WGPUBindGroup group, const uint32_t *offsets)
 {
     const Uint8 value = FAKE_SHADER_BYTE;
+    size_t num_uniforms = 0;
     size_t i;
 
     for (i = 0; i < SDL_min(group->num_entries, group->layout->num_entries); ++i) {
         const WGPUBindGroupEntry *entry = &group->entries[i];
 
-        if (FakeIsWritable(&group->layout->entries[i])) {
+        if (group->layout->entries[i].buffer.type == WGPUBufferBindingType_Uniform && entry->buffer && num_uniforms < FAKE_MAX_UNIFORMS) {
+            const uint64_t offset = entry->offset + offsets[num_uniforms++];
+
+            fake.uniforms = (Uint32 *)FakeGrow(fake.uniforms, fake.num_uniforms, &fake.max_uniforms, sizeof(*fake.uniforms));
+            memcpy(&fake.uniforms[fake.num_uniforms++], entry->buffer->data + SDL_min(offset, entry->buffer->size - 4), 4);
+        } else if (FakeIsWritable(&group->layout->entries[i])) {
             if (entry->buffer) {
                 memset(entry->buffer->data, value, (size_t)entry->buffer->size);
             } else if (entry->textureView) {
@@ -2287,7 +2304,7 @@ static void FakeExecute(const FakeCommand *command)
         break;
     }
     case FAKE_COMMAND_RUN_SHADER:
-        FakeExecuteShader(command->group);
+        FakeExecuteShader(command->group, command->group_offsets);
         break;
     case FAKE_COMMAND_WRITE_OCCLUSION:
         command->query_set->values[command->query] = command->value;
