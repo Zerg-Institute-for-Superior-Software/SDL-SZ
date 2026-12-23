@@ -46,4 +46,5 @@ add_sdl_regression_test(gpu_d3d12_commands
         cycling_out_of_memory
         texture_downloads_out_of_memory
         texture_uploads_out_of_memory
+        descriptors_out_of_memory
 )

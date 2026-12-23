@@ -2979,6 +2979,81 @@ static void texture_uploads_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* A device has some descriptors for each kind of view. The next ones need memory, and they fail without it. */
+static void descriptors_out_of_memory(void)
+{
+    static D3D12StagingDescriptor used[2 * STAGING_HEAP_DESCRIPTOR_COUNT];
+    SDL_GPUDevice *device;
+    D3D12StagingDescriptorPool *pool;
+    int expected_blocks;
+    int type, i;
+    bool failed;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    for (type = 0; type < D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES; ++type) {
+        int num_used = 0;
+        int num_free;
+
+        pool = test_renderer->stagingDescriptorPools[type];
+        num_free = pool->freeDescriptorCount;
+        while (pool->freeDescriptorCount > 0) {
+            REQUIRE(D3D12_INTERNAL_AssignStagingDescriptorHandle(test_renderer, (D3D12_DESCRIPTOR_HEAP_TYPE)type, &used[num_used++]));
+        }
+        CHECK_INT(num_used, num_free);
+
+        i = 0;
+        expected_blocks = used_blocks;
+        do {
+            bool assigned;
+
+            SDL_ClearError();
+            allocations_until_failure = ++i;
+            assigned = D3D12_INTERNAL_AssignStagingDescriptorHandle(test_renderer, (D3D12_DESCRIPTOR_HEAP_TYPE)type, &used[num_used]);
+            failed = (allocations_until_failure == 0);
+            allocations_until_failure = 0;
+            CHECK(assigned == !failed);
+            if (failed) {
+                CHECK(*SDL_GetError() != '\0');
+                CHECK_INT(pool->freeDescriptorCount, 0);
+                CHECK_INT(pool->heapCount, 1);
+                CHECK_INT(used_blocks, expected_blocks);
+            }
+        } while (failed);
+        CHECK_INT(i, 3 + 1);
+        ++num_used;
+        while (pool->freeDescriptorCount > 0) {
+            REQUIRE(D3D12_INTERNAL_AssignStagingDescriptorHandle(test_renderer, (D3D12_DESCRIPTOR_HEAP_TYPE)type, &used[num_used++]));
+        }
+        CHECK_INT(num_used, num_free + STAGING_HEAP_DESCRIPTOR_COUNT);
+        while (num_used > 0) {
+            D3D12_INTERNAL_ReleaseStagingDescriptorHandle(&used[--num_used]);
+        }
+        CHECK_INT(pool->freeDescriptorCount, num_free + STAGING_HEAP_DESCRIPTOR_COUNT);
+        CHECK(pool->freeDescriptorCount <= pool->freeDescriptorCapacity);
+    }
+
+    /* The first ones are created with the device. */
+    expected_blocks = used_blocks;
+    for (i = 1; i <= 4; ++i) {
+        allocations_until_failure = i;
+        pool = D3D12_INTERNAL_CreateStagingDescriptorPool(test_renderer, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        CHECK_INT(allocations_until_failure, 0);
+        allocations_until_failure = 0;
+        CHECK(pool == NULL);
+        CHECK_INT(used_blocks, expected_blocks);
+    }
+    pool = D3D12_INTERNAL_CreateStagingDescriptorPool(test_renderer, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+    CHECK(pool != NULL);
+    if (pool) {
+        CHECK_INT(pool->freeDescriptorCount, STAGING_HEAP_DESCRIPTOR_COUNT);
+        D3D12_INTERNAL_DestroyStagingDescriptorPool(pool);
+    }
+    CHECK_INT(used_blocks, expected_blocks);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -3021,6 +3096,7 @@ static const RegressionCase cases[] = {
     { "cycling_out_of_memory", cycling_out_of_memory },
     { "texture_downloads_out_of_memory", texture_downloads_out_of_memory },
     { "texture_uploads_out_of_memory", texture_uploads_out_of_memory },
+    { "descriptors_out_of_memory", descriptors_out_of_memory },
     { NULL, NULL }
 };
 

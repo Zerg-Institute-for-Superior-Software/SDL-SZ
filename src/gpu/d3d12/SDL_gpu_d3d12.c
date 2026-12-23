@@ -2444,14 +2444,24 @@ static D3D12StagingDescriptorPool *D3D12_INTERNAL_CreateStagingDescriptorPool(
     }
 
     D3D12StagingDescriptorPool *pool = (D3D12StagingDescriptorPool *)SDL_calloc(1, sizeof(D3D12StagingDescriptorPool));
+    if (!pool) {
+        D3D12_INTERNAL_DestroyDescriptorHeap(heap);
+        return NULL;
+    }
+
+    pool->heaps = (D3D12DescriptorHeap **)SDL_malloc(sizeof(D3D12DescriptorHeap *));
+    pool->freeDescriptors = (D3D12StagingDescriptor *)SDL_malloc(STAGING_HEAP_DESCRIPTOR_COUNT * sizeof(D3D12StagingDescriptor));
+    if (!pool->heaps || !pool->freeDescriptors) {
+        D3D12_INTERNAL_DestroyDescriptorHeap(heap);
+        D3D12_INTERNAL_DestroyStagingDescriptorPool(pool);
+        return NULL;
+    }
 
     pool->heapCount = 1;
-    pool->heaps = (D3D12DescriptorHeap **)SDL_malloc(sizeof(D3D12DescriptorHeap *));
     pool->heaps[0] = heap;
 
     pool->freeDescriptorCapacity = STAGING_HEAP_DESCRIPTOR_COUNT;
     pool->freeDescriptorCount = STAGING_HEAP_DESCRIPTOR_COUNT;
-    pool->freeDescriptors = (D3D12StagingDescriptor *)SDL_malloc(STAGING_HEAP_DESCRIPTOR_COUNT * sizeof(D3D12StagingDescriptor));
 
     for (Uint32 i = 0; i < STAGING_HEAP_DESCRIPTOR_COUNT; i += 1) {
         pool->freeDescriptors[i].pool = pool;
@@ -2469,6 +2479,18 @@ static bool D3D12_INTERNAL_ExpandStagingDescriptorPool(
     D3D12Renderer *renderer,
     D3D12StagingDescriptorPool *pool
 ) {
+    D3D12DescriptorHeap **heaps = (D3D12DescriptorHeap **)SDL_realloc(pool->heaps, (pool->heapCount + 1) * sizeof(D3D12DescriptorHeap *));
+    if (!heaps) {
+        return false;
+    }
+    pool->heaps = heaps;
+
+    D3D12StagingDescriptor *freeDescriptors = (D3D12StagingDescriptor *)SDL_realloc(pool->freeDescriptors, (pool->freeDescriptorCapacity + STAGING_HEAP_DESCRIPTOR_COUNT) * sizeof(D3D12StagingDescriptor));
+    if (!freeDescriptors) {
+        return false;
+    }
+    pool->freeDescriptors = freeDescriptors;
+
     D3D12DescriptorHeap *heap = D3D12_INTERNAL_CreateDescriptorHeap(
         renderer,
         pool->heaps[0]->heapType,
@@ -2480,12 +2502,10 @@ static bool D3D12_INTERNAL_ExpandStagingDescriptorPool(
     }
 
     pool->heapCount += 1;
-    pool->heaps = (D3D12DescriptorHeap **)SDL_realloc(pool->heaps, pool->heapCount * sizeof(D3D12DescriptorHeap *));
     pool->heaps[pool->heapCount - 1] = heap;
 
     pool->freeDescriptorCapacity += STAGING_HEAP_DESCRIPTOR_COUNT;
     pool->freeDescriptorCount += STAGING_HEAP_DESCRIPTOR_COUNT;
-    pool->freeDescriptors = (D3D12StagingDescriptor *)SDL_realloc(pool->freeDescriptors, pool->freeDescriptorCapacity * sizeof(D3D12StagingDescriptor));
 
     for (Uint32 i = 0; i < STAGING_HEAP_DESCRIPTOR_COUNT; i += 1) {
         pool->freeDescriptors[i].pool = pool;
