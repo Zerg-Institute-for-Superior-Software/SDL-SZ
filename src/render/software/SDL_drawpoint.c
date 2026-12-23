@@ -51,7 +51,8 @@ bool SDL_DrawPoint(SDL_Surface *dst, int x, int y, Uint32 color)
         DRAW_FASTSETPIXELXY2(x, y);
         break;
     case 3:
-        return SDL_Unsupported();
+        DRAW_FASTSETPIXELXY3(x, y);
+        break;
     case 4:
         DRAW_FASTSETPIXELXY4(x, y);
         break;
@@ -96,7 +97,8 @@ bool SDL_DrawPoints(SDL_Surface *dst, const SDL_Point *points, int count, Uint32
             DRAW_FASTSETPIXELXY2(x, y);
             break;
         case 3:
-            return SDL_Unsupported();
+            DRAW_FASTSETPIXELXY3(x, y);
+            break;
         case 4:
             DRAW_FASTSETPIXELXY4(x, y);
             break;

@@ -4055,6 +4055,188 @@ static int SDLCALL render_testBlend10BitFormats(void *arg)
 }
 
 /**
+ * A software renderer for a format that has less than 32 bits, and one that draws the same picture with 32 bits per pixel
+ */
+typedef struct
+{
+    SDL_Surface *surface;
+    SDL_Renderer *renderer;
+    SDL_Surface *reference;
+    SDL_Renderer *reference_renderer;
+} SmallFormatTargets;
+
+static void destroySmallFormatTargets(SmallFormatTargets *targets)
+{
+    SDL_DestroyRenderer(targets->renderer);
+    SDL_DestroySurface(targets->surface);
+    SDL_DestroyRenderer(targets->reference_renderer);
+    SDL_DestroySurface(targets->reference);
+    SDL_zerop(targets);
+}
+
+static bool createSmallFormatTargets(SDL_PixelFormat format, SmallFormatTargets *targets)
+{
+    /* With 24 bits per pixel, the pitch of this width isn't a multiple of the pixel size */
+    const int w = 37, h = 29;
+
+    SDL_zerop(targets);
+    targets->renderer = createFormatRenderer(format, w, h, &targets->surface);
+    /* The colors of a palette have an alpha channel */
+    targets->reference_renderer = createFormatRenderer(SDL_ISPIXELFORMAT_INDEXED(format) ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_XRGB8888, w, h, &targets->reference);
+    if (targets->renderer && targets->reference_renderer && SDL_ISPIXELFORMAT_INDEXED(format)) {
+        SDL_Palette *palette = SDL_CreateSurfacePalette(targets->surface);
+        SDL_Color colors[64];
+        int i;
+
+        for (i = 0; i < SDL_arraysize(colors); ++i) {
+            colors[i].r = (Uint8)(i * 37 + 11);
+            colors[i].g = (Uint8)(i * 91 + 5);
+            colors[i].b = (Uint8)(i * 53 + 200);
+            colors[i].a = ((i % 4) == 3) ? 128 : 255;
+        }
+        /* The other colors are white */
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, colors, 0, SDL_arraysize(colors)))
+    }
+    if (!targets->renderer || !targets->reference_renderer) {
+        destroySmallFormatTargets(targets);
+        return false;
+    }
+    return true;
+}
+
+typedef void (*DrawSmallFormat)(SDL_Renderer *software, const void *userdata);
+
+/**
+ * Draw to both surfaces, and check that the result with 32 bits per pixel is the same after it is converted
+ */
+static void checkSmallFormatDrawing(SmallFormatTargets *targets, DrawSmallFormat draw, const void *userdata, const char *what)
+{
+    SDL_Surface *surface = targets->surface;
+    SDL_Surface *reference = targets->reference;
+    const int bpp = SDL_BYTESPERPIXEL(surface->format);
+    SDL_Surface *before, *expected;
+    Uint32 random = 1;
+    int x, y, wrong = 0, drawn = 0;
+
+    /* Start with random pixels */
+    for (y = 0; y < surface->h; ++y) {
+        for (x = 0; x < surface->w * bpp; ++x) {
+            random = random * 1103515245 + 12345;
+            ((Uint8 *)surface->pixels)[y * surface->pitch + x] = (Uint8)((random >> 16) % (SDL_ISPIXELFORMAT_INDEXED(surface->format) ? 64 : 256));
+        }
+    }
+    CHECK_FUNC(SDL_SetSurfaceBlendMode, (surface, SDL_BLENDMODE_NONE))
+    CHECK_FUNC(SDL_SetSurfaceClipRect, (reference, NULL))
+    CHECK_FUNC(SDL_BlitSurface, (surface, NULL, reference, NULL))
+    before = SDL_DuplicateSurface(reference);
+
+    draw(targets->renderer, userdata);
+    CHECK_FUNC(SDL_FlushRenderer, (targets->renderer))
+    draw(targets->reference_renderer, userdata);
+    CHECK_FUNC(SDL_FlushRenderer, (targets->reference_renderer))
+
+    expected = SDL_ConvertSurfaceAndColorspace(reference, surface->format, SDL_GetSurfacePalette(surface), SDL_COLORSPACE_SRGB, 0);
+    SDLTest_AssertCheck(before && expected, "Verify copies of the reference surface");
+    for (y = 0; y < surface->h && before && expected; ++y) {
+        for (x = 0; x < surface->w; ++x) {
+            if (SDL_memcmp((Uint8 *)surface->pixels + y * surface->pitch + x * bpp, (Uint8 *)expected->pixels + y * expected->pitch + x * bpp, bpp) != 0) {
+                ++wrong;
+            }
+            if (SDL_memcmp((Uint8 *)reference->pixels + y * reference->pitch + x * 4, (Uint8 *)before->pixels + y * before->pitch + x * 4, 4) != 0) {
+                ++drawn;
+            }
+        }
+    }
+    SDLTest_AssertCheck(drawn > 0, "Verify that %s changes the reference surface, got: %d pixels", what, drawn);
+    SDLTest_AssertCheck(wrong == 0, "Validate %s on %s, expected: 0 wrong pixels, got: %d, %d pixels were drawn",
+                        what, SDL_GetPixelFormatName(surface->format), wrong, drawn);
+    SDL_DestroySurface(before);
+    SDL_DestroySurface(expected);
+}
+
+static const char *smallFormatShapes[] = {
+    "rectangles", "a clipped rectangle", "points", "a closed line", "an open line", "a reversed line", "a clipped line", "a line with a single point"
+};
+
+typedef struct
+{
+    int shape;
+    SDL_BlendMode mode;
+} SmallFormatShape;
+
+static void drawSmallFormatShape(SDL_Renderer *software, const void *userdata)
+{
+    /* None of the shapes touches a pixel twice, except for the shared ends of the lines */
+    static const SDL_FRect rects[] = { { -3.0f, -2.0f, 10.0f, 8.0f }, { 12.0f, 3.0f, 9.0f, 11.0f }, { 30.0f, 20.0f, 20.0f, 20.0f }, { 25.0f, 1.0f, 1.0f, 1.0f } };
+    static const SDL_FPoint points[] = { { 0.0f, 0.0f }, { 36.0f, 28.0f }, { -1.0f, 3.0f }, { 37.0f, 5.0f }, { 7.0f, 29.0f }, { 7.0f, 9.0f }, { 8.0f, 9.0f } };
+    static const SDL_FPoint closed_line[] = { { 18.0f, 2.0f }, { 34.0f, 12.0f }, { 20.0f, 26.0f }, { 2.0f, 15.0f }, { 18.0f, 2.0f } };
+    static const SDL_FPoint line[] = { { -4.0f, 5.0f }, { 10.0f, 5.0f }, { 10.0f, 12.0f }, { 17.0f, 19.0f }, { 30.0f, 23.0f }, { 33.0f, 40.0f } };
+    static const SDL_FPoint reversed_line[] = { { 33.0f, 40.0f }, { 30.0f, 23.0f }, { 17.0f, 19.0f }, { 10.0f, 12.0f }, { 10.0f, 5.0f }, { -4.0f, 5.0f } };
+    static const SDL_FPoint single_point[] = { { 5.0f, 6.0f }, { 5.0f, 6.0f } };
+    const SmallFormatShape *shape = (const SmallFormatShape *)userdata;
+    const SDL_Rect viewport = { 5, 4, 20, 18 }, clip = { 2, 3, 15, 9 };
+    const SDL_FRect large = { -10.0f, -10.0f, 60.0f, 60.0f };
+
+    CHECK_FUNC(SDL_SetRenderDrawColor, (software, 210, 100, 30, 100))
+    CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, shape->mode))
+    switch (shape->shape) {
+    case 0:
+        CHECK_FUNC(SDL_RenderFillRects, (software, rects, SDL_arraysize(rects)))
+        break;
+    case 1:
+        CHECK_FUNC(SDL_SetRenderViewport, (software, &viewport))
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, &clip))
+        CHECK_FUNC(SDL_RenderFillRect, (software, &large))
+        break;
+    case 2:
+        CHECK_FUNC(SDL_RenderPoints, (software, points, SDL_arraysize(points)))
+        break;
+    case 3:
+        CHECK_FUNC(SDL_RenderLines, (software, closed_line, SDL_arraysize(closed_line)))
+        break;
+    case 4:
+        CHECK_FUNC(SDL_RenderLines, (software, line, SDL_arraysize(line)))
+        break;
+    case 5:
+        CHECK_FUNC(SDL_RenderLines, (software, reversed_line, SDL_arraysize(reversed_line)))
+        break;
+    case 6:
+        CHECK_FUNC(SDL_SetRenderViewport, (software, &viewport))
+        CHECK_FUNC(SDL_SetRenderClipRect, (software, &clip))
+        CHECK_FUNC(SDL_RenderLine, (software, -20.0f, -7.0f, 40.0f, 30.0f))
+        break;
+    default:
+        CHECK_FUNC(SDL_RenderLines, (software, single_point, SDL_arraysize(single_point)))
+        break;
+    }
+    CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+    CHECK_FUNC(SDL_SetRenderViewport, (software, NULL))
+}
+
+/**
+ * Tests opaque rectangles, points and lines on surfaces with less than 32 bits per pixel
+ */
+static int SDLCALL render_testDrawSmallFormats(void *arg)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB332, SDL_PIXELFORMAT_INDEX8 };
+    SmallFormatTargets targets;
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        if (!createSmallFormatTargets(formats[i], &targets)) {
+            return TEST_ABORTED;
+        }
+        for (j = 0; j < SDL_arraysize(smallFormatShapes); ++j) {
+            const SmallFormatShape shape = { j, SDL_BLENDMODE_NONE };
+            checkSmallFormatDrawing(&targets, drawSmallFormatShape, &shape, smallFormatShapes[j]);
+        }
+        destroySmallFormatTargets(&targets);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that scaled textures look the same if they are partly outside of the target, with palettes and transparent texels
  */
 static int SDLCALL render_testScaledPaletteTextureAtEdge(void *arg)
@@ -8476,6 +8658,10 @@ static const SDLTest_TestCaseReference renderTestBlend10BitFormats = {
     render_testBlend10BitFormats, "render_testBlend10BitFormats", "Tests blending on surfaces with 10 bits per channel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestDrawSmallFormats = {
+    render_testDrawSmallFormats, "render_testDrawSmallFormats", "Tests drawing on surfaces with less than 32 bits per pixel", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestScaledPaletteTextureAtEdge = {
     render_testScaledPaletteTextureAtEdge, "render_testScaledPaletteTextureAtEdge", "Tests scaled textures with palettes at the edges of the target", TEST_ENABLED
 };
@@ -8717,6 +8903,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestLockMJPGTexture,
     &renderTestLockTextureColorspace,
     &renderTestBlend10BitFormats,
+    &renderTestDrawSmallFormats,
     &renderTestScaledPaletteTextureAtEdge,
     &renderTestGeometryLargeTriangles,
     &renderTestGeometryHugeTriangles,

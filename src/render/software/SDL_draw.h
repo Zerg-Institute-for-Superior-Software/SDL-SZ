@@ -43,6 +43,24 @@
 #define DRAW_FASTSETPIXELXY2(x, y) DRAW_FASTSETPIXELXY(x, y, Uint16, 2, color)
 #define DRAW_FASTSETPIXELXY4(x, y) DRAW_FASTSETPIXELXY(x, y, Uint32, 4, color)
 
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+#define DRAW_FASTSETPIXELXY3(x, y)                                     \
+    do {                                                               \
+        Uint8 *pixel = (Uint8 *)dst->pixels + (y)*dst->pitch + (x)*3;  \
+        pixel[0] = (Uint8)color;                                       \
+        pixel[1] = (Uint8)(color >> 8);                                \
+        pixel[2] = (Uint8)(color >> 16);                               \
+    } while (0)
+#else
+#define DRAW_FASTSETPIXELXY3(x, y)                                     \
+    do {                                                               \
+        Uint8 *pixel = (Uint8 *)dst->pixels + (y)*dst->pitch + (x)*3;  \
+        pixel[0] = (Uint8)(color >> 16);                               \
+        pixel[1] = (Uint8)(color >> 8);                                \
+        pixel[2] = (Uint8)color;                                       \
+    } while (0)
+#endif
+
 #define DRAW_SETPIXEL(setpixel)                  \
     do {                                         \
         unsigned sr = r, sg = g, sb = b, sa = a; \
