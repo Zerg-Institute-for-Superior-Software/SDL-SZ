@@ -8207,6 +8207,8 @@ static void D3D12_INTERNAL_ReleaseSwapchainTextures(
         SDL_free(texture->subresources[0].rtvHandles);
         SDL_free(texture->subresources);
         SDL_free(texture);
+        SDL_free(container->debugName);
+        container->debugName = NULL;
         SDL_free(container->textures);
         container->textures = NULL;
         container->activeTexture = NULL;

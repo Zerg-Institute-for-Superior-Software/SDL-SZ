@@ -1815,6 +1815,49 @@ static void destroy_device_with_window_claimed_twice(void)
     DestroyDevice(other_device);
 }
 
+/* The name of a swapchain texture is freed when the swapchain is replaced or destroyed. */
+static void swapchain_texture_names(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = SDL_CreateWindow("", 64, 64, SDL_WINDOW_HIDDEN);
+    HWND hwnd;
+    int i;
+
+    /* This window is never shown, see above. */
+    REQUIRE(window != NULL);
+    hwnd = CreateWindow(TEXT("STATIC"), TEXT(""), WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    REQUIRE(hwnd != NULL);
+    REQUIRE(SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, hwnd));
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+        SKIP(SDL_GetError());
+    }
+
+    for (i = 0; i < 2; ++i) {
+        SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPUTexture *texture = NULL;
+
+        REQUIRE(commands != NULL);
+        REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &texture, NULL, NULL));
+        REQUIRE(texture != NULL);
+        GuardAllocations(true);
+        SDL_SetGPUTextureName(device, texture, "Swapchain texture");
+        GuardAllocations(false);
+        CHECK_INT(guarded_memory.num_live_blocks, 1);
+        CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+        if (i == 0) {
+            CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+        } else {
+            SDL_ReleaseWindowFromGPUDevice(device, window);
+        }
+        CHECK_INT(guarded_memory.num_live_blocks, 0);
+    }
+
+    SDL_DestroyWindow(window);
+    DestroyWindow(hwnd);
+    DestroyDevice(device);
+}
+
 /* All memory is freed if a texture can't be created, for example because there is not enough video memory. */
 static void failed_texture_creation(void)
 {
@@ -1960,6 +2003,7 @@ static const RegressionCase cases[] = {
     { "new_descriptor_heap_in_compute_pass", new_descriptor_heap_in_compute_pass },
     { "vertex_buffer_descriptions_in_any_order", vertex_buffer_descriptions_in_any_order },
     { "destroy_device_with_window_claimed_twice", destroy_device_with_window_claimed_twice },
+    { "swapchain_texture_names", swapchain_texture_names },
     { "failed_texture_creation", failed_texture_creation },
     { "serialized_root_signature_released", serialized_root_signature_released },
     { "failed_compute_pipeline_creation", failed_compute_pipeline_creation },
