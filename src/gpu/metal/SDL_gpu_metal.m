@@ -2557,10 +2557,17 @@ static void METAL_INTERNAL_ReturnUniformBufferToPool(
     MetalUniformBuffer *uniformBuffer)
 {
     if (renderer->uniformBufferPoolCount >= renderer->uniformBufferPoolCapacity) {
-        renderer->uniformBufferPoolCapacity *= 2;
-        renderer->uniformBufferPool = SDL_realloc(
+        MetalUniformBuffer **uniformBufferPool = SDL_realloc(
             renderer->uniformBufferPool,
-            renderer->uniformBufferPoolCapacity * sizeof(MetalUniformBuffer *));
+            renderer->uniformBufferPoolCapacity * 2 * sizeof(MetalUniformBuffer *));
+        if (!uniformBufferPool) {
+            // Another one is created when it is needed
+            uniformBuffer->handle = nil;
+            SDL_free(uniformBuffer);
+            return;
+        }
+        renderer->uniformBufferPool = uniformBufferPool;
+        renderer->uniformBufferPoolCapacity *= 2;
     }
 
     renderer->uniformBufferPool[renderer->uniformBufferPoolCount] = uniformBuffer;
@@ -4071,10 +4078,17 @@ static void METAL_INTERNAL_ReleaseFenceToPool(
 
     // FIXME: Should this use EXPAND_IF_NEEDED?
     if (renderer->availableFenceCount == renderer->availableFenceCapacity) {
-        renderer->availableFenceCapacity *= 2;
-        renderer->availableFences = SDL_realloc(
+        MetalFence **availableFences = SDL_realloc(
             renderer->availableFences,
-            renderer->availableFenceCapacity * sizeof(MetalFence *));
+            renderer->availableFenceCapacity * 2 * sizeof(MetalFence *));
+        if (!availableFences) {
+            // Another one is created when it is needed
+            SDL_UnlockMutex(renderer->fenceLock);
+            SDL_free(fence);
+            return;
+        }
+        renderer->availableFences = availableFences;
+        renderer->availableFenceCapacity *= 2;
     }
     renderer->availableFences[renderer->availableFenceCount] = fence;
     renderer->availableFenceCount += 1;
@@ -4869,11 +4883,17 @@ static bool METAL_INTERNAL_Submit(
 
         // Mark the command buffer as submitted
         if (renderer->submittedCommandBufferCount >= renderer->submittedCommandBufferCapacity) {
-            renderer->submittedCommandBufferCapacity = renderer->submittedCommandBufferCount + 1;
-
-            renderer->submittedCommandBuffers = SDL_realloc(
+            MetalCommandBuffer **submittedCommandBuffers = SDL_realloc(
                 renderer->submittedCommandBuffers,
-                sizeof(MetalCommandBuffer *) * renderer->submittedCommandBufferCapacity);
+                sizeof(MetalCommandBuffer *) * (renderer->submittedCommandBufferCount + 1));
+
+            if (submittedCommandBuffers) {
+                renderer->submittedCommandBuffers = submittedCommandBuffers;
+                renderer->submittedCommandBufferCapacity = renderer->submittedCommandBufferCount + 1;
+            } else {
+                // It is too late to fail, but there is room after waiting for the other command buffers
+                METAL_Wait((SDL_GPURenderer *)renderer);
+            }
         }
         renderer->submittedCommandBuffers[renderer->submittedCommandBufferCount] = metalCommandBuffer;
         renderer->submittedCommandBufferCount += 1;
@@ -5564,6 +5584,11 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
 
         // Create command buffer pool
         METAL_INTERNAL_AllocateCommandBuffers(renderer, 2);
+
+        // Create submitted command buffer list
+        renderer->submittedCommandBufferCapacity = 2;
+        renderer->submittedCommandBuffers = SDL_calloc(
+            renderer->submittedCommandBufferCapacity, sizeof(MetalCommandBuffer *));
 
         SDL_GPUDevice *result = SDL_calloc(1, sizeof(SDL_GPUDevice));
         ASSIGN_DRIVER(METAL)

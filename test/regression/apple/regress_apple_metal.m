@@ -1356,6 +1356,55 @@ static void command_buffers_without_memory(void)
     }
 }
 
+/* What a finished command buffer gives back may not fit into the lists of the device */
+static void finished_commands_without_memory(void)
+{
+    static const Uint32 data = 0x11111111;
+    SDL_GPUDevice *device = CreateDevice();
+    const MetalRenderer *renderer = (const MetalRenderer *)device->driverData;
+    SDL_GPUComputePipeline *pipeline = CreateComputePipeline(device, MAX_UNIFORM_BUFFERS_PER_STAGE);
+    SDL_GPUCommandBuffer *cmds[12];
+    SDL_GPUFence *fences[SDL_arraysize(cmds)];
+    int round, i;
+
+    for (round = 0; round < 2; ++round) {
+        const bool fail = (round == 0);
+
+        printf("round %d\n", round);
+        for (i = 0; i < SDL_arraysize(cmds); ++i) {
+            const int num_dispatches = fake_metal.num_dispatches;
+            SDL_GPUComputePass *pass;
+
+            cmds[i] = SDL_AcquireGPUCommandBuffer(device);
+            pass = SDL_BeginGPUComputePass(cmds[i], NULL, 0, NULL, 0);
+            SDL_BindGPUComputePipeline(pass, pipeline);
+            SDL_PushGPUComputeUniformData(cmds[i], 0, &data, sizeof(data));
+            SDL_DispatchGPUCompute(pass, 1, 1, 1);
+            CHECK_INT(fake_metal.num_dispatches, num_dispatches + 1);
+            SDL_EndGPUComputePass(pass);
+        }
+        CHECK_INT(renderer->uniformBufferPoolCount, 0);
+
+        FailReallocations(fail);
+        for (i = 0; i < SDL_arraysize(cmds); ++i) {
+            fences[i] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmds[i]);
+            REQUIRE(fences[i] != NULL);
+        }
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(renderer->submittedCommandBufferCount, 0);
+        CHECK(renderer->uniformBufferPoolCount > 0);
+        for (i = 0; i < SDL_arraysize(cmds); ++i) {
+            CHECK(SDL_QueryGPUFence(device, fences[i]));
+            SDL_ReleaseGPUFence(device, fences[i]);
+        }
+        CHECK(renderer->availableFenceCount > 0);
+        FailReallocations(false);
+    }
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1379,6 +1428,7 @@ static const RegressionCase cases[] = {
     { "cycling_without_memory", cycling_without_memory },
     { "claimed_window_without_memory", claimed_window_without_memory },
     { "command_buffers_without_memory", command_buffers_without_memory },
+    { "finished_commands_without_memory", finished_commands_without_memory },
     { NULL, NULL }
 };
 
