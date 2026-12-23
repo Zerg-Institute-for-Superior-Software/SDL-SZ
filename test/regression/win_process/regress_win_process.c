@@ -210,6 +210,60 @@ static void batch_separators(void)
     }
 }
 
+/* cmd.exe also separates arguments at a form feed and at many spaces that aren't ASCII */
+static void batch_unicode_spaces(void)
+{
+    static const struct
+    {
+        Uint32 ch;
+        bool is_space;
+    } characters[] = {
+        { 0x000C, true }, { 0x0085, true }, { 0x00A0, true }, { 0x1680, true }, { 0x180E, true },
+        { 0x2000, true }, { 0x2005, true }, { 0x200A, true }, { 0x2028, true }, { 0x2029, true },
+        { 0x202F, true }, { 0x205F, true }, { 0x3000, true },
+        /* the characters next to some of them, and others */
+        { 0x0084, false }, { 0x00A1, false }, { 0x1FFF, false }, { 0x200B, false }, { 0x202A, false },
+        { 0x3001, false }, { 0x00E9, false }, { 0x4E00, false }, { 0x1F600, false },
+    };
+    static const Uint32 path_characters[] = { 0x00A0, 0x3000, 0x00E9 };
+    /* Prints the first argument without the character, and what %1 starts with, which is a quote if it is in quotes.
+       The character itself isn't printed, because that depends on the code page. */
+    static const char script[] =
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "set \"argument=%~1\"\r\n"
+        "set raw=%1\r\n"
+        "echo [%argument:~0,1%%argument:~-1%] [%~2] [%~3] [%raw:~0,1%]\r\n";
+    const char *path = ".\\regress_spaces.bat";
+    int i;
+
+    REQUIRE(SDL_SaveFile(path, script, sizeof(script) - 1));
+    for (i = 0; i < SDL_arraysize(characters); ++i) {
+        char argument[8];
+        char *end = argument;
+        const char *args[] = { path, argument, "last", NULL };
+
+        *end++ = 'a';
+        end = SDL_UCS4ToUTF8(characters[i].ch, end);
+        *end++ = 'b';
+        *end = '\0';
+        printf("U+%04X\n", (unsigned int)characters[i].ch);
+        CheckProcessOutput(args, characters[i].is_space ? "[ab] [last] [] [\"]\r\n" : "[ab] [last] [] [a]\r\n");
+    }
+    CHECK(SDL_RemovePath(path));
+
+    /* The path of the batch file is also an argument for cmd.exe */
+    for (i = 0; i < SDL_arraysize(path_characters); ++i) {
+        char character[5];
+        char batch_path[64];
+
+        *SDL_UCS4ToUTF8(path_characters[i], character) = '\0';
+        SDL_snprintf(batch_path, sizeof(batch_path), ".\\regress%sspaces.bat", character);
+        CheckBatchArgument(batch_path, "plain");
+        CheckBatchArgument(batch_path, "John Smith");
+    }
+}
+
 /* Passes arguments to a batch file that uses "%1" and "%~1". An operator in them must not start a command. */
 static void CheckBatchOperators(const char * const *arguments, int count)
 {
@@ -725,6 +779,7 @@ static const RegressionCase cases[] = {
     { "batch_percent", batch_percent },
     { "batch_quotes", batch_quotes },
     { "batch_separators", batch_separators },
+    { "batch_unicode_spaces", batch_unicode_spaces },
     { "batch_trailing_dots", batch_trailing_dots },
     { "batch_line_breaks", batch_line_breaks },
     { "inherited_pipes", inherited_pipes },

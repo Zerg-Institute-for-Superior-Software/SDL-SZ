@@ -124,6 +124,20 @@ static bool escape_backslash(const char *a, bool quotes)
     return *a == '"' || (quotes && *a == '\0');
 }
 
+/* cmd.exe also separates arguments at these spaces, which are not in ASCII */
+static bool has_unicode_space(const char *a)
+{
+    Uint32 ch;
+
+    while ((ch = SDL_StepUTF8(&a, NULL)) != 0) {
+        if (ch == 0x0085 || ch == 0x00A0 || ch == 0x1680 || ch == 0x180E || (ch >= 0x2000 && ch <= 0x200A) ||
+            ch == 0x2028 || ch == 0x2029 || ch == 0x202F || ch == 0x205F || ch == 0x3000) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* surround an argument with double quotes if it is empty or contains whitespaces */
 static bool needs_quotes(const char *a, bool batch_file, bool is_path)
 {
@@ -139,7 +153,10 @@ static bool needs_quotes(const char *a, bool batch_file, bool is_path)
             return true;
         }
         /* cmd.exe also separates arguments at these characters */
-        special = " \r\n\t\v,;=";
+        special = " \r\n\t\v\f,;=";
+    }
+    if (batch_file && has_unicode_space(a)) {
+        return true;
     }
     return *a == '\0' || SDL_strpbrk(a, special) != NULL;
 }

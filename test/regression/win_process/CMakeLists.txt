@@ -15,6 +15,7 @@ add_sdl_regression_test(win_process
         batch_percent
         batch_quotes
         batch_separators
+        batch_unicode_spaces
         batch_trailing_dots
         batch_line_breaks
         inherited_pipes
