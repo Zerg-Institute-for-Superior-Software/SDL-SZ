@@ -586,6 +586,41 @@ static void seat_removed_after_drop(void)
     stop_video();
 }
 
+/* The compositor removes the seat while something is dragged over a window. The application must not wait for the drop. */
+static void seat_removed_during_drag(void)
+{
+    CompositorGlobal *seat;
+    SDL_Window *window;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    seat = AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240, 0);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    drag_enter(window, "text/uri-list");
+    drag_motion();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_POSITION, window, 30, 40 });
+    LockCompositor();
+    RemoveGlobal(seat);
+    UnlockCompositor();
+    EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_COMPLETE, window, 30, 40 });
+
+    /* The drag of another seat is over before that seat is removed */
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    seat = AddSeat("seat1", SEAT_POINTER, 8);
+    UnlockCompositor();
+    settle();
+    drag_across(window, "text/uri-list");
+    LockCompositor();
+    RemoveGlobal(seat);
+    UnlockCompositor();
+    settle();
+    CHECK(!SDL_HasEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST));
+    stop_video();
+}
+
 /* The clipboard and the primary selection of another client don't fit into the memory. */
 static void selection_out_of_memory(void)
 {
@@ -1632,6 +1667,7 @@ static const RegressionCase cases[] = {
     { "drop_without_file_portal", drop_without_file_portal },
     { "drag_during_slow_drop", drag_during_slow_drop },
     { "seat_removed_after_drop", seat_removed_after_drop },
+    { "seat_removed_during_drag", seat_removed_during_drag },
     { "selection_out_of_memory", selection_out_of_memory },
     { "clear_primary_selection_without_clipboard", clear_primary_selection_without_clipboard },
     { "set_selection_out_of_memory", set_selection_out_of_memory },

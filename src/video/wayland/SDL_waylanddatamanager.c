@@ -1300,10 +1300,8 @@ void Wayland_DestroyDataDevice(Wayland_DataDevice *data_device)
         return;
     }
 
-    if (data_device->drag_offer) {
-        DestroyDataOffer(data_device->drag_offer);
-        data_device->drag_offer = NULL;
-    }
+    // Something can still be dragged over a window.
+    data_device_handle_leave(data_device, data_device->data_device);
 
     // Finish any remaining drops with the data that has arrived. This sends events, so do it while the clipboard still works.
     while (!WAYLAND_wl_list_empty(&data_device->pending_drops)) {
