@@ -1653,12 +1653,16 @@ static MetalTexture *METAL_INTERNAL_PrepareTextureForWrite(
             }
         }
 
-        EXPAND_ARRAY_IF_NEEDED(
-            container->textures,
-            MetalTexture *,
-            container->textureCount + 1,
-            container->textureCapacity,
-            container->textureCapacity + 1);
+        if (container->textureCount == container->textureCapacity) {
+            MetalTexture **textures = SDL_realloc(
+                container->textures,
+                (container->textureCapacity + 1) * sizeof(MetalTexture *));
+            if (!textures) {
+                return container->activeTexture;
+            }
+            container->textures = textures;
+            container->textureCapacity += 1;
+        }
 
         container->textures[container->textureCount] = METAL_INTERNAL_CreateTexture(
             renderer,
@@ -1827,12 +1831,16 @@ static MetalBuffer *METAL_INTERNAL_PrepareBufferForWrite(
             }
         }
 
-        EXPAND_ARRAY_IF_NEEDED(
-            container->buffers,
-            MetalBuffer *,
-            container->bufferCount + 1,
-            container->bufferCapacity,
-            container->bufferCapacity + 1);
+        if (container->bufferCount == container->bufferCapacity) {
+            MetalBuffer **buffers = SDL_realloc(
+                container->buffers,
+                (container->bufferCapacity + 1) * sizeof(MetalBuffer *));
+            if (!buffers) {
+                return container->activeBuffer;
+            }
+            container->buffers = buffers;
+            container->bufferCapacity += 1;
+        }
 
         if (container->isPrivate) {
             resourceOptions = MTLResourceStorageModePrivate;

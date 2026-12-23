@@ -70,6 +70,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             uniform_buffer_without_memory
             second_window_without_memory
             timestamps_without_memory
+            cycling_without_memory
     )
 
     # This only needs the syntax of Objective-C

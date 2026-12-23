@@ -1206,6 +1206,66 @@ static void timestamps_without_memory(void)
     DestroyDevice(device);
 }
 
+/* The same as if the device had no memory for another one: What is still in use has to do */
+static void cycling_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *buffer = CreateBuffer(device, 16);
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 16, 16);
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 16);
+    const MetalBufferContainer *buffer_container = (const MetalBufferContainer *)buffer;
+    const MetalTextureContainer *texture_container = (const MetalTextureContainer *)texture;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    int i;
+
+    REQUIRE(buffer != NULL && transfer_buffer != NULL);
+    for (i = 0; i < 3; ++i) {
+        const MetalBuffer *active_buffer = buffer_container->activeBuffer;
+        const MetalTexture *active_texture = texture_container->activeTexture;
+        const bool fail = (i == 1);
+        SDL_GPUTransferBufferLocation location;
+        SDL_GPUBufferRegion region;
+        SDL_GPUColorTargetInfo target;
+        SDL_GPUCopyPass *copy_pass;
+        SDL_GPURenderPass *render_pass;
+
+        printf("round %d\n", i);
+        FailReallocations(fail);
+        SDL_ClearError();
+        SDL_zero(location);
+        location.transfer_buffer = transfer_buffer;
+        SDL_zero(region);
+        region.buffer = buffer;
+        region.size = 16;
+        copy_pass = SDL_BeginGPUCopyPass(cmd);
+        SDL_UploadToGPUBuffer(copy_pass, &location, &region, true);
+        SDL_EndGPUCopyPass(copy_pass);
+        CHECK((*SDL_GetError() != '\0') == fail);
+        SDL_ClearError();
+        SDL_zero(target);
+        target.texture = texture;
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        target.cycle = true;
+        render_pass = SDL_BeginGPURenderPass(cmd, &target, 1, NULL);
+        SDL_EndGPURenderPass(render_pass);
+        CHECK((*SDL_GetError() != '\0') == fail);
+        FailReallocations(false);
+
+        /* Nothing is in use in the first round, and there is memory in the last one */
+        CHECK((buffer_container->activeBuffer != active_buffer) == (i == 2));
+        CHECK((texture_container->activeTexture != active_texture) == (i == 2));
+        CHECK_INT(buffer_container->bufferCount, i == 2 ? 2 : 1);
+        CHECK_INT(texture_container->textureCount, i == 2 ? 2 : 1);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1226,6 +1286,7 @@ static const RegressionCase cases[] = {
     { "uniform_buffer_without_memory", uniform_buffer_without_memory },
     { "second_window_without_memory", second_window_without_memory },
     { "timestamps_without_memory", timestamps_without_memory },
+    { "cycling_without_memory", cycling_without_memory },
     { NULL, NULL }
 };
 
