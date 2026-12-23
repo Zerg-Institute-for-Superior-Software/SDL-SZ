@@ -438,6 +438,13 @@ static void CountBarriers(void)
     X11_XFixesDestroyPointerBarrier = CountingDestroyPointerBarrier;
 }
 
+static Status QueryXFixes4(Display *display, int *major, int *minor)
+{
+    *major = 4;
+    *minor = 0;
+    return 1;
+}
+
 /* Overwrites the data of a window when it is freed, and keeps the memory, so using it later always has the same effect */
 static SDL_WindowData *watched_data;
 static SDL_WindowData *freed_data;
@@ -508,6 +515,52 @@ static void destroy_confined_window(void)
 #endif
 }
 
+/* Pointer barriers need version 5 of an extension. Without it, SDL_SetWindowMouseRect() fails. */
+static void mouse_rect_without_xfixes(void)
+{
+#ifndef SDL_VIDEO_DRIVER_X11_XFIXES
+    SKIP("SDL was built without XFixes");
+#else
+    const SDL_Rect rect = { 10, 10, 100, 100 };
+    int i;
+
+    StartPeer();
+    CountBarriers();
+
+    for (i = 0; i < 3; ++i) {
+        const bool supported = (i == 0);
+
+        if (i == 1) {
+            /* An X server with an old version */
+            X11_XFixesQueryVersion = QueryXFixes4;
+        } else if (i == 2) {
+            /* The library is missing */
+            SDL_X11_HAVE_XFIXES = 0;
+        }
+        /* SDL_Quit() has reset the hints */
+        SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11", SDL_HINT_OVERRIDE);
+        REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+        if (i == 0 && !X11_XfixesIsInitialized()) {
+            SKIP("the X server has no pointer barriers");
+        }
+        CreateWindow(320, 240, 0);
+        REQUIRE(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
+
+        SDL_ClearError();
+        CHECK_INT(X11_XfixesIsInitialized(), supported);
+        CHECK_INT(SDL_SetWindowMouseRect(window, &rect), supported);
+        CHECK_INT(*SDL_GetError() == 0, supported);
+        CHECK_INT(barrier_count, supported ? 4 : 0);
+
+        SDL_Quit();
+        CHECK_INT(barrier_count, 0);
+        CHECK_INT(unknown_barriers, 0);
+    }
+
+    QuitPeer();
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -515,6 +568,7 @@ static const RegressionCase cases[] = {
     { "workarea_format", workarea_format },
     { "net_wm_state_format", net_wm_state_format },
     { "destroy_confined_window", destroy_confined_window },
+    { "mouse_rect_without_xfixes", mouse_rect_without_xfixes },
     { NULL, NULL }
 };
 
