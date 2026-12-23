@@ -642,7 +642,8 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
     if (src->constant.direction.type == SDL_HAPTIC_STEERING_AXIS) {
         dest->cAxes = 1;
     } else {
-        dest->cAxes = haptic->naxes;
+        // SDL_HINT_JOYSTICK_HAPTIC_AXES can ask for more, but an effect has values for three axes
+        dest->cAxes = SDL_min(haptic->naxes, 3);
     }
     if (dest->cAxes > 0) {
         axes = (DWORD *)SDL_malloc(sizeof(DWORD) * dest->cAxes);

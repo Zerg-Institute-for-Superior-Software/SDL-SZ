@@ -326,6 +326,55 @@ static void effect_repeat_interval(void)
     SDL_Quit();
 }
 
+/* An effect has values for up to three axes, even if SDL_HINT_JOYSTICK_HAPTIC_AXES asks for more */
+static void CheckEffectAxes(const char *hint, int expected)
+{
+    SDL_Joystick *joystick;
+    SDL_Haptic *haptic;
+    SDL_HapticEffect effect;
+    int i;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HAPTIC_AXES, hint);
+    InitJoysticks(SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC);
+    joystick = OpenWheel();
+    CHECK_INT(SDL_GetNumJoystickAxes(joystick), 4);
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL);
+
+    SDL_zero(effect);
+    effect.type = SDL_HAPTIC_SPRING;
+    effect.condition.direction.type = SDL_HAPTIC_CARTESIAN;
+    effect.condition.length = 1000;
+    for (i = 0; i < 3; ++i) {
+        effect.condition.center[i] = (Sint16)(0x1000 * (i + 1));
+    }
+    SDL_zero(fake_last_effect);
+    REQUIRE(SDL_CreateHapticEffect(haptic, &effect) >= 0);
+    CHECK_INT(fake_last_effect.cAxes, expected);
+    CHECK_INT(fake_last_effect.cbTypeSpecificParams, expected * (int)sizeof(DICONDITION));
+    CHECK_INT(fake_last_effect.rgdwAxes[0], DIJOFS_X);
+    if (expected > 1) {
+        CHECK_INT(fake_last_effect.rgdwAxes[1], DIJOFS_Y);
+    }
+    for (i = 0; i < SDL_min(expected, 3); ++i) {
+        const DICONDITION *conditions = (const DICONDITION *)fake_last_effect.lpvTypeSpecificParams;
+        CHECK_INT(conditions[i].lOffset, 0x1000 * (i + 1) * 10000 / 0x7FFF);
+    }
+
+    SDL_CloseHaptic(haptic);
+    SDL_CloseJoystick(joystick);
+    SDL_Quit();
+}
+
+static void more_than_three_axes(void)
+{
+    fake_wheel.num_sliders = 2;
+    CheckEffectAxes("", 2);
+    CheckEffectAxes("0x1209/0x0101/1", 1);
+    CheckEffectAxes("0x1209/0x0101/3", 3);
+    CheckEffectAxes("0x1209/0x0101/4", 3);
+}
+
 static SDL_malloc_func real_malloc;
 static SDL_calloc_func real_calloc;
 static SDL_realloc_func real_realloc;
@@ -442,6 +491,7 @@ static const RegressionCase cases[] = {
     { "more_than_128_buttons", more_than_128_buttons },
     { "effect_duration", effect_duration },
     { "effect_repeat_interval", effect_repeat_interval },
+    { "more_than_three_axes", more_than_three_axes },
     { "unplug_frees_haptic", unplug_frees_haptic },
     { "haptic_mouse", haptic_mouse },
     { NULL, NULL }
