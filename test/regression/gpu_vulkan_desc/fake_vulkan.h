@@ -487,6 +487,9 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkFreeCommandBuffers(VkDevice device, VkC
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkBeginCommandBuffer(VkCommandBuffer command_buffer, const VkCommandBufferBeginInfo *info)
 {
+    if (FakeFails("vkBeginCommandBuffer")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     return VK_SUCCESS;
 }
 
@@ -497,6 +500,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEndCommandBuffer(VkCommandBuffer co
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkResetCommandBuffer(VkCommandBuffer command_buffer, VkCommandBufferResetFlags flags)
 {
+    if (FakeFails("vkResetCommandBuffer")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     return VK_SUCCESS;
 }
 

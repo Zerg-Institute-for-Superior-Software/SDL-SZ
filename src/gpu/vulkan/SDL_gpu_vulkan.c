@@ -1294,6 +1294,7 @@ struct VulkanRenderer
 
 static bool VULKAN_INTERNAL_DefragmentMemory(VulkanRenderer *renderer, VulkanCommandBuffer *commandBuffer);
 static bool VULKAN_INTERNAL_BeginCommandBuffer(VulkanRenderer *renderer, VulkanCommandBuffer *commandBuffer);
+static void VULKAN_INTERNAL_CleanCommandBuffer(VulkanRenderer *renderer, VulkanCommandBuffer *commandBuffer, bool cancel);
 static void VULKAN_INTERNAL_ReturnUniformBufferToPool(VulkanRenderer *renderer, VulkanUniformBuffer *uniformBuffer);
 static void VULKAN_ReleaseTexture(SDL_GPURenderer *driverData, SDL_GPUTexture *texture);
 static void VULKAN_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window);
@@ -11185,9 +11186,13 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
         commandBuffer->commandBuffer,
         VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
 
-    CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, NULL);
+    if (result != VK_SUCCESS) {
+        VULKAN_INTERNAL_CleanCommandBuffer(renderer, commandBuffer, true);
+        CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, NULL);
+    }
 
     if (!VULKAN_INTERNAL_BeginCommandBuffer(renderer, commandBuffer)) {
+        VULKAN_INTERNAL_CleanCommandBuffer(renderer, commandBuffer, true);
         return NULL;
     }
 
@@ -12606,12 +12611,14 @@ static bool VULKAN_Cancel(
     result = renderer->vkResetCommandBuffer(
         vulkanCommandBuffer->commandBuffer,
         VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
-    CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, false);
 
+    // Even if this failed, the command buffer can be reused, because it gets another reset when it's acquired
     SDL_LockMutex(renderer->submitLock);
     VULKAN_INTERNAL_CloseCommandBuffer(renderer, vulkanCommandBuffer);
     VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
     SDL_UnlockMutex(renderer->submitLock);
+
+    CHECK_VULKAN_ERROR_AND_RETURN(result, vkResetCommandBuffer, false);
 
     return true;
 }

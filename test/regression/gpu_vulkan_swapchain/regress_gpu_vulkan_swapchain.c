@@ -1362,6 +1362,95 @@ static void destroy_lost_device_out_of_memory(void)
     SDL_Quit();
 }
 
+/* Cancels a command buffer that uses a texture */
+static bool CancelCommandBuffer(SDL_GPUDevice *device, const char *failing_function)
+{
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+    SDL_GPUCommandBuffer *command_buffer;
+    bool result;
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(texture != NULL);
+    command_buffer = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(command_buffer != NULL);
+    ClearTexture(command_buffer, texture);
+    SDL_ReleaseGPUTexture(device, texture);
+
+    fake.failing_function = failing_function;
+    result = SDL_CancelGPUCommandBuffer(command_buffer);
+    fake.failing_function = NULL;
+    return result;
+}
+
+/* If Vulkan can't reset or begin a command buffer, nothing of it stays in use, and it can be acquired again later */
+static void failed_reset(void)
+{
+    static const struct
+    {
+        const char *function;
+        bool cancel;
+    } tests[] = {
+        { "vkResetCommandBuffer", false },
+        { "vkBeginCommandBuffer", false },
+        { "vkResetCommandBuffer", true }
+    };
+    SDL_GPUDevice *device;
+    SDL_GPUCommandBuffer *command_buffer;
+    int num_command_buffers, num_blocks = 0;
+    int i, j;
+
+    TrackAllocations();
+    device = CreateDevice();
+    CHECK(CancelCommandBuffer(device, NULL));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_IMAGE), 0);
+    num_command_buffers = FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER);
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        printf("%s in %s\n", tests[i].function, tests[i].cancel ? "SDL_CancelGPUCommandBuffer" : "SDL_AcquireGPUCommandBuffer");
+        for (j = 0; j < 5; ++j) {
+            SDL_ClearError();
+            if (tests[i].cancel) {
+                CHECK(!CancelCommandBuffer(device, tests[i].function));
+            } else {
+                fake.failing_function = tests[i].function;
+                CHECK(SDL_AcquireGPUCommandBuffer(device) == NULL);
+                fake.failing_function = NULL;
+            }
+            CHECK(SDL_strstr(SDL_GetError(), tests[i].function) != NULL);
+
+            CHECK(SDL_WaitForGPUIdle(device));
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_IMAGE), 0);
+            CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER), num_command_buffers);
+            if (j == 1) {
+                num_blocks = SDL_GetAtomicInt(&num_allocations);
+            }
+        }
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), num_blocks);
+
+        command_buffer = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(command_buffer != NULL);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+        CHECK(CancelCommandBuffer(device, NULL));
+        CHECK(SDL_WaitForGPUIdle(device));
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER), num_command_buffers);
+    }
+
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1385,6 +1474,7 @@ static const RegressionCase cases[] = {
     { "acquire_second_texture", acquire_second_texture },
     { "destroy_lost_device", destroy_lost_device },
     { "destroy_lost_device_out_of_memory", destroy_lost_device_out_of_memory },
+    { "failed_reset", failed_reset },
     { NULL, NULL }
 };
 
