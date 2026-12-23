@@ -17,6 +17,7 @@
 #include "joystick/SDL_joystick_c.h"
 #include "joystick/SDL_sysjoystick.h"
 
+#include "count_allocations.h"
 #include "fakehid.h"
 #include "run_with_timeout.h"
 
@@ -41,9 +42,20 @@ static SDL_JoystickDevice *FakeSystem_QueryDevices(void)
     return device;
 }
 
+static bool open_fails;
+
 static bool FakeSystem_Open(SDL_Joystick *joystick, SDL_JoystickDevice *device)
 {
     joystick->nbuttons = 1;
+    joystick->serial = SDL_strdup("1234");
+    SDL_PrivateJoystickAddTouchpad(joystick, 2);
+    SDL_PrivateJoystickAddTouchpad(joystick, 1);
+    SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO, 100.0f);
+    SDL_PrivateJoystickAddCapSense(joystick, SDL_GAMEPAD_CAPSENSE_LEFT_STICK);
+    SDL_SetBooleanProperty(SDL_GetJoystickProperties(joystick), SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN, true);
+    if (open_fails) {
+        return SDL_SetError("The device was unplugged");
+    }
     return true;
 }
 
@@ -68,10 +80,10 @@ SDL_JoystickDriver SDL_LINUX_JoystickDriver = {
     .Quit = FakeSystem_Quit
 };
 
-static bool HasDevice(const char *path)
+static SDL_JoystickID FindDevice(const char *path)
 {
     SDL_JoystickID *joysticks;
-    bool result = false;
+    SDL_JoystickID result = 0;
     int i;
 
     joysticks = SDL_GetJoysticks(NULL);
@@ -79,11 +91,16 @@ static bool HasDevice(const char *path)
     for (i = 0; joysticks[i]; ++i) {
         const char *joystick_path = SDL_GetJoystickPathForID(joysticks[i]);
         if (joystick_path && SDL_strcmp(joystick_path, path) == 0) {
-            result = true;
+            result = joysticks[i];
         }
     }
     SDL_free(joysticks);
     return result;
+}
+
+static bool HasDevice(const char *path)
+{
+    return FindDevice(path) != 0;
 }
 
 static int SDLCALL ResetIgnoreHint(void *userdata)
@@ -136,8 +153,41 @@ static void change_ignored_devices(void)
     SDL_Quit();
 }
 
+/* Returns how many blocks of memory are left after opening and closing the joystick */
+static int OpenAndClose(SDL_JoystickID instance_id)
+{
+    const int start = num_allocations;
+    SDL_Joystick *joystick = SDL_OpenJoystick(instance_id);
+
+    CHECK((joystick == NULL) == open_fails);
+    if (joystick) {
+        SDL_CloseJoystick(joystick);
+    }
+    return num_allocations - start;
+}
+
+static void failed_open(void)
+{
+    SDL_JoystickID instance_id;
+
+    CountAllocations();
+    REQUIRE(SDL_Init(SDL_INIT_JOYSTICK));
+    instance_id = FindDevice(SYSTEM_PATH);
+    REQUIRE(instance_id != 0);
+
+    /* The first calls may allocate something that SDL keeps, like the buffer for the error */
+    OpenAndClose(instance_id);
+    CHECK_INT(OpenAndClose(instance_id), 0);
+
+    open_fails = true;
+    OpenAndClose(instance_id);
+    CHECK_INT(OpenAndClose(instance_id), 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "change_ignored_devices", change_ignored_devices },
+    { "failed_open", failed_open },
     { NULL, NULL }
 };
 

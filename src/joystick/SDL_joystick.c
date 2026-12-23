@@ -2289,6 +2289,25 @@ static void CleanupSensorFusion(SDL_Joystick *joystick)
     }
 }
 
+static void SDL_FreeJoystick(SDL_Joystick *joystick)
+{
+    SDL_free(joystick->name);
+    SDL_free(joystick->path);
+    SDL_free(joystick->serial);
+    SDL_free(joystick->axes);
+    SDL_free(joystick->balls);
+    SDL_free(joystick->hats);
+    SDL_free(joystick->buttons);
+    for (int i = 0; i < joystick->ntouchpads; i++) {
+        SDL_JoystickTouchpadInfo *touchpad = &joystick->touchpads[i];
+        SDL_free(touchpad->fingers);
+    }
+    SDL_free(joystick->touchpads);
+    SDL_free(joystick->sensors);
+    SDL_free(joystick->capsenses);
+    SDL_free(joystick);
+}
+
 /*
  * Open a joystick for use - the index passed as an argument refers to
  * the N'th joystick on the system.  This index is the value which will
@@ -2359,8 +2378,10 @@ SDL_Joystick *SDL_OpenJoystick(SDL_JoystickID instance_id)
     }
 
     if (!driver->Open(joystick, device)) {
+        // The driver may have added sensors, properties etc. before it failed
+        SDL_DestroyProperties(joystick->props);
         SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, false);
-        SDL_free(joystick);
+        SDL_FreeJoystick(joystick);
         SDL_UnlockJoysticks();
         return NULL;
     }
@@ -3366,7 +3387,6 @@ void SDL_CloseJoystick(SDL_Joystick *joystick)
 {
     SDL_Joystick *joysticklist;
     SDL_Joystick *joysticklistprev;
-    int i;
 
     SDL_LockJoysticks();
     {
@@ -3412,21 +3432,7 @@ void SDL_CloseJoystick(SDL_Joystick *joystick)
         }
 
         // Free the data associated with this joystick
-        SDL_free(joystick->name);
-        SDL_free(joystick->path);
-        SDL_free(joystick->serial);
-        SDL_free(joystick->axes);
-        SDL_free(joystick->balls);
-        SDL_free(joystick->hats);
-        SDL_free(joystick->buttons);
-        for (i = 0; i < joystick->ntouchpads; i++) {
-            SDL_JoystickTouchpadInfo *touchpad = &joystick->touchpads[i];
-            SDL_free(touchpad->fingers);
-        }
-        SDL_free(joystick->touchpads);
-        SDL_free(joystick->sensors);
-        SDL_free(joystick->capsenses);
-        SDL_free(joystick);
+        SDL_FreeJoystick(joystick);
 
         if (!SDL_joysticks) {
             SDL_joysticks_opened = false;
