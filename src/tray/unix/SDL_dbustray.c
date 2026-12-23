@@ -221,6 +221,9 @@ static DBusHandlerResult TrayHandleGetAllProps(SDL_Tray *tray, SDL_TrayDBus *tra
     }
     driver->dbus->message_iter_get_basic(&iter, &interface);
     reply = driver->dbus->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     driver->dbus->message_iter_init_append(reply, &iter);
     driver->dbus->message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict_iter);
 
@@ -370,6 +373,9 @@ static DBusHandlerResult TrayHandleGetProp(SDL_Tray *tray, SDL_TrayDBus *tray_db
     driver->dbus->message_iter_get_basic(&iter, &property);
 
     reply = driver->dbus->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     driver->dbus->message_iter_init_append(reply, &iter);
 
     if (!SDL_strcmp(property, "Category")) {
@@ -445,6 +451,9 @@ static DBusHandlerResult TrayHandleGetProp(SDL_Tray *tray, SDL_TrayDBus *tray_db
     } else {
         driver->dbus->message_unref(reply);
         reply = driver->dbus->message_new_error(msg, DBUS_ERROR_UNKNOWN_PROPERTY, "Unknown property");
+        if (!reply) {
+            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+        }
     }
 
     driver->dbus->connection_send(tray_dbus->connection, reply, NULL);
@@ -487,6 +496,9 @@ static DBusHandlerResult TrayHandleActivate(SDL_Tray *tray, SDL_TrayDBus *tray_d
     userdata = tray_dbus->udata;
 
     reply = driver->dbus->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     driver->dbus->connection_send(tray_dbus->connection, reply, NULL);
     driver->dbus->message_unref(reply);
 
@@ -566,6 +578,9 @@ static DBusHandlerResult TrayHandleActivationToken(SDL_TrayDBus *tray_dbus, SDL_
     }
 
     reply = driver->dbus->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     driver->dbus->connection_send(tray_dbus->connection, reply, NULL);
     driver->dbus->message_unref(reply);
     return DBUS_HANDLER_RESULT_HANDLED;
@@ -602,6 +617,9 @@ static DBusHandlerResult TrayMessageHandler(DBusConnection *connection, DBusMess
         return TrayHandleGetAllProps(tray, tray_dbus, driver, msg);
     } else if (driver->dbus->message_is_method_call(msg, "org.freedesktop.DBus.Introspectable", "Introspect")) {
         reply = driver->dbus->message_new_method_return(msg);
+        if (!reply) {
+            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+        }
         driver->dbus->message_append_args(reply, DBUS_TYPE_STRING, &sni_introspect, DBUS_TYPE_INVALID);
         driver->dbus->connection_send(tray_dbus->connection, reply, NULL);
         driver->dbus->message_unref(reply);
@@ -628,6 +646,9 @@ static DBusHandlerResult TrayMessageHandler(DBusConnection *connection, DBusMess
         }
 
         reply = driver->dbus->message_new_method_return(msg);
+        if (!reply) {
+            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+        }
         driver->dbus->connection_send(tray_dbus->connection, reply, NULL);
         driver->dbus->message_unref(reply);
         return DBUS_HANDLER_RESULT_HANDLED;
@@ -901,9 +922,11 @@ void SetTrayIcon(SDL_Tray *tray, SDL_Surface *surface)
     SetTrayIcons(tray_dbus, surface);
 
     signal = driver->dbus->message_new_signal(SNI_OBJECT_PATH, SNI_INTERFACE, "NewIcon");
-    driver->dbus->connection_send(tray_dbus->connection, signal, NULL);
-    driver->dbus->connection_flush(tray_dbus->connection);
-    driver->dbus->message_unref(signal);
+    if (signal) {
+        driver->dbus->connection_send(tray_dbus->connection, signal, NULL);
+        driver->dbus->connection_flush(tray_dbus->connection);
+        driver->dbus->message_unref(signal);
+    }
 }
 
 void SetTrayTooltip(SDL_Tray *tray, const char *text)
@@ -924,9 +947,11 @@ void SetTrayTooltip(SDL_Tray *tray, const char *text)
     }
 
     signal = driver->dbus->message_new_signal(SNI_OBJECT_PATH, SNI_INTERFACE, "NewToolTip");
-    driver->dbus->connection_send(tray_dbus->connection, signal, NULL);
-    driver->dbus->connection_flush(tray_dbus->connection);
-    driver->dbus->message_unref(signal);
+    if (signal) {
+        driver->dbus->connection_send(tray_dbus->connection, signal, NULL);
+        driver->dbus->connection_flush(tray_dbus->connection);
+        driver->dbus->message_unref(signal);
+    }
 }
 
 SDL_TrayMenu *CreateTrayMenu(SDL_Tray *tray)

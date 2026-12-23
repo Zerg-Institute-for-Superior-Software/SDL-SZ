@@ -199,7 +199,7 @@ void SDL_DBus_Init(void)
     // session bus is required
 
     dbus.session_conn = dbus.bus_get_private(DBUS_BUS_SESSION, &err);
-    if (dbus.error_is_set(&err)) {
+    if (dbus.error_is_set(&err) || !dbus.session_conn) {
         dbus.error_free(&err);
         goto error;
     }
@@ -207,7 +207,7 @@ void SDL_DBus_Init(void)
 
     // system bus is optional
     dbus.system_conn = dbus.bus_get_private(DBUS_BUS_SYSTEM, &err);
-    if (!dbus.error_is_set(&err)) {
+    if (!dbus.error_is_set(&err) && dbus.system_conn) {
         dbus.connection_set_exit_on_disconnect(dbus.system_conn, 0);
     }
 
@@ -824,10 +824,7 @@ char **SDL_DBus_DocumentsPortalRetrieveFiles(const char *key, int *path_count)
     DBusMessageIter iter, iterDict;
     char **paths = NULL;
     DBusMessage *reply = NULL;
-    DBusMessage *msg = dbus.message_new_method_call("org.freedesktop.portal.Documents",    // Node
-                                                    "/org/freedesktop/portal/documents",   // Path
-                                                    "org.freedesktop.portal.FileTransfer", // Interface
-                                                    "RetrieveFiles");                      // Method
+    DBusMessage *msg;
 
     // Make sure we have a connection to the dbus session bus
     if (!SDL_DBus_GetContext() || !dbus.session_conn) {
@@ -837,6 +834,15 @@ char **SDL_DBus_DocumentsPortalRetrieveFiles(const char *key, int *path_count)
     }
 
     dbus.error_init(&err);
+
+    msg = dbus.message_new_method_call("org.freedesktop.portal.Documents",    // Node
+                                       "/org/freedesktop/portal/documents",   // Path
+                                       "org.freedesktop.portal.FileTransfer", // Interface
+                                       "RetrieveFiles");                      // Method
+    if (!msg) {
+        SDL_OutOfMemory();
+        goto failed;
+    }
 
     // First argument is a "application/vnd.portal.filetransfer" key from a DnD or clipboard event
     if (!dbus.message_append_args(msg, DBUS_TYPE_STRING, &key, DBUS_TYPE_INVALID)) {
@@ -950,6 +956,10 @@ int SDL_DBus_CameraPortalRequestAccess(void)
                                        "/org/freedesktop/portal/desktop",
                                        "org.freedesktop.portal.Camera",
                                        "AccessCamera");
+    if (!msg) {
+        SDL_OutOfMemory();
+        goto failed;
+    }
 
     dbus.message_iter_init_append(msg, &iter);
     if (!dbus.message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &iterDict) ||
@@ -1020,6 +1030,10 @@ int SDL_DBus_CameraPortalRequestAccess(void)
                                        "/org/freedesktop/portal/desktop",
                                        "org.freedesktop.portal.Camera",
                                        "OpenPipeWireRemote");
+    if (!msg) {
+        SDL_OutOfMemory();
+        goto failed;
+    }
 
     dbus.message_iter_init_append(msg, &iter);
     if (!dbus.message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &iterDict) ||
@@ -1242,6 +1256,9 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
             DBusMessage *error;
 
             error = ctx->message_new_error(msg, "com.canonical.dbusmenu.Error", "Item not found");
+            if (!error) {
+                return DBUS_HANDLER_RESULT_NEED_MEMORY;
+            }
             ctx->connection_send(conn, error, NULL);
             ctx->message_unref(error);
             return DBUS_HANDLER_RESULT_HANDLED;
@@ -1249,6 +1266,9 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
     }
 
     reply = ctx->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     ctx->message_iter_init_append(reply, &reply_iter);
 
     revision = 0;
@@ -1405,6 +1425,9 @@ static DBusHandlerResult MenuHandleEvent(SDL_DBusContext *ctx, SDL_ListNode *men
     }
 
     reply = ctx->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     ctx->connection_send(conn, reply, NULL);
     ctx->message_unref(reply);
 
@@ -1429,6 +1452,9 @@ static DBusHandlerResult MenuHandleEventGroup(SDL_DBusContext *ctx, SDL_ListNode
     DBusMessageIter args, array_iter;
 
     reply = ctx->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     ctx->message_iter_init_append(reply, &reply_iter);
     ctx->message_iter_open_container(&reply_iter, DBUS_TYPE_ARRAY, "i", &id_errors_iter);
     ctx->message_iter_close_container(&reply_iter, &id_errors_iter);
@@ -1518,12 +1544,18 @@ static DBusHandlerResult MenuHandleGetProperty(SDL_DBusContext *ctx, SDL_ListNod
         DBusMessage *error;
 
         error = ctx->message_new_error(msg, "com.canonical.dbusmenu.Error", "Item not found");
+        if (!error) {
+            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+        }
         ctx->connection_send(conn, error, NULL);
         ctx->message_unref(error);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
     reply = ctx->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     ctx->message_iter_init_append(reply, &iter);
     if (!SDL_strcmp(property, "label")) {
         val = item->utf8 ? item->utf8 : "";
@@ -1621,6 +1653,9 @@ static DBusHandlerResult MenuHandleGetGroupProperties(SDL_DBusContext *ctx, SDL_
     }
 
     reply = ctx->message_new_method_return(msg);
+    if (!reply) {
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
     ctx->message_iter_init_append(reply, &iter);
     ctx->message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "(ia{sv})", &reply_array_iter);
 
@@ -1816,6 +1851,9 @@ static DBusHandlerResult MenuMessageHandler(DBusConnection *conn, DBusMessage *m
         dbus_bool_t need_update = FALSE;
 
         reply = ctx->message_new_method_return(msg);
+        if (!reply) {
+            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+        }
         ctx->message_append_args(reply, DBUS_TYPE_BOOLEAN, &need_update, DBUS_TYPE_INVALID);
         ctx->connection_send(conn, reply, NULL);
         ctx->message_unref(reply);
@@ -1825,6 +1863,9 @@ static DBusHandlerResult MenuMessageHandler(DBusConnection *conn, DBusMessage *m
         DBusMessageIter iter, arr_iter;
 
         reply = ctx->message_new_method_return(msg);
+        if (!reply) {
+            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+        }
         ctx->message_iter_init_append(reply, &iter);
         ctx->message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "i", &arr_iter);
         ctx->message_iter_close_container(&iter, &arr_iter);
@@ -1858,6 +1899,9 @@ static DBusHandlerResult MenuMessageHandler(DBusConnection *conn, DBusMessage *m
 
         if (!SDL_strcmp(interface_name, DBUS_MENU_INTERFACE)) {
             reply = ctx->message_new_method_return(msg);
+            if (!reply) {
+                return DBUS_HANDLER_RESULT_NEED_MEMORY;
+            }
             ctx->message_iter_init_append(reply, &iter);
             if (!SDL_strcmp(property_name, "Version")) {
                 version = 3;
@@ -1909,6 +1953,9 @@ static DBusHandlerResult MenuMessageHandler(DBusConnection *conn, DBusMessage *m
             const char *str_val;
 
             reply = ctx->message_new_method_return(msg);
+            if (!reply) {
+                return DBUS_HANDLER_RESULT_NEED_MEMORY;
+            }
             ctx->message_iter_init_append(reply, &iter);
             ctx->message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict_iter);
 
@@ -1957,6 +2004,9 @@ static DBusHandlerResult MenuMessageHandler(DBusConnection *conn, DBusMessage *m
         DBusMessage *reply;
 
         reply = ctx->message_new_method_return(msg);
+        if (!reply) {
+            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+        }
         ctx->message_append_args(reply, DBUS_TYPE_STRING, &menu_introspect, DBUS_TYPE_INVALID);
         ctx->connection_send(conn, reply, NULL);
         ctx->message_unref(reply);
