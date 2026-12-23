@@ -54,8 +54,63 @@ static void pow_result_below_one(void)
     CHECK_POW(10.0, -3.0, 0.001);
 }
 
+#define TWO_POW_31 2147483648.0
+#define TWO_POW_32 4294967296.0
+#define TWO_POW_40 1099511627776.0
+#define TWO_POW_52 4503599627370496.0
+
+/* The result overflows or underflows, and has the sign of the base if the exponent is odd */
+static void pow_huge_exponent(void)
+{
+    CHECK_POW(-2.0, 1025.0, -INFINITY);
+    CHECK_POW(-2.0, -1077.0, -0.0);
+    CHECK_POW(-2.0, TWO_POW_31 + 1.0, -INFINITY);
+
+    CHECK_POW(2.0, TWO_POW_32 + 1.0, INFINITY);
+    CHECK_POW(2.0, -(TWO_POW_32 + 1.0), 0.0);
+    CHECK_POW(0.5, TWO_POW_32 + 1.0, 0.0);
+    CHECK_POW(0.5, -(TWO_POW_32 + 1.0), INFINITY);
+
+    CHECK_POW(-2.0, TWO_POW_32 + 1.0, -INFINITY);
+    CHECK_POW(-2.0, -(TWO_POW_32 + 1.0), -0.0);
+    CHECK_POW(-0.5, TWO_POW_32 + 1.0, -0.0);
+    CHECK_POW(-0.5, -(TWO_POW_32 + 1.0), -INFINITY);
+
+    CHECK_POW(-2.0, TWO_POW_32, INFINITY);
+    CHECK_POW(-2.0, -TWO_POW_32, 0.0);
+    CHECK_POW(-0.5, TWO_POW_32, 0.0);
+    CHECK_POW(-0.5, -TWO_POW_32, INFINITY);
+
+    CHECK_POW(-2.0, TWO_POW_32 + 0.5, NAN);
+
+    /* All numbers of this size are even */
+    CHECK_POW(-2.0, 1e30, INFINITY);
+    CHECK_POW(-0.5, 1e30, 0.0);
+}
+
+/* The result is neither infinite nor zero. The expected values were calculated with 120 digits. */
+static void pow_huge_exponent_base_near_one(void)
+{
+    const double above_one = 1.0 + 1.0 / TWO_POW_40;
+    const double below_one = 1.0 - 1.0 / TWO_POW_40;
+    const double just_above_one = 1.0 + 1.0 / TWO_POW_52;
+
+    CHECK_POW(above_one, TWO_POW_40, 2.718281828457809);
+    CHECK_POW(below_one, TWO_POW_40, 0.367879441171275);
+
+    CHECK_POW(-above_one, TWO_POW_40, 2.718281828457809);
+    CHECK_POW(-below_one, TWO_POW_40, 0.367879441171275);
+    CHECK_POW(-above_one, TWO_POW_40 + 1.0, -2.7182818284602814);
+    CHECK_POW(just_above_one, TWO_POW_52 + 1.0, 2.718281828459045);
+    CHECK_POW(-just_above_one, TWO_POW_52 + 1.0, -2.718281828459045);
+    CHECK_POW(-(1.0 + 1.0 / 16777216.0), TWO_POW_32 + 1.0, -1.51141622385801e+111);
+    CHECK_POW(-(1.0 - 1.0 / 16777216.0), TWO_POW_32 + 1.0, -6.616210184477233e-112);
+}
+
 static const RegressionCase cases[] = {
     { "pow_result_below_one", pow_result_below_one },
+    { "pow_huge_exponent", pow_huge_exponent },
+    { "pow_huge_exponent_base_near_one", pow_huge_exponent_base_near_one },
     { NULL, NULL }
 };
 
