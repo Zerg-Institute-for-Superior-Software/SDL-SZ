@@ -114,6 +114,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             no_clip_rect_in_viewport
             empty_clip_rect
             clip_rect_in_two_targets
+            same_viewport_in_two_targets
             clear_with_viewport
             scale_and_address_modes
     )

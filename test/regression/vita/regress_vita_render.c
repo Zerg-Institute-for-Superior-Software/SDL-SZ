@@ -626,6 +626,42 @@ static void clip_rect_in_two_targets(void)
     quit();
 }
 
+/* The viewport of the window has the size of the texture */
+static void same_viewport_in_two_targets(void)
+{
+    static const SDL_Rect viewport = { 0, 0, 100, 80 };
+    static const SDL_Rect other_viewport = { 10, 20, 30, 40 };
+    static const SDL_Color green = { 0, 255, 0, 255 };
+    static const SDL_Color blue = { 0, 0, 255, 255 };
+    static const SDL_Color black = { 0, 0, 0, 255 };
+    SDL_Renderer *renderer = create_renderer();
+    SDL_Texture *target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, viewport.w, viewport.h);
+    int i;
+
+    REQUIRE(target != NULL);
+    CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+    CHECK(SDL_RenderClear(renderer));
+    CHECK(SDL_SetRenderViewport(renderer, &viewport));
+
+    for (i = 0; i < 2; ++i) {
+        printf("texture\n");
+        CHECK(SDL_SetRenderTarget(renderer, target));
+        CHECK(SDL_SetRenderViewport(renderer, &other_viewport));
+        fill_everything(renderer, green);
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        fill_everything(renderer, blue);
+        CHECK(SDL_FlushRenderer(renderer));
+        check_rect(0, 0, viewport.w, viewport.h, blue, blue);
+
+        printf("window\n");
+        CHECK(SDL_SetRenderTarget(renderer, NULL));
+        fill_everything(renderer, green);
+        CHECK(SDL_FlushRenderer(renderer));
+        check_rect(viewport.x, viewport.y, viewport.w, viewport.h, green, black);
+    }
+    quit();
+}
+
 static void clear_with_viewport(void)
 {
     static const SDL_Rect viewport = { 100, 50, 80, 60 };
@@ -736,6 +772,7 @@ static const RegressionCase cases[] = {
     { "no_clip_rect_in_viewport", no_clip_rect_in_viewport },
     { "empty_clip_rect", empty_clip_rect },
     { "clip_rect_in_two_targets", clip_rect_in_two_targets },
+    { "same_viewport_in_two_targets", same_viewport_in_two_targets },
     { "clear_with_viewport", clear_with_viewport },
     { "scale_and_address_modes", scale_and_address_modes },
     { NULL, NULL }
