@@ -1300,6 +1300,9 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
                         correct->coef[0] = (maximum + minimum) - 2 * flat;
                         correct->coef[1] = (maximum + minimum) + 2 * flat;
                         correct->coef[2] = (maximum - minimum) - 4 * flat;
+                        if (maximum > minimum && correct->coef[2] < 0) {
+                            correct->coef[2] = 0;
+                        }
                     } else {
                         float value_range = (maximum - minimum);
                         float output_range = (SDL_JOYSTICK_AXIS_MAX - SDL_JOYSTICK_AXIS_MIN);
@@ -1754,7 +1757,8 @@ static int AxisCorrect(SDL_Joystick *joystick, int which, int value)
                 position -= correct->coef[0];
             }
             if (correct->coef[2] == 0) {
-                return 0;
+                // Nothing is left between the deadzone and the ends of the axis
+                return (position < 0) ? SDL_JOYSTICK_AXIS_MIN : (position > 0) ? SDL_JOYSTICK_AXIS_MAX : 0;
             }
             position = position * 32768 / correct->coef[2];
             value = (int)SDL_clamp(position, SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX);

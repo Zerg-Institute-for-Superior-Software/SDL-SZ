@@ -873,7 +873,7 @@ static void axis_range_with_deadzone(void)
     }
 }
 
-/* The ignored parts are the whole range */
+/* The ignored parts are the whole range, so there is nothing between the center and both ends */
 static void axis_with_only_deadzone(void)
 {
     FakeDevice *device = PlugGamepad();
@@ -881,9 +881,50 @@ static void axis_with_only_deadzone(void)
 
     SDL_SetHint(SDL_HINT_JOYSTICK_LINUX_DEADZONES, "1");
     joystick = OpenAxis(device, 0, 1024, 256);
-    CHECK_INT(AxisPosition(joystick, device, 0), 0);
+    CHECK_INT(AxisPosition(joystick, device, 0), -32768);
     CHECK_INT(AxisPosition(joystick, device, 512), 0);
-    CHECK_INT(AxisPosition(joystick, device, 1024), 0);
+    CHECK_INT(AxisPosition(joystick, device, 1024), 32767);
+    CloseJoystick(joystick);
+}
+
+static void axis_with_large_deadzone(void)
+{
+    /* The range is 65536, so the ignored parts meet at 16384. The first one is a bit smaller and nearly as steep. */
+    static const int flats[] = { 16380, 16385, 17000, 20000, 30000, 32767 };
+    FakeDevice *device = PlugGamepad();
+    SDL_Joystick *joystick;
+    int i;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_LINUX_DEADZONES, "1");
+    for (i = 0; i < SDL_arraysize(flats); ++i) {
+        const int flat = flats[i];
+
+        joystick = OpenAxis(device, -32768, 32768, flat);
+        CHECK_INT(AxisPosition(joystick, device, -32768), -32768);
+        CHECK_INT(AxisPosition(joystick, device, -flat), 0);
+        CHECK_INT(AxisPosition(joystick, device, -1), 0);
+        CHECK_INT(AxisPosition(joystick, device, 0), 0);
+        CHECK_INT(AxisPosition(joystick, device, flat), 0);
+        CHECK_INT(AxisPosition(joystick, device, 32768), 32767);
+        CHECK(AxisPosition(joystick, device, -flat - 1) < 0);
+        CHECK(AxisPosition(joystick, device, flat + 1) > 0);
+        CloseJoystick(joystick);
+    }
+
+    /* The end of the range isn't outside of the dead zone any more */
+    for (i = 32768; i <= 65536; i += 16384) {
+        joystick = OpenAxis(device, -32768, 32768, i);
+        CHECK_INT(AxisPosition(joystick, device, -32768), 0);
+        CHECK_INT(AxisPosition(joystick, device, 0), 0);
+        CHECK_INT(AxisPosition(joystick, device, 32768), 0);
+        CloseJoystick(joystick);
+    }
+
+    /* The minimum is always the negative side, also if it's the larger value */
+    joystick = OpenAxis(device, 1000, -1000, 100);
+    CHECK(AxisPosition(joystick, device, 1000) < 0);
+    CHECK_INT(AxisPosition(joystick, device, 0), 0);
+    CHECK(AxisPosition(joystick, device, -1000) > 0);
     CloseJoystick(joystick);
 }
 
@@ -1111,6 +1152,7 @@ static const RegressionCase cases[] = {
     { "axis_value_out_of_range", axis_value_out_of_range },
     { "axis_range_with_deadzone", axis_range_with_deadzone },
     { "axis_with_only_deadzone", axis_with_only_deadzone },
+    { "axis_with_large_deadzone", axis_with_large_deadzone },
     { "classic_initial_state", classic_initial_state },
     { "unplug_after_mapping_check", unplug_after_mapping_check },
     { "close_after_mapping_check", close_after_mapping_check },
